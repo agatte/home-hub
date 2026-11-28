@@ -22,8 +22,8 @@ describe('Functional Journal and Personalization (#461)', () => {
     }
   })
   it('keeps Journal date reads, generated summaries, escaping and explicit generation actions', () => {
-    for (const token of ["apiGet('/api/journal/entries')","apiGet(`/api/journal/${date}`)","apiPost(`/api/journal/generate/${activeDate}`)","apiPost(`/api/journal/generate/${iso}`)","escapeHtml(s)","{@html renderMarkdown(markdown)}","on:click={regenerateActive}","on:click={generateYesterday}","on:change={(event) => selectDate(event.currentTarget.value)}","disabled={loading || regenerating}"]) expect(journal).toContain(token)
-    expect(journal).toContain('No entries loaded')
+    for (const token of ["apiGet('/api/journal/entries')","apiGet(`/api/journal/${date}`)","apiPost(`/api/journal/generate/${date}`)","escapeHtml(s)","{@html renderMarkdown(markdown)}","on:click={regenerateActive}","on:click={generateYesterday}","on:change={(event) => selectDate(event.currentTarget.value)}","disabled={busy}","journalYesterday()"]) expect(journal).toContain(token)
+    expect(journal).toContain('The summary archive is unavailable')
   })
   it('retains explicit calibration and settings actions and distinguishes missing reports from disabled or empty', () => {
     for (const token of ["apiGet('/api/personality/mood/current')","apiPost('/api/personality/settings', body)","apiPost('/api/personality/calibration', payload)","on:click={submitCalibration}","on:click={snapToDetected}","personality_enabled","emotion_enabled","desktop_emotion_enabled","mood_ring_enabled","No mood report available","No history report available"]) expect(personality).toContain(token)
