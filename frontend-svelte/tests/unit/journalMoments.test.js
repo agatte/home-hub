@@ -12,11 +12,13 @@ describe('Journal moments',()=>{
     expect(journalYesterday(new Date('2026-11-29T02:00:00Z'))).toBe('2026-11-27')
     expect(journalYesterday(new Date('2026-03-09T04:30:00Z'))).toBe('2026-03-08')
     const result=parseJournalFeed('activity',page([event(1,'working','manual','2026-11-29T02:00:00')]))
+    if(!result)throw Error('Valid activity fixture rejected')
     expect(result.items[0].date).toBe(date)
     expect(result.items[0].at).toBe(Date.parse('2026-11-29T02:00:00Z'))
   })
   it('uses known modes and source labels without inventing room, duration or presence',()=>{
     const result=parseJournalFeed('activity',page([{...event(1,'gaming','manual'),previous_mode:'working',duration_seconds:3600},event(2,'idle'),event(3,'away'),event(4,'sleeping'),event(5,'cooking','mystery')]))
+    if(!result)throw Error('Valid activity fixture rejected')
     expect(result.items).toHaveLength(2)
     expect(result.items[0]).toMatchObject({title:'Gaming mode recorded',detail:'From Working',source:'Manual mode change',manual:true,automatic:false})
     expect(result.items[1].source).toBe('Source not reported or unrecognized')
@@ -26,6 +28,7 @@ describe('Journal moments',()=>{
   it('keeps request provenance distinct from physical verification',()=>{
     const lights=parseJournalFeed('lights',page([{id:1,timestamp:at,light_id:'2',light_name:'Desk',trigger:'ws'}]))
     const music=parseJournalFeed('sonos',page([{id:1,timestamp:at,event_type:'suggestion',favorite_title:'Mix',triggered_by:'auto'}]))
+    if(!lights||!music)throw Error('Valid history fixtures rejected')
     expect(lights.items[0]).toMatchObject({title:'Desk',detail:'Adjustment recorded',source:'Dashboard request',manual:false})
     expect(music.items[0]).toMatchObject({title:'Music suggestion recorded',detail:'Mix',source:'Automation'})
   })
