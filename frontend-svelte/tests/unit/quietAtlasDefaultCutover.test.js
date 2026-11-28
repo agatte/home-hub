@@ -11,13 +11,14 @@ import shell from '../../src/lib/components/QuietAtlasShell.svelte?raw'
 import { MORE_DESTINATIONS, activeQuietAtlasSection, shouldUseQuietAtlasShell, shouldShowGlobalErrorToast } from '../../src/lib/quietAtlas/navigation.js'
 
 describe('default redesigned Home and existing working lighting cutover (#461)', () => {
-  it('makes the designed Home the root while preserving an exact classic fallback', () => {
+  it('makes the designed Home the root and keeps only the Classic bookmark alias', () => {
     expect(root).toContain("import RedesignedHome from './quiet-atlas/home/+page.svelte'")
     expect(root).toContain('<RedesignedHome />')
-    expect(classic).toContain('<ApartmentWidget />')
-    expect(classic).toContain('id="apartment-controls"')
+    expect(classic).toContain('goto(destination, { replaceState: true })')
+    expect(classic).not.toContain('<ApartmentWidget />')
+    expect(classic).not.toContain('<ModeCardDeck />')
     expect(shouldUseQuietAtlasShell('/', new URLSearchParams())).toBe(true)
-    expect(shouldUseQuietAtlasShell('/classic', new URLSearchParams('shell=quiet-atlas'))).toBe(false)
+    expect(shouldUseQuietAtlasShell('/classic', new URLSearchParams('shell=quiet-atlas'))).toBe(true)
     expect(activeQuietAtlasSection('/')).toBe('home')
     expect(MORE_DESTINATIONS.find(x => x.id === 'apartment')?.href).toBe('/quiet-atlas/household')
     expect(shell).toContain("{ id: 'home', label: 'Home', href: '/'")
@@ -41,9 +42,10 @@ describe('default redesigned Home and existing working lighting cutover (#461)',
     expect(controls).not.toContain('apiPut(')
     expect(controls).toContain('!$connected')
     expect(controls).toContain('$lights[lightId].reachable === true')
-    expect(controls).toContain('controls unavailable')
+    expect(controls).toContain('Light unavailable')
+    expect(controls).toContain('Waiting for light status')
     expect(controls).toContain('$deviceStatus.light_command_results !== true')
-    expect(controls).toContain('does not yet support guarded lighting command results')
+    expect(controls).toContain('Lighting controls are unavailable until HomeHub is updated.')
     // No global optimistic patch in the new Home: a WS send is not an ACK.
     expect(cardSource).toContain('export let optimisticStore = false')
     expect(cardSource).toContain('void optimisticStore')

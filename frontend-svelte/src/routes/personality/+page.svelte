@@ -129,22 +129,25 @@
 
 <main class="page" aria-label="HomeHub personalization">
   <header class="workspace-head">
-    <p class="eyebrow">HOMEHUB / PREFERENCES</p>
+    <p class="eyebrow">HOMEHUB / PERSONAL SPACE</p>
     <h1>Personalization</h1>
-    <p class="sub">Review HomeHub's experimental mood estimates, provide your own feedback and manage the existing personality settings.</p>
+    <p class="sub">Make HomeHub more personal, on your terms. Review what it reports, tell it how you actually feel, and choose which existing features are enabled.</p>
     <nav class="section-nav" aria-label="Personalization sections">
-      <a href="#mood">Mood estimate</a><a href="#calibrate">Calibration</a><a href="#preferences">Preferences</a><a href="#history">History</a>
+      <a href="#mood">Observations</a><a href="#calibrate">Your feedback</a><a href="#preferences">Preferences</a><a href="#history">History</a>
     </nav>
   </header>
 
   <!-- Live reading -->
   <div class="widget mood-widget" id="mood">
+    <p class="section-kicker">01 / OBSERVATIONS</p>
     <h2 class="widget-title">Latest reported mood estimate</h2>
-    <p class="hint-block">Experimental model estimates may lag and are not proof of how you feel. The color swatch is a preview, not a physical lighting reading.</p>
+    <p class="hint-block">Experimental camera-derived estimates may lag and are not proof of how you feel. Face confidence describes detector evidence, not certainty about your mood. The color swatch is a preview, not a physical lighting reading.</p>
     {#if !current}
       <p class="empty" role="status">No mood report available.</p>
+    {:else if current.reason === 'service_unavailable'}
+      <p class="empty" role="status">The mood service is unavailable.</p>
     {:else if !current.enabled}
-      <p class="empty">Emotion detection is off. Enable it in Settings below to start the shadow log.</p>
+      <p class="empty">Emotion detection is off. Review your preferences below if you want to enable it.</p>
     {:else if !current.vector}
       <p class="empty">
         {current.reason === 'no_fresh_face'
@@ -160,82 +163,85 @@
         ></div>
         <div class="gauges">
           <div class="gauge">
-            <span class="label">Valence</span>
+            <span class="label">Mood tone</span>
             <span class="value">{fmt(current.vector.valence)}</span>
-            <span class="hint">{current.vector.valence > 0 ? 'positive' : 'negative'}</span>
+            <span class="hint">{current.vector.valence > 0.1 ? 'Positive estimate' : current.vector.valence < -0.1 ? 'Negative estimate' : 'Near neutral'}</span>
           </div>
           <div class="gauge">
-            <span class="label">Arousal</span>
+            <span class="label">Energy</span>
             <span class="value">{fmt(current.vector.arousal)}</span>
-            <span class="hint">{current.vector.arousal > 0 ? 'energized' : 'calm'}</span>
+            <span class="hint">{current.vector.arousal > 0.1 ? 'Higher estimate' : current.vector.arousal < -0.1 ? 'Lower estimate' : 'Near neutral'}</span>
           </div>
           <div class="gauge">
             <span class="label">Focus</span>
             <span class="value">{fmt(current.vector.focus)}</span>
-            <span class="hint">{current.vector.focus > 0.6 ? 'locked in' : current.vector.focus > 0.4 ? 'neutral' : 'distracted'}</span>
+            <span class="hint">{current.vector.focus > 0.6 ? 'Higher estimate' : current.vector.focus > 0.4 ? 'Mid-range estimate' : 'Lower estimate'}</span>
           </div>
           <div class="gauge">
-            <span class="label">Confidence</span>
+            <span class="label">Face confidence</span>
             <span class="value">{fmt(current.vector.confidence)}</span>
-            <span class="hint">face conf</span>
+            <span class="hint">Detector signal</span>
           </div>
         </div>
       </div>
       {#if current.vector.factors?.top_blendshapes?.length}
-        <p class="factors">
-          Top inputs:
+        <details class="factors"><summary>Detector input details</summary>
+          <p>Top inputs:
           {#each current.vector.factors.top_blendshapes as bs, i}
             <code>{bs.name}={bs.value.toFixed(2)}</code>{#if i < current.vector.factors.top_blendshapes.length - 1},
             {/if}
           {/each}
-        </p>
+          </p>
+        </details>
       {/if}
     {/if}
   </div>
 
+  <div class="personal-grid">
   <!-- Calibration form -->
   <div class="widget" id="calibrate">
+    <p class="section-kicker">02 / YOUR FEEDBACK</p>
     <h2 class="widget-title">
-      Calibrate
+      How do you feel?
       <button class="ghost-btn" type="button" on:click={snapToDetected} disabled={!current?.vector}>
-        Snap to detector
+        Use reported estimate
       </button>
     </h2>
     <p class="hint-block">
-      Rate how you actually feel right now. After 10+ samples a per-axis bias is
-      fit and added to live readings. Phase B (mood-ring light) only ships once
-      detector vs self-report correlates at ρ &gt; 0.4 across 30 samples.
+      Your own rating is the reference. Saving feedback records your answers; at least ten paired detector and self-report samples are needed to fit a stored calibration adjustment.
     </p>
 
     <div class="sliders">
       <label>
-        <span>Valence ({selfV.toFixed(2)})</span>
+        <span>Mood tone <strong>{selfV.toFixed(2)}</strong></span>
         <input type="range" min="-1" max="1" step="0.05" bind:value={selfV} />
-        <span class="ends"><em>negative</em><em>positive</em></span>
+        <span class="ends"><em>Low mood</em><em>Positive mood</em></span>
       </label>
       <label>
-        <span>Arousal ({selfA.toFixed(2)})</span>
+        <span>Energy <strong>{selfA.toFixed(2)}</strong></span>
         <input type="range" min="-1" max="1" step="0.05" bind:value={selfA} />
-        <span class="ends"><em>calm</em><em>energized</em></span>
+        <span class="ends"><em>Calm</em><em>Energized</em></span>
       </label>
       <label>
-        <span>Focus ({selfF.toFixed(2)})</span>
+        <span>Focus <strong>{selfF.toFixed(2)}</strong></span>
         <input type="range" min="0" max="1" step="0.05" bind:value={selfF} />
-        <span class="ends"><em>distracted</em><em>locked in</em></span>
+        <span class="ends"><em>Less focused</em><em>Very focused</em></span>
       </label>
     </div>
 
     <div class="submit-row">
       <button class="primary-btn" on:click={submitCalibration} disabled={submitting}>
-        {submitting ? 'Saving…' : 'Save calibration'}
+        {submitting ? 'Saving…' : 'Save my feedback'}
       </button>
-      {#if submitMsg}<span class="submit-msg">{submitMsg}</span>{/if}
+      {#if submitMsg}<span class="submit-msg" role="status">{submitMsg}</span>{/if}
     </div>
   </div>
 
   <!-- Settings -->
   <div class="widget" id="preferences">
+    <p class="section-kicker">03 / YOUR CHOICES</p>
     <h2 class="widget-title">Personality preferences</h2>
+    <p class="hint-block">These are the stored settings for the existing features, not a live camera or lamp status.</p>
     {#if settings}
       <div class="toggle-row">
         <label class="toggle">
@@ -244,7 +250,7 @@
             checked={settings.personality_enabled}
             on:change={(e) => toggleSetting('personality_enabled', e.currentTarget.checked)}
           />
-          <span><strong>Personality layer</strong> — master switch for emotion detection, mood-ring light, and the AI scene picker</span>
+          <span><strong>Personality layer</strong><small>Master preference for personality features.</small></span>
         </label>
         <label class="toggle" class:disabled={!settings.personality_enabled}>
           <input
@@ -253,7 +259,7 @@
             disabled={!settings.personality_enabled}
             on:change={(e) => toggleSetting('emotion_enabled', e.currentTarget.checked)}
           />
-          <span><strong>Emotion detection (Latitude)</strong> — face blendshapes via the Latitude webcam (requires the camera service to also be enabled)</span>
+          <span><strong>Emotion detection (Latitude)</strong><small>Experimental facial-feature estimates from the Latitude webcam; requires its camera service.</small></span>
         </label>
         <label class="toggle" class:disabled={!settings.personality_enabled}>
           <input
@@ -262,7 +268,7 @@
             disabled={!settings.personality_enabled}
             on:change={(e) => toggleSetting('desktop_emotion_enabled', e.currentTarget.checked)}
           />
-          <span><strong>Emotion detection (desktop)</strong> — frontal blendshapes from the dev machine's webcam. Better geometry than the Latitude's living-room view (the desktop sees you head-on at the monitor); requires the Home Hub Agent Supervisor running on the desktop. Desktop wins when fresh; Latitude covers couch/relax moments.</span>
+          <span><strong>Emotion detection (desktop)</strong><small>Experimental facial-feature estimates from the desktop webcam; requires the Home Hub Agent Supervisor. Fresh desktop evidence can take precedence.</small></span>
         </label>
         <label class="toggle" class:disabled={!settings.personality_enabled}>
           <input
@@ -271,29 +277,37 @@
             disabled={!settings.personality_enabled}
             on:change={(e) => toggleSetting('mood_ring_enabled', e.currentTarget.checked)}
           />
-          <span><strong>Mood-ring light</strong> — accent light reflects your mood vector (Phase B; no effect until shipped)</span>
+          <span><strong>Mood-ring light</strong><small>Stored experimental preference; this does not confirm that a mood-driven light is active.</small></span>
         </label>
       </div>
 
-      <div class="bias-readout">
-        <span class="label">Current calibration bias:</span>
+      <details class="bias-readout">
+        <summary>Stored calibration adjustment</summary>
+        <span class="label">Model offsets (not live validation):</span>
         <code>V {settings.calibration_bias.valence.toFixed(3)}</code>
         <code>A {settings.calibration_bias.arousal.toFixed(3)}</code>
         <code>F {settings.calibration_bias.focus.toFixed(3)}</code>
-      </div>
+      </details>
     {:else}
       <p class="empty" role="status">No settings report available.</p>
     {/if}
   </div>
 
+  </div>
+
   <!-- History -->
   <div class="widget" id="history">
+    <p class="section-kicker">04 / RECORDED PATTERNS</p>
     <h2 class="widget-title">
-      Last 24 Hours
+      Observations over the last 24 hours
       <span class="count">{history ? history.count + ' samples' : 'Unavailable'}</span>
     </h2>
+    <p class="hint-block">Recorded model samples only. Gaps do not establish absence, and the color and height are visual encodings, not your actual feelings or a physical light reading.</p>
     {#if history && history.samples.length}
-      <div class="history-strip">
+      {@const latest = history.samples[history.samples.length - 1]}
+      <div class="history-latest"><span>Latest recorded sample</span><strong>{new Date(latest.timestamp).toLocaleString()}</strong><span>Mood tone {fmt(latest.valence)} · Energy {fmt(latest.arousal)} · Focus {fmt(latest.focus)}</span></div>
+      <details class="history-details"><summary>Explore recorded sample strip (oldest to newest)</summary>
+      <div class="history-strip" role="region" aria-label="Recorded sample colors and heights">
         {#each history.samples as s}
           {@const hsv = hsvToCss({
             hue: Math.round(((s.valence + 1) / 2) * 30000 + 5000),
@@ -307,13 +321,16 @@
           ></div>
         {/each}
       </div>
+      </details>
     {:else if history}
-      <p class="empty">No samples recorded yet.</p>
+      <p class="empty">No samples recorded in the last 24 hours.</p>
     {:else}
       <p class="empty" role="status">No history report available.</p>
     {/if}
-    {#if calHistory && calHistory.count > 0}
-      <p class="cal-count">Calibration samples submitted: <strong>{calHistory.count}</strong></p>
+    {#if calHistory}
+      <p class="cal-count">Recent feedback records (up to 20): <strong>{calHistory.count}</strong></p>
+    {:else}
+      <p class="cal-count">Feedback history unavailable.</p>
     {/if}
   </div>
 </main>
@@ -577,4 +594,37 @@
   .toggle input {flex:0 0 auto;width:20px;height:20px;accent-color:var(--hh-accent);}
   .section-nav a:focus-visible,.primary-btn:focus-visible,.ghost-btn:focus-visible,.toggle input:focus-visible,.sliders input:focus-visible {outline:3px solid var(--hh-focus);outline-offset:2px;}
   @media(max-width:600px) {.page{padding:18px 16px 32px;}.widget{padding:16px;}.section-nav a{flex:1 1 auto;}.widget-title{font-size:21px;}.hint-block{line-height:1.55;}}
+  .page{max-width:1180px;gap:clamp(16px,2vw,24px);}
+  .section-kicker{font-size:10px;font-weight:750;letter-spacing:.15em;color:var(--hh-accent);margin:0 0 8px;}
+  .personal-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(16px,2vw,24px);align-items:start;}
+  .widget{padding:clamp(18px,2.7vw,32px);border-radius:var(--hh-radius-panel);}
+  .widget-title{font-size:clamp(23px,3vw,31px);letter-spacing:-.025em;margin:0 0 12px;}
+  .hint-block{font-size:13px;line-height:1.6;max-width:75ch;}
+  .reading{grid-template-columns:minmax(80px,120px) minmax(0,1fr);gap:24px;}
+  .gauges{gap:10px;width:100%;}
+  .gauge{background:var(--hh-control);border:1px solid var(--hh-line);padding:14px 12px;border-radius:var(--hh-radius-control);min-width:0;}
+  .gauge .label{letter-spacing:.06em;font-size:11px;}
+  .gauge .value{font-size:clamp(24px,3vw,34px);margin:9px 0 6px;font-variant-numeric:tabular-nums;}
+  .gauge .hint{font-size:12px;line-height:1.4;}
+  .sliders{gap:12px;}
+  .sliders label{grid-template-columns:minmax(0,1fr);gap:4px;background:var(--hh-control);border-radius:var(--hh-radius-control);padding:12px 14px;}
+  .sliders label>span:first-child{display:flex;justify-content:space-between;gap:8px;font-weight:600;}
+  .sliders label strong{font-variant-numeric:tabular-nums;color:var(--hh-accent);}
+  .ends{grid-column:1;font-size:11px;letter-spacing:0;text-transform:none;}
+  .ends em{font-style:normal;}
+  .toggle-row{gap:8px;}
+  .toggle{border:1px solid var(--hh-line);border-radius:var(--hh-radius-control);padding:12px;gap:12px;background:var(--hh-control);}
+  .toggle span{display:grid;gap:4px;min-width:0;}
+  .toggle small{font-size:12px;color:var(--hh-muted);line-height:1.45;}
+  .factors summary,.bias-readout summary,.history-details summary{cursor:pointer;min-height:44px;padding:10px 0;color:var(--hh-ink);font-size:13px;line-height:1.5;}
+  .bias-readout{display:block;}
+  .bias-readout code{display:inline-block;margin:4px;}
+  .history-latest{display:grid;gap:5px;border:1px solid var(--hh-line);border-radius:var(--hh-radius-control);background:var(--hh-control);padding:16px;margin:12px 0;color:var(--hh-muted);font-size:13px;line-height:1.5;}
+  .history-latest strong{color:var(--hh-ink);font-size:16px;}
+  .history-details{margin-top:12px;}
+  .history-strip{max-width:100%;height:auto;min-height:80px;flex-wrap:wrap;overflow-x:visible;row-gap:8px;}
+  summary:focus-visible{outline:3px solid var(--hh-focus);outline-offset:2px;}
+  .primary-btn,.ghost-btn{letter-spacing:.02em;text-transform:none;font-size:13px;border-radius:var(--hh-radius-control);}
+  @media(max-width:820px){.personal-grid{grid-template-columns:1fr;}}
+  @media(max-width:640px){.reading{grid-template-columns:1fr;justify-items:center;gap:16px;text-align:left;}.swatch{width:88px;height:88px;}.gauges{grid-template-columns:repeat(2,minmax(0,1fr));}.gauge{padding:12px;}.submit-row .primary-btn{width:100%;}.section-nav a{flex:1 1 42%;}}
 </style>

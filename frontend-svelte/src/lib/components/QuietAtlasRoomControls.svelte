@@ -53,8 +53,7 @@
   /** @param {string | undefined} status */
   function receiptLabel(status) {
     if (status === 'pending') return 'Changing light…'
-    if (status === 'acknowledged') return 'Bridge acknowledged; check actual light.'
-    if (status === 'denied') return 'Blocked by lighting ownership or house state.'
+    if (status === 'denied') return 'Light change blocked. Try again when available.'
     if (status === 'unavailable') return 'Control unavailable; no command sent.'
     if (status === 'invalid') return 'Request rejected.'
     return 'Result uncertain; check actual light.'
@@ -72,11 +71,11 @@
 <section class="room-control" class:compact aria-labelledby={`${id}-heading`}>
   <h4 id={`${id}-heading`} class="sr-only">{roomLabel} lights</h4>
   {#if !$connected}
-    <p role="status" class="warning">Lighting commands are unavailable while HomeHub is disconnected. Reconnect before adjusting.</p>
+    <p role="status" class="warning">HomeHub is disconnected. Reconnect to adjust your lights.</p>
   {:else if $deviceStatus.light_command_results !== true}
-    <p role="status" class="warning">This HomeHub server does not yet support guarded lighting command results. These redesigned controls will stay unavailable until the matching server update. The original Apartment controls remain accessible below.</p>
+    <p role="status" class="warning">Lighting controls are unavailable until HomeHub is updated.</p>
   {:else if fixtureIds.length === 0}
-    <p role="status" class="warning">No configured fixtures for this room.</p>
+    <p role="status" class="warning">No lights configured for this room.</p>
   {:else}
     {#if room === 'kitchen'}
       <div class="kitchen-switch" role="group" aria-label="Kitchen control scope">
@@ -98,7 +97,7 @@
       {:else}
         <p class="light-hint">{kitchenReady ? 'Power differs. Turn both on or off before linked brightness and color adjustments.' : 'Both fixtures must be reachable for linked adjustments. Use Individually to control an available light.'}</p>
         {#each KITCHEN_IDS as lid}
-          {#if $lightCommandResults[lid]?.status}
+          {#if $lightCommandResults[lid]?.status && $lightCommandResults[lid].status !== 'acknowledged'}
             <p class="light-hint" role="status">L{lid}: {receiptLabel($lightCommandResults[lid].status)}</p>
           {/if}
         {/each}
@@ -112,7 +111,7 @@
           {#if $lights[lightId] && $lights[lightId].reachable === true}
             <LightCard light={$lights[lightId]} optimisticStore={false} />
           {:else}
-            <p role="status" class="warning">{ $lights[lightId] ? 'Fixture unreachable — controls unavailable' : 'Waiting for fixture state — controls unavailable' }</p>
+            <p role="status" class="warning">{ $lights[lightId] ? 'Light unavailable' : 'Waiting for light status' }</p>
           {/if}
         </div>
       {/each}
@@ -121,9 +120,8 @@
   {/if}
   <details class="control-details">
     <summary>About these controls</summary>
-    <p class="provenance">Individual controls request one light. Kitchen Together sends one request to each of L3 and L4; either may be refused independently. HomeHub can refuse a change when another mode or effect is in control. Opening a room does not change any lights.</p>
-    <p class="footnote">A successful request does not guarantee the physical light changed. Check the light itself when needed.</p>
-    <a href="/classic#apartment-controls">Classic light controls</a>
+    <p class="provenance">Adjust lights individually or control both kitchen lights together. Some adjustments may be blocked while another lighting effect is active. Opening a room does not change any lights.</p>
+    <p class="footnote">If a light doesn’t respond, check its connection and current lighting mode.</p>
   </details>
 </section>
 
@@ -155,8 +153,6 @@
   .compact .control-details {margin-top:3px;}
   .compact :global(.light-chip) {border-radius:13px;}
   .control-details summary {display:flex;align-items:center;min-height:44px;cursor:pointer;}
-  a {display:inline-flex;align-items:center;min-height:44px;font-size:14px;color:var(--gold);text-decoration:underline;text-underline-offset:4px; }
-  a:focus-visible {outline:3px solid var(--gold);outline-offset:3px;}
   :global(.room-control .light-card-owner) {min-width:0;max-width:100%;}
   /* Keep LightCard's guarded behavior; make its surface read as a Home control rather than a Classic card. */
   :global(.room-control .light-chip) {min-height:82px;border-radius:17px;border:1px solid var(--line);padding:17px;background:linear-gradient(120deg,rgba(235,218,177,.06),rgba(255,255,255,.015));}

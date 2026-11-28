@@ -1,80 +1,111 @@
 <script>
   import { onMount } from 'svelte'
+  import { BookOpen, CalendarDays, Lightbulb, Music, Activity, RefreshCw, ChevronLeft, ChevronRight } from 'lucide-svelte'
   import { apiGet, apiPost } from '$lib/api.js'
+  import { JOURNAL_FEEDS, journalLocalDate, journalYesterday, journalDateLabel, journalMomentTime, parseJournalFeed, journalDayMoments } from '$lib/quietAtlas/journalMoments.js'
 
-  /** @type {{date: string, size_bytes: number, modified_utc: string}[]} */
+  /** @type {{date:string,size_bytes:number,modified_utc:string}[]} */
   let entries = []
-  /** @type {string | null} */
-  let activeDate = null
-  /** @type {string} */
+  let activeDate = journalLocalDate(new Date())
   let markdown = ''
-  /** @type {string | null} */
-  let loadError = null
+  let listError = false
+  let loadError = ''
+  let listLoading = true
   let loading = false
   let regenerating = false
+  let momentsLoading = true
+  let alive = false
+  let filter = 'all'
+  let visibleLimit = 12
+  /** @type {Array<{kind:string,report:ReturnType<typeof parseJournalFeed>}>} */
+  let feeds = []
+  const filters = [{id:'all',label:'All moments'},{id:'activity',label:'Activity'},{id:'lights',label:'Lighting'},{id:'sonos',label:'Music'}]
+  const icons = {activity:Activity,lights:Lightbulb,sonos:Music}
+  const recentDates = Array.from({length:7},(_,i)=>{
+    const d=new Date(journalLocalDate(new Date())+'T12:00:00Z')
+    d.setUTCDate(d.getUTCDate()-i)
+    return d.toISOString().slice(0,10)
+  })
+  $: dates = [...new Set([...recentDates,...entries.map(e=>e.date)])].sort().reverse()
+  $: activeIndex = dates.indexOf(activeDate)
+  $: hasSummary = entries.some(e=>e.date===activeDate)
+  $: inRecentWindow = recentDates.includes(activeDate)
+  $: day = journalDayMoments(feeds,activeDate,filter)
+  $: busy = listLoading || loading || regenerating
 
-  onMount(async () => {
-    await loadEntries()
+  onMount(() => {
+    alive = true
+    void loadEntries().then(()=>{if(alive)void selectDate(activeDate)})
+    void loadMoments()
+    return ()=>{alive=false}
   })
 
+  /** @param {unknown} value */
+  function validDate(value) {
+    if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false
+    const d=new Date(value+'T12:00:00Z')
+    return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===value
+  }
+
   async function loadEntries() {
+    listLoading=true;listError=false
     try {
-      const data = /** @type {any} */ (await apiGet('/api/journal/entries'))
-      entries = data?.entries ?? []
-      if (entries.length && !activeDate) {
-        await selectDate(entries[0].date)
-      }
-    } catch (e) {
-      loadError = e instanceof Error ? e.message : 'Failed to load journal entries'
+      const data=/** @type {any} */(await apiGet('/api/journal/entries'))
+      if(!Array.isArray(data?.entries)||data.entries.some((/** @type {any} */ e)=>!e||!validDate(e.date)))throw Error('Invalid journal list')
+      if(alive)entries=data.entries
+    } catch {
+      if(alive){listError=true;entries=[]}
+    } finally {
+      if(alive)listLoading=false
     }
+  }
+
+  async function loadMoments() {
+    momentsLoading=true
+    feeds=[]
+    const reports=await Promise.all(JOURNAL_FEEDS.map(async feed=>{
+      try{return {kind:feed.kind,report:parseJournalFeed(feed.kind,await apiGet(feed.path))}}
+      catch{return {kind:feed.kind,report:null}}
+    }))
+    if(alive){feeds=reports;momentsLoading=false}
   }
 
   /** @param {string} date */
   async function selectDate(date) {
-    loading = true
-    loadError = null
-    activeDate = date
+    if(!validDate(date))return
+    activeDate=date;markdown='';loadError='';filter='all';visibleLimit=12
+    if(!entries.some(e=>e.date===date)){loading=false;return}
+    loading=true
     try {
-      const data = /** @type {any} */ (await apiGet(`/api/journal/${date}`))
-      markdown = data?.markdown ?? ''
-    } catch (e) {
-      loadError = `No entry for ${date}`
-      markdown = ''
+      const data=/** @type {any} */(await apiGet(`/api/journal/${date}`))
+      if(data?.date!==date||typeof data.markdown!=='string')throw Error('Invalid journal entry')
+      if(alive&&activeDate===date)markdown=data.markdown
+    } catch {
+      if(alive&&activeDate===date)loadError='Saved summary unavailable'
     } finally {
-      loading = false
+      if(alive&&activeDate===date)loading=false
     }
   }
 
-  async function regenerateActive() {
-    if (!activeDate) return
-    regenerating = true
+  /** @param {string} date */
+  async function generateDate(date) {
+    if(listLoading||loading||regenerating||!validDate(date))return
+    regenerating=true;loadError=''
     try {
-      await apiPost(`/api/journal/generate/${activeDate}`)
-      await selectDate(activeDate)
+      await apiPost(`/api/journal/generate/${date}`)
+      if(!alive)return
       await loadEntries()
-    } catch (e) {
-      loadError = e instanceof Error ? e.message : 'Regenerate failed'
-    } finally {
-      regenerating = false
-    }
+      if(alive){
+        if(listError||!entries.some(e=>e.date===date))loadError='Generation requested; saved summary could not be verified.'
+        else await selectDate(date)
+      }
+    } catch {
+      if(alive)loadError='Could not generate the summary.'
+    } finally {if(alive)regenerating=false}
   }
 
-  async function generateYesterday() {
-    const d = new Date()
-    d.setDate(d.getDate() - 1)
-    const iso = d.toISOString().slice(0, 10)
-    regenerating = true
-    try {
-      await apiPost(`/api/journal/generate/${iso}`)
-      await loadEntries()
-      await selectDate(iso)
-    } catch (e) {
-      loadError = e instanceof Error ? e.message : 'Generate failed'
-    } finally {
-      regenerating = false
-    }
-  }
-
+  function regenerateActive(){return generateDate(activeDate)}
+  function generateYesterday(){return generateDate(journalYesterday())}
   /**
    * Tiny markdown renderer for the journal output. The journal generator
    * controls the input format (see backend/services/journal_service.py)
@@ -130,296 +161,138 @@
       .replace(/>/g, '&gt;')
   }
 
-  /** @param {string} iso */
-  function formatDateLabel(iso) {
-    const d = new Date(`${iso}T00:00:00`)
-    return d.toLocaleDateString(undefined, {
-      weekday: 'short', month: 'short', day: 'numeric',
-    })
-  }
 
-  /** @param {number} bytes */
-  function formatSize(bytes) {
-    if (bytes < 1024) return `${bytes}B`
-    return `${(bytes / 1024).toFixed(1)}KB`
-  }
 </script>
 
-<svelte:head>
-  <title>Activity journal | HomeHub</title>
-</svelte:head>
+<svelte:head><title>Activity journal | HomeHub</title></svelte:head>
 
 <main class="journal-workspace" aria-label="HomeHub activity journal">
   <header class="workspace-head">
     <p class="eyebrow">HOMEHUB / HISTORY</p>
     <h1>Activity journal</h1>
-    <p>Daily generated summaries of the apartment's recorded activity. These are summaries, not independent confirmation of presence or events.</p>
+    <p>Revisit the moments that shaped your apartment, one day at a time.</p>
   </header>
-  <div class="journal-shell">
-  <aside class="journal-rail" aria-label="Journal dates">
-    <header class="rail-head">
-      <h2>Logbook</h2>
-      <button type="button" class="rail-action" on:click={generateYesterday} disabled={regenerating || loading}>
-        {regenerating ? '…' : 'Generate yesterday'}
-      </button>
-    </header>
 
-    {#if entries.length === 0}
-      <p class="rail-empty">
-        No entries loaded. The nightly job is scheduled for 2am; you can also use <em>Generate yesterday</em>.
-      </p>
+  <section class="day-header" aria-label="Journal day">
+    <div class="day-heading">
+      <p class="eyebrow"><CalendarDays size={14} aria-hidden="true"/> {activeDate===recentDates[0]?'TODAY':'APARTMENT HISTORY'}</p>
+      <h2>{journalDateLabel(activeDate)}</h2>
+      <p>Indianapolis local time · Recorded events, not verified presence</p>
+    </div>
+    <div class="day-controls">
+      <button type="button" class="icon-button" aria-label="Older journal day" disabled={busy||activeIndex>=dates.length-1} on:click={()=>selectDate(dates[activeIndex+1])}><ChevronLeft size={20} aria-hidden="true"/></button>
+      <div class="date-field"><label for="journal-date">Choose a date</label><select id="journal-date" value={activeDate} disabled={busy} on:change={(event) => selectDate(event.currentTarget.value)}>
+        {#each dates as date}<option value={date}>{journalDateLabel(date)}{entries.some(e=>e.date===date)?' · Summary':''}</option>{/each}
+      </select></div>
+      <button type="button" class="icon-button" aria-label="Newer journal day" disabled={busy||activeIndex<=0} on:click={()=>selectDate(dates[activeIndex-1])}><ChevronRight size={20} aria-hidden="true"/></button>
+    </div>
+  </section>
+
+  <section class="moments-section" aria-labelledby="moments-title" aria-busy={momentsLoading}>
+    <div class="section-head"><div><p class="eyebrow">RECORDED HISTORY</p><h2 id="moments-title">Moments of the day</h2></div>
+      {#if inRecentWindow}<button class="rail-action" type="button" disabled={momentsLoading} on:click={loadMoments}><RefreshCw size={15} aria-hidden="true"/> Refresh</button>{/if}
+    </div>
+    {#if !inRecentWindow}
+      <p class="notice">Recent event details are available for the latest seven calendar dates. The saved summary below is your archive for older days.</p>
+    {:else if momentsLoading}
+      <p class="notice" role="status">Reading recorded moments…</p>
     {:else}
-      <div class="phone-date">
-        <label for="journal-date">Choose an entry</label>
-        <select id="journal-date" value={activeDate || ''} disabled={loading || regenerating} on:change={(event) => selectDate(event.currentTarget.value)}>
-          {#each entries as entry (entry.date)}
-            <option value={entry.date}>{formatDateLabel(entry.date)} · {entry.date}</option>
-          {/each}
-        </select>
-      </div>
-      <ul class="rail-list">
-        {#each entries as entry}
-          <li>
-            <button
-              class="rail-item"
-              class:rail-active={activeDate === entry.date}
-              type="button"
-              aria-current={activeDate === entry.date ? 'date' : undefined}
-              disabled={loading || regenerating}
-              on:click={() => selectDate(entry.date)}
-            >
-              <span class="rail-date">{formatDateLabel(entry.date)}</span>
-              <span class="rail-meta">{entry.date} · {formatSize(entry.size_bytes)}</span>
-            </button>
-          </li>
+      <p class="coverage">Latest 50 records per category from the past seven days. Counts reflect only sampled records for this date, not complete daily totals.</p>
+      {#if day.unavailable>0}<p class="notice warning" role="status">Some history is unavailable: {feeds.filter(f=>!f.report).map(f=>JOURNAL_FEEDS.find(x=>x.kind===f.kind)?.label||f.kind).join(', ')}.</p>{/if}
+      {#if day.limited}<p class="notice">Some feeds contain more records than this sample. Older moments may be missing.</p>{/if}
+      <div class="moment-counts">
+        {#each JOURNAL_FEEDS as feed}
+          <div class="count-card"><span>{feed.label}</span><strong>{feeds.find(f=>f.kind===feed.kind)?.report ? day.counts[/** @type {'activity'|'lights'|'sonos'} */(feed.kind)] : '—'}</strong><small>Sample records</small></div>
         {/each}
-      </ul>
-    {/if}
-  </aside>
-
-  <article class="journal-page" aria-busy={loading || regenerating}>
-    {#if loadError}
-      <div class="journal-error" role="status">{loadError}</div>
-    {/if}
-
-    {#if loading}
-      <div class="journal-loading">Loading…</div>
-    {:else if markdown}
-      <div class="journal-toolbar">
-        <button type="button" class="rail-action" on:click={regenerateActive} disabled={regenerating || loading}>
-          {regenerating ? 'Regenerating…' : 'Regenerate'}
-        </button>
       </div>
-      <div class="journal-content">
-        {@html renderMarkdown(markdown)}
+      <div class="filters" role="group" aria-label="Filter moments">
+        {#each filters as item}<button type="button" aria-pressed={filter===item.id} class:active={filter===item.id} on:click={()=>{filter=item.id;visibleLimit=12}}>{item.label}</button>{/each}
       </div>
-    {:else if entries.length > 0 && !loadError}
-      <p class="journal-placeholder">Pick a date.</p>
-    {:else}
-      <p class="journal-placeholder">
-        The Apartment Logbook writes a daily summary at 2am — patterns of light,
-        music, and mode emerging across the week.
-      </p>
+      {#if day.items.length}
+        <ol class="timeline">
+          {#each day.items.slice(0,visibleLimit) as item (item.key)}
+            <li data-palette={item.palette}>
+              <time datetime={new Date(item.at).toISOString()}>{journalMomentTime(item.at)}</time>
+              <span class="moment-icon"><svelte:component this={icons[/** @type {'activity'|'lights'|'sonos'} */(item.kind)]} size={18} aria-hidden="true"/></span>
+              <div class="moment-copy"><strong>{item.title}</strong>{#if item.detail}<p>{item.detail}</p>{/if}<small>{item.source}</small></div>
+            </li>
+          {/each}
+        </ol>
+        {#if day.items.length>visibleLimit}<button type="button" class="rail-action latest" on:click={()=>visibleLimit+=12}>Show more moments ({day.items.length-visibleLimit} remaining)</button>{/if}
+      {:else}
+        <p class="notice">{day.unavailable===feeds.length?'Moment history unavailable.':'No displayable moments in this sample for the selected date and filter.'}</p>
+      {/if}
     {/if}
+  </section>
+
+  <article class="journal-page" aria-label="Daily summary" aria-busy={busy}>
+    <div class="section-head">
+      <div><p class="eyebrow"><BookOpen size={14} aria-hidden="true"/> THE LOGBOOK</p><h2>Daily summary</h2></div>
+      <div class="summary-actions">
+        <button type="button" class="rail-action" on:click={generateYesterday} disabled={busy}>{regenerating?'Generating…':'Generate yesterday'}</button>
+        {#if hasSummary}<button type="button" class="rail-action" on:click={regenerateActive} disabled={busy}>Regenerate</button>{/if}
+      </div>
+    </div>
+    <p class="coverage">Nightly summaries are generated from recorded modes, lights, music and scenes. Mode durations may include estimates; they do not confirm your activity, presence or sleep.</p>
+    {#if listError}<p class="notice warning" role="status">The summary archive is unavailable. <button type="button" class="rail-action" disabled={busy} on:click={async()=>{await loadEntries();if(alive)await selectDate(activeDate)}}>Retry</button></p>{/if}
+    {#if loadError}<p class="notice warning" role="status">{loadError}</p>{/if}
+    {#if listLoading||loading}<p class="notice" role="status">Reading summary…</p>
+    {:else if markdown}<div class="journal-content">{@html renderMarkdown(markdown)}</div>
+    {:else if !listError&&!loadError}<p class="notice">{hasSummary?'This saved summary is empty.':'No saved summary for this date yet. The nightly job is scheduled for 2 am.'}</p>{/if}
+    {#if entries.length>0&&entries[0].date!==activeDate}<button type="button" class="rail-action latest" disabled={busy} on:click={()=>selectDate(entries[0].date)}>Read latest saved summary</button>{/if}
   </article>
-  </div>
 </main>
 
 <style>
-  .journal-workspace {max-width:1440px;min-width:0;margin:0 auto;padding:clamp(18px,3vw,42px) var(--hh-gutter) 44px;color:var(--hh-ink);--text-primary:var(--hh-ink);--text-muted:var(--hh-muted);--font-body:var(--hh-font);--font-display:var(--hh-display);}
-  .workspace-head {display:grid;gap:8px;margin-bottom:24px;}
-  .workspace-head .eyebrow {font-size:11px;letter-spacing:.14em;font-weight:750;color:var(--hh-accent);}
-  .workspace-head h1 {font:500 clamp(36px,5vw,60px)/1.1 var(--hh-display);letter-spacing:-.04em;}
-  .workspace-head p:not(.eyebrow) {font-size:14px;line-height:1.6;color:var(--hh-muted);}
-  .phone-date {display:none;}
-  .journal-shell {
-    display: grid;
-    grid-template-columns: minmax(220px,280px) minmax(0,1fr);
-    gap: 24px;
-    min-width: 0;
-    box-sizing: border-box;
-  }
-
-  @media (max-width: 1000px) {
-    .journal-shell {
-      grid-template-columns: minmax(0,1fr);
-    }
-  }
-
-  .journal-rail {
-    background: var(--hh-card-background);
-    border: 1px solid var(--hh-line);
-    border-radius: var(--hh-radius-panel);
-    padding: 16px;
-    backdrop-filter: blur(10px);
-    align-self: start;
-    position: sticky;
-    top: 24px;
-  }
-
-  .rail-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 12px;
-  }
-
-  .rail-head h2 {
-    font-family: var(--font-display, 'Bebas Neue', sans-serif);
-    font-size: 22px;
-    margin: 0;
-    letter-spacing: 0.04em;
-  }
-
-  .rail-action {
-    background: var(--hh-control);
-    border: 1px solid var(--hh-line);
-    color: var(--text-primary, #fff);
-    padding: 6px 12px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all 0.2s;
-  }
-
-  .rail-action:hover:not(:disabled) {
-    background: var(--hh-control-hover);
-  }
-
-  .rail-action:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-
-  .rail-empty {
-    color: var(--text-muted);
-    font-size: 13px;
-    line-height: 1.5;
-  }
-
-  .rail-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    max-height: calc(100vh - 180px);
-    overflow-y: auto;
-  }
-
-  .rail-item {
-    width: 100%;
-    text-align: left;
-    background: transparent;
-    border: 1px solid transparent;
-    color: var(--text-primary, #fff);
-    padding: 10px 12px;
-    border-radius: var(--radius-sm, 8px);
-    cursor: pointer;
-    transition: all 0.15s;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .rail-item:hover {
-    border-color: rgba(255, 255, 255, 0.1);
-    background: rgba(255, 255, 255, 0.03);
-  }
-
-  .rail-active {
-    border-color: var(--hh-accent);
-    background: var(--hh-control);
-  }
-
-  .rail-date {
-    font-size: 14px;
-    font-weight: 600;
-  }
-
-  .rail-meta {
-    font-size: 11px;
-    color: var(--text-muted);
-  }
-
-  .journal-page {
-    background: var(--hh-card-background);
-    border: 1px solid var(--hh-line);
-    border-radius: var(--hh-radius-panel);
-    min-width:0;overflow-wrap:anywhere;
-    padding: clamp(16px,3vw,36px);
-    backdrop-filter: blur(10px);
-    min-height: 60vh;
-  }
-
-  .journal-toolbar {
-    display: flex;
-    justify-content: flex-end;
-    margin-bottom: 16px;
-  }
-
-  .journal-content :global(h1) {
-    font-family: var(--font-display, 'Bebas Neue', sans-serif);
-    font-size: 36px;
-    letter-spacing: 0.03em;
-    margin: 0 0 24px;
-  }
-
-  .journal-content :global(h2) {
-    font-family: var(--font-body);
-    font-size: 17px;
-    text-transform: uppercase;
-    letter-spacing: 0.16em;
-    color: var(--text-muted);
-    margin: 32px 0 12px;
-  }
-
-  .journal-content :global(p) {
-    margin: 0 0 12px;
-    line-height: 1.65;
-    font-size: 15px;
-  }
-
-  .journal-content :global(ul) {
-    margin: 0 0 16px;
-    padding-left: 22px;
-    line-height: 1.65;
-    font-size: 15px;
-  }
-
-  .journal-content :global(li) {
-    margin-bottom: 6px;
-  }
-
-  .journal-content :global(strong) {
-    color: var(--text-primary, #fff);
-    font-weight: 600;
-  }
-
-  .journal-content :global(em) {
-    color: var(--text-muted);
-    font-style: italic;
-  }
-
-  .journal-error {
-    color: #f5a9a9;
-    font-size: 13px;
-    margin-bottom: 12px;
-  }
-
-  .journal-loading,
-  .journal-placeholder {
-    color: var(--text-muted);
-    font-size: 14px;
-    line-height: 1.6;
-  }
-  .rail-action,.rail-item {min-height:44px;}
-  .rail-action:focus-visible,.rail-item:focus-visible,.phone-date select:focus-visible {outline:3px solid var(--hh-focus);outline-offset:2px;}
-  .rail-item:disabled {cursor:not-allowed;opacity:.65;}
-  @media(max-width:1000px) {.journal-rail{position:static;}.rail-list{display:none;}.phone-date{display:grid;gap:8px;min-width:0;}.phone-date label{font-size:13px;color:var(--hh-muted);}.phone-date select{width:100%;min-width:0;min-height:48px;padding:8px 10px;background:var(--hh-control);border:1px solid var(--hh-line);border-radius:var(--hh-radius-control);color:var(--hh-ink);font:inherit;font-size:16px;}}
-  @media(max-width:600px) {.journal-workspace{padding:18px 16px 32px;}.journal-shell{gap:14px;}.rail-head{flex-wrap:wrap;}.journal-content :global(h1){font-size:28px;}.journal-content :global(h2){font-size:15px;letter-spacing:.06em;}}
-  @media(prefers-reduced-motion:reduce) {.rail-action,.rail-item{transition:none;}}
+  .journal-workspace{max-width:1080px;min-width:0;margin:0 auto;padding:clamp(18px,3vw,42px) var(--hh-gutter) 44px;color:var(--hh-ink);display:grid;gap:18px;font-family:var(--hh-font)}
+  h1,h2,p{margin:0}
+  .workspace-head{display:grid;gap:8px;margin-bottom:4px}
+  .eyebrow{display:flex;align-items:center;gap:7px;font-size:10px;letter-spacing:.14em;font-weight:750;color:var(--hh-accent)}
+  .workspace-head h1{font:500 clamp(36px,5vw,60px)/1.1 var(--hh-display);letter-spacing:-.04em}
+  .workspace-head>p:last-child,.day-heading>p:last-child,.coverage{font-size:13px;line-height:1.6;color:var(--hh-muted)}
+  .day-header,.moments-section,.journal-page{background:var(--hh-card-background);border:1px solid var(--hh-line);border-radius:var(--hh-radius-panel);padding:clamp(16px,3vw,28px);min-width:0;overflow-wrap:anywhere}
+  .day-header{display:grid;gap:16px;background:radial-gradient(ellipse at 90% 0%,#3f5140,transparent 70%),var(--hh-card-background)}
+  .day-heading{display:grid;gap:8px}
+  h2{font:400 clamp(24px,4vw,36px)/1.16 var(--hh-display);letter-spacing:-.025em}
+  .day-controls{display:flex;align-items:end;gap:7px;min-width:0}
+  .date-field{display:grid;flex:1;min-width:0;gap:5px}
+  .date-field label{font-size:12px;color:var(--hh-muted)}
+  select{min-width:0;width:100%;height:46px;background:var(--hh-control);color:var(--hh-ink);border:1px solid var(--hh-line);border-radius:10px;padding:6px 10px;font:inherit;font-size:16px}
+  button{cursor:pointer;font-family:inherit}
+  button:disabled{cursor:not-allowed;opacity:.5}
+  .icon-button,.rail-action,.filters button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:44px;border:1px solid var(--hh-line);border-radius:11px;background:var(--hh-control);color:var(--hh-ink);padding:8px 12px;font-size:12px;font-weight:600}
+  .icon-button{flex:0 0 46px;height:46px;padding:0}
+  button:hover:not(:disabled){background:var(--hh-control-hover)}
+  button:focus-visible,select:focus-visible{outline:3px solid var(--hh-focus);outline-offset:2px}
+  .moments-section,.journal-page{display:grid;gap:14px}
+  .section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  .section-head>div:first-child{display:grid;gap:7px}
+  .coverage{max-width:80ch}
+  .notice{padding:13px 14px;border:1px solid var(--hh-line);border-radius:12px;background:var(--hh-control);font-size:13px;line-height:1.55;color:var(--hh-muted)}
+  .warning{color:#f4c4b2}
+  .moment-counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .count-card{display:grid;gap:5px;border:1px solid var(--hh-line);background:var(--hh-panel-deep);border-radius:14px;padding:14px 10px;min-width:0}
+  .count-card span{font-size:12px;color:var(--hh-muted)}
+  .count-card strong{font:400 32px/1 var(--hh-display);color:var(--hh-ink)}
+  .count-card small{font-size:10px;color:var(--hh-muted)}
+  .filters,.summary-actions{display:flex;gap:7px;flex-wrap:wrap}
+  .filters button.active{border-color:var(--hh-accent);color:var(--hh-accent)}
+  .timeline{list-style:none;display:grid;gap:0;padding:0;margin:0}
+  .timeline li{position:relative;display:grid;grid-template-columns:70px 36px minmax(0,1fr);gap:10px;align-items:start;padding:13px 0;border-bottom:1px solid var(--hh-line)}
+  .timeline li:last-child{border-bottom:0}
+  .timeline time{font-size:12px;color:var(--hh-muted);padding-top:10px;font-variant-numeric:tabular-nums}
+  .moment-icon{display:grid;place-items:center;width:36px;height:36px;border-radius:12px;background:var(--hh-expressive,var(--hh-control));color:var(--event-accent,var(--hh-accent))}
+  .moment-copy{display:grid;gap:4px;min-width:0;padding-top:2px}
+  .moment-copy strong{font-size:14px;font-weight:650;line-height:1.4}
+  .moment-copy p,.moment-copy small{color:var(--hh-muted);font-size:12px;line-height:1.45}
+  .journal-content{min-width:0;border-top:1px solid var(--hh-line);padding-top:18px}
+  .journal-content :global(h1){font:400 clamp(24px,4vw,34px)/1.2 var(--hh-display);margin:0 0 18px}
+  .journal-content :global(h2){font:650 15px/1.4 var(--hh-font);color:var(--hh-accent);margin:24px 0 10px}
+  .journal-content :global(p),.journal-content :global(ul){font-size:14px;line-height:1.7;margin:0 0 12px}
+  .journal-content :global(ul){padding-left:20px}
+  .journal-content :global(li){margin-bottom:6px}
+  .journal-content :global(em){color:var(--hh-muted)}
+  .latest{justify-self:start}
+  @media(min-width:1080px){.day-header{grid-template-columns:1fr minmax(280px,.85fr);align-items:center}}
+  @media(max-width:600px){.journal-workspace{padding:18px 12px 32px;gap:12px}.count-card{padding:12px 8px}.timeline li{grid-template-columns:59px 32px minmax(0,1fr);gap:8px}.moment-icon{width:32px;height:32px}.timeline time{font-size:11px}}
 </style>

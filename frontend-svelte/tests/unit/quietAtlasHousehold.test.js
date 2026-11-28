@@ -18,12 +18,13 @@ describe('Functional household migration (#461)', () => {
     expect(rootRuntimeTargets('/quiet-atlas/household')).toEqual({general:true,gameday:false})
   })
   it('preserves existing household widgets and uses the current guarded Control destination', () => {
-    for (const component of ['PlantWidget','BarWidget','GuestWifiWidget','RoutineCard','AmbientSoundWidget','PiholeCard','ApartmentViz']) expect(household).toContain('<'+component+' />')
+    for (const component of ['PlantWidget','BarWidget','RoutineCard','AmbientSoundWidget','PiholeCard','ApartmentViz']) expect(household).toContain('<'+component+' />')
+    expect(household).toContain('<GuestWifiWidget quietAtlas />')
     expect(household).toContain('href="/quiet-atlas/control"')
     expect(household).toContain('href={CONTROL_SCENES_HREF}')
     expect(household).toContain('$connected && $deviceStatus.hue')
-    expect(household).toContain('Temporary compatibility tools')
-    expect(household.split('href="/classic"').length - 1).toBe(1)
+    expect(household).not.toContain('Temporary compatibility tools')
+    expect(household).not.toContain('href="/classic"')
     for (const forbidden of ['apiPost(','apiPut(','fetch(','setLight(','<ApartmentWidget','<LightGrid','<SceneBrowser']) expect(household).not.toContain(forbidden)
   })
   it('compiles the real route with no Svelte warnings', () => {
