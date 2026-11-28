@@ -307,7 +307,7 @@
       {@const latest = history.samples[history.samples.length - 1]}
       <div class="history-latest"><span>Latest recorded sample</span><strong>{new Date(latest.timestamp).toLocaleString()}</strong><span>Mood tone {fmt(latest.valence)} · Energy {fmt(latest.arousal)} · Focus {fmt(latest.focus)}</span></div>
       <details class="history-details"><summary>Explore recorded sample strip (oldest to newest)</summary>
-      <div class="history-strip" role="region" aria-label="Recorded sample colors and heights" tabindex="0">
+      <div class="history-strip" role="region" aria-label="Recorded sample colors and heights">
         {#each history.samples as s}
           {@const hsv = hsvToCss({
             hue: Math.round(((s.valence + 1) / 2) * 30000 + 5000),
@@ -622,8 +622,8 @@
   .history-latest{display:grid;gap:5px;border:1px solid var(--hh-line);border-radius:var(--hh-radius-control);background:var(--hh-control);padding:16px;margin:12px 0;color:var(--hh-muted);font-size:13px;line-height:1.5;}
   .history-latest strong{color:var(--hh-ink);font-size:16px;}
   .history-details{margin-top:12px;}
-  .history-strip{max-width:100%;}
-  .history-strip:focus-visible,summary:focus-visible{outline:3px solid var(--hh-focus);outline-offset:2px;}
+  .history-strip{max-width:100%;height:auto;min-height:80px;flex-wrap:wrap;overflow-x:visible;row-gap:8px;}
+  summary:focus-visible{outline:3px solid var(--hh-focus);outline-offset:2px;}
   .primary-btn,.ghost-btn{letter-spacing:.02em;text-transform:none;font-size:13px;border-radius:var(--hh-radius-control);}
   @media(max-width:820px){.personal-grid{grid-template-columns:1fr;}}
   @media(max-width:640px){.reading{grid-template-columns:1fr;justify-items:center;gap:16px;text-align:left;}.swatch{width:88px;height:88px;}.gauges{grid-template-columns:repeat(2,minmax(0,1fr));}.gauge{padding:12px;}.submit-row .primary-btn{width:100%;}.section-nav a{flex:1 1 42%;}}
