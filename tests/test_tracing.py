@@ -25,7 +25,7 @@ from backend.utils.logger import RequestContextFilter
 
 
 @pytest.fixture(scope="module")
-def client():
+def client(offline_module_lifespan_adapters):
     with TestClient(app, raise_server_exceptions=False) as c:
         yield c
 

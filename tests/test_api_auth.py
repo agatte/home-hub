@@ -22,7 +22,7 @@ from backend.main import app
 
 
 @pytest.fixture(scope="module")
-def client():
+def client(offline_module_lifespan_adapters):
     with TestClient(app, raise_server_exceptions=False) as c:
         yield c
 
@@ -347,17 +347,17 @@ class TestSmokeWiring:
         finally:
             app.dependency_overrides.pop(require_api_key, None)
 
-    def test_reads_unaffected_by_dependency(self, client):
+    def test_reads_unaffected_by_dependency(self, client, offline_connected_hue_reader):
         # Reads stay open: even with a forced-reject auth dep, GETs must not
-        # be rejected by it. The endpoint may still return 503 if the
-        # underlying device is unreachable (e.g. Hue bridge absent in CI) —
-        # that's a separate concern; we only care here that auth didn't bite.
+        # be rejected by it. A synthetic read-only bridge makes the actual
+        # success path deterministic without touching hardware.
         app.dependency_overrides[require_api_key] = self._stub_reject()
         try:
             resp = client.get("/health")
             assert resp.status_code == 200
             resp = client.get("/api/lights")
             assert resp.status_code not in (401, 403)
+            assert resp.status_code == 200
         finally:
             app.dependency_overrides.pop(require_api_key, None)
 

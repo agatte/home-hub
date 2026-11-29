@@ -27,7 +27,7 @@ from backend.main import _ws_rate_limit_check, _WS_RATE_LIMIT_MAX, app
 
 
 @pytest.fixture(scope="module")
-def client():
+def client(offline_module_lifespan_adapters):
     with TestClient(app, raise_server_exceptions=False) as c:
         yield c
 
@@ -93,7 +93,7 @@ def test_plant_frame_source_is_exact_and_other_security_directives_unchanged(cli
     assert "camera=()" in resp.headers["Permissions-Policy"]
 
 
-def test_security_headers_present_on_api_route(client):
+def test_security_headers_present_on_api_route(client, offline_connected_hue_reader):
     """Headers ride on JSON API responses too, not just static HTML."""
     resp = client.get("/api/lights")
     assert resp.status_code == 200

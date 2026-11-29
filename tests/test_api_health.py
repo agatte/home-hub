@@ -1,8 +1,8 @@
 """
 Tests for the /health endpoint and basic API routing.
 
-Note: TestClient runs the real lifespan which connects to actual Hue/Sonos
-on the dev machine. Tests verify response structure rather than exact values.
+TestClient runs the real lifespan with opt-in offline Hue/Sonos and HTTP
+adapter doubles. Tests verify response structure rather than live hardware.
 """
 import pytest
 from fastapi.testclient import TestClient
@@ -12,7 +12,7 @@ from backend.main import app
 
 
 @pytest.fixture(scope="module")
-def client():
+def client(offline_module_lifespan_adapters):
     """Shared TestClient — lifespan runs once for the module."""
     with TestClient(app, raise_server_exceptions=False) as c:
         yield c
@@ -364,19 +364,17 @@ class TestHealthAutomationBlock:
 class TestLightsAPI:
     """Basic smoke tests for /api/lights."""
 
-    def test_get_lights_returns_list(self, client):
+    def test_get_lights_returns_list(self, client, offline_connected_hue_reader):
         resp = client.get("/api/lights")
         assert resp.status_code == 200
         data = resp.json()
         assert isinstance(data, list)
 
-    def test_lights_have_expected_fields(self, client):
+    def test_lights_have_expected_fields(self, client, offline_connected_hue_reader):
         resp = client.get("/api/lights")
-        if resp.status_code != 200:
-            pytest.skip(f"Hue bridge unreachable in this environment ({resp.status_code})")
+        assert resp.status_code == 200
         data = resp.json()
-        if not isinstance(data, list) or not data:
-            pytest.skip("Hue returned no lights")
+        assert isinstance(data, list) and data
         light = data[0]
         assert "name" in light
         assert "on" in light
