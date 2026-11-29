@@ -268,7 +268,7 @@ def offline_module_lifespan_adapters():
 
 
 @pytest.fixture
-def offline_connected_hue_reader(client, monkeypatch):
+def offline_connected_hue_reader(client):
     """Supply a separate, read-only synthetic bridge for successful GETs.
 
     Keep the bootstrapped Hue instance disconnected: no poll loop or
@@ -288,4 +288,13 @@ def offline_connected_hue_reader(client, monkeypatch):
         },
     })
     reader._connected = True
-    monkeypatch.setattr(client.app.state, "hue", reader)
+    state = client.app.state
+    original = state.hue
+    # Starlette State stores dynamic attributes outside its instance __dict__.
+    # Restore the exact bootstrapped service explicitly after every request test.
+    state.hue = reader
+    try:
+        yield
+    finally:
+        state.hue = original
+        assert state.hue is original
