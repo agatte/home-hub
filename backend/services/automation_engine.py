@@ -28,6 +28,8 @@ from backend.services.automation_constants import (
     ASLEEP_STAMP_FAILSAFE_HOURS as ASLEEP_STAMP_FAILSAFE_HOURS,
     AUTONOMOUS_PUSH_SOURCES as AUTONOMOUS_PUSH_SOURCES,
     DND_STATE_KEY as DND_STATE_KEY,
+    GAMEDAY_SCHEDULE_TARGETS,
+    GAMEDAY_SYNTHETIC_PREGAME_SOURCE,
     FIXTURE_COMFORT_DESK_STICKY_SECONDS as FIXTURE_COMFORT_DESK_STICKY_SECONDS,
     IDLE_AMBIENT_RELAX_DWELL_SECONDS as IDLE_AMBIENT_RELAX_DWELL_SECONDS,
     RECENT_DESK_ATTENDANCE_SECONDS as RECENT_DESK_ATTENDANCE_SECONDS,
@@ -4429,8 +4431,8 @@ class AutomationEngine:
             "included_in_fusion": False,
         }
 
-    async def set_manual_override(self, mode: str, source: str = "internal") -> None:
-        """Set a manual mode override from the dashboard.
+    async def set_manual_override(self, mode: str, source: str = "internal") -> bool:
+        """Set a mode override; return whether this owner survived admission.
 
         Args:
             mode: Target activity mode.
@@ -4439,6 +4441,48 @@ class AutomationEngine:
                 fusion, zone_posture_rule, etc.) pass their own short label
                 so journalctl shows who flipped the override and from where.
         """
+        # A sporting schedule is not presence or wake evidence. Admission
+        # must happen here, before the first await or any mutation, rather
+        # than in the polling caller (which cannot own this boundary).
+        scheduled_game = source in GAMEDAY_SCHEDULE_TARGETS
+        if scheduled_game:
+            try:
+                current = self.current_mode
+                reason = None
+                if mode != GAMEDAY_SCHEDULE_TARGETS[source]:
+                    reason = "source_target_mismatch"
+                elif self.house_state != "home" or any(
+                    candidate not in {
+                        "idle", "general", "working", "watching", "gaming",
+                        "cooking", "relax", "social", "pregameday", "gameday",
+                    }
+                    for candidate in (current, self._current_mode)
+                ):
+                    reason = "protected_or_unknown_lifecycle"
+                elif not self._enabled:
+                    reason = "automation_disabled"
+                elif self._away_hold or self._host_return_hold:
+                    reason = "presence_hold"
+                elif self._external_off_detected:
+                    reason = "external_off"
+                elif self.override_user_owned:
+                    reason = "user_override"
+                elif current == "gameday" and mode == "pregameday":
+                    reason = "no_game_day_downgrade"
+                elif (
+                    source == GAMEDAY_SYNTHETIC_PREGAME_SOURCE
+                    and current in {"pregameday", "gameday"}
+                ):
+                    reason = "existing_game_day_owner"
+            except Exception:
+                reason = "authority_unavailable"
+            if reason is not None:
+                logger.info(
+                    "Game Day schedule override blocked "
+                    "(mode=%s source=%s reason=%s)", mode, source, reason,
+                )
+                return False
+
         # DND blocks autonomous override pushes (late_night_rescue, fusion,
         # behavioral_predictor, zone_posture_rule, internal). User-initiated
         # overrides from the API route ("api:<ip>") still pass — the user
@@ -4448,7 +4492,7 @@ class AutomationEngine:
                 "DND active — blocking autonomous override %s (source=%s)",
                 mode, source,
             )
-            return
+            return False
 
         # Away/external-off interplay. An explicit USER mode pick while the
         # apartment is suppressed is deliberate remote actuation ("light the
@@ -4464,7 +4508,7 @@ class AutomationEngine:
                     "override %s (source=%s)",
                     mode, source,
                 )
-                return
+                return False
             await self.signal_presence(f"override:{source}")
 
         # User-respect cooldown — if the user just cleared an override via
@@ -4473,7 +4517,7 @@ class AutomationEngine:
         # (api:*, rule_suggestion_accept:*) bypass — they aren't sensor
         # reactivity.
         if (
-            source in AUTONOMOUS_PUSH_SOURCES
+            (source in AUTONOMOUS_PUSH_SOURCES or scheduled_game)
             and self._user_cleared_override_at is not None
         ):
             elapsed = (
@@ -4490,7 +4534,7 @@ class AutomationEngine:
                     mode, source, elapsed,
                     USER_CLEAR_AUTO_PUSH_COOLDOWN_SECONDS,
                 )
-                return
+                return False
 
         # A committed Sleeping lifecycle transition ends any previously
         # confirmed awake-home session. Do this only after all override gates
@@ -4555,6 +4599,10 @@ class AutomationEngine:
                 previous_mode=old_mode,
                 source=source,
             )
+        return (
+            self._mode_transition_is_current(mode, transition_revision)
+            and self.override_source == source
+        )
 
     async def clear_override(
         self,
@@ -4577,6 +4625,16 @@ class AutomationEngine:
             user_requested_auto: True only for the explicit user Auto action.
                 Internal timeout/recovery callers must leave this False.
         """
+        # Delayed Game Day clears own only the matching schedule override.
+        # Never clear a subsequently chosen manual or lifecycle mode.
+        if source in GAMEDAY_SCHEDULE_TARGETS and (
+            user_requested_auto
+            or self.override_source != source
+            or self.current_mode != GAMEDAY_SCHEDULE_TARGETS[source]
+        ):
+            logger.info("Game Day schedule clear blocked (source=%s)", source)
+            return
+
         # DND blocks autonomous override clears (4h timeout, fusion, etc.) so
         # the locked state survives the DND window. User-initiated clears via
         # the API route still pass.
@@ -5155,6 +5213,16 @@ class AutomationEngine:
 
         source = saved.get("override_source")
 
+        # A synthetic pregame hold has no surviving timer across restart.
+        # An invalid schedule source/target pair cannot confer authority.
+        if source in GAMEDAY_SCHEDULE_TARGETS and (
+            source == GAMEDAY_SYNTHETIC_PREGAME_SOURCE
+            or mode != GAMEDAY_SCHEDULE_TARGETS[source]
+        ):
+            logger.info("Discarding non-restorable Game Day override")
+            await self._persist_override_state()
+            return
+
         # Physical evidence is process-local and must be re-established after
         # restart. Never restore this override from pre-start camera state;
         # the next fresh 15-second couch commit will enter through the evaluator.
@@ -5171,7 +5239,7 @@ class AutomationEngine:
         if mode != "sleeping":
             elapsed = datetime.now(tz=TZ) - override_time
             if elapsed > timedelta(hours=self._override_timeout_hours):
-                if source in AUTONOMOUS_PUSH_SOURCES:
+                if source in AUTONOMOUS_PUSH_SOURCES or source in GAMEDAY_SCHEDULE_TARGETS:
                     logger.info(
                         "Autonomous override (%s, source=%s) age %.0fmin "
                         "exceeds %dh timeout — treating as expired",

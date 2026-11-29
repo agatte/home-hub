@@ -138,6 +138,15 @@ SLEEPING_WAKE_DETECTED_AT_MAX_AGE_SECONDS = 8.0
 SLEEPING_WAKE_DETECTED_AT_FUTURE_SKEW_SECONDS = 2.0
 SLEEPING_WAKE_INTERACTIVE_MODES = frozenset({"working", "gaming", "watching"})
 
+# Schedule authority is not a sensor-priority source. Keep its admission
+# separate from detector displacement and persisted-override expiry policy.
+GAMEDAY_SYNTHETIC_PREGAME_SOURCE = "gameday:auto:synthetic:pregame"
+GAMEDAY_SCHEDULE_TARGETS = {
+    "gameday:auto": "gameday",
+    "gameday:auto:pregame": "pregameday",
+    GAMEDAY_SYNTHETIC_PREGAME_SOURCE: "pregameday",
+}
+
 # Source labels that get blocked by the cooldown above. These are the
 # sensor-driven autonomous pushes — they should defer to a recent user
 # choice. User-API actions (api:*) and rule-suggestion accepts
@@ -198,6 +207,7 @@ PRESERVE_PER_LIGHT_OVERRIDE_SOURCES = frozenset({
     # Bounded auto-remediation clearing a *wedged mode override* is autonomous —
     # it must not also nuke the user's independent per-light slider stamps.
     "remediator:clear_stuck_override",
+    *GAMEDAY_SCHEDULE_TARGETS,
 })
 
 

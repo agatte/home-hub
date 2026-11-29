@@ -22,6 +22,7 @@ import httpx
 from backend.services.gameday_service import (
     COLTS_TEAM_ID,
     GAMEDAY_AUTO_SOURCE,
+    GAMEDAY_SYNTHETIC_PREGAME_SOURCE,
     POST_GAME_CLEAR_MINUTES,
     PRE_GAME_AMBIENT_FLIP_MINUTES,
     PRE_KICKOFF_FLIP_MINUTES,
@@ -1394,7 +1395,8 @@ class TestModeFlips:
         """trigger_synthetic_pregame sets the override + schedules a clear."""
         automation = _make_automation_mock(current_mode="working")
         # After flip, override_source is what _delayed_clear checks.
-        automation.override_source = PREGAMEDAY_AUTO_SOURCE
+        automation.override_source = GAMEDAY_SYNTHETIC_PREGAME_SOURCE
+        automation.set_manual_override.return_value = True
         svc = _make_service(automation=automation)
         result = await svc.trigger_synthetic_pregame(
             opponent="Houston Texans",
@@ -1403,7 +1405,7 @@ class TestModeFlips:
         )
         # Override was set
         automation.set_manual_override.assert_awaited_once_with(
-            "pregameday", source=PREGAMEDAY_AUTO_SOURCE,
+            "pregameday", source=GAMEDAY_SYNTHETIC_PREGAME_SOURCE,
         )
         assert result["mode"] == "pregameday"
         assert result["opponent"] == "Houston Texans"
@@ -1413,13 +1415,14 @@ class TestModeFlips:
         await asyncio.sleep(0)
         # And the clear fires
         automation.clear_override.assert_awaited_once_with(
-            source=PREGAMEDAY_AUTO_SOURCE,
+            source=GAMEDAY_SYNTHETIC_PREGAME_SOURCE,
         )
 
     async def test_synthetic_pregame_skips_clear_if_user_overrode(self):
         """If override_source changed before hold expires, leave it alone."""
         automation = _make_automation_mock(current_mode="pregameday")
         automation.override_source = "api:192.168.1.30"  # user touched it
+        automation.set_manual_override.return_value = True
         svc = _make_service(automation=automation)
         await svc.trigger_synthetic_pregame(
             opponent="Houston Texans",
