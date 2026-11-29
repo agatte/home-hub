@@ -219,8 +219,7 @@ async def ml_db(monkeypatch):
     await engine.dispose()
 
 
-@pytest.fixture
-def offline_lifespan_adapters(monkeypatch):
+def _install_offline_lifespan_adapters(monkeypatch):
     """Opt-in external adapter doubles for real application lifespan tests.
 
     This fixture runs after collection: it does not isolate import-time config,
@@ -253,3 +252,16 @@ def offline_lifespan_adapters(monkeypatch):
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", offline_async_request)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", offline_sync_request)
 
+
+@pytest.fixture
+def offline_lifespan_adapters(monkeypatch):
+    """Function-scoped adapter isolation for explicitly selected tests."""
+    _install_offline_lifespan_adapters(monkeypatch)
+
+
+@pytest.fixture(scope="module")
+def offline_module_lifespan_adapters():
+    """Hold the same adapter doubles through a module client's shutdown."""
+    with pytest.MonkeyPatch.context() as patcher:
+        _install_offline_lifespan_adapters(patcher)
+        yield

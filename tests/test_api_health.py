@@ -1,8 +1,8 @@
 """
 Tests for the /health endpoint and basic API routing.
 
-Note: TestClient runs the real lifespan which connects to actual Hue/Sonos
-on the dev machine. Tests verify response structure rather than exact values.
+TestClient runs the real lifespan with opt-in offline Hue/Sonos and HTTP
+adapter doubles. Tests verify response structure rather than live hardware.
 """
 import pytest
 from fastapi.testclient import TestClient
@@ -12,7 +12,7 @@ from backend.main import app
 
 
 @pytest.fixture(scope="module")
-def client():
+def client(offline_module_lifespan_adapters):
     """Shared TestClient — lifespan runs once for the module."""
     with TestClient(app, raise_server_exceptions=False) as c:
         yield c

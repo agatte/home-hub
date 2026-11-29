@@ -13,7 +13,7 @@ from backend.services.weather_service import WeatherService
 
 
 @pytest.fixture(scope="module")
-def client():
+def client(offline_module_lifespan_adapters):
     """Shared TestClient — lifespan runs once for the module."""
     with TestClient(app, raise_server_exceptions=False) as c:
         yield c
