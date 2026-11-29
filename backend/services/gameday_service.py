@@ -24,6 +24,7 @@ from typing import Any, Awaitable, Callable, Literal, Optional
 import httpx
 
 from backend.config import settings
+from backend.services.automation_constants import GAMEDAY_SYNTHETIC_PREGAME_SOURCE
 
 logger = logging.getLogger("home_hub.gameday")
 
@@ -291,6 +292,7 @@ class GameDayService:
         self._history_hydration_pending_game_id: Optional[str] = None
         self._finalized_game_ids: set[str] = set()
         self._post_game_clear_task: Optional[asyncio.Task] = None
+        self._synthetic_pregame_generation = 0
 
         # Subscribers.
         self._play_callbacks: list[PlayCallback] = []
@@ -620,9 +622,13 @@ class GameDayService:
             "synthetic pregameday fire: opponent=%s stakes_tier=%s hold=%ds",
             opponent, stakes_tier, hold_seconds,
         )
-        await self._automation.set_manual_override(
-            "pregameday", source=PREGAMEDAY_AUTO_SOURCE
+        admitted = await self._automation.set_manual_override(
+            "pregameday", source=GAMEDAY_SYNTHETIC_PREGAME_SOURCE
         )
+        if not admitted:
+            return {"status": "blocked", "reason": "pregame authority not admitted"}
+        self._synthetic_pregame_generation += 1
+        generation = self._synthetic_pregame_generation
 
         async def _delayed_clear() -> None:
             try:
@@ -630,9 +636,12 @@ class GameDayService:
                 # Only clear if our synthetic-fire override is still the
                 # active one (user may have manually changed mode mid-test).
                 override_source = getattr(self._automation, "override_source", None)
-                if override_source == PREGAMEDAY_AUTO_SOURCE:
+                if (
+                    generation == self._synthetic_pregame_generation
+                    and override_source == GAMEDAY_SYNTHETIC_PREGAME_SOURCE
+                ):
                     await self._automation.clear_override(
-                        source=PREGAMEDAY_AUTO_SOURCE
+                        source=GAMEDAY_SYNTHETIC_PREGAME_SOURCE
                     )
                     logger.info("synthetic pregameday cleared after %ds", hold_seconds)
             except asyncio.CancelledError:
@@ -1927,12 +1936,12 @@ class GameDayService:
         try:
             current = self._automation.current_mode
         except Exception:
-            current = None
+            return
         # If gameday is already up (e.g. user manually fired test/pregame
         # right at T-30) don't downgrade — gameday is the destination.
         if current in ("pregameday", "gameday"):
             return
-        logger.info("T-60 reached — flipping automation to pregameday")
+        logger.debug("T-60 reached — requesting pregameday admission")
         await self._automation.set_manual_override(
             "pregameday", source=PREGAMEDAY_AUTO_SOURCE
         )
@@ -1948,26 +1957,32 @@ class GameDayService:
         try:
             current = self._automation.current_mode
         except Exception:
-            current = None
+            return
         if current == "gameday":
             return
-        logger.info("T-30 reached — flipping automation to gameday")
+        logger.debug("T-30 reached — requesting Game Day admission")
         await self._automation.set_manual_override(
             "gameday", source=GAMEDAY_AUTO_SOURCE
         )
 
     def _schedule_post_game_clear(self) -> None:
-        """Schedule a one-shot task that clears the override 30 min after
-        the game went final. If the user manually overrode mid/post-game
-        (override source != gameday:auto), the task no-ops — it doesn't
-        clobber the user's intent."""
+        """Release this game's scheduled owner after the postgame hold.
+
+        If DND defers the clear, retry at the idle cadence while this game
+        remains the same authority. Never clear explicit user intent or
+        a newer game's owner."""
         if self._post_game_clear_task and not self._post_game_clear_task.done():
             return  # already scheduled
+
+        game_id = self._current_game_id
 
         async def _delayed_clear() -> None:
             try:
                 await asyncio.sleep(POST_GAME_CLEAR_MINUTES * 60)
-                await self._maybe_clear_postgame()
+                while not self._closed and self._current_game_id == game_id:
+                    if await self._maybe_clear_postgame():
+                        break
+                    await asyncio.sleep(POLL_INTERVAL_IDLE)
             except asyncio.CancelledError:
                 pass
             except Exception:
@@ -1978,20 +1993,22 @@ class GameDayService:
             "post-game auto-clear scheduled for T+%d min", POST_GAME_CLEAR_MINUTES
         )
 
-    async def _maybe_clear_postgame(self) -> None:
-        """Clear the override only if its source is still gameday:auto."""
+    async def _maybe_clear_postgame(self) -> bool:
+        """Return True once no real scheduled Game Day owner remains."""
+        real_sources = (GAMEDAY_AUTO_SOURCE, PREGAMEDAY_AUTO_SOURCE)
         try:
-            override_source = getattr(self._automation, "override_source", None)
+            override_source = self._automation.override_source
         except Exception:
-            override_source = None
-        if override_source != GAMEDAY_AUTO_SOURCE:
-            logger.info(
-                "post-game clear skipped — override source=%s (user touched it)",
-                override_source,
-            )
-            return
-        logger.info("post-game clear firing — restoring auto mode")
-        await self._automation.clear_override(source=GAMEDAY_AUTO_SOURCE)
+            return False
+        if override_source not in real_sources:
+            logger.debug("post-game clear skipped: no scheduled owner")
+            return True
+        logger.debug("post-game clear requested (source=%s)", override_source)
+        await self._automation.clear_override(source=override_source)
+        try:
+            return self._automation.override_source not in real_sources
+        except Exception:
+            return False
 
     # ------------------------------------------------------------------ Subscribers
 

@@ -191,6 +191,8 @@ async def test_pregame(body: TestPregameRequest, request: Request) -> dict[str, 
         opponent=body.opponent,
         stakes_tier=body.stakes_tier,
     )
+    if result.get("status") != "ok":
+        return result
 
     # Audio dispatch — short-circuits the stakes ladder via tier_override path.
     # Suppressions still apply (sleeping/DND) — the test endpoint inherits

@@ -47,6 +47,23 @@ mode on      celebration     (TD/FG)              (wind-down)
 - **In-game**: ESPN play feed polled every ~10s. CelebrationOrchestrator fires TD / FG sequences as play events arrive. Manual mode override (Alexa / dashboard) wins over auto.
 - **T+game time +30 min**: Auto-exit clears the gameday override. If user manually overrode mid-game, auto-exit is suppressed.
 
+**Schedule authority (#253):** A scheduled game is never presence or wake
+evidence. T-60 and T-30 admission is owned by the shared automation override
+boundary, before mutation or actuation. Automatic Game Day requires eligible
+Home authority in both effective and underlying modes, enabled automation,
+no Away/return/external-off hold, no DND,
+no explicit user override, and no recent user Auto-clear cooldown. Sleeping,
+Winding Down, Away and unknown lifecycle/mode fail closed. The schedule may
+not release external-off suppression or erase per-light manual ownership.
+Explicit manual Game Day selection remains a separate user action. A delayed
+schedule clear may release only its matching override source and target;
+a T-60-only owner is also eligible for postgame release. If DND defers
+that release, retry while the same game remains authoritative. Synthetic
+pregame uses a distinct owner, queues no audio if not admitted, and does
+not restore after restart because its hold timer is process-local. Expired
+scheduled owners are not restored as explicit user choices. Polling and
+scoreboard updates remain independent of effect admission.
+
 ### 2.2 Per-event behavior
 
 #### Touchdown
