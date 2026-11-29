@@ -186,6 +186,7 @@ def test_require_localhost_rejects_lan_and_tunnel_loopback():
     assert tunnel.value.status_code == 403
 
 
+@pytest.mark.usefixtures("offline_lifespan_adapters")
 def test_host_status_reads_persistent_marker(monkeypatch, tmp_path: Path):
     marker = tmp_path / "travel-mode"
     returning = tmp_path / "returning-home"
@@ -214,6 +215,7 @@ def test_host_status_reads_persistent_marker(monkeypatch, tmp_path: Path):
         assert payload["entered_at"] == "return transaction"
 
 
+@pytest.mark.usefixtures("offline_lifespan_adapters")
 def test_enter_travel_acknowledges_before_detached_shutdown(monkeypatch, tmp_path: Path):
     marker = tmp_path / "travel-mode"
     monkeypatch.setattr(host, "STATE_FILE", marker)
@@ -326,6 +328,7 @@ def test_returning_home_bootstrap_holds_automation_until_reconciled():
     assert 'automation.arm_host_return_suppression("host:returning-home")' in bootstrap
 
 
+@pytest.mark.usefixtures("offline_lifespan_adapters")
 def test_travel_helper_is_armed_before_graceful_departure(monkeypatch, tmp_path: Path):
     marker = tmp_path / "travel-mode"
     monkeypatch.setattr(host, "STATE_FILE", marker)

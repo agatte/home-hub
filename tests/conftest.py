@@ -217,3 +217,39 @@ async def ml_db(monkeypatch):
 
     yield session_factory
     await engine.dispose()
+
+
+@pytest.fixture
+def offline_lifespan_adapters(monkeypatch):
+    """Opt-in external adapter doubles for real application lifespan tests.
+
+    This fixture runs after collection: it does not isolate import-time config,
+    logging, or database bindings. Run collection only in an isolated process.
+    """
+    import httpx
+
+    from backend.services.gameday_service import SCHEDULE_URL
+    from backend.services.hue_service import HueService
+    from backend.services.hue_v2_service import HueV2Service
+    from backend.services.sonos_service import SonosService
+
+    async def disconnected(*args, **kwargs):
+        return None
+
+    async def offline_async_request(self, request):
+        if request.method == "GET" and str(request.url.copy_with(query=None)) == SCHEDULE_URL:
+            # Exercise the real schedule parser and provider-success bookkeeping.
+            return httpx.Response(200, json={"events": []}, request=request)
+        raise httpx.ConnectError("lifespan test is offline", request=request)
+
+    def offline_sync_request(self, request):
+        raise httpx.ConnectError("lifespan test is offline", request=request)
+
+    monkeypatch.setattr(HueService, "connect", disconnected)
+    monkeypatch.setattr(HueV2Service, "connect", disconnected)
+    monkeypatch.setattr(SonosService, "discover", disconnected)
+    # Mock only real HTTP transports. Starlette's in-process TestClient uses
+    # its own transport and must still run /health through the ASGI app.
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", offline_async_request)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", offline_sync_request)
+
