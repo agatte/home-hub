@@ -56,6 +56,29 @@ function Resolve-Work([string]$Raw){
     if(-not (Test-Path -LiteralPath $resolved -PathType Container)){ throw "WorkDir missing or not a directory: $resolved" }
     return $resolved
 }
+function Get-HomeHubToolGuide([string]$Dir,[switch]$Worker){
+    # Called only after workspace admission. Do not modify other projects.
+    $root='C:\Work\home-hub-project'
+    if(-not ($Dir.Equals($root,[StringComparison]::OrdinalIgnoreCase) -or
+        $Dir.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase))){ return $null }
+    $python='C:\Work\home-hub-project\main\.venv\Scripts\python.exe'
+    if($Worker -and (Test-Path -LiteralPath $python -PathType Leaf)){
+        # Worker-local environment only; the existing runner retains its native
+        # Git/Node prefix. Never activate the venv or modify user/machine PATH.
+        $pythonDir=[IO.Path]::GetDirectoryName($python)
+        if(($env:Path -split ';')[0] -ine $pythonDir){
+            $env:Path=$pythonDir+';'+$env:Path
+        }
+    }
+    return @'
+HomeHub Sandbox tool contract (use these exact executables from the admitted task workdir):
+- Python: C:\Work\home-hub-project\main\.venv\Scripts\python.exe (use -B -m pytest, or -m ruff when available).
+- Node: C:\Work\PC-Performance-Audit\.rdc-sandbox-state\node\node.exe.
+- Git: C:\Tools\Git\cmd\git.exe (native, not the historical policy-changing shim).
+Check the needed executable and version before use. Do not assume bare python, pip, ruff or codex works. The shared Python environment supplies dependencies, not the task's source; check imports resolve to the selected checkout. If a required tool is missing or blocked, report the exact command/failure and use only already-authorized fallback checks. Never install tools or change machine/user PATH. A zero worker exit does not prove requested changes or tests ran; report actual diff and test evidence.
+'@
+}
+
 function Git-Snapshot([string]$Dir){
     # PowerShell 5.1 turns harmless native stderr warnings into terminating errors under Stop.
     $ErrorActionPreference='Continue'
@@ -252,6 +275,8 @@ Preserve unrelated tracked/untracked work. If tooling is missing, stop and repor
     $nl=[Environment]::NewLine
     if($Mode -eq 'Read'){ $rules+=$nl+'READ-ONLY: do not modify, create, rename, or delete project files.' }
     else{ $rules+=$nl+'WRITE: modify only the files/actions expressly allowed in the task.' }
+    $toolGuide=Get-HomeHubToolGuide $work
+    if($toolGuide){ $rules+=$nl+$toolGuide }
     $combined=$rules+$nl+'TASK:'+$nl+$userPrompt
     [IO.File]::WriteAllText((Join-Path $folder 'combined-prompt.txt'),$combined,$Utf8)
     $hash=(Get-FileHash -LiteralPath (Join-Path $folder 'combined-prompt.txt') -Algorithm SHA256).Hash
@@ -366,6 +391,7 @@ try {
     # profile state; full close/relaunch intentionally does not.
     $env:CODEX_HOME=Join-Path $env:USERPROFILE '.codex-homehub-rdc'
     $env:CODEX_TASK_WORKDIR=[string]$task.workdir
+    $workerToolGuide=Get-HomeHubToolGuide ([string]$task.workdir) -Worker
     $argsList=@('exec','--dangerously-bypass-approvals-and-sandbox','--json','-C',[string]$task.workdir,'-o',$last)
     if(-not [string]::IsNullOrWhiteSpace([string]$task.model)){ $argsList+=@('-m',[string]$task.model) }
     $resuming=-not [string]::IsNullOrWhiteSpace([string]$s.expected_thread_id)
@@ -377,7 +403,9 @@ try {
     $inputFile=Join-Path $folder 'combined-prompt.txt'
     if($resuming){
         $inputFile=Join-Path $attemptDir 'resume-prompt.txt'
-        [IO.File]::WriteAllText($inputFile,'Resume this exact task from its existing thread. Inspect current worktree/diff and avoid duplicating already completed work. Preserve all original task safety restrictions. Report what remains and the final result.',$Utf8)
+        $resumePrompt='Resume this exact task from its existing thread. Inspect current worktree/diff and avoid duplicating already completed work. Preserve all original task safety restrictions. Report what remains and the final result.'
+        if($workerToolGuide){ $resumePrompt+=[Environment]::NewLine+$workerToolGuide }
+        [IO.File]::WriteAllText($inputFile,$resumePrompt,$Utf8)
     }
     Get-Content -LiteralPath $inputFile -Raw -Encoding UTF8 | & $Runner @argsList 2>> $stderr | ForEach-Object {
         $line=[string]$_

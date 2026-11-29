@@ -31,7 +31,7 @@ $ErrorActionPreference='Stop'
 $tokens=$null; $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile('{path}',[ref]$tokens,[ref]$errors)
 if($errors.Count){{ throw 'Parse failed' }}
-$names=@('Get-LifecycleRoot','Assert-LifecyclePath','Open-LifecycleLease','Assert-LifecycleWorktree','Resolve-Work','Open-WorkerLease','Read-QueuedState','Load-Json','Save-Json','UtcNow')
+$names=@('Get-HomeHubToolGuide','Get-LifecycleRoot','Assert-LifecyclePath','Open-LifecycleLease','Assert-LifecycleWorktree','Resolve-Work','Open-WorkerLease','Read-QueuedState','Load-Json','Save-Json','UtcNow')
 $ast.FindAll({{param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names}},$true) | ForEach-Object {{ Invoke-Expression $_.Extent.Text }}
 """
 
@@ -315,6 +315,37 @@ try {{ Open-LifecycleLease '{TARGET}'; exit 9 }}catch{{ if($script:validated){{ 
 """)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_homehub_tool_guide_and_worker_local_path(self):
+        result = self.powershell(self.extraction() + r"""
+$env:Path='fixture-path'
+$script:exists=$true
+function Test-Path([string]$LiteralPath,[string]$PathType){
+ if($LiteralPath -cne 'C:\Work\home-hub-project\main\.venv\Scripts\python.exe' -or $PathType -ne 'Leaf'){ throw 'Unexpected tool path' }
+ return $script:exists
+}
+$guide=Get-HomeHubToolGuide 'C:\Work\home-hub-project\worktrees\fixture-504\backend'
+if($env:Path -cne 'fixture-path'){ throw 'Start changed PATH' }
+foreach($tool in @('C:\Work\home-hub-project\main\.venv\Scripts\python.exe',
+ 'C:\Work\PC-Performance-Audit\.rdc-sandbox-state\node\node.exe',
+ 'C:\Tools\Git\cmd\git.exe')){
+ if(-not $guide.Contains($tool)){ throw 'Missing exact tool path' }
+}
+$workerGuide=Get-HomeHubToolGuide 'c:\WORK\home-hub-project\main' -Worker
+if($guide -cne $workerGuide){ throw 'Tool guide mismatch' }
+$expected='C:\Work\home-hub-project\main\.venv\Scripts;fixture-path'
+if($env:Path -cne $expected){ throw 'Python worker prefix missing' }
+Get-HomeHubToolGuide 'C:\Work\home-hub-project\main' -Worker | Out-Null
+if($env:Path -cne $expected){ throw 'Duplicate PATH prefix' }
+$env:Path='fixture-path'; $script:exists=$false
+$missing=Get-HomeHubToolGuide 'C:\Work\home-hub-project\main' -Worker
+if($env:Path -cne 'fixture-path' -or -not $missing.Contains('missing or blocked')){ throw 'Missing tool mishandled' }
+foreach($foreign in @('C:\Work\home-hub-project-other\main','C:\Work\osrs-flip-assistant-project\main','C:\Work\PC-Performance-Audit')){
+ if($null -ne (Get-HomeHubToolGuide $foreign -Worker)){ throw 'Foreign tool guide' }
+ if($env:Path -cne 'fixture-path'){ throw 'Foreign PATH changed' }
+}
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_worker_admission_precedes_running_and_write_lock(self):
         text = SCRIPT.read_text(encoding="utf-8")
         start = text[text.index("if($Action -eq 'Start'){"):text.index("if($Action -eq 'Supersede'){")]
@@ -336,3 +367,14 @@ try {{ Open-LifecycleLease '{TARGET}'; exit 9 }}catch{{ if($script:validated){{ 
         self.assertIn("}finally{\n    if($workdirLease)", worker)
         self.assertLess(worker.index("Open-LifecycleLease"), worker.index("$s.status='running'"))
         self.assertIn("finally{ if($lifecycleLease)", text)
+
+class ToolGuideWiringTests(unittest.TestCase):
+    def test_tool_guide_runs_after_admission_and_before_dispatch(self):
+        text = SCRIPT.read_text(encoding="utf-8")
+        start = text[text.index("if($Action -eq 'Start'){"):text.index("if($Action -eq 'Supersede'){")]
+        worker = text[text.index("if($Action -ne 'Worker')"):]
+        self.assertLess(start.index("Resolve-Work"), start.index("Get-HomeHubToolGuide $work"))
+        self.assertLess(start.index("Get-HomeHubToolGuide $work"), start.index("$combined="))
+        self.assertLess(worker.index("Read-QueuedState"), worker.index("Get-HomeHubToolGuide"))
+        self.assertLess(worker.index("Get-HomeHubToolGuide"), worker.index("| & $Runner"))
+        self.assertIn("$resumePrompt+=[Environment]::NewLine+$workerToolGuide", worker)
