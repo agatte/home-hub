@@ -93,7 +93,7 @@ def test_plant_frame_source_is_exact_and_other_security_directives_unchanged(cli
     assert "camera=()" in resp.headers["Permissions-Policy"]
 
 
-def test_security_headers_present_on_api_route(client):
+def test_security_headers_present_on_api_route(client, offline_connected_hue_reader):
     """Headers ride on JSON API responses too, not just static HTML."""
     resp = client.get("/api/lights")
     assert resp.status_code == 200

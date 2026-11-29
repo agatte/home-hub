@@ -265,3 +265,27 @@ def offline_module_lifespan_adapters():
     with pytest.MonkeyPatch.context() as patcher:
         _install_offline_lifespan_adapters(patcher)
         yield
+
+
+@pytest.fixture
+def offline_connected_hue_reader(client, monkeypatch):
+    """Supply a separate, read-only synthetic bridge for successful GETs.
+
+    Keep the bootstrapped Hue instance disconnected: no poll loop or
+    automation writer is attached to this route-only reader.
+    """
+    from types import SimpleNamespace
+
+    from backend.services.hue_service import HueService
+
+    reader = HueService(bridge_ip="127.0.0.1", username="offline-test")
+    reader._bridge = SimpleNamespace(get_api=lambda: {
+        "lights": {
+            "1": {
+                "name": "Synthetic test light",
+                "state": {"on": True, "bri": 120, "hue": 8000, "sat": 140, "reachable": True},
+            },
+        },
+    })
+    reader._connected = True
+    monkeypatch.setattr(client.app.state, "hue", reader)

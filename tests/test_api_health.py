@@ -364,19 +364,17 @@ class TestHealthAutomationBlock:
 class TestLightsAPI:
     """Basic smoke tests for /api/lights."""
 
-    def test_get_lights_returns_list(self, client):
+    def test_get_lights_returns_list(self, client, offline_connected_hue_reader):
         resp = client.get("/api/lights")
         assert resp.status_code == 200
         data = resp.json()
         assert isinstance(data, list)
 
-    def test_lights_have_expected_fields(self, client):
+    def test_lights_have_expected_fields(self, client, offline_connected_hue_reader):
         resp = client.get("/api/lights")
-        if resp.status_code != 200:
-            pytest.skip(f"Hue bridge unreachable in this environment ({resp.status_code})")
+        assert resp.status_code == 200
         data = resp.json()
-        if not isinstance(data, list) or not data:
-            pytest.skip("Hue returned no lights")
+        assert isinstance(data, list) and data
         light = data[0]
         assert "name" in light
         assert "on" in light
