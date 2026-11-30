@@ -1,6 +1,5 @@
 <script>
   import { onMount, onDestroy } from 'svelte'
-  import { modeColor, modeColorSoft } from '$lib/theme.js'
   import { sectorBoard } from '$lib/stores/sectorBoard.js'
   import { pulseLinks, initPulseLinks } from '$lib/stores/pulseLinks.js'
   import { narratorHighlights, loadNarratorHighlights } from '$lib/stores/narratorHighlights.js'
@@ -90,20 +89,6 @@
     return out
   })()
 
-  /**
-   * Color for a pulse originating from a given sector. Voters: their voted
-   * mode color so a "process committed → light changed" pulse reads as
-   * the same hue as the process wedge. Context: mode-soft tint of the
-   * fused mode for cohesion.
-   * @param {string} sectorId
-   */
-  function pulseColor(sectorId) {
-    const sector = $sectorBoard.sectors[sectorId]
-    const fused = $sectorBoard.mode.current
-    if (!sector) return modeColorSoft(fused, 0.8)
-    if (sector.kind === 'voter' && sector.hasData) return modeColor(sector.mode)
-    return modeColorSoft(fused, 0.8)
-  }
 </script>
 
 <div bind:this={container} class="board-host">
@@ -115,7 +100,7 @@
       viewBox="0 0 {width} {height}"
       preserveAspectRatio="xMidYMid meet"
       role="img"
-      aria-label="Live decision pipeline — mode and inputs"
+      aria-label="Reported mode, inputs and lights"
     >
       <!-- Faint sector boundary glyphs — hairlines only, just enough to suggest the wedge. -->
       <g class="sector-boundaries">
@@ -179,21 +164,22 @@
         radius={nucleusRadius}
       />
 
-      <!-- Pulse links: rendered last so the traveling dot is always visible
-           when crossing the nucleus or sub-bubbles. -->
+      <!-- Matching marks indicate reports that changed close together. -->
       {#each $pulseLinks as pulse (pulse.id)}
-        {#if lightPosById[pulse.toLightId]}
+        {@const inputPos = sectorPositions[SECTOR_INDEX[pulse.fromInputId]]?.pos}
+        {#if inputPos && lightPosById[pulse.toLightId]}
           <PulseLink
-            from={sectorPositions[SECTOR_INDEX[pulse.fromInputId]]?.pos || { x: cx, y: cy }}
-            through={{ x: cx, y: cy }}
+            from={inputPos}
             to={lightPosById[pulse.toLightId]}
-            color={pulseColor(pulse.fromInputId)}
           />
         {/if}
       {/each}
     </svg>
   {/if}
 </div>
+{#if !isMobile}
+  <p class="association-legend">Matching rings indicate timing associations only: reports changed close together; cause and physical actuation are not verified.</p>
+{/if}
 
 <style>
   .board-host {
@@ -217,6 +203,15 @@
     width: 100%;
     height: 100%;
     display: block;
+  }
+
+  .association-legend {
+    margin: 0;
+    padding: 8px 16px 0;
+    color: rgba(235, 235, 242, 0.8);
+    font-size: 12px;
+    line-height: 1.4;
+    text-align: center;
   }
 
   /* Sector boundary fill — almost invisible. The wedges read as soft regions

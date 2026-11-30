@@ -44,6 +44,8 @@ Batch 13 [#623](https://github.com/agatte/home-hub/pull/623) merged at 5f156691 
 
 Batch 14 [#624](https://github.com/agatte/home-hub/pull/624) merged at 764fb3bf and full master CI passed. Batch 15 corrects read-only narrator highlight provenance: show explicit report dates and neutral report labels instead of live-sounding anomaly rings and today labels, preserve the reported reason, refresh on remount, and clear failed/malformed or superseded reads. No report generation, backend, automation, policy, lighting, playback or production changes. See #504 for candidate verification.
 
+Batch 15 [#625](https://github.com/agatte/home-hub/pull/625) merged at 363489f8 and full master CI passed. Batch 16 replaces directional input-to-decision-to-light pulses on the active Insights desktop board with matching neutral timing-association rings, a local caveat and static reduced-motion marks. Unknown endpoints are not projected to the nucleus. No correlation algorithm, subscriptions, feeds, decision engine, device actions or production changes; temporal proximity remains a heuristic, not verified causal or physical evidence. See #504 for candidate verification.
+
 ### 2026-11-27–28 — Unified redesigned HomeHub delivered (#461 / #157)
 
 **Owner intent:** finish the single redesigned experience rather than extend Music AI or unrelated infrastructure. The earlier Music correction and redesign checkpoint below is historical; the live [#461](https://github.com/agatte/home-hub/issues/461) and [#157](https://github.com/agatte/home-hub/issues/157) remain the acceptance authorities. Preserve previously accepted Home, Control, Settings and Music behavior.
