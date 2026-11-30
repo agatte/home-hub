@@ -12,6 +12,10 @@
 
 ## Recent meaningful sessions
 
+### 2026-11-29 - Read-only history maintenance (#504 / #14)
+
+Owner selected coherent low-risk maintenance batches, with Valheim explicitly shelved until requested again. Offline history parsing reproduced impossible date normalization and contradictory recent-activity counts. The candidate shares strict UTC/calendar validation between Journal and recent activity, rejects repeated event IDs and inconsistent totals, and adds regression assertions to the existing frontend unit suite. No stored event data, automation, or live devices are changed. See [#504](https://github.com/agatte/home-hub/issues/504) for exact test/release evidence and [#14](https://github.com/agatte/home-hub/issues/14) for remaining history provenance/coverage; neither is accepted merely by this correction. [#370](https://github.com/agatte/home-hub/issues/370) remains pending natural sunset acceptance.
+
 ### 2026-11-27–28 — Unified redesigned HomeHub delivered (#461 / #157)
 
 **Owner intent:** finish the single redesigned experience rather than extend Music AI or unrelated infrastructure. The earlier Music correction and redesign checkpoint below is historical; the live [#461](https://github.com/agatte/home-hub/issues/461) and [#157](https://github.com/agatte/home-hub/issues/157) remain the acceptance authorities. Preserve previously accepted Home, Control, Settings and Music behavior.

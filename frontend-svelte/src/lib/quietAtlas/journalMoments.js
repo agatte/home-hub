@@ -1,3 +1,5 @@
+import { parseEventTimestamp } from './eventTimestamp.js'
+
 // Read-only presentation of a bounded event-log sample, not presence evidence.
 export const JOURNAL_DAYS = 7
 export const JOURNAL_LIMIT = 50
@@ -17,12 +19,6 @@ const lightSources = {ws:'Dashboard request',rest:'API request',scene:'Scene',au
 const musicSources = {manual:'Manual request',auto:'Automation',suggestion_accepted:'Accepted suggestion'}
 /** @type {Readonly<Record<string,string>>} */
 const musicTypes = {play:'Play',pause:'Pause',skip:'Skip',volume:'Volume adjustment',auto_play:'Automatic play',owned_retained:'Playback retained',suggestion:'Music suggestion'}
-/** @param {unknown} value */
-function timestamp(value) {
-  if(typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?$/.test(value)) return null
-  const ms=Date.parse(/(?:Z|[+-]\d\d:\d\d)$/.test(value)?value:value+'Z')
-  return Number.isFinite(ms)?ms:null
-}
 /** @param {number|Date} value */
 export function journalLocalDate(value) {
   const parts=new Intl.DateTimeFormat('en-US',{timeZone:JOURNAL_ZONE,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(value)
@@ -59,7 +55,7 @@ export function parseJournalFeed(kind,body) {
   for(const row of page.events){
     if(!row||typeof row!=='object'||Array.isArray(row)||!Number.isSafeInteger(row.id)||row.id<0||ids.has(row.id))return null
     ids.add(row.id)
-    const at=timestamp(row.timestamp)
+    const at=parseEventTimestamp(row.timestamp)
     if(at===null)return null
     let title='',detail='',source='',palette='neutral',manual=false,automatic=false
     if(kind==='activity'){

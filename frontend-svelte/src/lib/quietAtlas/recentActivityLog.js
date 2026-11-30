@@ -1,30 +1,25 @@
+import { parseEventTimestamp } from './eventTimestamp.js'
+
 // #270 read-only Home history: log entries are not proof of presence or room.
 export const HISTORY_RECEIPT_AGE_MS = 90000
 /** @type {Readonly<Record<string, string>>} */
 const LABELS = { general: 'General', working: 'Working', gaming: 'Gaming',
   watching: 'Watching', cooking: 'Cooking', relax: 'Relaxing', social: 'Social' }
 
-/** @param {unknown} value */
-function parseEventTime(value) {
-  if (typeof value !== 'string' ||
-      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?$/.test(value)) return null
-  // Existing EventQueryService emits UTC SQLite timestamps, often without Z.
-  const instant = Date.parse(/(?:Z|[+-]\d\d:\d\d)$/.test(value) ? value : value + 'Z')
-  return Number.isFinite(instant) ? instant : null
-}
-
 /** @param {unknown} body */
 export function parseRecentActivityPage(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null
   const page = /** @type {Record<string, any>} */ (body)
   if (!Number.isSafeInteger(page.total) || page.total < 0 ||
-      !Array.isArray(page.events) || page.events.length > 6) return null
+      !Array.isArray(page.events) || page.events.length > 6 || page.events.length > page.total) return null
   const items = []
+  const ids = new Set()
   for (const record of page.events) {
     if (!record || typeof record !== 'object' || Array.isArray(record)) return null
-    const timestamp = parseEventTime(record.timestamp)
+    const timestamp = parseEventTimestamp(record.timestamp)
     if (timestamp === null || !Number.isSafeInteger(record.id) || record.id < 0 ||
-        typeof record.mode !== 'string') return null
+        typeof record.mode !== 'string' || ids.has(record.id)) return null
+    ids.add(record.id)
     // Internal idle, retired away and unknown modes must not be shown as activities.
     if (!Object.hasOwn(LABELS, record.mode)) continue
     items.push({ key: `${record.id}:${record.timestamp}`, label: LABELS[record.mode], timestamp })
