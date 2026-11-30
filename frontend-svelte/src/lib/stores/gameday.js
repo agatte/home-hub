@@ -17,6 +17,7 @@ import { HubSocket } from '$lib/ws.js'
  * @property {any | null} lastCelebration — {sequence_key, started_at} from gameday_celebration WS
  * @property {Array<any>} schedule        — next-N upcoming game dicts from /api/gameday/schedule
  * @property {boolean} scheduleLoaded     — false until first /schedule REST call resolves
+ * @property {boolean} scheduleFailed     — schedule read failed or returned an invalid shape
  */
 
 /** @type {GamedayStoreState} */
@@ -29,6 +30,7 @@ const initial = {
   lastCelebration: null,
   schedule: [],
   scheduleLoaded: false,
+  scheduleFailed: false,
 }
 
 /** @type {import('svelte/store').Writable<GamedayStoreState>} */
@@ -89,6 +91,7 @@ export function initGamedayFeed() {
   const generation = ++feedGeneration
   gameday.update((prev) => ({
     ...prev, viewerState: null, viewerSync: null, viewerSyncLoaded: false,
+    schedule: [], scheduleLoaded: false, scheduleFailed: false,
   }))
   fetchGamedayInitial(generation)
 
@@ -156,13 +159,15 @@ export async function fetchGamedayInitial(generation = feedGeneration) {
   try {
     const schedule = /** @type {any} */ (await apiGet('/api/gameday/schedule'))
     if (generation !== feedGeneration) return
+    if (!Array.isArray(schedule)) throw new Error('Invalid schedule response')
     gameday.update((prev) => ({
       ...prev,
-      schedule: Array.isArray(schedule) ? schedule : [],
+      schedule,
       scheduleLoaded: true,
+      scheduleFailed: false,
     }))
   } catch (_) {
     if (generation !== feedGeneration) return
-    gameday.update((prev) => ({ ...prev, scheduleLoaded: true }))
+    gameday.update((prev) => ({ ...prev, schedule: [], scheduleLoaded: true, scheduleFailed: true }))
   }
 }

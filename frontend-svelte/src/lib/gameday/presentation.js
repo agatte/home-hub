@@ -49,7 +49,7 @@ export function buildViewerSyncPendingPresentation(canonical) {
   }
 }
 
-export function buildPrototypePresentation(live, schedule = [], scheduleLoaded = false) {
+export function buildPrototypePresentation(live, schedule = [], scheduleLoaded = false, scheduleFailed = false) {
   const isLive = Boolean(
     live && typeof live === 'object' && live.status !== 'no-game',
   )
@@ -81,8 +81,8 @@ export function buildPrototypePresentation(live, schedule = [], scheduleLoaded =
     return {
       isLive: true,
       opponent,
-      scoreColts: live.score_colts ?? 0,
-      scoreOpp: live.score_opp ?? 0,
+      scoreColts: Number.isSafeInteger(live.score_colts) && live.score_colts >= 0 ? live.score_colts : '--',
+      scoreOpp: Number.isSafeInteger(live.score_opp) && live.score_opp >= 0 ? live.score_opp : '--',
       periodLabel: formatGamePeriod(live.status, live.quarter),
       clock: live.clock || '--',
       subline,
@@ -102,16 +102,18 @@ export function buildPrototypePresentation(live, schedule = [], scheduleLoaded =
     opponent,
     scoreColts: '--',
     scoreOpp: '--',
-    periodLabel: nextGame ? 'NEXT GAME' : scheduleLoaded ? 'NO GAME' : 'LOADING',
+    periodLabel: nextGame ? 'NEXT GAME' : scheduleFailed ? 'UNAVAILABLE' : scheduleLoaded ? 'NO GAME' : 'LOADING',
     clock: nextGame ? kickoff.date : '--',
-    subline: nextGame ? kickoff.time : scheduleLoaded ? 'NO GAME SCHEDULED' : 'SCHEDULE LOADING',
+    subline: nextGame ? kickoff.time : scheduleFailed ? 'SCHEDULE UNAVAILABLE' : scheduleLoaded ? 'NO GAME SCHEDULED' : 'SCHEDULE LOADING',
     drive: null,
     sideLabel: nextGame ? 'UP NEXT' : 'GAME STATUS',
-    sidePrimary: nextGame ? opponent : 'NO ACTIVE GAME',
+    sidePrimary: nextGame ? opponent : scheduleFailed ? 'UNKNOWN' : 'NO ACTIVE GAME',
     sideSecondary: nextGame
       ? kickoff.full
-      : scheduleLoaded
-        ? 'NO GAME SCHEDULED'
-        : 'SCHEDULE LOADING',
+      : scheduleFailed
+        ? 'SCHEDULE UNAVAILABLE'
+        : scheduleLoaded
+          ? 'NO GAME SCHEDULED'
+          : 'SCHEDULE LOADING',
   }
 }

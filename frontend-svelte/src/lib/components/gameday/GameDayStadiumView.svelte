@@ -10,7 +10,7 @@
   $: scheduleLoaded = $gameday.scheduleLoaded
   $: view = viewerClockActive && !viewerPresentation
     ? buildViewerSyncPendingPresentation($gameday.state)
-    : buildPrototypePresentation(live, schedule, scheduleLoaded)
+    : buildPrototypePresentation(live, schedule, scheduleLoaded, $gameday.scheduleFailed)
   $: opponent = view.opponent
   $: drive = view.drive
 </script>
