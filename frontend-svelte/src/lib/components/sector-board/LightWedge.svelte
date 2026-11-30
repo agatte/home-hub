@@ -1,6 +1,6 @@
 <script>
   import { Lightbulb } from 'lucide-svelte'
-  import { lightStateToCSS } from '$lib/utils/lightColor.js'
+  import { lightPresentation } from './presentation.js'
   import { subBubblePositions } from './sectors.js'
 
   /** @type {{id: string, label: string, icon: string, kind: string}} */
@@ -37,8 +37,8 @@
    * Min 14 (off), max 24 (full bri); off lights are clearly smaller.
    */
   function bulbRadius(light) {
-    if (!light?.on) return 14
-    const briFraction = Math.max(0, Math.min(1, (light.bri ?? 0) / 254))
+    if (lightPresentation(light).on !== true) return 14
+    const briFraction = Math.max(0, Math.min(1, (Number.isFinite(light.bri) ? light.bri : 0) / 254))
     return 16 + briFraction * 8
   }
 
@@ -50,22 +50,25 @@
   <!-- Each light as a colored bubble within the wedge -->
   {#each lights as light, i (light.light_id)}
     {#if lightPositions[i]}
+      {@const view = lightPresentation(light)}
       <g transform="translate({lightPositions[i].x}, {lightPositions[i].y})">
         <g
           class="light-cell"
-          class:light-off={!light.on}
-          class:light-unreachable={!light.reachable}
+          class:light-off={view.on === false}
+          class:light-unreachable={view.reachable === false}
+          class:light-unknown={view.on === null && view.reachable !== false}
           style="animation-delay: {(i * 2.1) % 9}s; animation-duration: {12 + ((i * 3) % 5)}s;"
         >
           {#key `${light.bri}-${light.hue}-${light.sat}-${light.on}`}
-            <circle r={bulbRadius(light) - 3} class="light-pulse" style="--light-color: {lightStateToCSS(light)};" />
+            <circle r={bulbRadius(light) - 3} class="light-pulse" style="--light-color: {view.color};" />
           {/key}
           <circle
             r={bulbRadius(light)}
-            fill={lightStateToCSS(light)}
+            fill={view.color}
             class="light-bulb"
           />
           <text class="light-name" text-anchor="middle" y={bulbRadius(light) + 14}>{light.name}</text>
+          <text class="light-name" text-anchor="middle" y={bulbRadius(light) + 27}>{view.status}</text>
         </g>
       </g>
     {/if}
@@ -172,6 +175,11 @@
   .light-cell.light-unreachable .light-bulb {
     stroke: rgba(255, 100, 100, 0.55);
     stroke-dasharray: 3 3;
+  }
+  .light-cell.light-unknown .light-bulb {
+    stroke: rgba(235, 235, 242, 0.55);
+    stroke-dasharray: 3 3;
+    filter: none;
   }
   .light-name {
     font-family: var(--font-body, 'Source Sans 3', sans-serif);

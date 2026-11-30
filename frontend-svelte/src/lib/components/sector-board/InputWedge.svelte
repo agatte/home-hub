@@ -2,6 +2,7 @@
   import { Cpu, Video, Mic, Clock, Sun, Cloud, Music, Lightbulb } from 'lucide-svelte'
   import { modeColor, modeColorSoft } from '$lib/theme.js'
   import SubBubble from './SubBubble.svelte'
+  import { voterWeightLabel } from './presentation.js'
   import { subBubblePositions, sectorMidAngle } from './sectors.js'
 
   /** Shape from sectorBoard.js — see voterSector / contextSector etc. */
@@ -81,9 +82,7 @@
   $: pillY = position.y - Math.sin(outwardAngle) * pillDistance
 
   // Weight readout (voters only, when actively voting).
-  $: weightPct = sectorMeta?.kind === 'voter' && sectorData?.hasData && !sectorData?.stale
-    ? Math.round((sectorData.weight ?? 0) * 100)
-    : null
+  $: weightLabel = voterWeightLabel(sectorMeta?.kind, sectorData)
 </script>
 
 <g
@@ -103,7 +102,7 @@
         x={subPositions[i].x}
         y={subPositions[i].y}
         label={factor.label}
-        display={factor.display}
+        display={factor.stale ? String(factor.display) + ' (stale)' : factor.display}
         impact={factor.impact}
         stale={factor.stale}
         color={tint}
@@ -142,8 +141,8 @@
     <!-- Label inside the disc, lower half. Font scales gently with the disc
          so a 58px wedge feels weighty and a 32px one stays readable. -->
     <text class="input-label" text-anchor="middle" y={labelY} style="font-size: {labelFontSize}px">{sectorMeta.label.toUpperCase()}</text>
-    {#if weightPct !== null}
-      <text class="input-weight" text-anchor="middle" y={labelY + labelFontSize + 2} style="font-size: {weightFontSize}px">{weightPct}%</text>
+    {#if weightLabel !== null}
+      <text class="input-weight" text-anchor="middle" y={labelY + labelFontSize + 2} style="font-size: {weightFontSize}px">{weightLabel}</text>
     {/if}
 
     {#if (isHeadline || isAnomaly) && reportDate}
