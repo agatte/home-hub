@@ -18,6 +18,8 @@ Owner selected coherent low-risk maintenance batches, with Valheim explicitly sh
 
 Batch 1 [#611](https://github.com/agatte/home-hub/pull/611) merged at 7a3ee574 and full master CI passed. Batch 2 addresses read-only Game Day presentation: distinguish failed schedule reads from a successful empty list, discard retained schedule on a fresh feed, and display unknown scores rather than invented zeros; preserve viewer-clock authority and all actuation behavior. See #504 for candidate tests and integration gates. This does not establish #253 natural-game operational acceptance. Obsolete #432 closed unmerged with original branch and historical evidence preserved.
 
+Batch 2 [#612](https://github.com/agatte/home-hub/pull/612) merged at 4b901d22 and full master CI passed. Batch 3 corrects Insights autonomy diagnostics: unavailable versus absent data, valid finite rate/accuracy values, and explicitly shadow-only fusion eligibility; the backend internal-error zero-metric ambiguity remains a separate finding. No learner, authority or actuation change. Closed CI-only #490 after proving its original source stack was merged with the identical tested tree; branch and history preserved.
+
 ### 2026-11-27–28 — Unified redesigned HomeHub delivered (#461 / #157)
 
 **Owner intent:** finish the single redesigned experience rather than extend Music AI or unrelated infrastructure. The earlier Music correction and redesign checkpoint below is historical; the live [#461](https://github.com/agatte/home-hub/issues/461) and [#157](https://github.com/agatte/home-hub/issues/157) remain the acceptance authorities. Preserve previously accepted Home, Control, Settings and Music behavior.

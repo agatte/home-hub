@@ -1,15 +1,18 @@
 <script>
   import { onMount } from 'svelte'
   import { apiGet } from '$lib/api.js'
+  import { validAccuracy, validRate, bestStrategyKey } from '$lib/quietAtlas/autonomyDiagnostics.js'
 
   const TARGET_PER_DAY = 2.0
 
   let overrideRate = null
   let compare = null
   let loading = true
+  let loadError = false
 
   async function fetchAll() {
     loading = true
+    loadError = false
     try {
       const [o, c] = await Promise.all([
         apiGet('/api/learning/override-rate'),
@@ -18,7 +21,9 @@
       overrideRate = o
       compare = c
     } catch {
-      // errors surface via toast; keep last-known state
+      overrideRate = null
+      compare = null
+      loadError = true
     }
     loading = false
   }
@@ -27,7 +32,7 @@
 
   /** @param {number} v */
   function rateColor(v) {
-    if (v == null) return 'var(--text-muted)'
+    if (!validRate(v)) return 'var(--text-muted)'
     if (v < 1.5) return '#4ade80'
     if (v < 2.0) return '#fbbf24'
     return '#f87171'
@@ -35,19 +40,19 @@
 
   /** @param {number} v */
   function rateFill(v) {
-    if (v == null) return 0
+    if (!validRate(v)) return 0
     return Math.min(100, (v / (TARGET_PER_DAY * 2)) * 100)
   }
 
   /** @param {number} v */
   function fmtRate(v) {
-    if (v == null) return '—'
+    if (!validRate(v)) return '—'
     return v.toFixed(2)
   }
 
   /** @param {number} acc */
   function fmtPct(acc) {
-    if (acc == null) return '—'
+    if (!validAccuracy(acc)) return '—'
     return (acc * 100).toFixed(1) + '%'
   }
 
@@ -66,12 +71,8 @@
       .map((k) => ({ key: k, label: STRATEGY_LABELS[k], ...compare.strategies[k] }))
   })()
 
-  $: bestKey = (() => {
-    if (!strategies.length) return null
-    const eligible = strategies.filter((s) => s.total >= 20)
-    if (!eligible.length) return null
-    return eligible.reduce((a, b) => (a.accuracy >= b.accuracy ? a : b)).key
-  })()
+  $: bestKey = bestStrategyKey(strategies)
+
 </script>
 
 <section class="widget widget-full">
@@ -81,6 +82,10 @@
       {loading ? '…' : 'Refresh'}
     </button>
   </h2>
+
+  {#if loadError}
+    <p class="empty" role="status">Autonomy diagnostics unavailable. Try refreshing.</p>
+  {/if}
 
   <!-- Override rate section -->
   <div class="gate-section">
@@ -121,7 +126,7 @@
   <div class="gate-section">
     <div class="section-label">
       Strategy A/B ({compare?.window_days ?? 14}-day window)
-      <span class="section-target">On the same backfilled fusion-decision rows</span>
+      <span class="section-target">Backfilled fusion-decision rows; missing or stale signal votes are skipped</span>
     </div>
 
     {#if strategies.length}
@@ -135,12 +140,14 @@
             <div class="strategy-bar-bg">
               <div
                 class="strategy-bar"
-                style="width: {s.accuracy * 100}%; background: {s.key === bestKey ? '#4ade80' : 'rgba(255,255,255,0.35)'}"
+                style="width: {validAccuracy(s.accuracy) ? s.accuracy * 100 : 0}%; background: {s.key === bestKey ? '#4ade80' : 'rgba(255,255,255,0.35)'}"
               ></div>
             </div>
             <span class="strategy-acc">{fmtPct(s.accuracy)}</span>
             <span class="strategy-n">
-              {#if s.total < 20}
+              {#if !Number.isSafeInteger(s.total) || s.total < 0}
+                n=unknown
+              {:else if s.total < 20}
                 <span class="insufficient">n={s.total}, sparse</span>
               {:else}
                 n={s.total}
@@ -149,25 +156,25 @@
           </div>
         {/each}
       </div>
-    {:else}
-      <p class="empty">No comparison data yet — fusion needs backfilled rows to score.</p>
+    {:else if !loading && !loadError}
+      <p class="empty">Comparison data unavailable or not yet recorded.</p>
     {/if}
   </div>
 
   <!-- Thresholds section -->
   <div class="gate-section thresholds-section">
     <div class="section-label">
-      Current Autonomy Thresholds
-      <span class="section-target">Tunable after 30 days of shadow+backfill data accrue</span>
+      Shadow eligibility thresholds
+      <span class="section-target">Diagnostic only; fusion cannot apply or override modes</span>
     </div>
     <div class="threshold-grid">
       <div class="threshold-cell">
-        <span class="threshold-label">Auto-apply</span>
+        <span class="threshold-label">Former auto-apply eligibility</span>
         <span class="threshold-value">95%</span>
-        <span class="threshold-note">when idle</span>
+        <span class="threshold-note">with internal idle evidence</span>
       </div>
       <div class="threshold-cell">
-        <span class="threshold-label">Stale override</span>
+        <span class="threshold-label">Former stale override eligibility</span>
         <span class="threshold-value">92%</span>
         <span class="threshold-note">+ 80% support consensus</span>
       </div>
@@ -340,7 +347,6 @@
     height: 100%;
     border-radius: 4px;
     transition: width 0.3s ease;
-    min-width: 2px;
   }
   .strategy-acc {
     color: var(--text-primary);
