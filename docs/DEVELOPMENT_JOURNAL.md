@@ -36,6 +36,8 @@ Batch 9 [#619](https://github.com/agatte/home-hub/pull/619) merged at 116220fb a
 
 Batch 10 [#620](https://github.com/agatte/home-hub/pull/620) merged at bb4a5487 and full master CI passed. Batch 11 corrects the global read-only vitals strip: neutral unknown before the first valid report, preserve reported severity, require valid health envelopes and numeric/boolean measurements, show fusion confidence only with sufficient evidence and a reported winner, and prevent superseded or post-destroy responses. Pi-hole cache/default-zero ambiguity and backend health roll-up remain separate limitations. No backend health thresholds, controls, cache, access or production changes.
 
+Batch 11 [#621](https://github.com/agatte/home-hub/pull/621) merged at daee79e8 and full master CI passed. Batch 12 validates read-only Music Bandit diagnostics counts, nested mode/weather rankings and model parameter types/ranges before rendering, preserves the reported ranking order and zero/empty availability ambiguity, and ignores superseded or post-teardown responses. No backend, selection, learning, playback, access or production changes.
+
 ### 2026-11-27–28 — Unified redesigned HomeHub delivered (#461 / #157)
 
 **Owner intent:** finish the single redesigned experience rather than extend Music AI or unrelated infrastructure. The earlier Music correction and redesign checkpoint below is historical; the live [#461](https://github.com/agatte/home-hub/issues/461) and [#157](https://github.com/agatte/home-hub/issues/157) remain the acceptance authorities. Preserve previously accepted Home, Control, Settings and Music behavior.

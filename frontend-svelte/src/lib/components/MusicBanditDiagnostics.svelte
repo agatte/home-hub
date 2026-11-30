@@ -1,25 +1,28 @@
 <script>
   import { onMount } from 'svelte'
   import { apiGet } from '$lib/api.js'
+  import { isBanditStatus } from './musicBanditStatus.js'
 
   /** @typedef {{ title: string, period: string, alpha: number, beta: number, mean: number }} Arm */
   /** @type {{ arm_count: number, total_selections: number, top_arms: Record<string, Record<string, Arm[]>> } | null} */
   let status = null
   let loading = true
   let failed = false
+  let requestId = 0
 
   export async function refresh() {
+    const currentRequest = ++requestId
     loading = true
     failed = false
     status = null
     try {
       const result = await apiGet('/api/music/bandit-status')
-      if (!result || !result.top_arms) throw new Error('Missing bandit status')
-      status = result
+      if (!isBanditStatus(result)) throw new Error('Invalid bandit status')
+      if (currentRequest === requestId) status = result
     } catch {
-      failed = true
+      if (currentRequest === requestId) failed = true
     } finally {
-      loading = false
+      if (currentRequest === requestId) loading = false
     }
   }
 
@@ -28,7 +31,7 @@
     return value === 'idle' ? 'Away' : value.replaceAll('_', ' ')
   }
 
-  onMount(() => { void refresh() })
+  onMount(() => { void refresh(); return () => { requestId++ } })
 </script>
 
 <section class="bandit widget" aria-labelledby="bandit-heading">
