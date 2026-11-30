@@ -1,18 +1,29 @@
 <script>
   import { onMount } from 'svelte'
   import { apiGet, apiPost } from '$lib/api.js'
+  import { routineReport, routineScheduleLabel, routineEnabledLabel, routineNextLabel } from './routinePresentation.js'
 
   /** @type {any[]} */
   let routines = []
   let testing = false
+  let reportPhase = 'loading'
 
-  onMount(async () => {
-    try {
-      const data = await apiGet('/api/routines')
-      routines = data.routines || []
-    } catch {
-      /* ignore */
+  onMount(() => {
+    let disposed = false
+    async function load() {
+      try {
+        const data = routineReport(await apiGet('/api/routines'))
+        if (disposed) return
+        routines = data.routines
+        reportPhase = data.phase
+      } catch {
+        if (disposed) return
+        routines = []
+        reportPhase = 'unavailable'
+      }
     }
+    void load()
+    return () => { disposed = true }
   })
 
   $: morningRoutine = routines.find((r) => r.name === 'morning_routine')
@@ -46,26 +57,28 @@
         <span class="routine-icon">☀️</span>
         <div>
           <span class="routine-name">Morning Routine</span>
-          <span class="routine-time">{morningRoutine.time} · Mon–Fri</span>
+          <span class="routine-time">{routineScheduleLabel(morningRoutine)}</span>
         </div>
       </div>
       <div class="routine-actions">
         <button
           class="routine-toggle"
-          class:routine-enabled={morningRoutine.enabled}
+          class:routine-enabled={morningRoutine.enabled === true}
           on:click={toggleMorning}
         >
-          {morningRoutine.enabled ? 'ON' : 'OFF'}
+          {routineEnabledLabel(morningRoutine.enabled)}
         </button>
         <button class="routine-test-btn" on:click={testMorning} disabled={testing}>
           {testing ? 'Running...' : 'Test'}
         </button>
       </div>
     </div>
-    {#if morningRoutine.next_run && morningRoutine.enabled}
+    {#if morningRoutine.enabled === true}
       <div class="routine-next">
-        Next: {new Date(morningRoutine.next_run).toLocaleString()}
+        Reported next run: {routineNextLabel(morningRoutine.next_run)}
       </div>
     {/if}
   </div>
+{:else}
+  <p role="status">{reportPhase === 'loading' ? 'Loading routine report...' : reportPhase === 'missing' ? 'Morning routine not reported.' : 'Routine report unavailable.'}</p>
 {/if}
