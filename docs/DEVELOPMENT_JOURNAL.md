@@ -50,6 +50,8 @@ Batch 16 [#626](https://github.com/agatte/home-hub/pull/626) merged at 9575aafe 
 
 Batch 17 [#627](https://github.com/agatte/home-hub/pull/627) merged at 05fd5532 and full master CI passed after a test-only raw-import compatibility correction. Batch 18 distinguishes missing/unreachable/unknown fixture reports from off on the Household schematic, preserves six positions and the Hue/connection gate, labels desired preview versus reported fallback states, and does not render invented brightness or unsupported color. No controls, stores, scene/try actions, access or production changes. See #504 for candidate verification.
 
+Batch 18 [#628](https://github.com/agatte/home-hub/pull/628) merged at 1eaf717c and full master CI passed. Batch 19 clarifies the Household morning routine report: loading/failure/missing are distinct, schedule weekdays and time come from the report, offset-qualified next run is validated in Indianapolis time, and nonboolean enabled status is unknown. Empty scheduler responses cannot distinguish no task from scheduler unavailable. Existing toggle/test actions and scheduler are unchanged. See #504 for candidate verification.
+
 ### 2026-11-27–28 — Unified redesigned HomeHub delivered (#461 / #157)
 
 **Owner intent:** finish the single redesigned experience rather than extend Music AI or unrelated infrastructure. The earlier Music correction and redesign checkpoint below is historical; the live [#461](https://github.com/agatte/home-hub/issues/461) and [#157](https://github.com/agatte/home-hub/issues/157) remain the acceptance authorities. Preserve previously accepted Home, Control, Settings and Music behavior.
