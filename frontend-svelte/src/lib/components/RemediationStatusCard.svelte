@@ -2,18 +2,7 @@
   import { onMount } from 'svelte'
   import { apiGet } from '$lib/api.js'
 
-  /**
-   * @typedef {Object} RemediationRow
-   * @property {number} id
-   * @property {string} timestamp
-   * @property {string} action
-   * @property {string|null} source
-   * @property {string} tier
-   * @property {string} result
-   * @property {string|null} diagnosis_ref
-   * @property {string|null} detail
-   * @property {boolean} reverted
-   */
+  import { remediationMode, remediationCount, remediationHistory, remediationTimeAgo } from './remediationPresentation.js'
 
   /** @type {any} */
   let status = null
@@ -29,41 +18,23 @@
     }
   })
 
-  $: mode = status?.mode ?? 'disabled'
-  $: recent = /** @type {RemediationRow[]} */ (status?.recent ?? [])
-  $: autoToday = status?.auto_executed_last_24h ?? 0
-  $: maxAuto = status?.max_auto_per_day ?? 0
+  $: mode = remediationMode(status?.mode)
+  $: recent = remediationHistory(status?.recent)
+  $: autoToday = remediationCount(status?.auto_executed_last_24h)
+  $: maxAuto = remediationCount(status?.max_auto_per_day)
 
   const MODE_LABEL = {
     autonomous: 'Autonomous',
     propose_only: 'Propose-only',
     disabled: 'Disabled',
-  }
-
-  /** @param {string} iso */
-  function timeAgo(iso) {
-    const then = new Date(iso).getTime()
-    const now = Date.now()
-    const diffSec = Math.max(0, Math.floor((now - then) / 1000))
-    if (diffSec < 60) return `${diffSec}s ago`
-    const min = Math.floor(diffSec / 60)
-    if (min < 60) return `${min}m ago`
-    const hr = Math.floor(min / 60)
-    if (hr < 24) return `${hr}h ago`
-    const day = Math.floor(hr / 24)
-    return `${day}d ago`
-  }
-
-  /** @param {string} action */
-  function actionLabel(action) {
-    return action.replace(/_/g, ' ')
+    unknown: 'Unknown',
   }
 </script>
 
 <section class="widget">
   <div class="rem-head">
     <h2 class="widget-title">Remediation</h2>
-    <span class="rem-mode rem-mode-{mode}">{MODE_LABEL[mode] ?? mode}</span>
+    <span class="rem-mode rem-mode-{mode}">{MODE_LABEL[mode]}</span>
   </div>
 
   {#if loading}
@@ -73,27 +44,31 @@
   {:else}
     <p class="rem-sub">
       {#if mode === 'propose_only'}
-        Recommends fixes when a source goes bad — never acts on its own. {autoToday}/{maxAuto} auto-fixes used today.
+        Recommends fixes when a source goes bad — never acts on its own. {autoToday}/{maxAuto} auto-fixes used in the last 24h.
       {:else if mode === 'autonomous'}
         May auto-execute whitelisted fixes. {autoToday}/{maxAuto} used in the last 24h.
-      {:else}
+      {:else if mode === 'disabled'}
         Subsystem off — no monitoring-driven fixes or proposals.
+      {:else}
+        Remediation mode unavailable.
       {/if}
     </p>
 
-    {#if recent.length}
+    {#if recent === null}
+      <p class="rem-empty">Recent history unavailable.</p>
+    {:else if recent.length}
       <div class="rem-list">
         {#each recent as row (row.id)}
           <div class="rem-row" title={row.detail ?? ''}>
-            <span class="rem-time">{timeAgo(row.timestamp)}</span>
-            <span class="rem-action">{actionLabel(row.action)}</span>
+            <span class="rem-time">{remediationTimeAgo(row.timestamp)}</span>
+            <span class="rem-action">{row.action.replace(/_/g, ' ')}</span>
             <span class="rem-result rem-result-{row.result}">{row.result}</span>
           </div>
         {/each}
       </div>
     {:else}
       <p class="rem-empty">
-        No proposals yet — nothing has needed remediation. Entries appear here when a source goes untrusted and the watchdog proposes (or, if autonomous, applies) a fix.
+        No recent remediation entries reported.
       </p>
     {/if}
   {/if}

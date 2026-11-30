@@ -30,6 +30,8 @@ Batch 6 [#616](https://github.com/agatte/home-hub/pull/616) merged at 0a6f4bb0 a
 
 Batch 7 [#617](https://github.com/agatte/home-hub/pull/617) merged at 3bec5891 and full master CI passed. Batch 8 corrects the read-only Pi-hole Household card: reject malformed status envelopes, clear failed/missing summaries, ignore superseded and post-destroy responses, and safely format reported counts and blocking percentages while preserving genuine zero. Backend default-zero and stale-cache fallback remain a separate limitation. No DNS, blocklist, filtering, access or provider changes.
 
+Batch 8 [#618](https://github.com/agatte/home-hub/pull/618) merged at 21bc5b70 and full master CI passed. Batch 9 corrects read-only Learning remediation diagnostics: unknown mode and missing counts/history are distinct from disabled/zero/empty, rolling 24h wording is accurate, malformed or duplicate audit identities are rejected, and invalid/future timestamps are unknown. Backend DB-failure fallbacks (empty tail and fail-safe execution ceiling) remain a separate limitation; no changes to policy, execution, safety limits, storage, access or production.
+
 ### 2026-11-27–28 — Unified redesigned HomeHub delivered (#461 / #157)
 
 **Owner intent:** finish the single redesigned experience rather than extend Music AI or unrelated infrastructure. The earlier Music correction and redesign checkpoint below is historical; the live [#461](https://github.com/agatte/home-hub/issues/461) and [#157](https://github.com/agatte/home-hub/issues/157) remain the acceptance authorities. Preserve previously accepted Home, Control, Settings and Music behavior.
