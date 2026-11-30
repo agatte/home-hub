@@ -3,7 +3,7 @@
   import { sectorBoard } from '$lib/stores/sectorBoard.js'
   import { modeColor } from '$lib/theme.js'
   import { decisionModeLabel, fusionConfidenceLabel } from './decisionPresentation.js'
-  import { lightStateToCSS } from '$lib/utils/lightColor.js'
+  import { voterWeightLabel, lightPresentation } from './presentation.js'
 
   const ICON_MAP = { cpu: Cpu, video: Video, mic: Mic, clock: Clock, sun: Sun, cloud: Cloud, music: Music, lightbulb: Lightbulb }
 
@@ -43,6 +43,7 @@
       {@const data = $sectorBoard.sectors[id]}
       {@const meta = META[id]}
       {@const Icon = ICON_MAP[meta.icon]}
+      {@const weightLabel = voterWeightLabel(data?.kind, data)}
       <article
         class="input-card"
         class:stale={data?.stale}
@@ -52,16 +53,16 @@
         <header class="input-card-head">
           <span class="input-card-icon"><svelte:component this={Icon} size={16} /></span>
           <span class="input-card-label">{meta.label}</span>
-          {#if data?.hasData && typeof data?.weight === 'number' && data.weight > 0}
-            <span class="input-card-weight">{Math.round(data.weight * 100)}%</span>
+          {#if weightLabel !== null}
+            <span class="input-card-weight">{weightLabel}</span>
           {/if}
         </header>
         {#if data?.factors?.length}
           <ul class="factor-list">
             {#each data.factors.slice(0, 3) as f (f.key)}
               <li>
-                <span class="factor-display">{f.display}</span>
-                {#if f.label && f.label.toLowerCase() !== f.display?.toLowerCase()}
+                <span class="factor-display">{f.display}{#if f.stale} (stale){/if}</span>
+                {#if f.label && f.label.toLowerCase() !== String(f.display ?? '').toLowerCase()}
                   <span class="factor-label">{f.label}</span>
                 {/if}
               </li>
@@ -78,9 +79,11 @@
     <span class="lights-eyebrow">Lights</span>
     <div class="lights-strip">
       {#each lights as light (light.light_id)}
-        <div class="light-cell" class:light-off={!light.on}>
-          <div class="light-bulb" style="background: {lightStateToCSS(light)};"></div>
+        {@const view = lightPresentation(light)}
+        <div class="light-cell" class:light-off={view.on === false}>
+          <div class="light-bulb" style="background: {view.color};"></div>
           <span class="light-name">{light.name}</span>
+          <span class="light-name">{view.status}</span>
         </div>
       {/each}
     </div>

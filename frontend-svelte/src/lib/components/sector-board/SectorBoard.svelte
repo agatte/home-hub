@@ -180,6 +180,7 @@
 {#if !isMobile}
   <p class="association-legend">Matching rings indicate timing associations only: reports changed close together; cause and physical actuation are not verified.</p>
 {/if}
+<p class="association-legend">* 0% may be a reported zero or a missing weight defaulted to zero. Light states are reports, not physical confirmation.</p>
 
 <style>
   .board-host {
