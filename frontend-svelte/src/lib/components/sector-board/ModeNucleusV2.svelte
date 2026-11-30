@@ -1,12 +1,13 @@
 <script>
   import { tweened } from 'svelte/motion'
   import { cubicInOut } from 'svelte/easing'
-  import { modeColor, modeLabel } from '$lib/theme.js'
+  import { modeColor } from '$lib/theme.js'
+  import { decisionModeLabel, fusionConfidenceLabel } from './decisionPresentation.js'
 
   /** @type {string} */
-  export let mode = 'idle'
-  /** @type {number} */
-  export let confidence = 0
+  export let mode = 'unknown'
+  /** @type {number | null} */
+  export let confidence = null
   /** @type {number} */
   export let cx
   /** @type {number} */
@@ -67,9 +68,9 @@
 
   $: outgoingFill = modeColor(outgoingMode)
   $: incomingFill = modeColor(incomingMode)
-  $: incomingLabel = modeLabel(incomingMode).toUpperCase()
-  $: outgoingLabel = modeLabel(outgoingMode).toUpperCase()
-  $: confPct = Math.round((confidence ?? 0) * 100)
+  $: incomingLabel = decisionModeLabel(incomingMode).toUpperCase()
+  $: outgoingLabel = decisionModeLabel(outgoingMode).toUpperCase()
+  $: confidenceLabel = fusionConfidenceLabel(confidence)
 </script>
 
 <g transform="translate({cx}, {cy})" class="nucleus">
@@ -131,7 +132,7 @@
     text-anchor="middle"
     y="16"
     style="opacity: {$incomingOpacity};"
-  >{confPct}% confidence</text>
+  >{confidenceLabel}</text>
 </g>
 
 <style>

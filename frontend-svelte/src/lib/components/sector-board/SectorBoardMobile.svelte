@@ -1,7 +1,8 @@
 <script>
   import { Cpu, Video, Mic, Clock, Sun, Cloud, Music, Lightbulb } from 'lucide-svelte'
   import { sectorBoard } from '$lib/stores/sectorBoard.js'
-  import { modeColor, modeLabel } from '$lib/theme.js'
+  import { modeColor } from '$lib/theme.js'
+  import { decisionModeLabel, fusionConfidenceLabel } from './decisionPresentation.js'
   import { lightStateToCSS } from '$lib/utils/lightColor.js'
 
   const ICON_MAP = { cpu: Cpu, video: Video, mic: Mic, clock: Clock, sun: Sun, cloud: Cloud, music: Music, lightbulb: Lightbulb }
@@ -20,15 +21,15 @@
   }
 
   $: fusedMode = $sectorBoard.mode.current
-  $: confidencePct = Math.round(($sectorBoard.mode.confidence ?? 0) * 100)
+  $: confidenceLabel = fusionConfidenceLabel($sectorBoard.mode.confidence)
   $: lights = $sectorBoard.sectors.lights?.lights || []
 </script>
 
 <section class="mobile-board">
   <header class="mode-card" style="--mode-color: {modeColor(fusedMode)};">
     <span class="mode-eyebrow">Current mode</span>
-    <span class="mode-label">{modeLabel(fusedMode).toUpperCase()}</span>
-    <span class="mode-conf">{confidencePct}% confidence</span>
+    <span class="mode-label">{decisionModeLabel($sectorBoard.mode.displayMode).toUpperCase()}</span>
+    <span class="mode-conf">{confidenceLabel}</span>
     {#if $sectorBoard.mode.override}
       <span class="mode-pill mode-pill-override">Manual override</span>
     {/if}
