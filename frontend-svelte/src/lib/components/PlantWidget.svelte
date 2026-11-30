@@ -1,6 +1,7 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte'
   import { apiGet } from '$lib/api.js'
+  import { plantSummary, allPlantsHappy } from '$lib/plantSummary.js'
   import { Sprout, Droplets, AlertTriangle } from 'lucide-svelte'
 
   export let cardClickable = false
@@ -18,7 +19,7 @@
     }
   }
 
-  /** @type {{ total: number, needs_water: number, overdue: number, healthy: number, needs_attention: number, next_watering: { plant: string, label: string } | null } | null} */
+  /** @type {ReturnType<typeof plantSummary>} */
   let summary = null
   let error = false
   let refreshInterval
@@ -45,9 +46,10 @@
   async function fetchStatus() {
     try {
       const resp = await apiGet('/api/plants/status')
-      summary = resp.plant_summary
-      error = false
+      summary = plantSummary(resp?.plant_summary)
+      error = !summary
     } catch {
+      summary = null
       error = true
     }
   }
@@ -73,19 +75,28 @@
     </div>
 
     <div class="plant-stats">
-      {#if summary.needs_water > 0}
+      {#if (summary.needs_water ?? 0) > 0}
         <div class="plant-stat stat-water">
           <Droplets size={14} strokeWidth={1.5} />
           <span>{summary.needs_water} need water</span>
         </div>
       {/if}
-      {#if summary.overdue > 0}
+      {#if (summary.overdue ?? 0) > 0}
         <div class="plant-stat stat-overdue">
           <AlertTriangle size={14} strokeWidth={1.5} />
           <span>{summary.overdue} overdue</span>
         </div>
       {/if}
-      {#if summary.needs_water === 0 && summary.overdue === 0}
+      {#if (summary.needs_attention ?? 0) > 0}
+        <div class="plant-stat stat-overdue">
+          <AlertTriangle size={14} strokeWidth={1.5} />
+          <span>{summary.needs_attention} need attention</span>
+        </div>
+      {/if}
+      {#if summary.total > 0 && (summary.healthy == null || summary.needs_attention == null || summary.healthy + summary.needs_attention < summary.total)}
+        <div class="plant-stat">Health not fully reported</div>
+      {/if}
+      {#if allPlantsHappy(summary)}
         <div class="plant-stat stat-ok">
           <span>All plants happy</span>
         </div>

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { apiGet } from '$lib/api.js'
+import { tick } from 'svelte'
 import QRCode from 'qrcode'
 import PlantWidget from '../../src/lib/components/PlantWidget.svelte'
 import BarWidget from '../../src/lib/components/BarWidget.svelte'
@@ -16,6 +17,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -93,4 +95,32 @@ it.each([true, false])('preserves QR generation and selects owner portal theme o
   expect(fetcher).not.toHaveBeenCalled()
   await fireEvent.click(screen.getByRole('button', { name: 'Close guest WiFi' }))
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('clears a previous plant summary when a refresh fails and still opens the app', async () => {
+  vi.mocked(apiGet).mockResolvedValueOnce({ plant_summary: { total: 1, healthy: 1, needs_attention: 0, needs_water: 0, overdue: 0 } }).mockRejectedValue(new Error('unavailable'))
+  vi.useFakeTimers()
+  render(PlantWidget)
+  await Promise.resolve()
+  await tick()
+  expect(screen.getByText('All plants happy')).toBeInTheDocument()
+  await vi.advanceTimersByTimeAsync(600000)
+  await tick()
+  expect(screen.getByText('Plant app unavailable')).toBeInTheDocument()
+  expect(screen.queryByText('All plants happy')).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: /Open Plants/ }))
+  expect(screen.getByTitle('Plant Care App')).toBeInTheDocument()
+})
+
+it.each([
+  { total: 0, healthy: 0, needs_attention: 0, needs_water: 0, overdue: 0 },
+  { total: 1, healthy: 0, needs_attention: 1, needs_water: 0, overdue: 0 },
+  { total: 1, healthy: 0, needs_attention: 0, needs_water: 0, overdue: 0 },
+])('does not claim all plants are happy for zero, attention, or unknown health', async (summary) => {
+  vi.mocked(apiGet).mockResolvedValue({ plant_summary: summary })
+  render(PlantWidget)
+  await screen.findByText(String(summary.total))
+  expect(screen.queryByText('All plants happy')).toBeNull()
+  if (summary.needs_attention > 0) expect(screen.getByText('1 need attention')).toBeInTheDocument()
+  if (summary.total > 0 && summary.healthy + summary.needs_attention < summary.total) expect(screen.getByText('Health not fully reported')).toBeInTheDocument()
 })
