@@ -154,6 +154,7 @@
             position={sp.pos}
             isHeadline={$narratorHighlights.headline_input === sp.meta.id}
             isAnomaly={$narratorHighlights.anomaly_inputs?.includes(sp.meta.id) ?? false}
+            reportDate={$narratorHighlights.date}
             headlineReason={$narratorHighlights.headline_input === sp.meta.id ? $narratorHighlights.headline_reason : ''}
           />
         {/if}

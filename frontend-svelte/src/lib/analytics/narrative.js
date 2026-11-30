@@ -1,7 +1,7 @@
 const ZONE = 'America/Indiana/Indianapolis'
 
 /** @param {unknown} value */
-function validDate(value) {
+export function validDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
   const [year, month, day] = value.split('-').map(Number)
   if (year < 1) return false
@@ -21,7 +21,7 @@ export function parseNarrative(value) {
 }
 
 /** @param {Date} now */
-function canonicalToday(now) {
+export function canonicalToday(now) {
   try {
     const parts = new Intl.DateTimeFormat('en-US', { timeZone: ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now)
     const part = (/** @type {string} */ type) => parts.find(p => p.type === type)?.value
