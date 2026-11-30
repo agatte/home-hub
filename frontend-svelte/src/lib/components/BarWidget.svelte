@@ -1,6 +1,7 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte'
   import { apiGet } from '$lib/api.js'
+  import { reportedCount } from '$lib/barSummary.js'
   import { Wine, PartyPopper, AlertTriangle } from 'lucide-svelte'
 
   // Bar app URL for iframe modal — read from the status response
@@ -23,6 +24,7 @@
   /** @type {{ total_bottles: number, low_stock_count: number, total_recipes: number, makeable_count: number, party_mode: boolean, pending_orders: number, session_name: string | null, cocktail_suggestion: { name: string, slug: string, image_url: string | null } | null } | null} */
   let summary = null
   let error = false
+  let latestRead = 0
   let refreshInterval
   let modalOpen = false
   let opening = false
@@ -51,9 +53,14 @@
   }
 
   async function fetchStatus() {
+    const read = ++latestRead
     try {
       const resp = await apiGet('/api/bar/status')
-      summary = resp?.bar_summary ?? null
+      if (read === latestRead) {
+        const value = resp?.bar_summary
+        summary = value && typeof value === 'object' && !Array.isArray(value) ? value : null
+        error = summary === null
+      }
       // Only the configured HTTP(S) app destination can be opened.
       if (typeof resp?.bar_app_url === 'string') {
         try {
@@ -61,9 +68,11 @@
           if (['https:', 'http:'].includes(url.protocol)) barAppUrl = url.href
         } catch { /* no usable app destination */ }
       }
-      error = false
     } catch {
-      error = true
+      if (read === latestRead) {
+        summary = null
+        error = true
+      }
     }
   }
 
@@ -84,26 +93,26 @@
       <div class="bar-icon">
         <Wine size={28} strokeWidth={1.5} />
       </div>
-      <div class="bar-count">{summary.total_bottles}</div>
+      <div class="bar-count">{reportedCount(summary.total_bottles) ?? '\u2014'}</div>
       <span class="bar-count-label">bottles</span>
     </div>
 
     <div class="bar-stats">
       <div class="bar-stat stat-makeable">
-        <span>{summary.makeable_count} cocktails ready</span>
+        <span>{reportedCount(summary.makeable_count) ?? '\u2014'} cocktails ready</span>
       </div>
-      {#if summary.low_stock_count > 0}
+      {#if (reportedCount(summary.low_stock_count) ?? 0) > 0}
         <div class="bar-stat stat-low">
           <AlertTriangle size={14} strokeWidth={1.5} />
           <span>{summary.low_stock_count} low stock</span>
         </div>
       {/if}
-      {#if summary.party_mode}
+      {#if summary.party_mode === true}
         <div class="bar-stat stat-party">
           <PartyPopper size={14} strokeWidth={1.5} />
           <span>Party mode{summary.session_name ? `: ${summary.session_name}` : ''}</span>
         </div>
-        {#if summary.pending_orders > 0}
+        {#if (reportedCount(summary.pending_orders) ?? 0) > 0}
           <div class="bar-stat stat-orders">
             <span>{summary.pending_orders} pending order{summary.pending_orders !== 1 ? 's' : ''}</span>
           </div>

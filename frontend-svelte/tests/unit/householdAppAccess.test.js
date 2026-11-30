@@ -124,3 +124,50 @@ it.each([
   if (summary.needs_attention > 0) expect(screen.getByText('1 need attention')).toBeInTheDocument()
   if (summary.total > 0 && summary.healthy + summary.needs_attention < summary.total) expect(screen.getByText('Health not fully reported')).toBeInTheDocument()
 })
+
+it('clears an earlier bar summary on a failed refresh', async () => {
+  vi.mocked(apiGet).mockResolvedValueOnce({ bar_summary: { total_bottles: 3, makeable_count: 0 }, bar_app_url: 'https://bar.example.test/' }).mockRejectedValue(new Error('unavailable'))
+  vi.useFakeTimers()
+  render(BarWidget)
+  await Promise.resolve()
+  await tick()
+  expect(screen.getByText('3')).toBeInTheDocument()
+  await vi.advanceTimersByTimeAsync(600000)
+  await tick()
+  expect(screen.getByText('Bar app unavailable')).toBeInTheDocument()
+  expect(screen.queryByText('3')).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: /Open Home Bar/ }))
+  expect(screen.getByTitle('Home Bar')).toBeInTheDocument()
+})
+
+it.each([null, undefined])('shows unavailable for a missing bar summary', async (summary) => {
+  vi.mocked(apiGet).mockResolvedValue({ bar_summary: summary })
+  render(BarWidget)
+  expect(await screen.findByText('Bar app unavailable')).toBeInTheDocument()
+})
+
+it('shows only valid bar counts and a boolean party flag', async () => {
+  vi.mocked(apiGet).mockResolvedValue({ bar_summary: { total_bottles: '3', makeable_count: 0, low_stock_count: -2, pending_orders: 2, party_mode: 'false' } })
+  render(BarWidget)
+  expect(await screen.findByText('0 cocktails ready')).toBeInTheDocument()
+  expect(screen.getByText('—')).toBeInTheDocument()
+  expect(screen.queryByText(/Party mode/)).toBeNull()
+  expect(screen.queryByText(/low stock/)).toBeNull()
+  expect(screen.queryByText(/pending order/)).toBeNull()
+})
+
+it('keeps the latest bar summary when overlapping reads resolve out of order', async () => {
+  /** @type {(value: any) => void} */
+  let resolveFirst = () => {}
+  vi.mocked(apiGet).mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve })).mockResolvedValueOnce({ bar_summary: { total_bottles: 9, makeable_count: 0 } })
+  vi.useFakeTimers()
+  render(BarWidget)
+  await vi.advanceTimersByTimeAsync(600000)
+  await tick()
+  expect(screen.getByText('9')).toBeInTheDocument()
+  resolveFirst({ bar_summary: { total_bottles: 2, makeable_count: 0 } })
+  await Promise.resolve()
+  await tick()
+  expect(screen.getByText('9')).toBeInTheDocument()
+  expect(screen.queryByText('2')).toBeNull()
+})

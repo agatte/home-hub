@@ -1,5 +1,6 @@
 ﻿<script>
   import { onMount } from 'svelte'
+  import { reportedCount } from '$lib/barSummary.js'
   import { Wine, ExternalLink, Sparkles } from 'lucide-svelte'
 
   /** @type {{ total_bottles?: number, makeable_count?: number, party_mode?: boolean, suggested?: any } | null} */
@@ -21,7 +22,8 @@
         return
       }
       const body = await res.json()
-      summary = body.bar_summary ?? null
+      const value = body?.bar_summary
+      summary = value && typeof value === 'object' && !Array.isArray(value) ? value : null
       appUrl = body.bar_app_url ?? null
     } catch {
       unavailable = true
@@ -55,17 +57,17 @@
       <div class="card-head">
         <Wine size={20} strokeWidth={1.5} />
         <h2>Behind the bar</h2>
-        {#if summary.party_mode}
+        {#if summary.party_mode === true}
           <span class="chip chip-party">Party mode</span>
         {/if}
       </div>
       <div class="stats">
         <div class="stat">
-          <div class="stat-value">{summary.total_bottles ?? '—'}</div>
+          <div class="stat-value">{reportedCount(summary.total_bottles) ?? '—'}</div>
           <div class="stat-label">Bottles</div>
         </div>
         <div class="stat">
-          <div class="stat-value">{summary.makeable_count ?? '—'}</div>
+          <div class="stat-value">{reportedCount(summary.makeable_count) ?? '—'}</div>
           <div class="stat-label">Drinks you can make</div>
         </div>
       </div>
