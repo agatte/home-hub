@@ -1,86 +1,86 @@
-import { describe, it } from 'vitest'
-import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { runInNewContext } from 'node:vm'
-import { validateWeatherReport } from '../../src/lib/quietAtlas/weatherSnapshot.js'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { get } from 'svelte/store'
+import { apiGet } from '$lib/api.js'
+import { weather, startWeatherPolling, stopWeatherPolling } from '$lib/stores/weather.js'
 
-const source = readFileSync(new URL('../../src/lib/stores/weather.js', import.meta.url), 'utf8')
-  .replace(/^import .*$/gm, '').replace(/export /g, '')
+vi.mock('$lib/api.js', () => ({ apiGet: vi.fn() }))
+
 const good = { status: 'ok', weather: { temp: 0, feels_like: 0, city: 'Home', description: 'Clear', icon: '01n' } }
-const tick = () => new Promise(resolve => setImmediate(resolve))
+const tick = async () => { await Promise.resolve() }
+const refresh = () => vi.advanceTimersByTime(5 * 60 * 1000)
+/** @type {{path:string, init:RequestInit|undefined, resolve:(value:any)=>void, reject:(reason?:any)=>void}[]} */
+const reads = []
 
-function setup() {
-  const reads = []
-  let timer
-  const api = runInNewContext(source + '\n;({weather, startWeatherPolling, stopWeatherPolling})', {
-    validateWeatherReport,
-    writable: value => ({ value, set(v) { this.value = v } }),
-    apiGet: (path, init) => new Promise((resolve, reject) => reads.push({ path, init, resolve, reject })),
-    setInterval: fn => { timer = fn; return 1 },
-    clearInterval: () => { timer = undefined },
-  })
-  return { ...api, reads, refresh: () => timer() }
-}
+beforeEach(() => {
+  vi.useFakeTimers()
+  reads.length = 0
+  vi.mocked(apiGet).mockReset()
+  vi.mocked(apiGet).mockImplementation((path, init) => new Promise((resolve, reject) => {
+    reads.push({ path, init, resolve, reject })
+  }))
+})
+
+afterEach(() => {
+  stopWeatherPolling()
+  vi.useRealTimers()
+})
 
 describe('Insights weather report store', () => {
   it('preserves actual zero temperatures and clears on a failed refresh', async () => {
-    const h = setup()
-    h.startWeatherPolling()
-    h.startWeatherPolling()
-    assert.equal(h.reads.length, 1)
-    assert.equal(h.reads[0].path, '/api/weather')
-    assert.equal(h.reads[0].init.cache, 'no-store')
-    h.reads[0].resolve(good)
+    startWeatherPolling()
+    startWeatherPolling()
+    expect(reads).toHaveLength(1)
+    expect(reads[0].path).toBe('/api/weather')
+    expect(reads[0].init?.cache).toBe('no-store')
+    reads[0].resolve(good)
     await tick()
-    assert.equal(h.weather.value.temp, 0)
-    assert.equal(h.weather.value.feels_like, 0)
-    h.refresh()
-    h.reads[1].reject(new Error('unavailable'))
+    expect(get(weather)?.temp).toBe(0)
+    expect(get(weather)?.feels_like).toBe(0)
+    refresh()
+    reads[1].reject(new Error('unavailable'))
     await tick()
-    assert.equal(h.weather.value, null)
+    expect(get(weather)).toBeNull()
   })
 
   it('refuses malformed and unwrapped payloads after a valid report', async () => {
-    const h = setup()
-    h.startWeatherPolling()
+    startWeatherPolling()
     for (const invalid of [good.weather, { status: 'ok', weather: { ...good.weather, temp: '42' } }, { status: 'ok', weather: { ...good.weather, description: 123 } }, null]) {
-      h.reads.at(-1).resolve(good)
+      reads[reads.length - 1].resolve(good)
       await tick()
-      assert.equal(h.weather.value.temp, 0)
-      h.refresh()
-      h.reads.at(-1).resolve(invalid)
+      expect(get(weather)?.temp).toBe(0)
+      refresh()
+      reads[reads.length - 1].resolve(invalid)
       await tick()
-      assert.equal(h.weather.value, null)
-      h.refresh()
+      expect(get(weather)).toBeNull()
+      refresh()
     }
   })
 
   it('ignores superseded successes and failures and late responses after stop', async () => {
-    const h = setup()
-    h.startWeatherPolling()
-    h.refresh()
-    h.reads[1].resolve(good)
+    startWeatherPolling()
+    refresh()
+    reads[1].resolve(good)
     await tick()
-    h.reads[0].resolve({ ...good, weather: { ...good.weather, temp: 99 } })
+    reads[0].resolve({ ...good, weather: { ...good.weather, temp: 99 } })
     await tick()
-    assert.equal(h.weather.value.temp, 0)
-    h.refresh()
-    h.refresh()
-    h.reads[3].resolve(good)
+    expect(get(weather)?.temp).toBe(0)
+    refresh()
+    refresh()
+    reads[3].resolve(good)
     await tick()
-    h.reads[2].reject(new Error('old failure'))
+    reads[2].reject(new Error('old failure'))
     await tick()
-    assert.equal(h.weather.value.temp, 0)
-    h.refresh()
-    h.stopWeatherPolling()
-    assert.equal(h.weather.value, null)
-    h.startWeatherPolling()
-    h.reads[5].resolve(good)
+    expect(get(weather)?.temp).toBe(0)
+    refresh()
+    stopWeatherPolling()
+    expect(get(weather)).toBeNull()
+    startWeatherPolling()
+    reads[5].resolve(good)
     await tick()
-    h.reads[4].resolve({ ...good, weather: { ...good.weather, temp: 99 } })
+    reads[4].resolve({ ...good, weather: { ...good.weather, temp: 99 } })
     await tick()
-    assert.equal(h.weather.value.temp, 0)
-    h.stopWeatherPolling()
-    assert.equal(h.weather.value, null)
+    expect(get(weather)?.temp).toBe(0)
+    stopWeatherPolling()
+    expect(get(weather)).toBeNull()
   })
 })
