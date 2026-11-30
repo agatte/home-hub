@@ -38,6 +38,8 @@ Batch 10 [#620](https://github.com/agatte/home-hub/pull/620) merged at bb4a5487 
 
 Batch 11 [#621](https://github.com/agatte/home-hub/pull/621) merged at daee79e8 and full master CI passed. Batch 12 validates read-only Music Bandit diagnostics counts, nested mode/weather rankings and model parameter types/ranges before rendering, preserves the reported ranking order and zero/empty availability ambiguity, and ignores superseded or post-teardown responses. No backend, selection, learning, playback, access or production changes.
 
+Batch 12 [#622](https://github.com/agatte/home-hub/pull/622) merged at 0925456 and full master CI passed. Batch 13 corrects read-only Insights narratives: validate date/content/flag shape, distinguish HTTP failures from the explicit empty report, preserve undated content, and use Indianapolis calendar arithmetic across midnight and DST. Future dates receive a neutral label; relative labels depend on the viewer clock at render time, not a server timestamp. Escaped Markdown rendering is unchanged. No narrative content, generation, storage, backend, access or production changes.
+
 ### 2026-11-27–28 — Unified redesigned HomeHub delivered (#461 / #157)
 
 **Owner intent:** finish the single redesigned experience rather than extend Music AI or unrelated infrastructure. The earlier Music correction and redesign checkpoint below is historical; the live [#461](https://github.com/agatte/home-hub/issues/461) and [#157](https://github.com/agatte/home-hub/issues/157) remain the acceptance authorities. Preserve previously accepted Home, Control, Settings and Music behavior.

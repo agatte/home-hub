@@ -1,27 +1,23 @@
 <script>
   import { onMount } from 'svelte'
   import { apiGet } from '$lib/api.js'
+  import { parseNarrative, narrativeHeading, formatNarrativeDate } from '$lib/analytics/narrative.js'
 
   /** @type {string} */
   let markdown = ''
   /** @type {string | null} */
   let entryDate = null
-  /** @type {boolean} */
-  let isToday = false
   /** @type {string | null} */
   let loadError = null
   let loading = true
 
   onMount(async () => {
     try {
-      const data = /** @type {any} */ (await apiGet('/api/analytics/digest/daily'))
-      markdown = data?.markdown ?? ''
-      entryDate = data?.date ?? null
-      isToday = !!data?.is_today
+      const data = parseNarrative(await apiGet('/api/analytics/digest/daily'))
+      markdown = data.markdown
+      entryDate = data.date
     } catch (e) {
-      // 404 is expected when no narrative has been generated yet — quiet fallback
-      const msg = e instanceof Error ? e.message : 'Failed to load narrative'
-      if (!String(msg).includes('404')) loadError = msg
+      loadError = e instanceof Error && e.message ? e.message : 'Failed to load narrative'
     } finally {
       loading = false
     }
@@ -79,28 +75,7 @@
     return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   }
 
-  /** @param {string | null} iso */
-  function formatDateLabel(iso) {
-    if (!iso) return ''
-    const d = new Date(`${iso}T00:00:00`)
-    return d.toLocaleDateString(undefined, {
-      weekday: 'long', month: 'long', day: 'numeric',
-    })
-  }
-
-  $: headingLabel = (() => {
-    if (loading) return 'Narrative'
-    if (!entryDate) return 'Narrative'
-    if (isToday) return "Today's narrative"
-    // Pull the most-recent stored narrative — typically yesterday, but
-    // could be older if the agent hasn't run for a few days.
-    const today = new Date()
-    today.setHours(0, 0, 0, 0)
-    const yesterday = new Date(today.getTime() - 86400000)
-    const entry = new Date(`${entryDate}T00:00:00`)
-    if (entry.getTime() === yesterday.getTime()) return "Yesterday's narrative"
-    return 'Recent narrative'
-  })()
+  $: headingLabel = loading ? 'Narrative' : narrativeHeading(entryDate)
 </script>
 
 <section class="narrative-card">
@@ -108,7 +83,7 @@
     <div class="narrative-titles">
       <span class="narrative-eyebrow">{headingLabel}</span>
       {#if entryDate}
-        <span class="narrative-subtitle">{formatDateLabel(entryDate)}</span>
+        <span class="narrative-subtitle">{formatNarrativeDate(entryDate)}</span>
       {/if}
     </div>
   </header>
