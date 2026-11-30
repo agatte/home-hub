@@ -1,9 +1,12 @@
 <script>
   import { onMount, onDestroy } from 'svelte'
   import { apiGet } from '$lib/api.js'
-  import { Activity, Cpu, HardDrive, MemoryStick, Radio, Shield, Thermometer, Wifi } from 'lucide-svelte'
+  import { buildVitalChips, latestVitalRefresh, vitalStatus } from '$lib/vitals.js'
+  import { Activity, HardDrive, MemoryStick, Radio, Shield, Thermometer, Wifi } from 'lucide-svelte'
 
   const POLL_MS = 30_000
+  const icons = { radio: Radio, activity: Activity, shield: Shield, thermometer: Thermometer, memory: MemoryStick, disk: HardDrive, wifi: Wifi }
+  const requests = latestVitalRefresh()
 
   /** @type {any} */
   let vitals = null
@@ -11,12 +14,8 @@
   /** @type {ReturnType<typeof setInterval> | null} */
   let timer = null
 
-  async function refresh() {
-    try {
-      vitals = await apiGet('/api/vitals')
-    } catch {
-      vitals = { status: 'error', metrics: {} }
-    }
+  function refresh() {
+    return requests.refresh(() => apiGet('/api/vitals'), value => { vitals = value })
   }
 
   onMount(() => {
@@ -26,6 +25,7 @@
 
   onDestroy(() => {
     if (timer) clearInterval(timer)
+    requests.invalidate()
   })
 
   /** @param {string | undefined} status */
@@ -36,98 +36,8 @@
     return 'rgba(255,255,255,0.35)'
   }
 
-  $: m = vitals?.metrics ?? {}
-  $: overall = vitals?.status ?? 'ok'
-  $: chips = buildChips(m)
-
-  /** @param {any} metrics */
-  function buildChips(metrics) {
-    /** @type {{key: string, label: string, value: string, status: string, icon: any}[]} */
-    const out = []
-    if (metrics.hue) {
-      out.push({
-        key: 'hue',
-        label: 'Hue',
-        value: metrics.hue.connected ? 'on' : 'off',
-        status: metrics.hue.status,
-        icon: Radio,
-      })
-    }
-    if (metrics.sonos) {
-      out.push({
-        key: 'sonos',
-        label: 'Sonos',
-        value: metrics.sonos.connected ? 'on' : 'off',
-        status: metrics.sonos.status,
-        icon: Radio,
-      })
-    }
-    if (metrics.fusion) {
-      const c = metrics.fusion.confidence
-      const v = c == null ? '—' : `${Math.round(c * 100)}%`
-      out.push({
-        key: 'fusion',
-        label: 'ML',
-        value: v,
-        status: metrics.fusion.status,
-        icon: Activity,
-      })
-    }
-    if (metrics.pihole) {
-      const blocked = metrics.pihole.blocked ?? 0
-      out.push({
-        key: 'pihole',
-        label: 'PiHole',
-        value: formatCount(blocked),
-        status: metrics.pihole.status,
-        icon: Shield,
-      })
-    }
-    if (metrics.cpu_temp) {
-      out.push({
-        key: 'cpu',
-        label: 'CPU',
-        value: `${metrics.cpu_temp.celsius}°`,
-        status: metrics.cpu_temp.status,
-        icon: Thermometer,
-      })
-    }
-    if (metrics.memory) {
-      out.push({
-        key: 'memory',
-        label: 'Mem',
-        value: `${metrics.memory.percent}%`,
-        status: metrics.memory.status,
-        icon: MemoryStick,
-      })
-    }
-    if (metrics.disk) {
-      out.push({
-        key: 'disk',
-        label: 'Disk',
-        value: `${metrics.disk.percent}%`,
-        status: metrics.disk.status,
-        icon: HardDrive,
-      })
-    }
-    if (typeof metrics.websocket_clients === 'number') {
-      out.push({
-        key: 'ws',
-        label: 'WS',
-        value: String(metrics.websocket_clients),
-        status: 'ok',
-        icon: Wifi,
-      })
-    }
-    return out
-  }
-
-  /** @param {number} n */
-  function formatCount(n) {
-    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-    if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
-    return String(n)
-  }
+  $: overall = vitalStatus(vitals?.status)
+  $: chips = buildVitalChips(vitals?.metrics)
 </script>
 
 <div class="vital-strip" class:vital-strip-error={overall === 'error'} class:vital-strip-warn={overall === 'warn'}>
@@ -147,7 +57,7 @@
       {#each chips as chip (chip.key)}
         <span class="vital-chip" title="{chip.label}: {chip.value} ({chip.status})">
           <span class="vital-chip-dot" style="background: {dotColor(chip.status)}"></span>
-          <svelte:component this={chip.icon} size={11} strokeWidth={2.2} />
+          <svelte:component this={icons[chip.icon]} size={11} strokeWidth={2.2} />
           <span class="vital-chip-label">{chip.label}</span>
           <span class="vital-chip-value">{chip.value}</span>
         </span>
