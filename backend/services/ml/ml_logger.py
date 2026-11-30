@@ -613,7 +613,7 @@ class MLDecisionLogger:
             logger.error(
                 "Failed to compare strategies: %s", exc, exc_info=True,
             )
-            return {}
+            raise
 
     async def compute_override_rate(
         self, days: int = 7, window_minutes: int = 5,
@@ -687,11 +687,4 @@ class MLDecisionLogger:
             logger.error(
                 "Failed to compute override rate: %s", exc, exc_info=True,
             )
-            return {
-                "total_manual": 0,
-                "overrides": 0,
-                "cold_switches": 0,
-                "overrides_per_day": 0,
-                "window_minutes": window_minutes,
-                "window_days": days,
-            }
+            raise
