@@ -81,7 +81,7 @@
     <div class="house-card apartment">
       <div>
         <h3>Lighting overview</h3>
-        <p class="description">Existing schematic with last reported fixture values. Missing values may appear unlit; this is not a measured floor plan or physical confirmation.</p>
+        <p class="description">Schematic of reported fixture states. Unknown and unreachable states are marked separately; this is not a measured floor plan or physical confirmation.</p>
       </div>
       {#if $connected && $deviceStatus.hue}
         <ApartmentViz />
