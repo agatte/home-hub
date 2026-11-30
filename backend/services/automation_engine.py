@@ -151,6 +151,7 @@ from backend.services.light_state_calculator import (  # noqa: E402
     get_time_period as _calc_get_time_period,
     resolve_evening_start as _calc_resolve_evening_start,
     interpolate_gaming_state,
+    compose_generic_gaming_twilight,
     lerp_light_state as _lerp_light_state,
     lux_to_multiplier,
     morning_ramp as _morning_ramp,
@@ -1800,7 +1801,7 @@ class AutomationEngine:
             and physical is not None and physical()
         )
         colored = "hue" in state.get("2", {}) or "sat" in state.get("2", {})
-        if colored or manual:
+        if colored or manual or mode == "gaming":
             # Only generic static plans. Named games retain their
             # director/profile authority, including Rust and League of Legends.
             eligible = bool(
@@ -1839,11 +1840,16 @@ class AutomationEngine:
         }
         now = now or self._now() if eligible else now
         floor = self._desk_floor_for_period(
-            period, now, mode=mode, colored=colored,
+            period, now, mode=mode, colored=colored or mode == "gaming",
         ) if eligible else None
         result = apply_desk_camera_fill(
             state, mode, period, ema, baseline, eligible=eligible, floor_override=floor,
         )
+        # Generic Gaming's warm-white L2 uses the same lift-only desk
+        # contract as its accepted ScreenSync frames. Do not let a physical
+        # receipt dim the canonical Gaming target.
+        if mode == "gaming" and eligible and result.get("2", {}).get("bri", 0) < state.get("2", {}).get("bri", 0):
+            result = state
         progress = self._twilight_progress(period, now) if eligible else None
         if progress is not None and result.get("2", {}).get("on") is True:
             # Ease the policy as well as the authored scene: General/day had
@@ -1902,7 +1908,10 @@ class AutomationEngine:
 
     def _desk_floor_for_period(self, period, now, *, mode=None, colored=False):
         """Share the same easing with the legacy Watching overlay."""
-        floor = None
+        # Generic Gaming uses its existing colored-fill comfort envelope
+        # even when the functional lamp is warm white. The route and static
+        # path share this exact fallback as well as the transition floors.
+        floor = DESK_COLORED_FILL.get(period) if mode == "gaming" and colored else None
         if period in {"evening", "night"}:
             schedule = self._schedule_config.weekday if now.weekday() < 5 else self._schedule_config.weekend
             hour = schedule.winddown_start_hour if period == "evening" else schedule.late_night_start_hour
@@ -5608,7 +5617,9 @@ class AutomationEngine:
         """
         if mode not in {"general", "working", "watching", "gaming", "relax", "social", "cooking"}:
             return state
-        if mode == "gaming" and self._current_game:
+        # Gaming twilight has its own schedule-aware resolver. Never replace
+        # its composed targets with the older activity-table daytime values.
+        if mode == "gaming" and (period == "evening" or self._current_game):
             return state
         schedule = self._schedule_config.weekday if now.weekday() < 5 else self._schedule_config.weekend
         left, right, progress = None, None, None
@@ -6131,6 +6142,7 @@ class AutomationEngine:
         # still owns context overlays, protected lights, effects and dedup.
         gaming_resolution: Optional[GamingResolution] = None
         gaming_scheduled_interpolation = False
+        gaming_twilight_progress = None
         game = self._current_game
         mode_states = {"day": {}} if mode == "gaming" else _get_mode_state_table(mode, game)
         if mode_states is not None:
@@ -6145,6 +6157,27 @@ class AutomationEngine:
                     light_id: light.copy()
                     for light_id, light in gaming_resolution.state.items()
                 }
+                # Generic (including unknown-game fallback) stays functional
+                # at early sunset. Use the same schedule-aware daytime
+                # resolver as the actual preceding Gaming period.
+                twilight = self._twilight_progress(period, now)
+                if (
+                    twilight is not None
+                    and gaming_resolution.selected_profile.game_slug is None
+                ):
+                    daytime = resolve_gaming_lighting(
+                        GamingContext(
+                            game_slug=game,
+                            schedule_type=gaming_context.schedule_type,
+                            period="day",
+                        )
+                    )
+                    if daytime.selected_profile.game_slug is None:
+                        state = compose_generic_gaming_twilight(
+                            daytime.state, state, twilight,
+                        )
+                        gaming_twilight_progress = twilight
+                        gaming_scheduled_interpolation = True
                 # Preserve the existing gradual evening→night evolution. The
                 # helper refuses CT↔HSB intermediate targets, so a future
                 # incompatible profile simply takes the explicit phased path
@@ -6185,10 +6218,26 @@ class AutomationEngine:
                             )
                             gaming_scheduled_interpolation = True
                         except ValueError:
-                            # The phase handler below performs color-space
-                            # changes only after an acknowledged dim/settle
-                            # boundary.
-                            pass
+                            # Keep CT functional fixtures in their current
+                            # color space while easing brightness toward the
+                            # night target. The acknowledged phase handler
+                            # still owns actual CT/HSB changes at night.
+                            if gaming_resolution.selected_profile.game_slug is None:
+                                for lid, light in state.items():
+                                    target = night_resolution.state[lid]
+                                    try:
+                                        state[lid] = interpolate_gaming_state(
+                                            {lid: light}, {lid: target}, progress,
+                                        )[lid]
+                                    except ValueError:
+                                        if "bri" in light and "bri" in target:
+                                            state[lid] = {
+                                                **light,
+                                                "bri": int(light["bri"] + (
+                                                    target["bri"] - light["bri"]
+                                                ) * progress),
+                                            }
+                                gaming_scheduled_interpolation = True
             elif "day" in mode_states:
                 # Time-aware mode: blend evening → night during the 30-min ramp window
                 schedule = (
@@ -6310,9 +6359,19 @@ class AutomationEngine:
             if not working_day_composed:
                 state = self._apply_lux_multiplier(state, mode)
             if not working_day_composed:
-                state = self._functional_weather_brightness(state, mode, period)
-            if not working_day_composed:
-                state = self._gaming_day_surround_brightness(state, mode, period)
+                # Preserve the day weather/lux contribution at the exact
+                # sunset boundary; ease it out with the authored CT ramp.
+                # Both endpoints use the same ordinary owner-aware pipeline.
+                if gaming_twilight_progress is not None:
+                    day_weather = self._functional_weather_brightness(state, mode, "day")
+                    day_weather = self._gaming_day_surround_brightness(day_weather, mode, "day")
+                    evening_weather = self._functional_weather_brightness(state, mode, period)
+                    state = compose_generic_gaming_twilight(
+                        day_weather, evening_weather, gaming_twilight_progress,
+                    )
+                else:
+                    state = self._functional_weather_brightness(state, mode, period)
+                    state = self._gaming_day_surround_brightness(state, mode, period)
             if not working_day_composed:
                 state = self._apply_zone_overlay(state, mode, period, now=now)
             if (
@@ -6456,7 +6515,7 @@ class AutomationEngine:
                         # Keep the ordinary composed baseline (and final caps).
                         frame_state = state
                         l2 = state.get("2", {})
-                        if ("hue" in l2 and isinstance(gaming_frame_l2_bri, (int, float))
+                        if (isinstance(gaming_frame_l2_bri, (int, float))
                                 and l2.get("bri", 0) > gaming_frame_l2_bri):
                             frame_state = {**state, "2": {**l2, "bri": gaming_frame_l2_bri}}
                         if isinstance(applied, LightApplyResult):
