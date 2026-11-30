@@ -476,10 +476,13 @@ ACTIVITY_LIGHT_STATES: dict[str, dict[str, Any]] = {
         # stage. Kitchen pair stays matched. Lands true now that gaming was
         # dropped from LUX_MODES (no more living-room-camera dimming).
         "evening": {
-            "1": {"on": True, "bri": 65,  "hue": 47000, "sat": 190},
-            "2": {"on": True, "bri": 150, "hue": 46920, "sat": 190},
-            "3": {"on": True, "bri": 40,  "hue": 39500, "sat": 195},
-            "4": {"on": True, "bri": 40,  "hue": 39500, "sat": 195},
+            # #370: sunset is not bedtime. Keep the functional surround warm
+            # white while active; L5/L6 retain the authored gaming signature.
+            # Candidate values require lived calibration, not photometry.
+            "1": {"on": True, "bri": 145, "ct": 370},
+            "2": {"on": True, "bri": 205, "ct": 370},
+            "3": {"on": True, "bri": 100, "ct": 370},
+            "4": {"on": True, "bri": 100, "ct": 370},
             "5": {"on": True, "bri": 75,  "hue": 48000, "sat": 170},
             "6": {"on": True, "bri": 185, "hue": 45000, "sat": 165},
         },
@@ -1349,6 +1352,29 @@ def interpolate_gaming_state(
         for light_id in ALL_LIGHT_IDS
         if light_id in state_a and light_id in state_b
     }
+
+
+GAMING_TWILIGHT_FUNCTIONAL_IDS = ("1", "2", "3", "4")
+
+
+def compose_generic_gaming_twilight(
+    daytime: Mapping[str, Mapping[str, Any]],
+    evening: Mapping[str, Mapping[str, Any]],
+    progress: float,
+) -> dict[str, dict[str, Any]]:
+    """Ease the functional CT surround without alternating color spaces.
+
+    Accents keep the evening target throughout the ramp: their existing
+    acknowledged CT/HSB handoff runs once, not at every interpolation tick.
+    Called only for generic-resolved Gaming, never Rust or a game profile.
+    """
+    result = _clone_gaming_state(evening)
+    for lid in GAMING_TWILIGHT_FUNCTIONAL_IDS:
+        if "ct" in daytime[lid] and "ct" in evening[lid]:
+            result[lid] = interpolate_gaming_light_state(
+                daytime[lid], evening[lid], progress,
+            )
+    return result
 
 
 GENERIC_GAMING_LIGHTING_PROFILE = GameLightingProfile(

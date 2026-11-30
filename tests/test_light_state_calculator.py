@@ -1830,3 +1830,25 @@ class TestWeatherMatrix249:
             for light in state.values():
                 if light.get("on", True) and "ct" in light:
                     assert light["ct"] >= 333
+
+
+@pytest.mark.parametrize("schedule_type", ["weekday", "weekend"])
+@pytest.mark.parametrize("game", [None, "unknown_game", "valheim"])
+def test_generic_gaming_twilight_keeps_functional_white(schedule_type, game):
+    from backend.services.light_state_calculator import compose_generic_gaming_twilight
+
+    day = resolve_gaming_lighting(GamingContext(game, schedule_type, "day")).state
+    eve = resolve_gaming_lighting(GamingContext(game, schedule_type, "evening")).state
+    start = compose_generic_gaming_twilight(day, eve, 0)
+    middle = compose_generic_gaming_twilight(day, eve, 0.5)
+    end = compose_generic_gaming_twilight(day, eve, 1)
+    assert end == eve
+    assert [eve[lid]["bri"] for lid in ("1", "2", "3", "4")] == [145, 205, 100, 100]
+    for lid in ("1", "2", "3", "4"):
+        assert start[lid] == day[lid]
+        assert eve[lid]["bri"] <= middle[lid]["bri"] <= day[lid]["bri"]
+        assert "ct" in middle[lid] and "hue" not in middle[lid]
+    assert start["5"] == middle["5"] == end["5"]
+    assert start["6"] == middle["6"] == end["6"]
+    assert middle["3"] == middle["4"]
+    assert compose_generic_gaming_twilight(day, eve, 0.5) == middle

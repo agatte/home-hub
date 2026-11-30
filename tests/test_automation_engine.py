@@ -7339,25 +7339,58 @@ class TestGamingResolutionIntegration:
         await engine.report_activity("gaming", source="pc_agent")
 
         assert engine.get_gaming_diagnostics()["transition_reason"] == "scheduled_evolution"
-        # B (L2/L5/L6) masks and reaches its target before the functional
-        # A group (L1/L3/L4) masks, so no whole-room low-brightness phase.
-        assert engine._transition_boundary.wait_for_settle.await_count == 4
+        # Only accents cross color space. Functional L1-L4 stay useful.
+        assert engine._transition_boundary.wait_for_settle.await_count == 2
         assert calls
         assert all(not ("ct" in state and "hue" in state) for _, state in calls)
-        low = [
-            (index, light_id)
-            for index, (light_id, state) in enumerate(calls)
-            if state.get("bri", 255) <= 20
-        ]
-        bedroom_accent_low = [index for index, light_id in low if light_id in {"2", "5", "6"}]
-        functional_low = [index for index, light_id in low if light_id in {"1", "3", "4"}]
-        assert {light_id for _, light_id in low} == set(ALL_LIGHT_IDS)
-        assert max(bedroom_accent_low) < min(functional_low)
-        first_functional_mask = min(functional_low)
-        assert {
-            light_id for light_id, state in calls[:first_functional_mask]
-            if light_id in {"2", "5", "6"} and "hue" in state
-        } == {"2", "5", "6"}
+        assert {lid for lid, state in calls if state.get("bri", 255) <= 20} == {"5", "6"}
+        assert all("ct" in state for lid, state in calls if lid in {"1", "2", "3", "4"})
+        assert {lid for lid, state in calls if "hue" in state} == {"5", "6"}
+        calls.clear()
+        await engine.report_activity("gaming", source="pc_agent")
+        assert calls == []
+        assert engine.get_gaming_diagnostics()["transition_reason"] == "steady"
+
+    @pytest.mark.parametrize("game", [None, "unknown_game"])
+    @pytest.mark.parametrize("weather", [None, "rain"])
+    async def test_winter_sunset_gaming_keeps_ct_surround_and_screen_plan(
+        self, engine, mock_hue, game, weather,
+    ):
+        sync = ScreenSyncService(
+            mock_hue, target_light_ids=["2", "5"],
+            transition_boundary=engine._transition_boundary,
+        )
+        engine._screen_sync = sync
+        sunset = datetime(2026, 11, 29, 17, 20, tzinfo=TZ)
+        engine._weather_service = SimpleNamespace(
+            get_cached=lambda: {"sunset": sunset.timestamp()},
+            get_actuator_context=lambda: None,
+        )
+        engine._get_current_weather_condition = lambda: weather
+        engine._now = lambda: sunset - timedelta(seconds=1)
+        calls = self._record_writes(mock_hue)
+        engine._transition_boundary.wait_for_settle = AsyncMock()
+        factors = [{"key": "game", "value": game}] if game else []
+        await engine.report_activity("gaming", source="pc_agent", factors=factors)
+        before = {lid: mock_hue._lights[lid]["bri"] for lid in ("1", "2", "3", "4")}
+        for seconds in (0, 420, 900, 1799, 1800, 1800):
+            calls.clear()
+            engine._now = lambda: sunset + timedelta(seconds=seconds)
+            await engine.report_activity("gaming", source="pc_agent", factors=factors)
+            for lid in ("1", "2", "3", "4"):
+                target = engine._last_applied_per_light[lid]
+                assert "ct" in target and "hue" not in target
+                assert target["ct"] >= 333
+                assert target["bri"] >= {"1": 145, "2": 205, "3": 100, "4": 100}[lid]
+                assert target["bri"] <= before[lid]
+                if seconds == 0:
+                    assert target["bri"] == before[lid]
+            assert engine._last_applied_per_light["3"] == engine._last_applied_per_light["4"]
+            assert all(lid in {"5", "6"} for lid, s in calls if s.get("bri", 255) <= 20)
+            if seconds > 0:
+                assert not any(s.get("bri", 255) <= 20 for _, s in calls)
+            assert sync._accepted_gaming_targets["2"] == engine._last_applied_per_light["2"]
+        assert calls == []
 
     async def test_night_to_late_night_same_space_evolution_stays_deduplicable(
         self, engine, mock_hue,
@@ -7444,7 +7477,7 @@ class TestGamingResolutionIntegration:
 
         async def fail_bedroom_mask(light_id, state):
             nonlocal failed_once
-            if str(light_id) == "2" and state.get("ct") == 250 and not failed_once:
+            if str(light_id) == "5" and state.get("ct") == 250 and not failed_once:
                 failed_once = True
                 return False
             return await original(light_id, state)
@@ -7453,13 +7486,13 @@ class TestGamingResolutionIntegration:
         await engine.report_activity("gaming", source="pc_agent")
 
         assert engine._current_gaming_resolution is None
-        assert not any(light_id == "2" and "hue" in state for light_id, state in calls)
-        assert "2" in engine._gaming_handoff_retry_baseline
+        assert not any(light_id == "5" and "hue" in state for light_id, state in calls)
+        assert "5" in engine._gaming_handoff_retry_baseline
 
         calls.clear()
         await engine.report_activity("gaming", source="pc_agent")
-        assert any(light_id == "2" and state.get("ct") == 250 for light_id, state in calls)
-        assert any(light_id == "2" and "hue" in state for light_id, state in calls)
+        assert any(light_id == "5" and state.get("ct") == 250 for light_id, state in calls)
+        assert any(light_id == "5" and "hue" in state for light_id, state in calls)
         assert engine._current_gaming_resolution is not None
 
     async def test_forced_gaming_entry_uses_pre_resend_ct_baseline(
@@ -7522,7 +7555,7 @@ class TestGamingResolutionIntegration:
         original = mock_hue.set_light
 
         async def fail_mask(light_id, state):
-            if str(light_id) == "2" and state.get("ct") == 250:
+            if str(light_id) == "5" and state.get("ct") == 250:
                 return False
             return await original(light_id, state)
 
@@ -7558,7 +7591,7 @@ class TestGamingResolutionIntegration:
 
         assert calls
         assert engine.get_gaming_diagnostics()["transition_reason"] == "scene_release"
-        assert mock_hue._lights["1"]["bri"] == 65
+        assert mock_hue._lights["1"]["bri"] == 145
 
     async def test_native_gaming_scene_release_retries_until_composition_is_accepted(
         self, engine, mock_hue, mock_hue_v2,
@@ -8191,10 +8224,13 @@ class TestNightComfort370:
     @pytest.mark.parametrize("period", ["day", "evening", "night", "late_night"])
     def test_room_source_context_matrix(self, comfort_engine, mode, period):
         from itertools import product
-        from backend.services.light_applicator import mode_physical_validator
+        from backend.services.light_applicator import mode_apply_epoch, mode_physical_validator
         engine = comfort_engine
         engine._now = lambda: datetime(2026, 11, 5, 19, 0, tzinfo=TZ)
-        floors = {"evening": 110, "night": 90, "late_night": 70}
+        if mode == "gaming":
+            engine._current_mode = "gaming"
+        floors = ({"evening": 160, "night": 120, "late_night": 95}
+                  if mode == "gaming" else {"evening": 110, "night": 90, "late_night": 70})
         # 7 x 4 x 4 x 4 x 4 x 3 = 5,376 synthetic composition rows.
         for bedroom, latitude, zone, screen in product(
             ["dark", "bright", "stale", "missing"],
@@ -8215,9 +8251,15 @@ class TestNightComfort370:
             state = {"2": l2, "5": {"on": True, "bri": 14, "ct": 400},
                      "3": {"on": True, "bri": 45}, "4": {"on": True, "bri": 45}}
             token = mode_physical_validator.set(lambda: True)
+            # A warm-white Gaming fixture needs the same explicit epoch
+            # as its colored counterpart; the colored negative case still
+            # deliberately has no owner epoch.
+            owner = mode_apply_epoch.set((engine._mode_transition_revision, engine.effective_mode)
+                                         if mode == "gaming" and screen != "colored" else None)
             try:
                 out = engine._compose_desk_camera_fill(state, mode, period)
             finally:
+                mode_apply_epoch.reset(owner)
                 mode_physical_validator.reset(token)
             expected = 1
             if zone == "desk" and period in floors and screen != "colored":
@@ -8367,7 +8409,12 @@ class TestNightComfort370:
                 assert not ("ct" in light and ("hue" in light or "sat" in light))
                 assert light.get("ct", 333) >= 333
         if "ct" in targets[0]["2"] and targets[0]["2"].get("on"):
-            assert targets[0]["2"]["bri"] > targets[1]["2"]["bri"]
+            if mode == "gaming":
+                # The useful authored baseline already exceeds the floor;
+                # neither bright nor dark lux may reduce it.
+                assert targets[0]["2"]["bri"] == targets[1]["2"]["bri"] == 205
+            else:
+                assert targets[0]["2"]["bri"] > targets[1]["2"]["bri"]
         elif mode in {"gaming", "relax", "social"} and targets[0]["2"].get("on"):
             assert targets[0]["2"]["bri"] >= targets[1]["2"]["bri"]
             assert targets[0]["2"]["bri"] >= {"evening": 176, "night": 132, "late_night": 105}[period]
