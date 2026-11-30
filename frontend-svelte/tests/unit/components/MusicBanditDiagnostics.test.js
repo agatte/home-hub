@@ -69,4 +69,30 @@ describe('MusicBanditDiagnostics', () => {
     await screen.findByText(/No arm rankings reported/)
     expect(vi.mocked(apiGet).mock.calls).toEqual(Array(3).fill(['/api/music/bandit-status']))
   })
+
+  it('rejects malformed snapshots and accepts a later valid retry', async () => {
+    vi.mocked(apiGet).mockResolvedValueOnce({ ...snapshot, top_arms: { relax: { any: [null] } } })
+      .mockResolvedValueOnce(snapshot)
+    const { component } = render(MusicBanditDiagnostics)
+    await component.refresh()
+    expect(await screen.findByText(/Bandit diagnostics unavailable/)).toBeInTheDocument()
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh diagnostics' }))
+    expect(await screen.findByText('Evening playlist')).toBeInTheDocument()
+  })
+
+  it('keeps the latest refresh when an older request finishes later', async () => {
+    /** @type {(value: any) => void} */
+    let resolveOlder = () => {}
+    vi.mocked(apiGet).mockReturnValueOnce(new Promise(resolve => { resolveOlder = resolve }))
+      .mockResolvedValueOnce(snapshot)
+    const { component } = render(MusicBanditDiagnostics)
+    const older = component.refresh()
+    await component.refresh()
+    expect(await screen.findByText('Evening playlist')).toBeInTheDocument()
+    resolveOlder(empty)
+    await older
+    expect(screen.getByText('Evening playlist')).toBeInTheDocument()
+    expect(screen.queryByText(/No arm rankings reported/)).not.toBeInTheDocument()
+  })
+
 })
