@@ -12,6 +12,7 @@ import { sonos as sonosStore } from './sonos.js'
 import { weather as weatherStore } from './weather.js'
 import { lights as lightsStore } from './lights.js'
 import { debounced } from './_debounce.js'
+import { decisionDisplayMode, matchingFusionConfidence } from '../components/sector-board/decisionPresentation.js'
 
 const VOTER_KEYS = ['process', 'camera', 'audio', 'rules']
 // pipeline payload uses backend-canonical keys for voters; we map for our id space.
@@ -255,8 +256,9 @@ export const sectorBoard = debounced(
     // briefly at boot (fusion evaluates from signals; automation can be
     // ahead via WS mode_update) and during overrides. Voter wedges still
     // independently surface their own votes via `sector.mode`.
-    const fusedMode = $automation?.mode || output?.mode || fusion?.fused_mode || 'idle'
-    const fusedConfidence = fusion?.fused_confidence ?? 0
+    const fusedMode = $automation?.mode || output?.mode || 'unknown'
+    const displayMode = decisionDisplayMode(fusedMode, $automation?.house_state)
+    const fusedConfidence = matchingFusionConfidence(displayMode === fusedMode ? fusedMode : null, fusion)
     const overrideActive = !!$automation?.override_user_owned
     const dndActive = !!$automation?.dnd?.enabled
     const modeSource = overrideActive
@@ -266,6 +268,7 @@ export const sectorBoard = debounced(
     return {
       mode: {
         current: fusedMode,
+        displayMode,
         confidence: fusedConfidence,
         source: modeSource,
         override: overrideActive,

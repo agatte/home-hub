@@ -171,7 +171,7 @@
 
       <!-- The mode nucleus sits on top so it can transform across other elements. -->
       <ModeNucleusV2
-        mode={$sectorBoard.mode.current}
+        mode={$sectorBoard.mode.displayMode}
         confidence={$sectorBoard.mode.confidence}
         {cx}
         {cy}
