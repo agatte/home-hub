@@ -1,6 +1,6 @@
 <script>
   import { lights } from '$lib/stores/lights.js'
-  import { lightStateToCSS } from '$lib/utils/lightColor.js'
+  import { apartmentFixture } from './apartmentPresentation.js'
 
   /** @type {Record<string, {on: boolean, bri?: number, hue?: number, sat?: number, ct?: number, colormode?: string}> | null} */
   export let previewLightStates = null
@@ -44,33 +44,21 @@
     { x: 230, y: 162, text: 'KITCHEN' },
   ]
 
-  function effectiveState(id, liveMap) {
-    if (previewLightStates && previewLightStates[id]) {
-      return previewLightStates[id]
-    }
-    return liveMap[id] || { on: false }
-  }
-
   function glowRadius(state) {
-    if (!state?.on) return 4
-    const bri = state.bri ?? 128
-    // sqrt scaling flattens the curve — high bri doesn't balloon
-    const t = Math.sqrt(bri / 254)
-    return 10 + t * 12
+    if (!state.appearanceKnown || state.brightness === null) return 4
+    return 10 + Math.sqrt(state.brightness / 254) * 12
   }
 
   function glowOpacity(state) {
-    if (!state?.on) return 0.06
-    const bri = state.bri ?? 128
-    const t = Math.sqrt(bri / 254)
-    return 0.3 + t * 0.45
+    if (!state.appearanceKnown || state.brightness === null) return 0
+    return 0.3 + Math.sqrt(state.brightness / 254) * 0.45
   }
 
   $: liveMap = $lights
 </script>
 
 <div class="apartment-viz" class:previewing={previewLightStates != null}>
-  <svg viewBox="0 0 400 270" xmlns="http://www.w3.org/2000/svg">
+  <svg viewBox="0 0 400 270" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Apartment lighting schematic; fixture states are listed below">
     <defs>
       <filter id="bloom" x="-100%" y="-100%" width="300%" height="300%">
         <feGaussianBlur in="SourceGraphic" stdDeviation="6" />
@@ -166,8 +154,8 @@
 
     <!-- Bloom layer -->
     {#each Object.entries(LIGHT_POSITIONS) as [id, pos]}
-      {@const state = effectiveState(id, liveMap)}
-      {@const color = lightStateToCSS(state)}
+      {@const state = apartmentFixture(id, liveMap, previewLightStates)}
+      {@const color = state.color}
       {@const r = glowRadius(state)}
       {@const opacity = glowOpacity(state)}
       <circle
@@ -181,8 +169,8 @@
 
     <!-- Main glow -->
     {#each Object.entries(LIGHT_POSITIONS) as [id, pos]}
-      {@const state = effectiveState(id, liveMap)}
-      {@const color = lightStateToCSS(state)}
+      {@const state = apartmentFixture(id, liveMap, previewLightStates)}
+      {@const color = state.color}
       {@const r = glowRadius(state)}
       {@const opacity = glowOpacity(state)}
       <circle
@@ -196,20 +184,21 @@
 
     <!-- Center dots -->
     {#each Object.entries(LIGHT_POSITIONS) as [id, pos]}
-      {@const state = effectiveState(id, liveMap)}
-      {@const color = lightStateToCSS(state)}
+      {@const state = apartmentFixture(id, liveMap, previewLightStates)}
+      {@const color = state.color}
       <circle
         cx={pos.x} cy={pos.y} r="3"
-        fill={state?.on ? color : 'rgba(255,255,255,0.1)'}
-        stroke="rgba(255,255,255,0.25)"
+        fill={state.on === true ? color : state.on === false ? 'rgba(255,255,255,0.1)' : 'none'}
+        stroke={state.on === null ? "rgba(255,255,255,0.65)" : "rgba(255,255,255,0.25)"}
         stroke-width="0.5"
+        stroke-dasharray={state.on === null ? "2 1" : undefined}
         class="light-dot"
       />
     {/each}
 
     <!-- Light name labels -->
     {#each Object.entries(LIGHT_POSITIONS) as [id, pos]}
-      {@const state = effectiveState(id, liveMap)}
+      {@const state = apartmentFixture(id, liveMap, previewLightStates)}
       {@const name = liveMap[id]?.name ?? pos.label ?? `Light ${id}`}
       <text
         x={pos.x} y={pos.y + 17}
@@ -243,6 +232,13 @@
       >LIVE TRY</text>
     {/if}
   </svg>
+  <p class="legend">Glowing: on with reported or desired appearance. Dim dot: off. Dashed ring: unknown / unreachable. An on state with incomplete appearance has a solid neutral dot. Preview entries are desired; other entries are reported.</p>
+  <ul class="fixture-status" aria-label="Fixture states">
+    {#each Object.entries(LIGHT_POSITIONS) as [id, pos]}
+      {@const state = apartmentFixture(id, liveMap, previewLightStates)}
+      <li>{liveMap[id]?.name ?? pos.label ?? `Light ${id}`}: {state.source} {state.status}{state.on === true && !state.appearanceKnown ? ' (appearance unavailable)' : ''}</li>
+    {/each}
+  </ul>
 </div>
 
 <style>
@@ -258,6 +254,10 @@
     height: auto;
     display: block;
   }
+
+  .legend, .fixture-status { color: rgba(255,255,255,0.7); font-size: 0.75rem; }
+  .legend { margin: 0.25rem 0; }
+  .fixture-status { margin: 0; padding-left: 1.2rem; }
 
   .light-bloom, .light-glow, .light-dot {
     transition: r 0.8s ease, fill 0.8s ease, opacity 0.8s ease;
