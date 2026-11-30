@@ -1,65 +1,19 @@
 <script>
   import { pipeline } from '$lib/stores/pipeline.js'
-  import { modeColor, modeLabel } from '$lib/theme.js'
+  import { modeColor } from '$lib/theme.js'
+  import { decisionModeLabel } from '../sector-board/decisionPresentation.js'
+  import { historicalMode, historicalDescription, historyRows, historyTime } from './historyPresentation.js'
 
   let open = false
-
-  function formatAgo(iso) {
-    if (!iso) return ''
-    const diff = (Date.now() - new Date(iso).getTime()) / 1000
-    if (diff < 60)    return 'just now'
-    if (diff < 3600)  return `${Math.floor(diff / 60)}m ago`
-    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`
-    return `${Math.floor(diff / 86400)}d ago`
-  }
-
-  function formatTime(iso) {
-    if (!iso) return ''
-    const d = new Date(iso)
-    return d.toLocaleTimeString('en-US', {
-      hour: '2-digit', minute: '2-digit', hour12: false,
-      timeZone: 'America/Indiana/Indianapolis',
-    })
-  }
-
-  function entryMode(entry) {
-    return entry.fusion?.fused_mode || entry.resolution?.effective_mode || 'idle'
-  }
-
-  function entryDescription(entry) {
-    if (entry.fusion) {
-      const f = entry.fusion
-      const conf = Math.round((f.fused_confidence ?? 0) * 100)
-      const total = f.total_signals ?? Object.keys(f.signals || {}).length
-      const agreeing = Object.values(f.signals || {}).filter((s) => s?.agrees).length
-      return `${modeLabel(f.fused_mode)} (${conf}%) · ${agreeing}/${total} agree`
-    }
-    if (entry.resolution) {
-      return `${modeLabel(entry.resolution.effective_mode)} via ${
-        (entry.resolution.winning_input || '').replace(/_/g, ' ')
-      }`.trim()
-    }
-    return 'State refresh'
-  }
-
-  $: history = $pipeline.history || []
-  $: lastEntry = history.length ? history[history.length - 1] : null
-  $: prevEntry = history.length >= 2 ? history[history.length - 2] : null
-
-  /** Best-effort summary of the most recent state change. */
-  $: summary = (() => {
-    if (!lastEntry) return 'No signal activity yet'
-    const mode = entryMode(lastEntry)
-    const prevMode = prevEntry ? entryMode(prevEntry) : null
-    if (prevMode && prevMode !== mode) {
-      return `${modeLabel(prevMode)} → ${modeLabel(mode)}`
-    }
-    return modeLabel(mode)
-  })()
-
-  $: summaryColor = modeColor(lastEntry ? entryMode(lastEntry) : 'idle')
-  $: ago = formatAgo(lastEntry?.timestamp)
-  $: reversed = [...history].reverse()
+  $: history = historyRows($pipeline.history)
+  $: lastEntry = history.rows[0]
+  $: prevEntry = history.rows[1]
+  $: mode = historicalMode(lastEntry)
+  $: prevMode = historicalMode(prevEntry)
+  $: summary = history.status === 'invalid' ? 'History unavailable' : !history.rows.length ? 'No history reported' :
+    prevEntry && prevMode !== 'unknown' && mode !== 'unknown' && prevMode !== mode ? `${decisionModeLabel(prevMode)} \u2192 ${decisionModeLabel(mode)}` : decisionModeLabel(mode)
+  $: summaryColor = modeColor(mode)
+  $: ago = historyTime(lastEntry?.timestamp).ago
 </script>
 
 <button
@@ -80,16 +34,19 @@
 
 {#if open}
   <div class="drawer">
-    {#if reversed.length === 0}
-      <div class="empty">No history yet — signals will accumulate here</div>
+    {#if history.status === 'invalid'}
+      <div class="empty">History unavailable</div>
+    {:else if history.rows.length === 0}
+      <div class="empty">No history reported</div>
     {:else}
+      {#if history.status === 'partial'}<div class="empty">Some history entries are unavailable</div>{/if}
       <ul class="history-list">
-        {#each reversed as entry, i (entry.timestamp + i)}
-          {@const mode = entryMode(entry)}
+        {#each history.rows as entry, i (i)}
+          {@const mode = historicalMode(entry)}
           <li class="history-row">
             <span class="hdot" style="background: {modeColor(mode)}"></span>
-            <span class="htime">{formatTime(entry.timestamp)}</span>
-            <span class="hdesc">{entryDescription(entry)}</span>
+            <span class="htime">{historyTime(entry?.timestamp).time}</span>
+            <span class="hdesc">{historicalDescription(entry)}</span>
           </li>
         {/each}
       </ul>
