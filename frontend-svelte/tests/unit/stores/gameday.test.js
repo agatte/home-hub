@@ -17,10 +17,24 @@ beforeEach(() => {
     lastCelebration: null,
     schedule: [],
     scheduleLoaded: false,
+    scheduleFailed: false,
   })
 })
 
 describe('Game Day viewer sync store', () => {
+  it.each([null, { games: [] }, new Error('offline')])('marks an invalid or failed schedule unavailable', async (result) => {
+    vi.mocked(apiGet).mockResolvedValueOnce({}).mockResolvedValueOnce({ status: 'no-game' })
+    if (result instanceof Error) vi.mocked(apiGet).mockRejectedValueOnce(result)
+    else vi.mocked(apiGet).mockResolvedValueOnce(result)
+    await fetchGamedayInitial()
+    expect(get(gameday)).toMatchObject({ schedule: [], scheduleLoaded: true, scheduleFailed: true })
+  })
+
+  it('accepts an empty schedule as a successful read', async () => {
+    vi.mocked(apiGet).mockResolvedValueOnce({}).mockResolvedValueOnce({ status: 'no-game' }).mockResolvedValueOnce([])
+    await fetchGamedayInitial()
+    expect(get(gameday)).toMatchObject({ schedule: [], scheduleLoaded: true, scheduleFailed: false })
+  })
   it('keeps canonical and viewer-aligned state separate', () => {
     dispatchGamedayMessage('gameday_state', { status: 'in-progress', clock: '8:00' })
     dispatchGamedayMessage('gameday_viewer_state', { status: 'in-progress', clock: '8:30' })

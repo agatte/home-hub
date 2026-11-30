@@ -46,6 +46,20 @@ describe('buildPrototypePresentation', () => {
     expect(view.scoreOpp).toBe('--')
   })
 
+  it('distinguishes an unavailable schedule from an empty one', () => {
+    const view = buildPrototypePresentation(null, [], true, true)
+    expect(view.periodLabel).toBe('UNAVAILABLE')
+    expect(view.subline).toBe('SCHEDULE UNAVAILABLE')
+    expect(view.sideSecondary).toBe('SCHEDULE UNAVAILABLE')
+  })
+
+  it('does not invent scores for incomplete or invalid game snapshots', () => {
+    const view = buildPrototypePresentation({ status: 'in-progress', score_colts: 0, score_opp: null })
+    expect(view.scoreColts).toBe(0)
+    expect(view.scoreOpp).toBe('--')
+    expect(buildPrototypePresentation({ status: 'final', score_colts: -1 }).scoreColts).toBe('--')
+  })
+
   it('preserves authoritative live score, clock, possession, and drive data', () => {
     const drive = { plays: 6, yards: 48, elapsed: '2:11' }
     const view = buildPrototypePresentation({

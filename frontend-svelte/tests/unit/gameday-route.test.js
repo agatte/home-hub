@@ -17,6 +17,7 @@ const EMPTY_STATE = {
   lastCelebration: null,
   schedule: [],
   scheduleLoaded: true,
+  scheduleFailed: false,
 }
 
 beforeEach(() => {
@@ -72,6 +73,6 @@ describe('Game Day presentation and navigation polish', () => {
     expect(stadium).toContain('@media (max-aspect-ratio: 5/4)')
     expect(stadium.match(/\{view\.scoreColts\}/g)).toHaveLength(1)
     expect(stadium.match(/\{view\.scoreOpp\}/g)).toHaveLength(1)
-    expect(stadium).toContain('buildPrototypePresentation(live, schedule, scheduleLoaded)')
+    expect(stadium).toContain('buildPrototypePresentation(live, schedule, scheduleLoaded, $gameday.scheduleFailed)')
   })
 })

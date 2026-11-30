@@ -12,9 +12,11 @@
 
 ## Recent meaningful sessions
 
-### 2026-11-29 - Read-only history maintenance (#504 / #14)
+### 2026-11-29 - Batched low-risk maintenance (#504 / #14 / #253)
 
 Owner selected coherent low-risk maintenance batches, with Valheim explicitly shelved until requested again. Offline history parsing reproduced impossible date normalization and contradictory recent-activity counts. The candidate shares strict UTC/calendar validation between Journal and recent activity, rejects repeated event IDs and inconsistent totals, and adds regression assertions to the existing frontend unit suite. No stored event data, automation, or live devices are changed. See [#504](https://github.com/agatte/home-hub/issues/504) for exact test/release evidence and [#14](https://github.com/agatte/home-hub/issues/14) for remaining history provenance/coverage; neither is accepted merely by this correction. [#370](https://github.com/agatte/home-hub/issues/370) remains pending natural sunset acceptance.
+
+Batch 1 [#611](https://github.com/agatte/home-hub/pull/611) merged at 7a3ee574 and full master CI passed. Batch 2 addresses read-only Game Day presentation: distinguish failed schedule reads from a successful empty list, discard retained schedule on a fresh feed, and display unknown scores rather than invented zeros; preserve viewer-clock authority and all actuation behavior. See #504 for candidate tests and integration gates. This does not establish #253 natural-game operational acceptance. Obsolete #432 closed unmerged with original branch and historical evidence preserved.
 
 ### 2026-11-27–28 — Unified redesigned HomeHub delivered (#461 / #157)
 
