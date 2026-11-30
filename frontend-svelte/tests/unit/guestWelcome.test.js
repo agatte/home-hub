@@ -18,7 +18,7 @@ beforeEach(() => {
   guestState.set({ ...base, sonos: { state: 'disconnected', has_art: false } })
   vi.mocked(initGuestState).mockClear()
 })
-afterEach(cleanup)
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 it('provides explicit guest-only entry points without requiring a live speaker report', () => {
   render(GuestWelcome)
@@ -62,4 +62,25 @@ it('keeps the established guest routes, owner return and guarded controls', () =
   expect(navigation).toContain('aria-current=')
   expect(wifi).toContain('<GuestWifiWidget quietAtlas />')
   for (const handler of ['activateScene(scene.name)', 'activateVibe(vibe.name)', 'togglePlayPause', 'skipNext', 'handBack', 'sendToast']) expect(vibe).toContain(handler)
+})
+
+it('shows reported guest plant health and the service watering fields', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ plant_summary: { total: 3, healthy: 1, needs_attention: 1, needs_water: 1, overdue: 0, next_watering: { plant: 'Fern', label: 'today' } } }) }))
+  const { default: GuestPlants } = await import('../../src/routes/guest/plants/+page.svelte')
+  render(GuestPlants)
+  expect(await screen.findByText('Fern — today')).toBeInTheDocument()
+  expect(screen.getByText('1 thirsty')).toBeInTheDocument()
+  vi.unstubAllGlobals()
+})
+
+it('does not invent missing guest health and rejects inconsistent counts', async () => {
+  const { default: GuestPlants } = await import('../../src/routes/guest/plants/+page.svelte')
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ plant_summary: { total: 2, needs_attention: 0 } }) }))
+  const view = render(GuestPlants)
+  expect(await screen.findByText('—')).toBeInTheDocument()
+  view.unmount()
+  vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({ plant_summary: { total: 1, needs_water: 0, overdue: 1 } }) })
+  render(GuestPlants)
+  expect(await screen.findByText('Plant information is unavailable right now.')).toBeInTheDocument()
+  vi.unstubAllGlobals()
 })

@@ -1,8 +1,9 @@
 ﻿<script>
   import { onMount } from 'svelte'
   import { Sprout, Droplets } from 'lucide-svelte'
+  import { plantSummary } from '$lib/plantSummary.js'
 
-  /** @type {{ total?: number, needs_water?: number, overdue?: number, healthy?: number, needs_attention?: number, next_watering?: any } | null} */
+  /** @type {ReturnType<typeof plantSummary>} */
   let summary = null
   let loaded = false
   let unavailable = false
@@ -15,7 +16,7 @@
         return
       }
       const body = await res.json()
-      summary = body.plant_summary ?? null
+      summary = plantSummary(body?.plant_summary)
     } catch {
       unavailable = true
     } finally {
@@ -24,15 +25,7 @@
   })
 
   $: nextWatering = summary?.next_watering
-  $: nextWateringText = (() => {
-    if (!nextWatering) return null
-    if (typeof nextWatering === 'string') return nextWatering
-    if (nextWatering.name && nextWatering.due_in) {
-      return `${nextWatering.name} — ${nextWatering.due_in}`
-    }
-    if (nextWatering.name) return nextWatering.name
-    return null
-  })()
+
 </script>
 
 <svelte:head>
@@ -71,19 +64,19 @@
           <div class="stat-label">Total</div>
         </div>
         <div class="stat">
-          <div class="stat-value">{summary.healthy ?? (summary.total ?? 0) - (summary.needs_attention ?? 0)}</div>
+          <div class="stat-value">{summary.healthy ?? '—'}</div>
           <div class="stat-label">Healthy</div>
         </div>
       </div>
     </section>
 
-    {#if nextWateringText}
+    {#if nextWatering}
       <section class="guest-card">
         <div class="card-head">
           <Droplets size={20} strokeWidth={1.5} />
           <h2>Next watering</h2>
         </div>
-        <p class="next-water">{nextWateringText}</p>
+        <p class="next-water">{nextWatering.plant} — {nextWatering.label}</p>
       </section>
     {/if}
   {/if}
