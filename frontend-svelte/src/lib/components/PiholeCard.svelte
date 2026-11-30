@@ -1,27 +1,27 @@
 <script>
   import { onMount, onDestroy } from 'svelte'
   import { apiGet } from '$lib/api.js'
+  import { formatCount, formatPercent, isCount, summaryFromResponse } from './piholeStats.js'
 
-  /** @type {{ total_queries: number, blocked: number, percent_blocked: number, domains_on_blocklist: number, active_clients: number, unique_domains: number, forwarded: number, cached: number } | null} */
+  /** @type {Record<string, unknown> | null} */
   let stats = null
   let error = false
   let refreshInterval
 
+  let requestVersion = 0
+
   async function fetchStats() {
+    const version = ++requestVersion
     try {
       const resp = await apiGet('/api/pihole/stats')
-      stats = resp.pihole
-      error = false
+      if (version !== requestVersion) return
+      stats = summaryFromResponse(resp)
+      error = stats === null
     } catch {
+      if (version !== requestVersion) return
+      stats = null
       error = true
     }
-  }
-
-  /** @param {number} n */
-  function fmtNum(n) {
-    if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M'
-    if (n >= 1_000) return (n / 1_000).toFixed(1) + 'K'
-    return n.toLocaleString()
   }
 
   onMount(() => {
@@ -30,6 +30,7 @@
   })
 
   onDestroy(() => {
+    requestVersion++
     clearInterval(refreshInterval)
   })
 </script>
@@ -43,26 +44,26 @@
         </svg>
       </div>
       <div class="pihole-blocked">
-        <span class="pihole-pct">{stats.percent_blocked}%</span>
+        <span class="pihole-pct">{formatPercent(stats.percent_blocked)}</span>
         <span class="pihole-label">blocked</span>
       </div>
     </div>
 
     <div class="pihole-stats">
       <div class="pihole-stat">
-        <span class="pihole-stat-value">{fmtNum(stats.total_queries)}</span>
+        <span class="pihole-stat-value">{formatCount(stats.total_queries)}</span>
         <span class="pihole-stat-label">queries</span>
       </div>
       <div class="pihole-stat">
-        <span class="pihole-stat-value">{fmtNum(stats.blocked)}</span>
+        <span class="pihole-stat-value">{formatCount(stats.blocked)}</span>
         <span class="pihole-stat-label">blocked</span>
       </div>
       <div class="pihole-stat">
-        <span class="pihole-stat-value">{fmtNum(stats.domains_on_blocklist)}</span>
+        <span class="pihole-stat-value">{formatCount(stats.domains_on_blocklist)}</span>
         <span class="pihole-stat-label">blocklist</span>
       </div>
       <div class="pihole-stat">
-        <span class="pihole-stat-value">{stats.active_clients}</span>
+        <span class="pihole-stat-value">{isCount(stats.active_clients) ? stats.active_clients : 'Unknown'}</span>
         <span class="pihole-stat-label">clients</span>
       </div>
     </div>
