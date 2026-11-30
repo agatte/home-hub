@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/svelte'
 import { guestState, initGuestState } from '$lib/stores/guest.js'
 import GuestWelcome from '../../src/routes/guest/+page.svelte'
+import GuestBar from '../../src/routes/guest/bar/+page.svelte'
 import layout from '../../src/routes/guest/+layout@.svelte?raw'
 import navigation from '../../src/lib/components/GuestBottomNav.svelte?raw'
 import wifi from '../../src/routes/guest/wifi/+page.svelte?raw'
@@ -84,4 +85,13 @@ it('does not invent missing guest health and rejects inconsistent counts', async
   render(GuestPlants)
   expect(await screen.findByText('Plant information is unavailable right now.')).toBeInTheDocument()
   vi.unstubAllGlobals()
+})
+
+it('renders only valid guest bar counts and boolean party status', async () => {
+  const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ bar_summary: { total_bottles: 0, makeable_count: '5', party_mode: 'false' } }) })
+  vi.stubGlobal('fetch', fetcher)
+  render(GuestBar)
+  expect(await screen.findByText('0')).toBeInTheDocument()
+  expect(screen.getByText('—')).toBeInTheDocument()
+  expect(screen.queryByText('Party mode')).toBeNull()
 })

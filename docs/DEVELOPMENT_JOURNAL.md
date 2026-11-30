@@ -26,6 +26,8 @@ Batch 4 [#614](https://github.com/agatte/home-hub/pull/614) merged at 67e9f3bd a
 
 Batch 5 [#615](https://github.com/agatte/home-hub/pull/615) merged at 4be8279f and full master CI passed. Batch 6 reconciles owner and guest Plants summaries with the existing service contract: clear failed reads, validate counts without invented health, display reported attention and incomplete health, and use the reported next-watering plant/label fields. Preserve the embedded app and guest access; upstream cached fallback freshness remains unresolved. No provider, watering, access-policy or device changes.
 
+Batch 6 [#616](https://github.com/agatte/home-hub/pull/616) merged at 0a6f4bb0 and full master CI passed. Batch 7 corrects read-only Home Bar summary rendering: clear failed or missing summaries, ignore superseded summary reads, preserve actual zero and distinguish invalid counts, and show party mode only on an explicit true boolean. Existing app entry, URL and guest disclosure stay unchanged; provider cached fallback and the external suggestion-field contract remain unresolved. No party actions, provider or production changes.
+
 ### 2026-11-27–28 — Unified redesigned HomeHub delivered (#461 / #157)
 
 **Owner intent:** finish the single redesigned experience rather than extend Music AI or unrelated infrastructure. The earlier Music correction and redesign checkpoint below is historical; the live [#461](https://github.com/agatte/home-hub/issues/461) and [#157](https://github.com/agatte/home-hub/issues/157) remain the acceptance authorities. Preserve previously accepted Home, Control, Settings and Music behavior.
