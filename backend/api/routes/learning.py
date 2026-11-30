@@ -97,17 +97,20 @@ async def get_accuracy(request: Request, days: int = 7) -> dict:
 async def compare_strategies(request: Request, days: int = 14) -> dict:
     """A/B comparison of fusion vs rule-engine vs process-priority accuracy.
 
-    All three strategies are evaluated on the same fusion-decision row
-    set (where ``actual_mode`` has been backfilled), so the comparison
-    is apples-to-apples. Useful for deciding whether fusion actually
-    beats the pre-fusion process-priority baseline.
+    Strategies start from the same backfilled fusion-decision rows.
+    Missing, stale or untrusted signal votes are skipped, so sample
+    counts can differ. Interpret accuracy alongside those counts.
     """
     ml_log = _get_ml_logger(request)
     window = max(1, min(days, 90))
+    try:
+        strategies = await ml_log.compare_strategies(days=window)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Strategy comparison unavailable") from exc
     return {
         "status": "ok",
         "window_days": window,
-        "strategies": await ml_log.compare_strategies(days=window),
+        "strategies": strategies,
     }
 
 
@@ -124,11 +127,16 @@ async def get_override_rate(
     """
     ml_log = _get_ml_logger(request)
     window = max(1, min(window_minutes, 60))
+    try:
+        rate_7d = await ml_log.compute_override_rate(days=7, window_minutes=window)
+        rate_30d = await ml_log.compute_override_rate(days=30, window_minutes=window)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Override rate unavailable") from exc
     return {
         "status": "ok",
         "window_minutes": window,
-        "7d": await ml_log.compute_override_rate(days=7, window_minutes=window),
-        "30d": await ml_log.compute_override_rate(days=30, window_minutes=window),
+        "7d": rate_7d,
+        "30d": rate_30d,
     }
 
 

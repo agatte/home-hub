@@ -20,6 +20,8 @@ Batch 1 [#611](https://github.com/agatte/home-hub/pull/611) merged at 7a3ee574 a
 
 Batch 2 [#612](https://github.com/agatte/home-hub/pull/612) merged at 4b901d22 and full master CI passed. Batch 3 corrects Insights autonomy diagnostics: unavailable versus absent data, valid finite rate/accuracy values, and explicitly shadow-only fusion eligibility; the backend internal-error zero-metric ambiguity remains a separate finding. No learner, authority or actuation change. Closed CI-only #490 after proving its original source stack was merged with the identical tested tree; branch and history preserved.
 
+Batch 3 [#613](https://github.com/agatte/home-hub/pull/613) merged at 062b2f3e and full master CI passed. Batch 4 closes the diagnostic error-response gap: read-only comparison and override-rate endpoints return sanitized HTTP 503 on computation failure, preserving successful zero-count payloads; missing signal votes can yield different sample counts. No learner, database query, storage, authority or actuation changes. #504 tracks validation; #131 real-use acceptance remains open.
+
 ### 2026-11-27–28 — Unified redesigned HomeHub delivered (#461 / #157)
 
 **Owner intent:** finish the single redesigned experience rather than extend Music AI or unrelated infrastructure. The earlier Music correction and redesign checkpoint below is historical; the live [#461](https://github.com/agatte/home-hub/issues/461) and [#157](https://github.com/agatte/home-hub/issues/157) remain the acceptance authorities. Preserve previously accepted Home, Control, Settings and Music behavior.
