@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { compile } from 'svelte/compiler'
-import { readFileSync } from 'node:fs'
+import inputWedge from '../../src/lib/components/sector-board/InputWedge.svelte?raw'
+import lightWedge from '../../src/lib/components/sector-board/LightWedge.svelte?raw'
+import mobileBoard from '../../src/lib/components/sector-board/SectorBoardMobile.svelte?raw'
 import { voterWeightLabel, lightPresentation } from '../../src/lib/components/sector-board/presentation.js'
 
 describe('sector board diagnostic presentation', () => {
@@ -18,8 +20,8 @@ describe('sector board diagnostic presentation', () => {
     expect(lightPresentation({ on: false }).reachable).toBeNull()
     expect(lightPresentation({ reachable: false, on: true }).color).toBe('rgba(80, 80, 90, 0.4)')
   })
-  it.each(['InputWedge', 'LightWedge', 'SectorBoardMobile'])('compiles %s', (name) => {
+  it.each([['InputWedge', inputWedge], ['LightWedge', lightWedge], ['SectorBoardMobile', mobileBoard]])('compiles %s', (name, source) => {
     const filename = `src/lib/components/sector-board/${name}.svelte`
-    expect(() => compile(readFileSync(filename, 'utf8'), { filename })).not.toThrow()
+    expect(() => compile(source, { filename, generate: 'dom', css: 'external' })).not.toThrow()
   })
 })
