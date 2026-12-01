@@ -1848,7 +1848,10 @@ def test_generic_gaming_twilight_keeps_functional_white(schedule_type, game):
         assert start[lid] == day[lid]
         assert eve[lid]["bri"] <= middle[lid]["bri"] <= day[lid]["bri"]
         assert "ct" in middle[lid] and "hue" not in middle[lid]
-    assert start["5"] == middle["5"] == end["5"]
+    for state in (start, middle, end):
+        assert state["5"]["ct"] == state["2"]["ct"]
+        assert state["5"]["bri"] == 75 < state["2"]["bri"]
+        assert "hue" not in state["5"]
     assert start["6"] == middle["6"] == end["6"]
     assert middle["3"] == middle["4"]
     assert compose_generic_gaming_twilight(day, eve, 0.5) == middle

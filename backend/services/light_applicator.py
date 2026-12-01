@@ -260,7 +260,9 @@ class LightApplicator:
             light_commit = receipts.get(light_id, physical_commit)
             if light_commit is not None:
                 authority.bind_source_gate(light_commit.source_context)
-            lease = authority.issue("static_apply", [light_id], intent_only=True)
+            lease = authority.issue(
+                "static_apply", [light_id], intent_only=True, gaming_apply=True,
+            )
             def valid(lid=light_id, captured=lease, guard=receipts.get(light_id)):
                 return (
                     (validator is None or validator())
@@ -370,7 +372,7 @@ class LightApplicator:
         self, states: dict[str, dict], transitiontime: int | None,
     ) -> tuple[LightApplyResult, list[tuple[str, dict, dict]]]:
         """Bridge/cache portion of per-light apply; boundary must be held."""
-        if self._suppressed():
+        if self._suppressed() or not self._transition_boundary.authority.gaming_scope_current():
             return (
                 LightApplyResult(skipped=set(states)),
                 [],
@@ -418,7 +420,9 @@ class LightApplicator:
             else:
                 if receipt is not None:
                     authority = self._transition_boundary.authority
-                    lease = authority.issue("desk_comfort_dedup", [light_id], intent_only=True)
+                    lease = authority.issue(
+                        "desk_comfort_dedup", [light_id], intent_only=True, gaming_apply=True,
+                    )
                     if receipt.commit(authority, lease, light_id, self._st, True) is None:
                         skipped.add(light_id)
                         continue

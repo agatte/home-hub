@@ -1146,6 +1146,29 @@ class ScreenSyncService:
             self._transition_boundary.authority.invalidate()
         self._accepted_gaming_targets = accepted
 
+    def suspend_changed_gaming_targets(
+        self, states: dict[str, dict[str, Any]], *, protected: set[str] | None = None,
+    ) -> None:
+        """Revoke outdated generic replay before a replacement can reach Hue.
+
+        Preserve existing physical claims and stronger owners; only an accepted
+        replacement may establish a new replay target. Fresh old leases cannot
+        survive this publication, including frames queued behind a handoff.
+        """
+        changed = {
+            lid for lid, old in self._accepted_gaming_targets.items()
+            if states.get(lid) != old
+        }
+        self.suspend_gaming_targets(changed | (protected or set()))
+
+    def suspend_gaming_targets(self, light_ids: set[str]) -> None:
+        """Revoke replay without disturbing physical ownership or its freshness."""
+        suspended = light_ids & self._accepted_gaming_targets.keys()
+        if suspended:
+            self._transition_boundary.authority.invalidate(suspended)
+            for lid in suspended:
+                self._accepted_gaming_targets.pop(lid, None)
+
     def clear_accepted_gaming_state(self) -> None:
         """Suspend composed Gaming authority outside an accepted static plan."""
         if self._accepted_gaming_targets:

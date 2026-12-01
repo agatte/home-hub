@@ -101,6 +101,73 @@ async def test_generation_scope_aba_and_restart():
 
 
 @pytest.mark.asyncio
+async def test_gaming_scope_revokes_only_captured_gaming_leases():
+    boundary = LightingTransitionBoundary(Hue())
+    authority = boundary.authority
+    manual = authority.issue("manual", ["2"])
+    sync = authority.issue("screen_sync", ["5"])
+    manual_queue = authority.capture_manual_queue("2")
+    entered, superseded = asyncio.Event(), asyncio.Event()
+
+    async def older():
+        token = authority.begin_gaming_apply()
+        try:
+            old = authority.issue("static_apply", ["6"], intent_only=True, gaming_apply=True)
+            effect = authority.issue("effect_reconcile", None, intent_only=True, gaming_apply=True)
+            unscoped = authority.issue("independent", ["6"], intent_only=True)
+            async with boundary.serialized():
+                assert authority.valid(old) and authority.valid(effect)
+                def valid():
+                    return authority.valid(old)
+                valid.dispatch_lease = old
+                # Capture the same immutable lease snapshot the V1 worker consumes.
+                allowed, snapshot = boundary.validate_dispatch(valid)
+                # validate_dispatch requires a delegated epoch for validators.
+                # Capture inside a real delegated write instead of forging one.
+                assert not allowed and snapshot is None
+
+                async def check_worker():
+                    allowed, snapshot = boundary.validate_dispatch(valid)
+                    assert allowed and boundary.dispatch_snapshot_valid(snapshot)
+                    entered.set()
+                    await superseded.wait()
+                    assert not boundary.dispatch_snapshot_valid(snapshot)
+                    return True
+
+                assert await boundary.run_write(check_worker, validator=valid)
+                assert not authority.gaming_scope_current()
+                assert not authority.valid(old) and not authority.valid(effect)
+                assert authority.valid(manual) and authority.valid(sync)
+                assert authority.valid(unscoped)
+                assert authority.promote_manual_queue(manual_queue) is not None
+                nested = authority.begin_gaming_apply()
+                try:
+                    assert not authority.gaming_scope_current()
+                    recaptured = authority.issue("static_apply", ["6"], intent_only=True, gaming_apply=True)
+                    assert not authority.valid(recaptured)
+                finally:
+                    authority.end_gaming_apply(nested)
+        finally:
+            authority.end_gaming_apply(token)
+
+    task = asyncio.create_task(older())
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        token = authority.begin_gaming_apply()
+        try:
+            assert authority.gaming_scope_current()
+            fresh = authority.issue("static_apply", ["6"], intent_only=True, gaming_apply=True)
+        finally:
+            authority.end_gaming_apply(token)
+    finally:
+        superseded.set()
+        await task
+    async with boundary.serialized():
+        assert authority.valid(fresh)
+        assert authority.valid(manual) and authority.valid(sync)
+
+
+@pytest.mark.asyncio
 async def test_child_task_does_not_inherit_boundary_authority():
     boundary = LightingTransitionBoundary(Hue())
     entered = asyncio.Event()

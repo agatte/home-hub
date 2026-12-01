@@ -108,8 +108,10 @@ class EffectManager:
         guard = getattr(physical, "acceptance_guard", None)
         if guard is not None:
             authority.bind_source_gate(guard.source_context)
+        if not authority.gaming_scope_current():
+            return None
         authority.invalidate(light_ids)
-        return authority.issue(producer, light_ids, intent_only=True)
+        return authority.issue(producer, light_ids, intent_only=True, gaming_apply=True)
 
     def _attach_effect_acceptance(self, current, checkpoint, physical, *, strict_release=True):
         """Separate repeatable loop policy from each target's raw receipt.
