@@ -8,6 +8,7 @@ itself, but any newer semantic/lifecycle/owner intent still revokes them.
 from __future__ import annotations
 
 from contextlib import nullcontext
+from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass
 from typing import Iterable
@@ -121,6 +122,7 @@ class LightingLease:
     light_generations: tuple[tuple[str, int], ...]
     whole_generation: int | None = None
     intent_only: bool = False
+    gaming_generation: int | None = None
 
 
 @dataclass(frozen=True)
@@ -151,6 +153,10 @@ class LightingAuthority:
         # semantic owner. Existing raw and intent-only leases are unchanged.
         self._manual_queue_global = 0
         self._manual_queue_lights: dict[str, int] = {}
+        # Same-Activity Gaming plans supersede only their own command leases.
+        # Do not revoke manual, transit, ScreenSync or other producers here.
+        self._gaming_generation = 0
+        self._gaming_scope = ContextVar('homehub_gaming_apply_scope', default=None)
 
     def bind_source_gate(self, gate) -> None:
         """Bind this authority only; called before engine publication begins.
@@ -167,6 +173,23 @@ class LightingAuthority:
 
     def publication_gate(self):
         return self._source_gate() if self._source_gate is not None else nullcontext()
+
+    def begin_gaming_apply(self):
+        """Capture one Gaming intent; nested calls cannot renew an old scope."""
+        generation = self._gaming_scope.get()
+        if generation is None:
+            with self.publication_gate():
+                self._gaming_generation += 1
+                generation = self._gaming_generation
+        return self._gaming_scope.set(generation)
+
+    def end_gaming_apply(self, token) -> None:
+        self._gaming_scope.reset(token)
+
+    def gaming_scope_current(self) -> bool:
+        generation = self._gaming_scope.get()
+        with self.publication_gate():
+            return generation is None or generation == self._gaming_generation
 
     def invalidate(
         self,
@@ -260,6 +283,7 @@ class LightingAuthority:
         light_ids: Iterable[str] | None,
         *,
         intent_only: bool = False,
+        gaming_apply: bool = False,
     ) -> LightingLease:
         """Capture current authority. None means whole-apartment scope."""
         ids = None if light_ids is None else sorted(set(map(str, light_ids)))
@@ -284,6 +308,7 @@ class LightingAuthority:
                 ),
                 whole_generation=whole_generation,
                 intent_only=intent_only,
+                gaming_generation=self._gaming_scope.get() if gaming_apply else None,
             )
 
     def valid(self, lease: LightingLease | None) -> bool:
@@ -312,6 +337,8 @@ class LightingAuthority:
             whole_generation = self._whole
         return bool(
             lease.global_generation == global_generation
+            and (lease.gaming_generation is None
+                 or lease.gaming_generation == self._gaming_generation)
             and (
                 lease.whole_generation is None
                 or lease.whole_generation == whole_generation

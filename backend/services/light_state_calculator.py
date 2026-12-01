@@ -477,13 +477,13 @@ ACTIVITY_LIGHT_STATES: dict[str, dict[str, Any]] = {
         # dropped from LUX_MODES (no more living-room-camera dimming).
         "evening": {
             # #370: sunset is not bedtime. Keep the functional surround warm
-            # white while active; L5/L6 retain the authored gaming signature.
+            # white while active; L5 shares the bedroom warmth, L6 retains the accent.
             # Candidate values require lived calibration, not photometry.
             "1": {"on": True, "bri": 145, "ct": 370},
             "2": {"on": True, "bri": 205, "ct": 370},
             "3": {"on": True, "bri": 100, "ct": 370},
             "4": {"on": True, "bri": 100, "ct": 370},
-            "5": {"on": True, "bri": 75,  "hue": 48000, "sat": 170},
+            "5": {"on": True, "bri": 75,  "ct": 370},
             "6": {"on": True, "bri": 185, "hue": 45000, "sat": 165},
         },
         "night": {
@@ -1364,8 +1364,8 @@ def compose_generic_gaming_twilight(
 ) -> dict[str, dict[str, Any]]:
     """Ease the functional CT surround without alternating color spaces.
 
-    Accents keep the evening target throughout the ramp: their existing
-    acknowledged CT/HSB handoff runs once, not at every interpolation tick.
+    L5 follows L2 color temperature at its subordinate evening brightness.
+    L6 keeps the evening accent; its acknowledged color handoff runs once.
     Called only for generic-resolved Gaming, never Rust or a game profile.
     """
     result = _clone_gaming_state(evening)
@@ -1374,6 +1374,8 @@ def compose_generic_gaming_twilight(
             result[lid] = interpolate_gaming_light_state(
                 daytime[lid], evening[lid], progress,
             )
+    if "ct" in result["2"] and "ct" in result["5"]:
+        result["5"]["ct"] = result["2"]["ct"]
     return result
 
 

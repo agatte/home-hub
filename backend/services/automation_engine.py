@@ -5807,12 +5807,20 @@ class AutomationEngine:
         physical = mode_physical_validator.get()
         if inherited is None:
             physical = self._capture_mode_physical_validator()
+        authority = self._transition_boundary.authority
+        gaming_token = None
+        if mode == "gaming":
+            if physical is not None and not physical():
+                return
+            gaming_token = authority.begin_gaming_apply()
         token = mode_apply_epoch.set(owner)
         physical_token = mode_physical_validator.set(physical)
         receipt_token = mode_light_receipts.set({}) if inherited is None else None
         try:
             await self._apply_mode_under_owner(mode, force_resend=force_resend)
         finally:
+            if gaming_token is not None:
+                authority.end_gaming_apply(gaming_token)
             if receipt_token is not None:
                 mode_light_receipts.reset(receipt_token)
             mode_physical_validator.reset(physical_token)
@@ -5838,12 +5846,20 @@ class AutomationEngine:
         owner = mode_apply_epoch.get()
 
         physical = mode_physical_validator.get()
+        authority = self._transition_boundary.authority
+        if mode == "gaming" and (
+            owner is None or owner != (self._mode_transition_revision, self.effective_mode)
+            or (physical is not None and not physical())
+            or not authority.gaming_scope_current()
+        ):
+            return
 
         def owner_is_current() -> bool:
             return (
                 owner is not None
                 and owner == (self._mode_transition_revision, self.effective_mode)
                 and (physical is None or physical())
+                and authority.gaming_scope_current()
             )
 
         if mode != "gaming" and self._screen_sync is not None:
@@ -6430,6 +6446,21 @@ class AutomationEngine:
                 gaming_transition_reason is not None
                 and self._gaming_crossing_light_ids(state, handoff_baseline)
             )
+            # Prepare the replay baseline before any awaited physical apply.
+            # A failed plan must not leave changed old targets replayable, even
+            # if the failure is on a different fixture. Do not revoke a stronger
+            # physical owner; the ordinary applicator still decides what to skip.
+            frame_state = state
+            if gaming_plan is not None and self._screen_sync is not None:
+                if not owner_is_current():
+                    return
+                l2 = state.get("2", {})
+                if (isinstance(gaming_frame_l2_bri, (int, float))
+                        and l2.get("bri", 0) > gaming_frame_l2_bri):
+                    frame_state = {**state, "2": {**l2, "bri": gaming_frame_l2_bri}}
+                suspend = getattr(self._screen_sync, "suspend_changed_gaming_targets", None)
+                if callable(suspend):
+                    suspend(frame_state, protected=self._protected_light_ids())
             effect_reconcile_needed = self._effect_manager.needs_reconcile(desired_effect)
             if effect_reconcile_needed:
                 # One serialized sequence: force safe targets (including
@@ -6490,6 +6521,17 @@ class AutomationEngine:
             # Activity owns accepted caches and scene/atmosphere publication.
             if not owner_is_current():
                 return
+            if gaming_plan is not None and self._screen_sync is not None:
+                # An unchanged replay target may have been skipped or failed
+                # during a partial apply; it did not acquire this composition.
+                revoke = getattr(self._screen_sync, "suspend_gaming_targets", None)
+                if isinstance(applied, LightApplyResult):
+                    if callable(revoke):
+                        revoke(applied.failed | applied.skipped)
+                elif applied is not True:
+                    clear = getattr(self._screen_sync, "clear_accepted_gaming_state", None)
+                    if callable(clear):
+                        clear()
             if gaming_plan is not None and (
                 applied is True
                 or isinstance(applied, LightApplyResult) and not applied.failed
@@ -6513,11 +6555,6 @@ class AutomationEngine:
                         # Generic frames have no Desk receipt. Never export a
                         # physical-only camera increment into their replay cache.
                         # Keep the ordinary composed baseline (and final caps).
-                        frame_state = state
-                        l2 = state.get("2", {})
-                        if (isinstance(gaming_frame_l2_bri, (int, float))
-                                and l2.get("bri", 0) > gaming_frame_l2_bri):
-                            frame_state = {**state, "2": {**l2, "bri": gaming_frame_l2_bri}}
                         if isinstance(applied, LightApplyResult):
                             # A protected/skipped light did not accept this
                             # composition. Omit it, replacing any older cached

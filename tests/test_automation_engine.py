@@ -7195,7 +7195,7 @@ class TestGamingResolutionIntegration:
         assert engine.get_gaming_diagnostics()["selected_profile"] is None
         assert calls
 
-    async def test_failed_profile_acquisition_retains_accepted_screen_sync_plan(
+    async def test_failed_profile_acquisition_suspends_changed_screen_sync_plan(
         self, engine, mock_hue,
     ):
         sync = ScreenSyncService(
@@ -7224,7 +7224,257 @@ class TestGamingResolutionIntegration:
             "gaming", source="pc_agent", factors=[{"key": "game", "value": "rust"}],
         )
 
-        assert sync._accepted_gaming_targets == accepted
+        assert sync._accepted_gaming_targets == {}
+
+    async def test_partial_sunset_apply_does_not_replay_old_bedroom_targets(
+        self, engine, mock_hue,
+    ):
+        sync = ScreenSyncService(
+            mock_hue, target_light_ids=["2", "5"],
+            transition_boundary=engine._transition_boundary,
+        )
+        engine._screen_sync = sync
+        sunset = datetime(2026, 11, 30, 17, 20, tzinfo=TZ)
+        engine._weather_service = SimpleNamespace(
+            get_cached=lambda: {"sunset": sunset.timestamp()},
+            get_actuator_context=lambda: None,
+        )
+        engine._now = lambda: sunset - timedelta(seconds=1)
+        engine._transition_boundary.wait_for_settle = AsyncMock()
+        await engine.report_activity("gaming", source="pc_agent")
+        before = {lid: target.copy() for lid, target in sync._accepted_gaming_targets.items()}
+        assert before["2"]["ct"] == before["5"]["ct"] == 250
+        original = mock_hue.set_light
+
+        async def fail_accent(light_id, state):
+            if str(light_id) == "6":
+                return False
+            return await original(light_id, state)
+
+        mock_hue.set_light = fail_accent
+        engine._now = lambda: sunset + timedelta(minutes=5)
+        await engine._apply_mode("gaming")
+        after = {lid: engine._last_applied_per_light[lid].copy() for lid in ("2", "5")}
+        assert after["2"] != before["2"]
+        assert after["2"]["ct"] == after["5"]["ct"] >= 333
+        assert after["5"]["bri"] == 75
+        assert sync._accepted_gaming_targets == {}
+        calls = self._record_writes(mock_hue)
+        await sync.apply_color("2", 255, 255, 255, mode="gaming", period="evening")
+        await sync.apply_color("5", 255, 255, 255, mode="gaming", period="evening")
+        assert not any(
+            lid in before and state.get("ct") == before[lid]["ct"]
+            for lid, state in calls
+        ), calls
+        assert calls == []
+        # Successful retry re-establishes only acknowledged current targets.
+        mock_hue.set_light = original
+        await engine._apply_mode("gaming")
+        assert sync._accepted_gaming_targets == after
+        for lid in ("2", "5"):
+            assert await sync.apply_color(lid, 0, 0, 255, mode="gaming", period="evening")
+            assert mock_hue._lights[lid]["ct"] == after[lid]["ct"]
+
+    async def test_overlapping_gaming_apply_cannot_republish_superseded_plan(
+        self, engine, mock_hue,
+    ):
+        sync = ScreenSyncService(
+            mock_hue, target_light_ids=["2", "5"],
+            transition_boundary=engine._transition_boundary,
+        )
+        engine._screen_sync = sync
+        sunset = datetime(2026, 11, 30, 17, 20, tzinfo=TZ)
+        engine._weather_service = SimpleNamespace(
+            get_cached=lambda: {"sunset": sunset.timestamp()},
+            get_actuator_context=lambda: None,
+        )
+        engine._now = lambda: sunset + timedelta(minutes=5)
+        engine._transition_boundary.wait_for_settle = AsyncMock()
+        await engine.report_activity("gaming", source="pc_agent")
+        initial = {lid: target.copy() for lid, target in sync._accepted_gaming_targets.items()}
+        paused = asyncio.Event()
+        resume = asyncio.Event()
+        original_log = engine._applicator._log_successful_writes
+
+        async def pause_first_log(entries):
+            if not paused.is_set():
+                paused.set()
+                await resume.wait()
+            await original_log(entries)
+
+        engine._applicator._log_successful_writes = pause_first_log
+        engine._now = lambda: sunset + timedelta(minutes=10)
+        older = asyncio.create_task(engine._apply_mode("gaming"))
+        try:
+            await asyncio.wait_for(paused.wait(), timeout=5)
+            older_l2 = engine._last_applied_per_light["2"].copy()
+            original = mock_hue.set_light
+
+            async def fail_newer(light_id, state):
+                if str(light_id) == "1":
+                    return False
+                return await original(light_id, state)
+
+            mock_hue.set_light = fail_newer
+            engine._now = lambda: sunset + timedelta(minutes=20)
+            await engine._apply_mode("gaming")
+            assert engine._last_applied_per_light["2"] != older_l2
+        finally:
+            resume.set()
+            await older
+        assert "2" not in sync._accepted_gaming_targets
+        # A genuinely unchanged, acknowledged fixture may remain replayable;
+        # it must be the original accepted state and match the newer apply.
+        for lid, target in sync._accepted_gaming_targets.items():
+            assert target == initial[lid] == engine._last_applied_per_light[lid]
+        calls = self._record_writes(mock_hue)
+        assert not await sync.apply_color("2", 0, 0, 255, mode="gaming", period="evening")
+        assert calls == []
+
+    async def test_superseded_gaming_handoff_cannot_issue_later_phase(
+        self, engine, mock_hue,
+    ):
+        from contextvars import ContextVar
+
+        sync = ScreenSyncService(
+            mock_hue, target_light_ids=["2", "5"],
+            transition_boundary=engine._transition_boundary,
+        )
+        engine._screen_sync = sync
+        sunset = datetime(2026, 11, 30, 17, 20, tzinfo=TZ)
+        engine._weather_service = SimpleNamespace(
+            get_cached=lambda: {"sunset": sunset.timestamp()},
+            get_actuator_context=lambda: None,
+        )
+        engine._now = lambda: sunset - timedelta(seconds=1)
+        await engine.report_activity("gaming", source="pc_agent")
+
+        first_mask = asyncio.Event()
+        resume = asyncio.Event()
+        newer_prepared = asyncio.Event()
+        original_suspend = sync.suspend_changed_gaming_targets
+
+        def observe_prepare(*args, **kwargs):
+            original_suspend(*args, **kwargs)
+            if first_mask.is_set():
+                newer_prepared.set()
+
+        sync.suspend_changed_gaming_targets = observe_prepare
+
+        async def wait_for_settle(_ids):
+            if not first_mask.is_set():
+                first_mask.set()
+                await resume.wait()
+
+        engine._transition_boundary.wait_for_settle = wait_for_settle
+        writer = ContextVar("test_gaming_writer", default="newer")
+        original_write = mock_hue.set_light
+        stale_writes = []
+
+        async def observe_write(light_id, state):
+            if writer.get() == "older" and newer_prepared.is_set():
+                stale_writes.append((str(light_id), state.copy()))
+            return await original_write(light_id, state)
+
+        mock_hue.set_light = observe_write
+
+        async def run_older():
+            token = writer.set("older")
+            try:
+                await engine._apply_mode("gaming")
+            finally:
+                writer.reset(token)
+
+        engine._now = lambda: sunset + timedelta(minutes=5)
+        older = asyncio.create_task(run_older())
+        newer = None
+        try:
+            await asyncio.wait_for(first_mask.wait(), timeout=5)
+            engine._now = lambda: sunset + timedelta(minutes=20)
+            newer = asyncio.create_task(engine._apply_mode("gaming"))
+            await asyncio.wait_for(newer_prepared.wait(), timeout=5)
+        finally:
+            resume.set()
+            await older
+            if newer is not None:
+                await newer
+
+        assert not stale_writes, stale_writes
+
+    async def test_fresh_screen_sync_yields_changed_sunset_plan_after_expiry(
+        self, engine, mock_hue,
+    ):
+        sync = ScreenSyncService(
+            mock_hue, target_light_ids=["2", "5"],
+            transition_boundary=engine._transition_boundary,
+        )
+        engine._screen_sync = sync
+        sunset = datetime(2026, 11, 30, 17, 20, tzinfo=TZ)
+        engine._weather_service = SimpleNamespace(
+            get_cached=lambda: {"sunset": sunset.timestamp()},
+            get_actuator_context=lambda: None,
+        )
+        engine._now = lambda: sunset - timedelta(seconds=1)
+        engine._transition_boundary.wait_for_settle = AsyncMock()
+        await engine.report_activity("gaming", source="pc_agent")
+        for lid in ("2", "5"):
+            assert await sync.apply_color(lid, 0, 0, 255, mode="gaming", period="day")
+        assert sync.fresh_owned_light_ids() == {"2", "5"}
+
+        engine._now = lambda: sunset + timedelta(minutes=5)
+        await engine._apply_mode("gaming")
+        assert sync._accepted_gaming_targets == {}
+        assert sync.fresh_owned_light_ids() == {"2", "5"}
+        # Suspended ordinary frames must not refresh the previous ownership.
+        observed = sync._last_color_at_by_light.copy()
+        for lid in ("2", "5"):
+            assert not await sync.apply_color(lid, 0, 0, 255, mode="gaming", period="evening")
+        assert sync._last_color_at_by_light == observed
+
+        expired = datetime.now(timezone.utc) - timedelta(seconds=10)
+        sync._last_color_at = expired
+        sync._last_color_at_by_light = {"2": expired, "5": expired}
+        await engine._apply_mode("gaming")
+        assert sync._accepted_gaming_targets["2"]["ct"] >= 333
+        assert sync._accepted_gaming_targets["5"]["ct"] == sync._accepted_gaming_targets["2"]["ct"]
+        assert sync._accepted_gaming_targets["5"]["bri"] == 75
+        for lid in ("2", "5"):
+            assert await sync.apply_color(lid, 0, 0, 255, mode="gaming", period="evening")
+
+    @pytest.mark.parametrize("protected", ["manual", "transit"])
+    async def test_partial_failure_revokes_unchanged_protected_replay(
+        self, engine, mock_hue, protected,
+    ):
+        sync = ScreenSyncService(
+            mock_hue, target_light_ids=["2", "5"],
+            transition_boundary=engine._transition_boundary,
+        )
+        engine._screen_sync = sync
+        engine._now = lambda: datetime(2026, 11, 30, 19, 0, tzinfo=TZ)
+        await engine.report_activity("gaming", source="pc_agent")
+        before = sync._accepted_gaming_targets["2"].copy()
+        owners = (engine.manual_light_overrides if protected == "manual"
+                  else engine._transit_light_overrides)
+        owners["5"] = datetime.now(timezone.utc) + timedelta(minutes=1)
+        engine._last_applied_per_light.pop("1")
+        original = mock_hue.set_light
+
+        async def fail_unrelated(light_id, state):
+            if str(light_id) == "1":
+                return False
+            return await original(light_id, state)
+
+        mock_hue.set_light = fail_unrelated
+        await engine._apply_mode("gaming")
+        assert "5" in owners
+        assert sync._accepted_gaming_targets == {"2": before}
+        owners.pop("5")
+        calls = self._record_writes(mock_hue)
+        assert not await sync.apply_color("5", 0, 0, 255, mode="gaming", period="evening")
+        assert calls == []
+        mock_hue.set_light = original
+        await engine._apply_mode("gaming")
+        assert "5" in sync._accepted_gaming_targets
 
     async def test_leaving_gaming_clears_screen_sync_plan(self, engine, mock_hue):
         sync = ScreenSyncService(
@@ -7339,13 +7589,13 @@ class TestGamingResolutionIntegration:
         await engine.report_activity("gaming", source="pc_agent")
 
         assert engine.get_gaming_diagnostics()["transition_reason"] == "scheduled_evolution"
-        # Only accents cross color space. Functional L1-L4 stay useful.
+        # Only L6 crosses color space; the bedroom and functional surround stay warm.
         assert engine._transition_boundary.wait_for_settle.await_count == 2
         assert calls
         assert all(not ("ct" in state and "hue" in state) for _, state in calls)
-        assert {lid for lid, state in calls if state.get("bri", 255) <= 20} == {"5", "6"}
-        assert all("ct" in state for lid, state in calls if lid in {"1", "2", "3", "4"})
-        assert {lid for lid, state in calls if "hue" in state} == {"5", "6"}
+        assert {lid for lid, state in calls if state.get("bri", 255) <= 20} == {"6"}
+        assert all("ct" in state for lid, state in calls if lid in {"1", "2", "3", "4", "5"})
+        assert {lid for lid, state in calls if "hue" in state} == {"6"}
         calls.clear()
         await engine.report_activity("gaming", source="pc_agent")
         assert calls == []
@@ -7390,6 +7640,10 @@ class TestGamingResolutionIntegration:
             if seconds > 0:
                 assert not any(s.get("bri", 255) <= 20 for _, s in calls)
             assert sync._accepted_gaming_targets["2"] == engine._last_applied_per_light["2"]
+            right = engine._last_applied_per_light["5"]
+            assert right["ct"] == engine._last_applied_per_light["2"]["ct"]
+            assert right["bri"] == 75
+            assert sync._accepted_gaming_targets["5"] == right
         assert calls == []
 
     async def test_night_to_late_night_same_space_evolution_stays_deduplicable(
@@ -7475,24 +7729,24 @@ class TestGamingResolutionIntegration:
         original = mock_hue.set_light
         failed_once = False
 
-        async def fail_bedroom_mask(light_id, state):
+        async def fail_accent_mask(light_id, state):
             nonlocal failed_once
-            if str(light_id) == "5" and state.get("ct") == 250 and not failed_once:
+            if str(light_id) == "6" and state.get("ct") == 250 and not failed_once:
                 failed_once = True
                 return False
             return await original(light_id, state)
 
-        mock_hue.set_light = fail_bedroom_mask
+        mock_hue.set_light = fail_accent_mask
         await engine.report_activity("gaming", source="pc_agent")
 
         assert engine._current_gaming_resolution is None
-        assert not any(light_id == "5" and "hue" in state for light_id, state in calls)
-        assert "5" in engine._gaming_handoff_retry_baseline
+        assert not any(light_id == "6" and "hue" in state for light_id, state in calls)
+        assert "6" in engine._gaming_handoff_retry_baseline
 
         calls.clear()
         await engine.report_activity("gaming", source="pc_agent")
-        assert any(light_id == "5" and state.get("ct") == 250 for light_id, state in calls)
-        assert any(light_id == "5" and "hue" in state for light_id, state in calls)
+        assert any(light_id == "6" and state.get("ct") == 250 for light_id, state in calls)
+        assert any(light_id == "6" and "hue" in state for light_id, state in calls)
         assert engine._current_gaming_resolution is not None
 
     async def test_forced_gaming_entry_uses_pre_resend_ct_baseline(
@@ -7555,7 +7809,7 @@ class TestGamingResolutionIntegration:
         original = mock_hue.set_light
 
         async def fail_mask(light_id, state):
-            if str(light_id) == "5" and state.get("ct") == 250:
+            if str(light_id) == "6" and state.get("ct") == 250:
                 return False
             return await original(light_id, state)
 
