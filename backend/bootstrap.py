@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import subprocess
 import uuid
 from contextlib import asynccontextmanager
@@ -63,34 +64,31 @@ async def _safe_shutdown(name: str, factory) -> None:
         app_logger.error("shutdown step %r failed: %s", name, e, exc_info=True)
 
 
-def _compute_build_id() -> str:
-    """
-    Identifier for the running code, used by the frontend to detect deploys
-    over the WebSocket and auto-reload the kiosk dashboard. Prefers the short
-    git SHA so a benign restart on the same commit doesn't trigger a reload;
-    falls back to a per-process UUID if git is unavailable.
+def _capture_build_identity() -> tuple[str, str | None]:
+    """Trusted startup checkout observation, not loaded-code attestation.
 
-    Note: scripts/deploy.sh only restarts home-hub.service when files under
-    backend/ or run.py actually changed in the pulled diff, so empty commits
-    or pure-frontend deploys won't bump this value mid-flight. That's by
-    design — skipping unnecessary backend restarts is what keeps the
-    dashboard responsive during routine deploys.
+    Intentionally stale across deployments that do not restart the backend.
+    Resolve mutable HEAD only once; abbreviation uses that immutable commit.
+    Unknown Git identity uses the existing UUID short-ID fallback, never a SHA.
     """
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "rev-parse", *args], cwd=PROJECT_ROOT,
+            capture_output=True, text=True, timeout=2, check=True,
+        ).stdout.strip()
+
+    full = None
     try:
-        result = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=PROJECT_ROOT,
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=True,
-        )
-        sha = result.stdout.strip()
-        if sha:
-            return sha
-    except (subprocess.SubprocessError, FileNotFoundError, OSError):
+        candidate = git("HEAD^{commit}")
+        if re.fullmatch(r"[0-9a-f]{40}", candidate, flags=re.ASCII):
+            full = candidate
+            short = git("--short", full)
+            if (re.fullmatch(r"[0-9a-f]{4,40}", short, flags=re.ASCII)
+                    and full.startswith(short)):
+                return short, full
+    except (subprocess.SubprocessError, OSError, UnicodeError):
         pass
-    return uuid.uuid4().hex[:8]
+    return uuid.uuid4().hex[:8], full
 
 
 @asynccontextmanager
@@ -99,7 +97,7 @@ async def lifespan(app: FastAPI):
     app.state.bootstrap_ready = False
     app_logger.info("Starting Home Hub...")
 
-    app.state.build_id = _compute_build_id()
+    app.state.build_id, app.state.build_sha = _capture_build_identity()
     app_logger.info(f"Build ID: {app.state.build_id}")
 
     # Initialize database

@@ -8926,12 +8926,21 @@ async def test_active_neutral_detector_release_does_not_become_ambient_relax_370
     ("stale", False), ("future", False), ("missing_time", False),
     ("invalid_input", False), ("inactivity", False), ("aged_receipt", False),
 ])
-async def test_neutral_ambient_relax_freshness_370(mock_hue, mock_hue_v2, mock_ws, case, blocked):
+async def test_neutral_ambient_relax_freshness_370(mock_hue, mock_hue_v2, mock_ws, case, blocked, monkeypatch):
     from dataclasses import replace
+
+    now = datetime(2026, 12, 1, 19, 0, tzinfo=TZ)
+
+    class EveningClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz is not None else now.replace(tzinfo=None)
+
+    # Keep actual schedule and receipt-age decisions on the same evening clock.
+    monkeypatch.setattr("backend.services.automation_engine.datetime", EveningClock)
     engine = AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
-    engine._get_time_period = lambda *args: "evening"
     engine._persist_override_state = AsyncMock()
-    now = datetime.now(tz=TZ)
+    assert engine._get_time_period() == "evening"
     detected = now - timedelta(seconds=20) if case == "stale" else now + timedelta(seconds=20) if case == "future" else now
     device = case if case in {"latitude", "unknown"} else "desktop"
     await engine.report_activity("idle", source="process", factors=[

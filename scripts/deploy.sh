@@ -13,6 +13,11 @@
 #
 # Usage:
 #   ./scripts/deploy.sh
+#   ./scripts/deploy.sh --expected-target <lowercase full 40-hex commit SHA>
+# Exact-target mode requires the fetched origin/master to match on every
+# execution, including self-reexec. A failed reexec can leave HEAD advanced but
+# .last-deployed-sha unchanged; a future broker must reconcile both separately.
+# This is not a lock or an atomicity guarantee against concurrent Git writers.
 #
 # On post-restart health-check failure, the script rolls back to the
 # previously-deployed SHA, re-runs the same install / rebuild steps,
@@ -27,9 +32,21 @@
 #       (or first-time deploy failed and there was nothing to roll back to)
 #   2 — deploy AND rollback failed; system is broken, manual recovery needed
 #   3 — lifecycle hold blocks deployment (Travel / RETURNING_HOME)
-#   4 — production Git contract invalid (branch/remote/upstream/divergence/local edits)
+#   4 — invalid arguments or production Git contract (including target mismatch)
 
 set -euo pipefail
+
+# Parse the entire invocation before any Git mutation. Keep the no-argument
+# operator path; exact-target callers may supply only this one strict option.
+EXPECTED_TARGET=""
+if (( $# != 0 )); then
+    if (( $# != 2 )) || [[ "$1" != "--expected-target" ]] \
+            || [[ ! "$2" =~ ^[0123456789abcdef]{40}$ ]]; then
+        echo "Usage: $0 [--expected-target <lowercase full 40-hex commit SHA>]" >&2
+        exit 4
+    fi
+    EXPECTED_TARGET="$2"
+fi
 
 # Ensure systemctl --user works when invoked over SSH (SSH sessions don't
 # always inherit the DBus session bus address from the desktop session).
@@ -79,19 +96,30 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
 fi
 
 git fetch --prune origin
-if ! git rev-parse --verify --quiet refs/remotes/origin/master >/dev/null; then
+if ! SELECTED_TARGET=$(git rev-parse --verify --quiet 'refs/remotes/origin/master^{commit}'); then
     echo "origin/master is unavailable after fetch; refusing deployment." >&2
     exit 4
 fi
-if ! git merge-base --is-ancestor "$START_HEAD" origin/master; then
+if [[ -n "$EXPECTED_TARGET" && "$SELECTED_TARGET" != "$EXPECTED_TARGET" ]]; then
+    echo "Fetched origin/master ($SELECTED_TARGET) does not match expected target ($EXPECTED_TARGET); refusing deployment." >&2
+    exit 4
+fi
+if ! git merge-base --is-ancestor "$START_HEAD" "$SELECTED_TARGET"; then
     echo "Production HEAD is not an ancestor of origin/master; local/divergent commits require manual review." >&2
     exit 4
 fi
-git merge --ff-only origin/master
+# Use the selected commit even if another writer moves the remote-tracking ref.
+git merge --ff-only "$SELECTED_TARGET"
 NEW_HEAD=$(git rev-parse HEAD)
+if [[ "$NEW_HEAD" != "$SELECTED_TARGET" ]]; then
+    echo "Production HEAD ($NEW_HEAD) does not match selected target ($SELECTED_TARGET); refusing deployment effects." >&2
+    exit 4
+fi
 if [[ "$START_HEAD" != "$NEW_HEAD" ]] \
         && ! git diff --quiet "$START_HEAD" "$NEW_HEAD" -- scripts/deploy.sh; then
     echo "deploy.sh changed during remote synchronization; re-executing updated script..."
+    # Preserve --expected-target so the updated body must revalidate the same
+    # approved SHA after fetching again. No-argument runs retain tip-following.
     exec bash ./scripts/deploy.sh "$@"
 fi
 
