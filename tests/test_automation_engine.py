@@ -8885,6 +8885,15 @@ async def test_active_neutral_detector_release_does_not_become_ambient_relax_370
     detector = _make_detector(processes={"rustclient.exe", "firefox.exe"}, fg_proc="rustclient.exe")
     detector._input_idle_valid = True
     clock = [0.0]
+
+    class DaytimeClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 1, 15, tzinfo=tz)
+
+    # Exercise neutral browsing rather than the intentional late-night browser
+    # Working policy, independently of the test runner's local time zone.
+    monkeypatch.setattr("backend.services.pc_agent.activity_detector.datetime", DaytimeClock)
     monkeypatch.setattr("backend.services.pc_agent.activity_detector.time.monotonic", lambda: clock[0])
     assert detector.detect() == "gaming"
     detector._get_foreground_process_identity = lambda: ("firefox.exe", "ChatGPT", None)
