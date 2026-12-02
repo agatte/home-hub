@@ -5712,6 +5712,36 @@ class TestPhysicalContextRelax:
         assert engine.current_mode == "gaming"
         assert engine.manual_override is False
 
+    async def test_held_detector_report_preserves_raw_candidate_and_ownership(
+        self, context, monkeypatch,
+    ):
+        from tests.test_activity_detector import _make_detector
+
+        engine, _, _ = context
+        monkeypatch.setenv("HOME_HUB_AGENT_DEVICE", "desktop")
+        detector = _make_detector(
+            processes={"rustclient.exe", "firefox.exe"}, fg_proc="rustclient.exe",
+            browser_playback_status="playing",
+        )
+        with patch("backend.services.pc_agent.activity_detector.time.monotonic", return_value=0.0):
+            mode = detector.detect()
+            factors = detector.build_factors()
+        await engine.report_activity(mode, "process", factors)
+        detector._get_foreground_process_identity = lambda: (
+            "firefox.exe", "Video - YouTube - Mozilla Firefox", None,
+        )
+        detector._get_foreground_window = lambda: (
+            "firefox.exe", "Video - YouTube - Mozilla Firefox",
+        )
+        with patch("backend.services.pc_agent.activity_detector.time.monotonic", return_value=5.0):
+            mode = detector.detect()
+            factors = detector.build_factors()
+        await engine.report_activity(mode, "process", factors)
+        evidence = engine.get_activity_context()["process_evidence_by_device"]["desktop"]
+        assert evidence["committed_mode"] == "gaming"
+        assert evidence["candidate_mode"] == "watching"
+        assert engine._mode_source_key == "process:desktop"
+
     async def test_working_couch_handoff_under_30_seconds_stays_blocked(
         self, context,
     ):
@@ -8848,3 +8878,198 @@ class TestNightComfort370:
                 state = engine._apply_state.await_args.args[0]
             targets.append(state["2"]["bri"])
         assert max(targets) - min(targets) <= 1, (mode, lux, targets)
+
+@pytest.mark.asyncio
+async def test_active_neutral_detector_release_does_not_become_ambient_relax_370(mock_hue, mock_hue_v2, mock_ws, monkeypatch):
+    from tests.test_activity_detector import _make_detector
+    detector = _make_detector(processes={"rustclient.exe", "firefox.exe"}, fg_proc="rustclient.exe")
+    detector._input_idle_valid = True
+    clock = [0.0]
+
+    class DaytimeClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 1, 15, tzinfo=tz)
+
+    # Exercise neutral browsing rather than the intentional late-night browser
+    # Working policy, independently of the test runner's local time zone.
+    monkeypatch.setattr("backend.services.pc_agent.activity_detector.datetime", DaytimeClock)
+    monkeypatch.setattr("backend.services.pc_agent.activity_detector.time.monotonic", lambda: clock[0])
+    assert detector.detect() == "gaming"
+    detector._get_foreground_process_identity = lambda: ("firefox.exe", "ChatGPT", None)
+    detector._get_foreground_window = lambda: ("firefox.exe", "ChatGPT")
+    for tick in range(5, 186, 5):
+        clock[0] = tick
+        mode = detector.detect()
+    assert mode == "idle"
+    # Restore the real clock before exercising async backend scheduling.
+    monkeypatch.undo()
+    engine = AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
+    engine._get_time_period = lambda *args: "evening"
+    engine._current_mode = "gaming"
+    engine._mode_source = "process"
+    engine._mode_source_key = "process:desktop"
+    engine._persist_override_state = AsyncMock()
+    factors = detector.build_factors() + [{"key": "device", "value": "desktop"}]
+    await engine.report_activity("idle", source="process", factors=factors, detected_at=datetime.now(tz=TZ).isoformat())
+    assert engine.current_mode == "idle"
+    assert engine.house_state == "home"
+    assert engine._current_zone_posture() == (None, None)
+    engine._idle_entered_at = datetime.now(tz=TZ) - timedelta(seconds=601)
+    await _drive_one_tick(engine)
+    assert engine.manual_override is False
+    assert engine.current_mode == "idle"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case,blocked", [
+    ("fresh", True), ("latitude", False), ("unknown", False),
+    ("stale", False), ("future", False), ("missing_time", False),
+    ("invalid_input", False), ("inactivity", False), ("aged_receipt", False),
+])
+async def test_neutral_ambient_relax_freshness_370(mock_hue, mock_hue_v2, mock_ws, case, blocked):
+    from dataclasses import replace
+    engine = AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
+    engine._get_time_period = lambda *args: "evening"
+    engine._persist_override_state = AsyncMock()
+    now = datetime.now(tz=TZ)
+    detected = now - timedelta(seconds=20) if case == "stale" else now + timedelta(seconds=20) if case == "future" else now
+    device = case if case in {"latitude", "unknown"} else "desktop"
+    await engine.report_activity("idle", source="process", factors=[
+        {"key": "device", "value": device},
+        {"key": "idle", "value": 901 if case == "inactivity" else 0},
+        {"key": "input_idle_valid", "value": case != "invalid_input"},
+    ], detected_at=None if case == "missing_time" else detected.isoformat())
+    if case == "aged_receipt":
+        observation = engine._last_process_observation_by_device["desktop"]
+        engine._last_process_observation_by_device["desktop"] = replace(observation, received_at=now - timedelta(seconds=20))
+    engine._idle_entered_at = now - timedelta(seconds=601)
+    await _drive_one_tick(engine)
+    assert engine.manual_override is (not blocked)
+    assert engine._current_zone_posture() == (None, None)
+    if blocked:
+        assert engine.house_state == "home" and engine.activity == "general"
+    else:
+        assert engine.override_source == "ambient_relax"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", ["away", "external", "sleeping", "manual", "return"])
+async def test_neutral_report_preserves_lifecycle_370(mock_hue, mock_hue_v2, mock_ws, owner):
+    engine = AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
+    engine._apply_mode = AsyncMock()
+    engine._current_mode = "sleeping" if owner == "sleeping" else "gaming"
+    engine._mode_source = "process"
+    engine._mode_source_key = "process:desktop"
+    if owner == "away":
+        engine._away_hold = True
+        engine._external_off_detected = True
+    if owner == "external":
+        engine._external_off_detected = True
+    if owner == "return":
+        engine._external_off_detected = True
+        engine._host_return_hold = True
+        engine._away_hold = True
+    if owner == "manual":
+        engine._manual_override = True
+        engine._override_mode = "watching"
+    await engine.report_activity("idle", source="process", detected_at=datetime.now(tz=TZ).isoformat(), factors=[
+        {"key": "device", "value": "desktop"}, {"key": "idle", "value": 0},
+        {"key": "input_idle_valid", "value": True},
+    ])
+    if owner == "sleeping":
+        assert engine.current_mode == "sleeping"
+    elif owner == "manual":
+        assert engine.current_mode == "watching" and engine.manual_override
+    elif owner in {"away", "return"}:
+        assert engine._away_hold
+    else:
+        assert engine._external_off_detected
+    engine._apply_mode.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_real_composer_gaming_to_watching_surround_at_sunset_370(mock_hue, mock_hue_v2, mock_ws):
+    from tests.test_screen_sync_route import _FakeHue, _make_request
+    from backend.api.routes.automation import receive_screen_color, ScreenColorReport
+    hue = _FakeHue()
+    sync = ScreenSyncService(hue_service=hue, target_light_ids=["2", "5"])
+    presence = PresenceFusion()
+    presence.on_observation(PresenceReading(source="desktop", captured_at=datetime.now(timezone.utc), face_present=True, detection_source="face", zone="desk"))
+    engine = AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws, screen_sync=sync, presence_fusion=presence)
+    engine._apply_state = AsyncMock()
+    engine._get_desired_effect = lambda *args: None
+    engine._effect_manager.needs_reconcile = lambda desired: False
+    engine._effect_manager._tracker_known = True
+    engine._capture_mode_physical_validator = lambda: lambda: True
+    req = _make_request(engine, sync)
+    req.app.state.presence = presence
+    # These are steady endpoints, not the ramp at the default evening start.
+    # A real sunset progression is separately exercised through the route.
+    from types import SimpleNamespace
+    sunset = datetime(2026, 12, 1, 17, 20, tzinfo=TZ)
+    engine._weather_service = SimpleNamespace(
+        get_cached=lambda: {"sunset": sunset.timestamp()},
+        get_actuator_context=lambda: None,
+    )
+    for period, hour in (("day", 15), ("evening", 18)):
+        engine._get_time_period = lambda *args: period
+        engine._now = lambda: datetime(2026, 12, 1, hour, tzinfo=TZ)
+        for mode in ("gaming", "watching"):
+            engine._current_mode = mode
+            engine._manual_override = True
+            engine._override_mode = mode
+            await engine._apply_mode(mode)
+            state = engine._apply_state.await_args.args[0]
+            assert set(state) == {"1", "2", "3", "4", "5", "6"}
+            assert state["3"] == state["4"]
+            assert state["1"]["on"] and state["6"]["on"]
+            assert state["2"]["bri"] >= 110
+            assert state["5"].get("bri", 0) < state["2"]["bri"]
+            if mode == "gaming":
+                sync.publish_accepted_gaming_state(state)
+            targets = []
+            for rgb in ((0, 0, 0), (255, 255, 255), (20, 255, 40)):
+                assert (await receive_screen_color(ScreenColorReport(r=rgb[0], g=rgb[1], b=rgb[2], foreground_media=True), req))["applied"]
+                targets.append({lid: {k: v for k, v in hue.last_for(lid).items() if k != "transitiontime"} for lid in ("2", "5")})
+            assert targets[0] == targets[1] == targets[2]
+            assert set(hue.lights_touched()) <= {"2", "5"}
+            if mode == "watching" and period == "evening":
+                assert 110 <= targets[0]["2"]["bri"] <= 180
+                assert targets[0]["5"]["bri"] <= 30
+                assert targets[0]["2"]["ct"] >= 333
+
+@pytest.mark.asyncio
+async def test_held_gaming_profile_reaches_backend_370(mock_hue, mock_hue_v2, mock_ws, monkeypatch):
+    from tests.test_activity_detector import _make_detector
+    detector = _make_detector(processes={"rustclient.exe"}, fg_proc="rustclient.exe")
+    engine = AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
+    engine._apply_mode = AsyncMock()
+    assert detector.detect() == "gaming"
+    await engine.report_activity("gaming", source="process", factors=detector.build_factors())
+    assert engine.current_game == "rust"
+    detector._get_running_process_names = lambda: {"firefox.exe"}
+    detector._get_foreground_process_identity = lambda: ("firefox.exe", "ChatGPT", None)
+    detector._get_foreground_window = lambda: ("firefox.exe", "ChatGPT")
+    assert detector.detect() == "gaming"
+    revision = engine._mode_transition_revision
+    engine._apply_mode.reset_mock()
+    await engine.report_activity("gaming", source="process", factors=detector.build_factors())
+    assert engine.current_game == "rust"
+    assert engine._mode_transition_revision == revision
+    engine._apply_mode.assert_awaited_once_with("gaming", force_resend=False)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override_source,remains", [("ambient_relax", False), ("api:manual", True)])
+async def test_active_neutral_releases_only_ambient_soft_default_370(mock_hue, mock_hue_v2, mock_ws, override_source, remains):
+    engine = AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
+    engine._get_time_period = lambda *args: "evening"
+    engine._persist_override_state = AsyncMock()
+    engine._manual_override = True
+    engine._override_mode = "relax"
+    engine._override_source = override_source
+    await engine.report_activity("idle", source="process", detected_at=datetime.now(tz=TZ).isoformat(), factors=[
+        {"key": "device", "value": "desktop"}, {"key": "idle", "value": 0},
+        {"key": "input_idle_valid", "value": True},
+    ])
+    await _drive_one_tick(engine)
+    assert engine.manual_override is remains
+    assert engine.current_mode == ("relax" if remains else "idle")

@@ -9,6 +9,7 @@ import asyncio
 import logging
 import time
 from datetime import datetime, timezone
+from functools import partial
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
@@ -211,6 +212,54 @@ def _reading_is_fresh(reading: PresenceReading | None, max_age_s: float) -> bool
         captured_at = captured_at.replace(tzinfo=timezone.utc)
     age_s = (datetime.now(timezone.utc) - captured_at).total_seconds()
     return -2.0 <= age_s <= max_age_s
+
+
+def _qualified_desktop_desk(presence) -> bool:
+    """Physical qualification, independent of the activity or screen content."""
+    if presence is None:
+        return False
+    reading = presence.get_source_reading("desktop")
+    if (reading is None or reading.source != "desktop"
+        or reading.face_present is not True or reading.zone != "desk"
+        or reading.detection_source not in {None, "face"}
+        or not _reading_is_fresh(reading, 8.0)
+        or presence.latest_zone(max_age_s=8) != "desk"):
+        return False
+    contrary = presence.get_source_reading("latitude")
+    return not (
+        contrary is not None and _reading_is_fresh(contrary, 8.0)
+        and contrary.zone in {"couch", "bed"}
+        and presence._is_strongly_present(contrary)
+    )
+
+
+def _evening_desk_ct_claim_current(app_state, engine, presence, light_id) -> bool:
+    """Recheck an acknowledged Desk CT target, not an uncommitted frame.
+
+    Fresh independent camera observations may keep a previously acknowledged
+    target qualified. They cannot extend a queued command's immutable receipt.
+    Do not acquire ownership or perform IO from this predicate.
+    """
+    if (
+        getattr(app_state, "automation", None) is not engine
+        or getattr(app_state, "presence", None) is not presence
+        or engine.current_mode != "watching"
+        or engine._get_time_period() != "evening"
+        or engine.house_state != "home"
+        or engine._enabled is not True
+        or engine.is_dnd_active()
+        or light_id in engine.manual_light_overrides
+        or light_id in engine._transit_light_overrides
+        or any(getattr(engine, flag, False) for flag in (
+            "_external_off_detected", "_away_hold", "_host_return_hold",
+            "_gaming_scene_transition_pending", "_active_scene_override_key",
+            "_gaming_scene_override", "_active_effect_name",
+        ))
+        or not _qualified_desktop_desk(presence)
+    ):
+        return False
+    authority = _watching_screen_sync_authority(engine, presence)
+    return authority["enforced"] and authority["source"] == "desktop"
 
 
 def _watching_screen_sync_authority(engine, presence) -> dict:
@@ -753,6 +802,7 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
     desk_fill_latitude_revision = None
     desk_fill_acceptance = None
     gaming_comfort = None
+    evening_desk_neutral = False
 
     def desk_fill_eligible():
         current = getattr(request.app.state, "presence", None)
@@ -767,25 +817,16 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
                 "_external_off_detected", "_away_hold", "_host_return_hold",
                 "_gaming_scene_transition_pending", "_active_scene_override_key",
                 "_gaming_scene_override", "_active_effect_name"))
-            or "2" in engine.manual_light_overrides
+            or ("2" in engine.manual_light_overrides
+                and not (frame_mode == "watching" and period == "evening"))
             or not callable(getattr(engine, "validate_screen_sync_lease", None))
             or boundary is None
             or engine._get_time_period() != period):
             return False
-        reading = current.get_source_reading("desktop")
-        if (reading is None or reading.source != "desktop"
-            or reading.face_present is not True or reading.zone != "desk"
-            or reading.detection_source not in {None, "face"}
-            or not _reading_is_fresh(reading, 8.0)
-            or current.latest_zone(max_age_s=8) != "desk"):
-            return False
-        contrary = current.get_source_reading("latitude")
-        if (contrary is not None and _reading_is_fresh(contrary, 8.0)
-            and contrary.zone in {"couch", "bed"}
-            and current._is_strongly_present(contrary)):
+        if not _qualified_desktop_desk(current):
             return False
         if desk_fill_reading is not None and (
-            reading is not desk_fill_reading
+            current.get_source_reading("desktop") is not desk_fill_reading
             or current.physical_source_generation("desktop") != desk_fill_revision
             or current.physical_source_generation("latitude") != desk_fill_latitude_revision
         ):
@@ -800,7 +841,7 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
                 return False
             if engine.current_mode != frame_mode or getattr(engine, "current_game", None) != frame_game:
                 return False
-            if light_id == "2" and desk_fill_reading is not None and not desk_fill_eligible():
+            if (light_id == "2" or evening_desk_neutral) and desk_fill_reading is not None and not desk_fill_eligible():
                 return False
             current_presence = getattr(request.app.state, "presence", None)
             if neutral_desk_page:
@@ -905,6 +946,11 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
         if (report.foreground_media is True or neutral_desk_page) and callable(clear_watching_hold):
             clear_watching_hold(report.source, targets)
 
+    # Retire lost Desk CT claims before capturing replacement leases. The
+    # final boundary still rechecks qualifications and rejects later races.
+    if callable(getattr(sync, "fresh_owned_light_ids", None)):
+        sync.fresh_owned_light_ids()
+
     # Capture after this frame's synchronous hold release, before any wait.
     frame_leases = {
         lid: boundary.authority.issue("screen_frame", [lid])
@@ -938,7 +984,9 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
 
     # Bind the immutable physical publication after cap context resolution.
     if (frame_game != "rust" and zone == "desk" and period in DESK_WATCHING_FILL
-        and "2" in _screen_sync_target_lights(report, sync)
+        and ("2" in _screen_sync_target_lights(report, sync)
+             or (frame_mode == "watching" and period == "evening"
+                 and "5" in _screen_sync_target_lights(report, sync)))
         and desk_fill_eligible()):
         desk_fill_reading = presence.get_source_reading("desktop")
         desk_fill_revision = presence.physical_source_generation("desktop")
@@ -982,6 +1030,15 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
                 desk_fill_reading = None
                 desk_fill_acceptance = None
 
+
+    evening_desk_neutral = (
+        frame_mode == "watching" and period == "evening"
+        and desk_fill_reading is not None
+    )
+    handoff_progress = (
+        engine._twilight_progress(period, engine._now())
+        if evening_desk_neutral else None
+    )
 
     # Rust profile: hold a fixed ember color and drive the bedroom lamps'
     # BRIGHTNESS from the screen's whole-frame luma, so the room dims as Rust's
@@ -1067,10 +1124,18 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
         if (
             engine.current_mode == "watching"
             and report.source == "desktop"
-            and period == "day"
+            and (period == "day" or evening_desk_neutral)
         ):
             accepted = await sync.apply_watching_daylight(
                 light_id,
+                period=period,
+                handoff_progress=handoff_progress,
+                physical_acceptance=desk_fill_acceptance if evening_desk_neutral else None,
+                desk_ct_claim_current=(
+                    partial(_evening_desk_ct_claim_current, request.app.state,
+                            engine, presence, light_id)
+                    if evening_desk_neutral else None
+                ),
                 source=report.source,
                 zone=zone,
                 posture=posture,

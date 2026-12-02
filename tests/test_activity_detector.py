@@ -853,7 +853,7 @@ class TestDetectHysteresis:
 
     def _patch_time(self, t: float):
         return patch(
-            "backend.services.pc_agent.activity_detector.time.time",
+            "backend.services.pc_agent.activity_detector.time.monotonic",
             return_value=t,
         )
 
@@ -915,7 +915,11 @@ class TestDetectHysteresis:
             with self._patch_time(61.0):
                 assert d.detect() == "watching"
             with self._patch_time(92.0):
-                assert d.detect() == "idle"
+                assert d.detect() == "watching"
+            for t in range(97, 188, 5):
+                with self._patch_time(float(t)):
+                    result = d.detect()
+            assert result == "idle"
 
             d._get_foreground_window = lambda: (  # type: ignore[method-assign]
                 "firefox.exe", "Video - YouTube - Mozilla Firefox",
@@ -923,9 +927,9 @@ class TestDetectHysteresis:
             d._get_foreground_process_identity = lambda: (  # type: ignore[method-assign]
                 "firefox.exe", "Video - YouTube - Mozilla Firefox", None,
             )
-            with self._patch_time(93.0):
+            with self._patch_time(188.0):
                 assert d.detect() == "idle"
-            with self._patch_time(104.0):
+            with self._patch_time(198.0):
                 assert d.detect() == "watching"
 
     def test_watching_sticky_hold_stays_intact_for_terminal_alt_tab(self):
@@ -951,7 +955,7 @@ class TestDetectHysteresis:
                 assert d.detect() == "watching"
 
         assert d._last_classification is not None
-        assert d._last_classification.candidate_reason == "watching_sticky_hold"
+        assert d._last_classification.candidate_reason == "foreground_work"
 
 
 # ---------------------------------------------------------------------------
@@ -1010,7 +1014,7 @@ def test_classifier_factors_capture_candidate_and_pending_dwell():
     with patch("backend.services.pc_agent.activity_detector.datetime") as mock_dt:
         mock_dt.now.return_value = datetime(2026, 8, 10, 15, 0)
         with patch(
-            "backend.services.pc_agent.activity_detector.time.time", return_value=0.0,
+            "backend.services.pc_agent.activity_detector.time.monotonic", return_value=0.0,
         ):
             assert d.detect() == "working"
 
@@ -1024,7 +1028,7 @@ def test_classifier_factors_capture_candidate_and_pending_dwell():
             "firefox.exe", "Mozilla Firefox", None,
         )
         with patch(
-            "backend.services.pc_agent.activity_detector.time.time", return_value=10.0,
+            "backend.services.pc_agent.activity_detector.time.monotonic", return_value=10.0,
         ):
             assert d.detect() == "working"
 
@@ -1139,13 +1143,13 @@ def test_steam_library_manifest_skips_redistributable_apps(tmp_path):
     assert _steam_game_processes_from_library(tmp_path) == set()
 
 
-def test_gaming_alt_tab_grace_is_bounded_but_foreground_playback_wins_fast():
+def test_gaming_alt_tab_grace_is_bounded_before_foreground_playback_wins():
     d = _make_detector(
         processes={"rustclient.exe", "firefox.exe"},
         fg_proc="rustclient.exe",
         idle_seconds=0,
     )
-    with patch("backend.services.pc_agent.activity_detector.time.time", return_value=0.0):
+    with patch("backend.services.pc_agent.activity_detector.time.monotonic", return_value=0.0):
         assert d.detect() == "gaming"
 
     d._get_foreground_process_identity = lambda: (  # type: ignore[method-assign]
@@ -1154,9 +1158,9 @@ def test_gaming_alt_tab_grace_is_bounded_but_foreground_playback_wins_fast():
     d._get_foreground_window = lambda: (  # type: ignore[method-assign]
         "firefox.exe", "GitHub - Mozilla Firefox",
     )
-    with patch("backend.services.pc_agent.activity_detector.time.time", return_value=1.0):
+    with patch("backend.services.pc_agent.activity_detector.time.monotonic", return_value=1.0):
         assert d.detect() == "gaming"
-    with patch("backend.services.pc_agent.activity_detector.time.time", return_value=46.0):
+    with patch("backend.services.pc_agent.activity_detector.time.monotonic", return_value=46.0):
         assert d.detect() == "gaming"
 
     d._get_foreground_process_identity = lambda: (  # type: ignore[method-assign]
@@ -1166,7 +1170,177 @@ def test_gaming_alt_tab_grace_is_bounded_but_foreground_playback_wins_fast():
         "firefox.exe", "Video - YouTube - Mozilla Firefox",
     )
     d._browser_playback_status = lambda _proc, _title: "playing"  # type: ignore[method-assign]
-    with patch("backend.services.pc_agent.activity_detector.time.time", return_value=47.0):
+    with patch("backend.services.pc_agent.activity_detector.time.monotonic", return_value=47.0):
         assert d.detect() == "gaming"
-    with patch("backend.services.pc_agent.activity_detector.time.time", return_value=58.0):
+    for t in range(52, 183, 5):
+        with patch("backend.services.pc_agent.activity_detector.time.monotonic", return_value=float(t)):
+            result = d.detect()
+    assert result == "watching"
+
+
+def test_alternating_media_and_work_releases_departed_session_370(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr("backend.services.pc_agent.activity_detector.time.monotonic", lambda: clock[0])
+    foreground = ["rustclient.exe", ""]
+    detector = _make_detector(processes={"rustclient.exe", "firefox.exe", "code.exe"}, fg_proc=None,
+                              browser_playback_status="playing")
+    detector._get_foreground_process_identity = lambda: (*foreground, None)
+    detector._get_foreground_window = lambda: tuple(foreground)
+    with patch("backend.services.pc_agent.activity_detector.datetime") as dt:
+        dt.now.return_value = datetime(2026, 12, 1, 15)
+        assert detector.detect() == "gaming"
+        for tick in range(5, 1201, 5):
+            clock[0] = tick
+            foreground[:] = (["firefox.exe", "Video - YouTube - Mozilla Firefox"]
+                             if tick % 10 else ["code.exe", ""])
+            mode = detector.detect()
+            if tick < 180:
+                assert mode == "gaming"
+            if tick >= 185:
+                assert mode == "idle"
+        assert detector._last_classification.candidate_mode == "working"
+
+
+def test_session_continuity_real_classifier_and_finite_neutral_release(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr("backend.services.pc_agent.activity_detector.time.monotonic", lambda: clock[0])
+    foreground = ["rustclient.exe", ""]
+    d = _make_detector(processes={"rustclient.exe", "firefox.exe", "code.exe"}, fg_proc=None, browser_playback_status="playing")
+    d._get_foreground_process_identity = lambda: (*foreground, None)
+    d._get_foreground_window = lambda: tuple(foreground)
+    with patch("backend.services.pc_agent.activity_detector.datetime") as dt:
+        dt.now.return_value = datetime(2026, 12, 1, 15)
+        assert d.detect() == "gaming"
+        for t in range(5, 181, 5):
+            clock[0] = t
+            foreground[:] = (["firefox.exe", "Video - YouTube - Mozilla Firefox"] if t <= 15 else
+                             ["rustclient.exe", ""] if t == 20 else
+                             ["firefox.exe", "ChatGPT - Mozilla Firefox"] if t % 10 else
+                             ["code.exe", ""])
+            assert d.detect() == "gaming"
+        factors = {x["key"]: x["value"] for x in d.build_factors()}
+        assert factors["classified_mode"] == "gaming"
+        assert factors["candidate_mode"] == "working"
+        clock[0] = 200
+        assert d.detect() == "gaming"  # gap cannot establish sustained intent
+        for t in range(205, 266, 5):
+            clock[0] = t
+            foreground[:] = ["firefox.exe", "ChatGPT - Mozilla Firefox"] if t % 10 else ["code.exe", ""]
+            result = d.detect()
+        assert result in {"idle", "working"}
+
+
+def test_watching_return_night_release_and_pause_do_not_renew(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr("backend.services.pc_agent.activity_detector.time.monotonic", lambda: clock[0])
+    foreground = ["firefox.exe", "Video - YouTube - Mozilla Firefox"]
+    playback = ["playing"]
+    d = _make_detector(processes={"firefox.exe", "rustclient.exe"}, fg_proc=None)
+    d._get_foreground_process_identity = lambda: (*foreground, None)
+    d._get_foreground_window = lambda: tuple(foreground)
+    d._browser_playback_status = lambda *_: playback[0]
+    with patch("backend.services.pc_agent.activity_detector.datetime") as dt:
+        dt.now.return_value = datetime(2026, 12, 1, 22)
         assert d.detect() == "watching"
+        for t in range(5, 371, 5):
+            clock[0] = t
+            if t < 30:
+                foreground[:] = ["rustclient.exe", ""]
+            elif t == 30:
+                foreground[:] = ["firefox.exe", "Video - YouTube - Mozilla Firefox"]
+            elif t < 60:
+                playback[0] = "pause_grace"
+            else:
+                foreground[:] = ["rustclient.exe", ""]
+            result = d.detect()
+            if t < 330:
+                assert result == "watching"
+            if t >= 345:
+                # Releasing the old session must not erase the independently
+                # sustained game evidence or impose another full fresh dwell.
+                assert result == "gaming"
+        assert result == "gaming"
+
+
+def test_clock_gap_and_safety_evidence(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr("backend.services.pc_agent.activity_detector.time.monotonic", lambda: clock[0])
+    foreground = ["rustclient.exe", ""]
+    d = _make_detector(processes={"rustclient.exe", "firefox.exe"}, fg_proc=None, browser_playback_status="playing")
+    d._get_foreground_process_identity = lambda: (*foreground, None)
+    d._get_foreground_window = lambda: tuple(foreground)
+    assert d.detect() == "gaming"
+    foreground[:] = ["firefox.exe", "Video - YouTube - Mozilla Firefox"]
+    clock[0] = 200
+    assert d.detect() == "gaming"
+    clock[0] = 100
+    assert d.detect() == "gaming"
+    d._get_idle_seconds = lambda: 901
+    d._is_sleep_window = lambda: True
+    d._pause_media = lambda: None
+    for t in range(105, 171, 5):
+        clock[0] = t
+        result = d.detect()
+    assert result == "sleeping"
+
+
+def test_mixed_neutral_release_does_not_inherit_working_dwell(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr("backend.services.pc_agent.activity_detector.time.monotonic", lambda: clock[0])
+    foreground = ["rustclient.exe", ""]
+    d = _make_detector(processes={"rustclient.exe", "firefox.exe", "code.exe"}, fg_proc=None)
+    d._get_foreground_process_identity = lambda: (*foreground, None)
+    d._get_foreground_window = lambda: tuple(foreground)
+    with patch("backend.services.pc_agent.activity_detector.datetime") as dt:
+        dt.now.return_value = datetime(2026, 12, 1, 15)
+        assert d.detect() == "gaming"
+        for t in range(5, 181, 5):
+            clock[0] = t
+            foreground[:] = ["code.exe", ""] if t == 180 else ["firefox.exe", "ChatGPT - Mozilla Firefox"]
+            result = d.detect()
+        assert result == "idle"
+        assert d._last_classification.candidate_mode == "working"
+        clock[0] = 185
+        assert d.detect() == "idle"
+
+
+@pytest.mark.parametrize("hour,grace", [(15, 180), (22, 300)])
+def test_pause_grace_cannot_renew_watching_forever(monkeypatch, hour, grace):
+    clock = [0.0]
+    monkeypatch.setattr("backend.services.pc_agent.activity_detector.time.monotonic", lambda: clock[0])
+    playback = ["playing"]
+    d = _make_detector(processes={"firefox.exe"}, fg_proc="firefox.exe")
+    d._get_foreground_process_identity = lambda: ("firefox.exe", "Video - YouTube - Mozilla Firefox", None)
+    d._get_foreground_window = lambda: ("firefox.exe", "Video - YouTube - Mozilla Firefox")
+    d._browser_playback_status = lambda *_: playback[0]
+    with patch("backend.services.pc_agent.activity_detector.datetime") as dt:
+        dt.now.return_value = datetime(2026, 12, 1, hour)
+        assert d.detect() == "watching"
+        playback[0] = "pause_grace"
+        for t in range(5, 366, 5):
+            clock[0] = t
+            result = d.detect()
+            if t >= grace + 5:
+                assert result == "idle"
+        assert result == "idle"
+        assert d._last_classification.candidate_reason == "foreground_browser_pause_grace"
+
+
+def test_held_gaming_keeps_committed_profile_after_foreground_exit(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr("backend.services.pc_agent.activity_detector.time.monotonic", lambda: clock[0])
+    d = _make_detector(processes={"rustclient.exe"}, fg_proc="rustclient.exe")
+    assert d.detect() == "gaming"
+    assert {f["key"]: f["value"] for f in d.build_factors()}["game"] == "rust"
+    d._get_foreground_process_identity = lambda: ("firefox.exe", "ChatGPT", None)
+    d._get_foreground_window = lambda: ("firefox.exe", "ChatGPT")
+    d._get_running_process_names = lambda: {"firefox.exe"}
+    clock[0] = 5.0
+    assert d.detect() == "gaming"
+    assert {f["key"]: f["value"] for f in d.build_factors()}.get("game") == "rust"
+
+
+def test_foreground_generic_game_does_not_borrow_background_profile(monkeypatch):
+    d = _make_detector(processes={"rustclient.exe", "planetzoo.exe"}, fg_proc="planetzoo.exe")
+    assert d.detect() == "gaming"
+    assert "game" not in {f["key"]: f["value"] for f in d.build_factors()}

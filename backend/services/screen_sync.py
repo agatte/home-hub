@@ -430,6 +430,7 @@ def _leased_frame(method):
         incoming_lease = kwargs.pop("authority_lease", None)
         desk_neutral_page = kwargs.pop("desk_neutral_page", False)
         physical_acceptance = kwargs.pop("physical_acceptance", None)
+        desk_ct_claim_current = kwargs.pop("desk_ct_claim_current", None)
         gaming_comfort = kwargs.pop("gaming_comfort", None)
         if gaming_comfort is not None and (
             physical_acceptance is None or physical_acceptance.lux is None
@@ -440,6 +441,11 @@ def _leased_frame(method):
         bound.apply_defaults()
         light_id = bound.arguments["light_id"]
         if light_id not in self._targets:
+            return False
+        evening_ct = (method.__name__ == "apply_watching_daylight"
+                      and bound.arguments.get("period") == "evening")
+        if (evening_ct and self._authority_validator is not None
+            and (physical_acceptance is None or not callable(desk_ct_claim_current))):
             return False
         self.invalidate_pending_frames([light_id])
         sequence = self._frame_sequence_by_light[light_id]
@@ -486,7 +492,11 @@ def _leased_frame(method):
                 nonlocal lease
                 lease = authority.issue("screen_sync_ack", [light_id])
 
-            token = self._frame_guard.set((eligible, refresh_lease, method.__name__, desk_neutral_page, gaming_comfort))
+            desk_target_guard = desk_ct_claim_current if evening_ct else None
+            token = self._frame_guard.set((
+                eligible, refresh_lease, method.__name__, desk_neutral_page,
+                gaming_comfort, desk_target_guard,
+            ))
             try:
                 return await method(self, *args, **kwargs)
             finally:
@@ -541,6 +551,7 @@ class ScreenSyncService:
         self._last_bri: dict[str, float] = {lid: 0.0 for lid in self._targets}
         self._last_sent_state: dict[str, dict[str, int]] = {}
         self._desk_page_source_by_light: dict[str, str] = {}
+        self._desk_ct_guard_by_light: dict[str, Any] = {}
         # Daytime desktop Watching is brightness-only: keep a separate CT+bri
         # deadband so the first evening/night HSB frame is never suppressed by
         # a stale daytime state.
@@ -854,6 +865,10 @@ class ScreenSyncService:
         self._last_color_at_by_source[source] = observed_at
         self._last_color_at_by_light[light_id] = observed_at
         self._last_frame_kind_by_light[light_id] = (source, frame[2] if frame is not None else None)
+        if frame is not None and frame[5] is not None:
+            self._desk_ct_guard_by_light[light_id] = frame[5]
+        else:
+            self._desk_ct_guard_by_light.pop(light_id, None)
         if frame is not None and frame[3]:
             self._desk_page_source_by_light[light_id] = source
         else:
@@ -898,6 +913,7 @@ class ScreenSyncService:
         """
         # A newer non-media frame revokes queued color work even before a lamp
         # has any acknowledged target to hold. This does not acquire ownership.
+        self._revoke_ineligible_desk_ct_targets()
         self.invalidate_pending_frames(light_ids)
         now = datetime.now(timezone.utc)
         for light_id in light_ids:
@@ -937,6 +953,7 @@ class ScreenSyncService:
 
     def held_owned_light_ids(self) -> set[str]:
         """Lights whose non-media hold has been refreshed recently."""
+        self._revoke_ineligible_desk_ct_targets()
         now = datetime.now(timezone.utc)
         owned: set[str] = set()
         for key, refreshed_at in list(self._hold_refreshed_at.items()):
@@ -952,6 +969,7 @@ class ScreenSyncService:
 
     def fresh_owned_light_ids(self) -> set[str]:
         """Lights actively owned by fresh frames or refreshed media holds."""
+        self._revoke_ineligible_desk_ct_targets()
         now = datetime.now(timezone.utc)
         fresh: set[str] = set()
         for light_id, observed_at in list(self._last_color_at_by_light.items()):
@@ -975,6 +993,16 @@ class ScreenSyncService:
 
         return fresh | self.held_owned_light_ids()
 
+    def _revoke_ineligible_desk_ct_targets(self) -> None:
+        # An acknowledged target retains only current physical qualification;
+        # a fresh camera observation can sustain it, a hold timestamp cannot.
+        # Queued commands separately retain their immutable acceptance receipt.
+        for light_id, guard in list(self._desk_ct_guard_by_light.items()):
+            if not guard():
+                self.invalidate_pending_frames([light_id])
+                self._transition_boundary.authority.invalidate([light_id])
+                self._drop_physical_claim(light_id)
+
     def invalidate_sent_state(self, light_ids: list[str]) -> None:
         """Forget cached bridge state for the selected managed lights.
 
@@ -995,6 +1023,7 @@ class ScreenSyncService:
         """Forget ScreenSync cache/ownership after bridge state becomes unknown."""
         self._last_sent_state.pop(light_id, None)
         self._desk_page_source_by_light.pop(light_id, None)
+        self._desk_ct_guard_by_light.pop(light_id, None)
         self._last_daylight_state.pop(light_id, None)
         self._last_color_at_by_light.pop(light_id, None)
         self._last_frame_kind_by_light.pop(light_id, None)
@@ -1220,38 +1249,21 @@ class ScreenSyncService:
             and abs(bri - previous.get("bri", bri)) < 2
         )
 
-    @_leased_frame
-    async def apply_watching_daylight(
-        self,
-        light_id: str,
-        *,
-        source: str = "desktop",
-        zone: Optional[str] = None,
-        posture: Optional[str] = None,
-        lux_multiplier: float = 1.0,
-        weather_condition: Optional[str] = None,
-    ) -> bool:
-        """Apply desktop Watching/day as neutral CT plus room-lux brightness.
-
-        Daytime video should not repaint the desk lamps from screen RGB.  The
-        canonical Watching/day CT remains the visual anchor while bedroom lux
-        and functional weather determine useful brightness.  L2 (fabric shade)
-        may lift in a dim room; L5 (clear housing) may dim in bright daylight
-        but never lifts above its canonical daytime level.
-        """
-        if light_id not in self._targets:
-            return False
-
-        base = resolve_activity_state("watching", "day").get(light_id)
+    def _watching_daylight_target(
+        self, light_id, period, zone, posture, lux_multiplier, weather_condition,
+    ):
+        """Resolve a complete bounded endpoint before schedule interpolation."""
+        base = resolve_activity_state("watching", period).get(light_id)
         if not base or base.get("on") is False:
-            return False
+            return None
         ct = int(base.get("ct", 333))
         base_bri = int(base.get("bri", 70))
         if light_id == "2" and zone == "desk":
-            base_bri = max(base_bri, WATCHING_DAYLIGHT_DESK_L2_BASE)
+            base_bri = max(base_bri, WATCHING_DAYLIGHT_DESK_L2_BASE if period == "day"
+                           else DESK_WATCHING_FILL["evening"])
 
         weather_mult = get_functional_weather_multiplier(
-            "watching", "day", weather_condition,
+            "watching", period, weather_condition,
         )
         combined = max(0.85, min(
             self._AMBIENT_LIFT_CEILING,
@@ -1264,17 +1276,69 @@ class ScreenSyncService:
         # Reuse the existing contextual caps/floors as safety bounds, but do
         # not apply ambient scaling a second time.
         cap = self.get_cap(
-            "watching", light_id, zone, posture, "day", 1.0, None,
+            "watching", light_id, zone, posture, period, 1.0, None,
         )
         floor = self.get_floor(
-            "watching", light_id, zone=zone, posture=posture, period="day",
+            "watching", light_id, zone=zone, posture=posture, period=period,
             lux_multiplier=1.0, weather_condition=None,
         )
-        bri = max(floor, min(cap, bri))
+        if period == "evening" and light_id == "2":
+            floor = max(floor, DESK_WATCHING_FILL["evening"])
+        # Explicit ceilings outrank comfort floors, including when they cross.
+        bri = min(cap, max(floor, bri))
+
+        return ct, bri, cap
+
+    @_leased_frame
+    async def apply_watching_daylight(
+        self,
+        light_id: str,
+        *,
+        source: str = "desktop",
+        period: str = "day",
+        zone: Optional[str] = None,
+        posture: Optional[str] = None,
+        lux_multiplier: float = 1.0,
+        weather_condition: Optional[str] = None,
+        handoff_progress: Optional[float] = None,
+    ) -> bool:
+        """Apply daytime or physically qualified evening Desk Watching in CT.
+
+        Daytime video should not repaint the desk lamps from screen RGB.  The
+        canonical Watching/day CT remains the visual anchor while bedroom lux
+        and functional weather determine useful brightness.  L2 (fabric shade)
+        may lift in a dim room; L5 (clear housing) may dim in bright daylight
+        but never lifts above its canonical period level. Qualified evening
+        Desk uses the authored warm CT and existing diffuse fill floor; the
+        route supplies the same immutable physical receipt for both lamps.
+        """
+        if period not in {"day", "evening"} or (period == "evening" and (source != "desktop" or zone != "desk")):
+            return False
+        if light_id not in self._targets:
+            return False
+
+        target = self._watching_daylight_target(
+            light_id, period, zone, posture, lux_multiplier, weather_condition,
+        )
+        if target is None:
+            return False
+        ct, bri, cap = target
+        if period == "evening" and handoff_progress is not None:
+            day = self._watching_daylight_target(
+                light_id, "day", zone, posture, lux_multiplier, weather_condition,
+            )
+            if day is not None:
+                progress = max(0.0, min(1.0, handoff_progress))
+                ct = round(day[0] + (ct - day[0]) * progress)
+                # No transitional cap exemption: the current safety ceiling
+                # always wins, even if an endpoint was brighter before sunset.
+                bri = min(cap, round(day[1] + (bri - day[1]) * progress))
 
         previous = self._last_daylight_state.get(light_id)
         if (
             previous is not None
+            and self._last_sent_state.get(light_id) == previous
+            and previous.get("bri", bri) <= cap
             and previous.get("ct") == ct
             and abs(previous.get("bri", bri) - bri) < 2
         ):
@@ -1284,13 +1348,13 @@ class ScreenSyncService:
             "on": True,
             "ct": ct,
             "bri": bri,
-            "transitiontime": self._transitiontime_for("watching", "day"),
+            "transitiontime": self._transitiontime_for("watching", period),
         })
         if success is not True:
             return False
         self._last_daylight_state[light_id] = {"ct": ct, "bri": bri}
-        # The next evening/night HSB frame must make a physical color write.
-        self._last_sent_state.pop(light_id, None)
+        # Publish CT targets to the same hold/reconciliation record as HSB.
+        self._last_sent_state[light_id] = {"ct": ct, "bri": bri}
         self._last_bri[light_id] = float(bri)
         if not self._record_source_write(source, light_id):
             return False
@@ -1398,6 +1462,7 @@ class ScreenSyncService:
         if (
             abs(ibri - int(br)) < 2
             and last_sent is not None
+            and "hue" in last_sent and "sat" in last_sent
             # A previous physical write above the newly-resolved cap must be
             # corrected even when the delta is only one Hue brightness unit.
             and last_sent.get("bri", ibri) <= max_bri
