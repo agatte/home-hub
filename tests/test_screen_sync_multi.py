@@ -1026,3 +1026,46 @@ async def test_generic_gaming_brightness_matches_base_bounded_by_cap(period):
         state = hue.last_for(light_id)
         assert state["bri"] == base[light_id]["bri"]
         assert state["bri"] > 0
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lux", [0.85, 1.0, 1.3])
+async def test_evening_neutral_pair_then_night_color_370(lux):
+    hue = _FakeHue()
+    sync = ss.ScreenSyncService(hue_service=hue, target_light_ids=["2", "5"])
+    for period in ("day", "evening"):
+        for light in ("2", "5"):
+            assert await sync.apply_watching_daylight(light, zone="desk", period=period, lux_multiplier=lux)
+        l2, l5 = hue.last_for("2"), hue.last_for("5")
+        assert l2["bri"] >= (110 if period == "evening" else 102)
+        assert l5["bri"] < l2["bri"]
+        assert "hue" not in l2 and "sat" not in l5
+        if period == "evening":
+            assert l2["ct"] == resolve_activity_state("watching", period)["2"]["ct"]
+            assert l5["bri"] <= 30
+    previous = len(hue.calls)
+    for light in ("2", "5"):
+        assert await sync.apply_watching_daylight(light, zone="desk", period="evening", lux_multiplier=lux)
+    assert len(hue.calls) == previous
+    assert await sync.apply_color("2", 30, 220, 40, "watching", zone="desk", period="night")
+    assert "hue" in hue.last_for("2") and "ct" not in hue.last_for("2")
+    assert await sync.apply_watching_daylight("2", zone="desk", period="evening", lux_multiplier=lux)
+    assert "ct" in hue.last_for("2") and "hue" not in hue.last_for("2")
+
+
+@pytest.mark.asyncio
+async def test_evening_desk_neutral_respects_lower_runtime_cap_370():
+    hue = _FakeHue()
+    sync = ss.ScreenSyncService(hue_service=hue, target_light_ids=["2", "5"])
+    assert await sync.apply_watching_daylight(
+        "2", zone="desk", posture="upright", period="evening",
+        lux_multiplier=0.85,
+    )
+    assert hue.last_for("2")["bri"] == 110
+    for cap in (109, 80):
+        sync.set_cap_override("watching", "desk", "upright", cap)
+        assert await sync.apply_watching_daylight(
+            "2", zone="desk", posture="upright", period="evening",
+            lux_multiplier=0.85,
+        )
+        assert hue.last_for("2")["bri"] == cap
+        assert "hue" not in hue.last_for("2")

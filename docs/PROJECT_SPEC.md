@@ -81,9 +81,18 @@ Desktop Watching is deliberately brightness-first during `day`: retain the
 canonical neutral Watching/day color temperature and let bedroom ambient
 lux/weather set useful brightness. L2 is the diffuse room-light lever;
 glare-prone L5 may dim in bright daylight but must not lift above its canonical
-daytime level. During `evening`, `night`, and `late_night`, representative
-ScreenSync color may drive L2/L5 because color bias becomes useful once ambient
-daylight is no longer doing the visual work.
+daytime level. **DECIDED TARGET - 2026-12-01 (#370):** Fresh, source-qualified
+desktop Desk Watching also stays brightness-first in `evening`: use authored
+warm period CT and the existing L2 diffuse fill envelope, with L5 subordinate.
+Screen saturation and dark frames must not replace useful functional light.
+Use the existing schedule-aware day-to-evening ramp; current hard fixture
+and user ceilings still take precedence. Keep queued writes tied to their
+original physical receipt; an acknowledged Desk-only target remains eligible
+only while independently fresh Desk qualification holds.
+Unknown/Bed/projector contexts retain their existing cinematic envelope;
+`night` and `late_night` retain representative ScreenSync color. Software
+activity alone cannot establish Desk. This local candidate is not deployed or
+physically accepted.
 [#244](https://github.com/agatte/home-hub/issues/244) is the acceptance tracker;
 #143, #136, #242, and #243 own the bounded implementation lanes.
 
@@ -1125,7 +1134,8 @@ appropriate—not to maximize automation for its own sake.
 ### Automation
 
 - PC activity detection (psutil process monitoring for games/media; gaming uses static known binaries plus cached Steam library manifest executable discovery)
-- **DECIDED TARGET - 2026-09-09.** Desktop Gaming process authority requires a verified game in the foreground. A merely-running background game is context only: normal committed-mode dwell preserves a brief alt-tab, but unrelated browser/desktop input must not indefinitely renew Gaming, and strong authoritative foreground playback may displace Gaming on its normal fast Watching dwell.
+- **DECIDED TARGET - 2026-09-09.** Desktop Gaming process authority requires a verified game in the foreground. A merely-running background game is context only.
+- **PROVISIONAL CONTINUITY - 2026-12-01.** Established Gaming or Watching holds for 180 seconds after its last independently qualifying foreground intent (300 seconds for Watching at night). Foreground return renews that mode; unrelated input, background processes, pause grace and synthesized sticky evidence do not. Continuous departure is bounded even when competing candidates alternate. On expiry, release to internal idle if no specific replacement has earned its own dwell; retain only the independently observed candidate dwell for a subsequent neutral-to-specific acquisition. Unsupported observation gaps do not count as dwell. Safety idle/sleep evidence remains independent, and uncommitted foreground Watching retains its 10-second entry dwell. Held Gaming retains its committed game identity across neutral foreground changes. Active neutral desktop input with valid, fresh detection and receipt timestamps vetoes the ambient Relax soft default without supplying room or wake authority.
 - Ambient/audio monitoring from the Blue Yeti, including YAMNet shadow
   classifications. The former audio-triggered Social gate was abandoned on
   May 9, 2026; Social is manually startable in current code.

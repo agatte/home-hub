@@ -2082,6 +2082,27 @@ class AutomationEngine:
             return "process_working_recent"
         return None
 
+    def _ambient_relax_veto_reason(self) -> Optional[str]:
+        """Neutral software activity is not inactivity or physical room proof."""
+        attendance = self._attendance_veto_reason()
+        if attendance is not None:
+            return attendance
+        observation = self._last_process_observation_by_device.get("desktop")
+        now = datetime.now(tz=TZ)
+        if (
+            observation is not None
+            and observation.source == "process"
+            and observation.observed_mode == "idle"
+            and observation.input_idle_valid is True
+            and observation.idle_seconds is not None
+            and observation.detected_at is not None
+            and 0 <= (now - observation.received_at).total_seconds() <= SLEEPING_WAKE_DETECTED_AT_MAX_AGE_SECONDS
+            and 0 <= (now - observation.detected_at).total_seconds() <= SLEEPING_WAKE_DETECTED_AT_MAX_AGE_SECONDS
+            and 0 <= observation.idle_seconds < SLEEPING_WAKE_DESKTOP_MAX_IDLE_SECONDS
+        ):
+            return "active_desktop_neutral_input"
+        return None
+
     def _has_fresh_mode_replacement(self, now: datetime) -> bool:
         """Whether a fresh semantic source can safely replace user intent."""
         return has_fresh_mode_replacement(
@@ -7464,7 +7485,7 @@ class AutomationEngine:
                 if (
                     self._manual_override
                     and self._override_source == "ambient_relax"
-                    and self._attendance_veto_reason() is not None
+                    and self._ambient_relax_veto_reason() is not None
                 ):
                     await self.clear_override(source="ambient_relax")
 
@@ -7530,7 +7551,7 @@ class AutomationEngine:
                         >= IDLE_AMBIENT_RELAX_DWELL_SECONDS
                     and not await self._sonos_is_playing()
                 ):
-                    _relax_veto = self._attendance_veto_reason()
+                    _relax_veto = self._ambient_relax_veto_reason()
 
                     if _relax_veto is None:
                         logger.info(

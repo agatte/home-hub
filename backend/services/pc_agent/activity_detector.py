@@ -131,6 +131,8 @@ WATCHING_STICKY_SECONDS = 90.0
 # Brief pause/seek during an established browser video session remains intent.
 # A cold Paused session never establishes Watching on its own.
 WATCHING_PAUSE_GRACE_SECONDS = 180.0
+SESSION_CONTINUITY_SECONDS = 180.0
+MAX_OBSERVATION_GAP_SECONDS = 3 * POLL_INTERVAL
 NIGHT_START_HOUR = 21
 NIGHT_END_HOUR = 6
 MAX_MATCHED_WORK_PROCESSES = 3
@@ -331,6 +333,10 @@ class ActivityDetector:
         # Hysteresis state — the candidate mode we'd report once the dwell expires.
         self._pending_mode: Optional[str] = None
         self._pending_since: Optional[float] = None
+        self._last_observation_at: Optional[float] = None
+        self._last_session_intent_at: Optional[float] = None
+        self._neutral_since: Optional[float] = None
+        self._committed_game: Optional[str] = None
         # Last time _classify returned ``watching``. Powers the sticky-watching
         # tolerance in detect() — brief working candidates during a YouTube
         # session (terminal alt-tab) don't reset the dwell timer.
@@ -838,7 +844,23 @@ class ActivityDetector:
         ``_dwell_threshold``) before it becomes the reported mode.
         """
         candidate = self._classify()
-        now = time.time()
+        now = time.monotonic()
+        classification = self._last_classification
+        reason = classification.candidate_reason if classification else ""
+        qualified = reason in {"foreground_game", "foreground_media", "foreground_browser_playing"}
+        gap = (self._last_observation_at is not None and
+               (now < self._last_observation_at or
+                now - self._last_observation_at > MAX_OBSERVATION_GAP_SECONDS))
+        if gap:
+            if now < self._last_observation_at:
+                self._last_session_intent_at = None
+            self._last_watching_candidate_at = None
+            self._pending_mode = None
+            self._pending_since = None
+            self._neutral_since = None
+        self._last_observation_at = now
+        if qualified and candidate == self._last_mode:
+            self._last_session_intent_at = now
 
         # Sticky-watching tolerance: once we've seen ``watching`` recently,
         # brief ``working`` candidates (typically terminal/IDE alt-tabs in
@@ -849,22 +871,25 @@ class ActivityDetector:
         # See WATCHING_STICKY_SECONDS for the rationale.
         hour = datetime.now().hour
         is_night = hour >= NIGHT_START_HOUR or hour < NIGHT_END_HOUR
-        if candidate == "watching":
+        if candidate == "watching" and qualified:
             self._last_watching_candidate_at = now
         elif (
             is_night
             and candidate == "working"
+            and self._last_mode not in {"gaming", "watching"}
             and self._last_watching_candidate_at is not None
-            and (now - self._last_watching_candidate_at) < WATCHING_STICKY_SECONDS
+            and 0 <= (now - self._last_watching_candidate_at) < WATCHING_STICKY_SECONDS
         ):
             candidate = "watching"
-            if self._last_classification is not None:
-                self._last_classification.candidate_mode = candidate
-                self._last_classification.candidate_reason = "watching_sticky_hold"
 
         # First poll — accept immediately, no dwell.
+        # Pause grace cannot establish or re-establish intent after release.
+        if reason == "foreground_browser_pause_grace":
+            candidate = "idle"
+
         if self._last_mode is None:
             self._last_mode = candidate
+            self._last_session_intent_at = now if qualified else None
             self._pending_mode = None
             self._pending_since = None
             self._update_classification_hysteresis(now)
@@ -879,8 +904,36 @@ class ActivityDetector:
                 )
             self._pending_mode = None
             self._pending_since = None
+            self._neutral_since = None
             self._update_classification_hysteresis(now)
             return self._last_mode
+
+        # Treat changing neutral foreground apps as one departure, while keeping
+        # the actual current candidate in the report. Explicit idle/sleep safety
+        # evidence does not wait for session continuity.
+        safety = reason in {"global_input_idle", "sleep_foreground_media"}
+        # Observe departure independently of the competing candidate. Alternating
+        # media and work must not restart this timer forever; only a real return
+        # above renews the established session. Gaps reset it independently.
+        neutral = self._last_mode in {"gaming", "watching"} and not safety
+        if neutral:
+            if self._neutral_since is None:
+                self._neutral_since = now
+        else:
+            self._neutral_since = None
+        if self._last_mode in {"gaming", "watching"} and not safety:
+            grace = SESSION_CONTINUITY_SECONDS
+            hour = datetime.now().hour
+            if self._last_mode == "watching" and (hour >= NIGHT_START_HOUR or hour < NIGHT_END_HOUR):
+                grace = DWELL_LEAVE_WATCHING_NIGHT
+            if (self._last_session_intent_at is not None and
+                    0 <= now - self._last_session_intent_at < grace):
+                # Track fresh competing evidence below, but do not commit yet.
+                holding = True
+            else:
+                holding = False
+        else:
+            holding = False
 
         # New candidate — start (or restart) the dwell timer.
         if self._pending_mode != candidate:
@@ -891,19 +944,32 @@ class ActivityDetector:
                 self._last_mode, candidate,
                 self._dwell_threshold(self._last_mode, candidate),
             )
-            self._update_classification_hysteresis(now)
-            return self._last_mode
+            if not neutral:
+                self._update_classification_hysteresis(now)
+                return self._last_mode
 
         # Same candidate as last poll — has it persisted long enough to commit?
         threshold = self._dwell_threshold(self._last_mode, candidate)
-        if (now - (self._pending_since or now)) >= threshold:
+        dwell_start = self._neutral_since if neutral else self._pending_since
+        if not holding and dwell_start is not None and now - dwell_start >= threshold:
+            # Mixed departure observations can release a session, but cannot
+            # lend their dwell to a newly observed specific activity.
+            specific_ready = (self._pending_since is not None and
+                              now - self._pending_since >= threshold)
+            replacement = candidate if not neutral or specific_ready else "idle"
             logger.info(
                 "Mode committed: %s → %s (dwelled %.0fs)",
-                self._last_mode, candidate, threshold,
+                self._last_mode, replacement, threshold,
             )
-            self._last_mode = candidate
-            self._pending_mode = None
-            self._pending_since = None
+            self._last_mode = replacement
+            self._last_session_intent_at = now if qualified and replacement == candidate else None
+            self._neutral_since = None
+            # If the old session expired before a specific replacement earned
+            # its dwell, preserve ONLY that candidate's independently observed
+            # time. Neutral acquisition can use it; mixed departure time cannot.
+            if replacement == candidate:
+                self._pending_mode = None
+                self._pending_since = None
 
         self._update_classification_hysteresis(now)
         return self._last_mode
@@ -912,6 +978,15 @@ class ActivityDetector:
         """Attach committed and pending state to the latest classifier poll."""
         if self._last_classification is None:
             return
+        if self._last_mode == "gaming":
+            if self._last_classification.candidate_reason == "foreground_game":
+                self._committed_game = GAME_NAME_BY_PROCESS.get(
+                    self._last_classification.foreground_process,
+                )
+            self._last_classification.active_game = self._committed_game
+        else:
+            self._committed_game = None
+            self._last_classification.active_game = None
         self._last_classification.classified_mode = self._last_mode
         self._last_classification.pending_mode = self._pending_mode
         self._last_classification.pending_dwell_age = (

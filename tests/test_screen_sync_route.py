@@ -1423,7 +1423,8 @@ async def test_acknowledged_desk_page_loses_ownership_but_media_resumes(
     hue.calls.clear()
     await receive_screen_color(page, req)
     assert hue.calls == []
-    assert sync.held_owned_light_ids() == ({"2", "5"} if period == "night" else set())
+    # Both neutral CT and HSB media have acknowledged targets to hold.
+    assert sync.held_owned_light_ids() == {"2", "5"}
     assert sync.fresh_owned_light_ids() == {"2", "5"}
 
 
@@ -1491,12 +1492,16 @@ async def test_qualified_manual_watching_diffuse_fill(desk_fill_rig, period, flo
     engine._get_time_period = lambda: period
     result = await receive_screen_color(ScreenColorReport(r=0, g=0, b=0), req)
     assert result["applied"]
-    assert hue.last_for("2")["bri"] == int(floor * sync._smoothing_alpha_for("watching", period))
+    expected = floor if period == "evening" else int(floor * sync._smoothing_alpha_for("watching", period))
+    assert hue.last_for("2")["bri"] == expected
     # Existing EMA and max-step remain in force; an already-settled target holds.
     sync._last_bri["2"] = float(floor)
     assert (await receive_screen_color(ScreenColorReport(r=0, g=0, b=0), req))["applied"]
     assert hue.last_for("2")["bri"] == floor
-    assert "ct" not in hue.last_for("2")
+    assert ("ct" in hue.last_for("2")) is (period == "evening")
+    if period == "evening":
+        assert hue.last_for("5")["bri"] <= 30
+        return
     assert hue.last_for("5")["bri"] <= sync.get_floor("watching", "5", zone="desk", period=period)
 
 
@@ -1545,20 +1550,24 @@ async def test_desk_fill_fail_closed(desk_fill_rig, blocker):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["replace", "missing", "aba", "stale", "conflict", "latitude_aba", "dnd", "manual", "scene", "away"])
-async def test_diffuse_fill_revalidated_after_queue_wait(desk_fill_rig, change):
+@pytest.mark.parametrize("period,light", [("night", "2"), ("evening", "2"), ("evening", "5")])
+async def test_diffuse_fill_revalidated_after_queue_wait(desk_fill_rig, change, period, light):
     req, engine, sync, presence, hue = desk_fill_rig
+    engine._get_time_period = lambda: period
+    sync._targets = [light]
     entered, release, ready = asyncio.Event(), asyncio.Event(), asyncio.Event()
     async def block():
         async with sync._transition_boundary.serialized():
             entered.set()
             await release.wait()
-    original = sync.apply_color
+    method = "apply_watching_daylight" if period == "evening" else "apply_color"
+    original = getattr(sync, method)
     async def queued(*args, **kwargs):
-        if args[0] == "2":
-            assert kwargs["desk_diffuse_fill"] is True
+        if args[0] == light:
+            assert kwargs["physical_acceptance"] is not None
             ready.set()
         return await original(*args, **kwargs)
-    sync.apply_color = queued
+    setattr(sync, method, queued)
     blocker = asyncio.create_task(block())
     await entered.wait()
     task = asyncio.create_task(receive_screen_color(ScreenColorReport(r=0, g=0, b=0), req))
@@ -1588,7 +1597,7 @@ async def test_diffuse_fill_revalidated_after_queue_wait(desk_fill_rig, change):
         elif change == "dnd":
             engine.is_dnd_active = lambda: True
         elif change == "manual":
-            engine.manual_light_overrides["2"] = datetime.now(timezone.utc)
+            engine.manual_light_overrides[light] = datetime.now(timezone.utc)
         elif change == "scene":
             engine._active_scene_override_key = ("watching", "night", "test", "test")
         elif change == "away":
@@ -1601,7 +1610,7 @@ async def test_diffuse_fill_revalidated_after_queue_wait(desk_fill_rig, change):
     finally:
         if change == "stale":
             route._reading_is_fresh = original_fresh
-    assert "2" not in hue.lights_touched()
+    assert light not in hue.lights_touched()
 
 
 @pytest.mark.asyncio
@@ -1621,11 +1630,14 @@ async def test_diffuse_fill_source_loss_at_bridge_dispatch(desk_fill_rig):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["missing", "latitude_aba", "unchanged", "lux_update", "lux_calibration_aba", "lux_expiry"])
 @pytest.mark.parametrize("rgb", [(0, 0, 0), (255, 255, 255), (200, 0, 10)])
-async def test_diffuse_fill_at_final_hue_acceptance(desk_fill_rig, change, monkeypatch, rgb):
+async def test_diffuse_fill_at_final_hue_acceptance(desk_fill_rig, change, monkeypatch, rgb, period="night", light="2"):
     from threading import Event, Thread
     from backend.services.hue_service import HueService
 
     req, engine, sync, presence, _ = desk_fill_rig
+    engine._get_time_period = lambda: period
+    if period == "evening":
+        sync._targets = [light]
     if change.startswith("lux_"):
         from backend.services.lux_channel import LuxChannel
         engine._current_mode = "gaming"
@@ -1689,10 +1701,10 @@ async def test_diffuse_fill_at_final_hue_acceptance(desk_fill_rig, change, monke
     monkeypatch.setattr(boundary, "validate_dispatch", validate)
     await receive_screen_color(ScreenColorReport(r=rgb[0], g=rgb[1], b=rgb[2]), req)
     assert raced
-    assert any(lid == "2" for lid, _ in calls) is (change == "unchanged")
+    assert any(lid == light for lid, _ in calls) is (change == "unchanged")
     if change != "unchanged":
-        assert "2" not in hue._inflight_until
-        assert "2" not in sync.fresh_owned_light_ids()
+        assert light not in hue._inflight_until
+        assert light not in sync.fresh_owned_light_ids()
 
 
 @pytest.mark.asyncio
@@ -2150,3 +2162,132 @@ async def test_gaming_frame_comfort_never_dims_authored_target(desk_fill_rig, ct
     assert hue.last_for("2")["bri"] == 200
     assert all(hue.last_for("2")[key] == value for key, value in color.items())
     assert not ({"ct", "hue"} <= hue.last_for("2").keys())
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rgb", [(0, 0, 0), (255, 255, 255), (20, 255, 40)])
+async def test_evening_desk_watching_comfort_370(desk_fill_rig, rgb):
+    req, engine, sync, presence, hue = desk_fill_rig
+    engine._get_time_period = lambda: "evening"
+    result = await receive_screen_color(ScreenColorReport(r=rgb[0], g=rgb[1], b=rgb[2], foreground_media=True), req)
+    assert result["applied"]
+    l2, l5 = hue.last_for("2"), hue.last_for("5")
+    assert 110 <= l2["bri"] <= 180
+    assert 333 <= l2.get("ct", 0) <= 500
+    assert 333 <= l5.get("ct", 0) <= 500
+    assert "sat" not in l2 and "sat" not in l5
+    assert l5["bri"] <= 30 and l5["bri"] < l2["bri"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("incoming", [False, True])
+@pytest.mark.parametrize("change", ["missing", "stale", "contrary", "renewal", "unchanged"])
+async def test_evening_ct_claim_revalidates_physical_source_370(desk_fill_rig, incoming, change, monkeypatch):
+    req, engine, sync, presence, hue = desk_fill_rig
+    engine._get_time_period = lambda: "evening"
+    engine._mode_source = "process"
+    engine._mode_source_key = "process:desktop"
+    engine._last_mode_source_report_at["process:desktop"] = datetime.now(timezone.utc)
+    report = ScreenColorReport(r=20, g=255, b=40, foreground_media=True)
+    assert (await receive_screen_color(report, req))["applied"]
+    assert sync.fresh_owned_light_ids() == {"2", "5"}
+    if change == "missing":
+        presence.invalidate_source("desktop")
+    elif change == "stale":
+        # Age the actual accepted observation; PresenceFusion correctly rejects
+        # attempts to replace it with an older out-of-order publication.
+        import backend.api.routes.automation as route
+
+        later = datetime.now(timezone.utc) + timedelta(seconds=9)
+
+        class LaterDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return later.astimezone(tz) if tz is not None else later.replace(tzinfo=None)
+
+        monkeypatch.setattr(route, "datetime", LaterDatetime)
+        monkeypatch.setattr(presence, "_sample_utc_now", lambda: later)
+    elif change == "contrary":
+        presence.on_observation(PresenceReading(source="latitude", captured_at=datetime.now(timezone.utc), face_present=True, zone="couch", detection_source="yolo"))
+    elif change == "renewal":
+        presence.on_observation(PresenceReading(source="desktop", captured_at=datetime.now(timezone.utc), face_present=True, zone="desk"))
+    if incoming:
+        await receive_screen_color(report.model_copy(update={"foreground_media": False}), req)
+    # Reconciliation without a new frame must also release a lost receipt.
+    assert sync.fresh_owned_light_ids() == (
+        {"2", "5"} if change in {"unchanged", "renewal"} else set()
+    )
+    if change == "renewal":
+        assert (await receive_screen_color(report, req))["applied"]
+        assert sync.fresh_owned_light_ids() == {"2", "5"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rgb", [(0, 0, 0), (255, 255, 255), (20, 255, 40)])
+async def test_real_sunset_neutral_route_progression_370(desk_fill_rig, rgb):
+    from types import SimpleNamespace
+    from backend.services.automation_engine import TZ
+    req, engine, sync, presence, hue = desk_fill_rig
+    sunset = datetime(2026, 12, 1, 17, 37, 26, tzinfo=TZ)
+    engine._weather_service = SimpleNamespace(get_cached=lambda: {"sunset": sunset.timestamp()})
+    # Restore the real schedule-aware resolver hidden by the steady fixture.
+    engine._get_time_period = type(engine)._get_time_period.__get__(engine)
+    samples = []
+    for seconds in (-1, 0, 900, 1799, 1800, 1801):
+        now = sunset + timedelta(seconds=seconds)
+        engine._now = lambda: now
+        presence.on_observation(PresenceReading(source="desktop", captured_at=datetime.now(timezone.utc), face_present=True, zone="desk"))
+        result = await receive_screen_color(
+            ScreenColorReport(r=rgb[0], g=rgb[1], b=rgb[2], foreground_media=True), req,
+        )
+        assert result["applied"], (seconds, result)
+        samples.append(dict(hue.last_for("5")))
+    before, start, middle, near_end, end, after = samples
+    assert (before["ct"], before["bri"]) == (start["ct"], start["bri"])
+    assert start["ct"] < middle["ct"] < end["ct"]
+    assert start["bri"] > middle["bri"] > end["bri"]
+    assert abs(near_end["ct"] - end["ct"]) <= 1
+    assert abs(near_end["bri"] - end["bri"]) <= 1
+    assert end == after
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("light", ["2", "5"])
+async def test_evening_desk_single_target_and_interruption_370(desk_fill_rig, light):
+    req, engine, sync, presence, hue = desk_fill_rig
+    engine._get_time_period = lambda: "evening"
+    sync._targets = [light]
+    report = ScreenColorReport(r=10, g=255, b=20, foreground_media=True)
+    assert (await receive_screen_color(report, req))["applied"]
+    target = dict(hue.last_for(light))
+    assert "ct" in target and "sat" not in target
+    interruption = report.model_copy(update={"foreground_media": False})
+    result = await receive_screen_color(interruption, req)
+    assert result["reason"] == "watching_foreground_not_media"
+    assert hue.last_for(light) == target
+    assert sync.held_owned_light_ids() == {light}
+    assert sync.fresh_authoritative_state(light) == {k: v for k, v in target.items() if k != "transitiontime"}
+    assert (await receive_screen_color(report.model_copy(update={"r": 245, "g": 245, "b": 245, "foreground_media": False}), req))["applied"]
+    assert hue.last_for(light) == target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("context", ["missing", "stale", "bed", "night", "late_night"])
+async def test_evening_neutral_does_not_replace_cinematic_context_370(desk_fill_rig, context):
+    req, engine, sync, presence, hue = desk_fill_rig
+    engine._mode_source = "process"
+    engine._mode_source_key = "process:desktop"
+    engine._last_mode_source_report_at["process:desktop"] = datetime.now(timezone.utc)
+    engine._get_time_period = lambda: context if context in {"night", "late_night"} else "evening"
+    if context == "missing":
+        presence.invalidate_source("desktop")
+    elif context in {"stale", "bed"}:
+        presence.invalidate_source("desktop")
+        presence.on_observation(PresenceReading(source="desktop", captured_at=datetime.now(timezone.utc) - timedelta(seconds=20 if context == "stale" else 0), face_present=True, zone="bed" if context == "bed" else "desk"))
+    await receive_screen_color(ScreenColorReport(r=10, g=255, b=20, foreground_media=True), req)
+    assert "hue" in hue.last_for("2") and "ct" not in hue.last_for("2")
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["missing", "latitude_aba", "unchanged"])
+@pytest.mark.parametrize("rgb", [(0, 0, 0), (255, 255, 255), (20, 255, 40)])
+@pytest.mark.parametrize("light", ["2", "5"])
+async def test_evening_neutral_final_bridge_receipt_370(desk_fill_rig, change, monkeypatch, rgb, light):
+    await test_diffuse_fill_at_final_hue_acceptance(desk_fill_rig, change, monkeypatch, rgb, period="evening", light=light)
