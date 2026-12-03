@@ -1,6 +1,7 @@
 <script>
   import { Brain } from 'lucide-svelte'
   import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
+  import LearnedLightingCard from '$lib/components/LearnedLightingCard.svelte'
   import LearnedRulesCard from '$lib/components/LearnedRulesCard.svelte'
   import RuleSuggestionHistoryCard from '$lib/components/RuleSuggestionHistoryCard.svelte'
   import RemediationStatusCard from '$lib/components/RemediationStatusCard.svelte'
@@ -8,11 +9,12 @@
 
 <SettingsSection
   title="Learning"
-  description="Rules the engine has learned from your overrides, plus the audit log of every suggestion fired."
+  description="Stored lighting preferences, learned routines, and suggestion history."
   icon={Brain}
   flush
 >
   <div class="learning-stack">
+    <LearnedLightingCard />
     <LearnedRulesCard />
     <RuleSuggestionHistoryCard />
     <RemediationStatusCard />
