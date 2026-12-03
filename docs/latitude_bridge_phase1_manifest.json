@@ -1,0 +1,144 @@
+{
+  "schema": 1,
+  "purpose": "UNINSTALLED Phase1 Linux status-only stage; journal tombstone; no activation",
+  "base": "79e162ad3f2088aa384cb126d03f87ba2f8b1af9",
+  "files": [
+    {
+      "source": "scripts/latitude_bridge_baseline.py",
+      "destination": "/opt/homehub-bridge/lib/scripts/latitude_bridge_baseline.py",
+      "size": 6963,
+      "sha256": "88e492bd55b930fb41f9268166ef3262a795e3aee440a45236635477a9e6b7c4",
+      "owner": "root:root",
+      "mode": "0644"
+    },
+    {
+      "source": "scripts/latitude_bridge_collector.py",
+      "destination": "/opt/homehub-bridge/lib/scripts/latitude_bridge_collector.py",
+      "size": 7212,
+      "sha256": "ed1efcf915e318b2656bf6c87f0c570ffba68a81f040b387c3cc6cb0398aaae5",
+      "owner": "root:root",
+      "mode": "0644"
+    },
+    {
+      "source": "scripts/latitude_bridge_entrypoint.py",
+      "destination": "/opt/homehub-bridge/lib/scripts/latitude_bridge_entrypoint.py",
+      "size": 4205,
+      "sha256": "cf6764a8f13dc246dc65e367d25e8bc5a15894b1002cd87fadef8018557fa0a9",
+      "owner": "root:root",
+      "mode": "0644"
+    },
+    {
+      "source": "scripts/latitude_bridge_index.py",
+      "destination": "/opt/homehub-bridge/lib/scripts/latitude_bridge_index.py",
+      "size": 6839,
+      "sha256": "3947ff753fe855a8491d6d6e326f4b26e560ce01ef0b36159726d538a1d02ed9",
+      "owner": "root:root",
+      "mode": "0644"
+    },
+    {
+      "source": "scripts/latitude_bridge_journal.py",
+      "destination": "/opt/homehub-bridge/lib/scripts/latitude_bridge_journal.py",
+      "size": 5241,
+      "sha256": "b6b637f42790a15a39d3813321ac3babbc9d8e1ed4670f37499555f98fed2215",
+      "owner": "root:root",
+      "mode": "0644"
+    },
+    {
+      "source": "scripts/latitude_bridge_journal_reader.py",
+      "destination": "/opt/homehub-bridge/lib/scripts/latitude_bridge_journal_reader.py",
+      "size": 5634,
+      "sha256": "117bce6555a8cd7f11863c1a1a5950a8ecf82f7bb18194ec04a20a9da3ee0f86",
+      "owner": "root:root",
+      "mode": "0644"
+    },
+    {
+      "source": "scripts/latitude_bridge_linux.py",
+      "destination": "/opt/homehub-bridge/lib/scripts/latitude_bridge_linux.py",
+      "size": 7046,
+      "sha256": "51e843f6fc1c454741213850d3d554887132485aaf4b22907c7f5a9085c520b1",
+      "owner": "root:root",
+      "mode": "0644"
+    },
+    {
+      "source": "scripts/latitude_bridge_probes.py",
+      "destination": "/opt/homehub-bridge/lib/scripts/latitude_bridge_probes.py",
+      "size": 17298,
+      "sha256": "6988b1e27239243ff09617870220053dc7e0d651b13e2f5d286c3b5faca3fa5d",
+      "owner": "root:root",
+      "mode": "0644"
+    },
+    {
+      "source": "scripts/latitude_bridge_protocol.py",
+      "destination": "/opt/homehub-bridge/lib/scripts/latitude_bridge_protocol.py",
+      "size": 6029,
+      "sha256": "b2346a061d15cb7a052724aeadfe98dccf25ca7eee4456b3e4ee313c8ab94815",
+      "owner": "root:root",
+      "mode": "0644"
+    },
+    {
+      "source": "scripts/latitude_bridge_read_observations.py",
+      "destination": "/opt/homehub-bridge/lib/scripts/latitude_bridge_read_observations.py",
+      "size": 5432,
+      "sha256": "f406f33f5ab2d55d21e75c540fcd4f1405f7570f40a3e45e281def019fb65280",
+      "owner": "root:root",
+      "mode": "0644"
+    },
+    {
+      "source": "scripts/latitude_bridge_read_policy.py",
+      "destination": "/opt/homehub-bridge/lib/scripts/latitude_bridge_read_policy.py",
+      "size": 8182,
+      "sha256": "fca5aa71c7530f552a9b9fb7c2dfcef76f8adb4a9f01d60b04bf089729819540",
+      "owner": "root:root",
+      "mode": "0644"
+    },
+    {
+      "source": "scripts/latitude_bridge_read_publisher.py",
+      "destination": "/opt/homehub-bridge/lib/scripts/latitude_bridge_read_publisher.py",
+      "size": 13904,
+      "sha256": "9dc67e94398573cd2797a04d67d2065fbda4c39b5420ab667aa70b049a04c491",
+      "owner": "root:root",
+      "mode": "0644"
+    },
+    {
+      "source": "docs/latitude_bridge_inventory_79e162ad.json",
+      "destination": "/etc/homehub-bridge/inventory-79e162ad.json",
+      "size": 245709,
+      "sha256": "81ad904850d588c9c9577c821c3c84300ede1332ce8fc97dcac59864da907e6c",
+      "owner": "root:root",
+      "mode": "0644"
+    },
+    {
+      "source": "scripts/latitude_bridge_publish_budget.py",
+      "destination": "/opt/homehub-bridge/lib/scripts/latitude_bridge_publish_budget.py",
+      "size": 5181,
+      "sha256": "af12bfaf6b85c258d89005fd0c539f09daff5d3489f6033553a0d6aa812234fe",
+      "owner": "root:root",
+      "mode": "0644"
+    }
+  ],
+  "candidate_review": {
+    "task": "Task58 #631 publisher availability; UNINSTALLED candidate only",
+    "prior_publisher_sha256": "cc44039ef9f8316cf460ad1fc0a037d6dd8865d84f13bef9590a9ca38296eda9",
+    "prior_manifest_sha256": "4adf97475ca63087135fa6b6aa3bbf7d0ac3496ef9abae6f99a919dbd99cbc04",
+    "budget": "10s aggregate monotonic collection; v1 <=4s, coherent v2 <=4s, optional cleanliness <=2s remaining; bounded 0.1s cleanup grace per timed-out phase; publication/cleanup reserve toward <=12s under unchanged external 15s manager",
+    "limitations": "Cooperative wall-time target, not hard syscall/fsync/close/fork containment. External manager must bound entire tree including escaped or uninterruptible descendants. A timed-out mandatory v1 batch yields unknown v1; independent v2 remains available. No journal enablement. No installed code/ref changed.",
+    "linux_fixture_instructions": "On an already provisioned disposable Linux checkout with pytest and /usr/bin/git, run python3 -B -m pytest -q -p no:cacheprovider tests/test_latitude_bridge_publish_budget.py tests/test_latitude_bridge_read_publisher.py tests/test_latitude_bridge_probes.py tests/test_latitude_bridge_entrypoint.py. No installation, live service, network or production access is needed. Native fork/session and descriptor fixtures must run there before prospective installation pin; Windows skips are not Linux proof.",
+    "validation": {
+      "windows": "Prior Task58 exact candidate (superseded by Task60 cleanup delta): Python 3.13.15; focused publisher/budget/probes/entrypoint/protocol/collector/read-policy/Linux-storage/baseline/index: 258 passed, 47 skipped in 27.33s; new budget suite: 25 passed, 11 Linux-only skipped in 2.85s. No Linux native execution claimed. Ruff 0.15.10 passes.",
+      "native_linux": "Task60 delta helper-only native subset 23 passed (8 fork warnings in test process); full publisher native regression PENDING; use linux_fixture_instructions. <=12s completed publication target needs disposable Linux timing and separately authorized installed-manager evidence, not Windows mocks.",
+      "source_resolution": "Both publisher and budget imports verified to selected Task58 worktree, not shared environment source."
+    },
+    "test_artifacts": [
+      {
+        "source": "tests/test_latitude_bridge_publish_budget.py",
+        "size": 9910,
+        "sha256": "acede193825be6dbefdde0a845bbe14905cb5fc590f72911eded57ba301b89b4"
+      },
+      {
+        "source": "tests/test_latitude_bridge_read_publisher.py",
+        "size": 17104,
+        "sha256": "4570157bab0e434e1d67475805e08eae6b5b99eaeecfc95115ec5812e4882924"
+      }
+    ]
+  }
+}
