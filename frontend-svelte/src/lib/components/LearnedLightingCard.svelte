@@ -22,9 +22,24 @@
     <p class="explanation" role="status">Loading learned preferences…</p>
   {:else if report.state === 'unavailable'}
     <p class="explanation" role="status">Learned preferences unavailable. Try reopening Learning.</p>
-  {:else if report.state === 'empty'}
-    <p class="explanation">No lighting preferences are stored yet.</p>
   {:else}
+    {#if report.counts}
+      <dl class="summary" aria-label="Stored preference totals">
+        {#if report.counts.slots !== null}
+          <div><dt>Stored contexts</dt><dd>{report.counts.slots}</dd></div>
+        {/if}
+        {#if report.counts.entries !== null}
+          <div><dt>Fixture-context entries</dt><dd>{report.counts.entries}</dd></div>
+        {/if}
+        {#if report.counts.fixtures !== null}
+          <div><dt>Fixtures with values</dt><dd>{report.counts.fixtures}</dd></div>
+        {/if}
+      </dl>
+      <p class="explanation">These totals count stored entries, not separate observations or confidence. One adjustment can contribute to several overlapping contexts.</p>
+    {/if}
+    {#if report.state === 'empty'}
+      <p class="explanation">No lighting preferences are stored yet.</p>
+    {:else}
     {#if report.state === 'partial'}
       <p class="explanation" role="status">Some stored preferences could not be displayed.</p>
     {/if}
@@ -56,11 +71,15 @@
       {/each}
     </div>
     <p class="explanation">The learner does not provide per-preference evidence counts, intent or confidence here. White temperature and color are separate stored properties, not a combined light command. Contexts can overlap.</p>
+    {/if}
+    <p class="explanation">Manual adjustments are evidence of possible preferences, not proof of lasting intent. Stored values can come from repeated adjustments or accepted suggestions. The learner does not distinguish every temporary change from a deliberate correction.</p>
   {/if}
 </section>
 
 <style>
   .explanation, .context-detail { color: var(--text-secondary); font-size: 13px; line-height: 1.5; margin: 8px 0; }
+  .summary { display: flex; flex-wrap: wrap; gap: 12px 24px; margin: 14px 0; }
+  .summary dd { font-size: 20px; font-weight: 600; }
   .contexts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 10px; margin: 14px 0; }
   .context { border: 1px solid var(--border, rgba(255,255,255,.08)); border-radius: 12px; padding: 12px; min-width: 0; }
   h3 { font-size: 14px; margin: 0; }

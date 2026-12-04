@@ -39,10 +39,33 @@ describe('stored lighting preference presentation', () => {
     expect(report.contexts[0].lights[1].fixture).toBe('Light 9')
   })
 
+  it('displays verified aggregate counts without claiming independent evidence', () => {
+    const preferences = {
+      'working:evening:any': { '2': { bri: 100 }, '5': { bri: 80 } },
+      'working:evening:rain:desk': { '2': { bri: 120 } },
+    }
+    const report = describeLearnedLighting({ status: 'ok', preferences,
+      learned_slots: 2, learned_combos: 3, lights_with_preferences: 2 })
+    expect(report.counts).toEqual({ slots: 2, entries: 3, fixtures: 2 })
+    expect(describeLearnedLighting({ status: 'ok', preferences }).counts).toBeNull()
+    expect(describeLearnedLighting({ status: 'ok', preferences,
+      learned_slots: 20, learned_combos: -3, lights_with_preferences: '2' }).counts).toBeNull()
+    expect(describeLearnedLighting({ status: 'ok', preferences: {},
+      learned_slots: 0, learned_combos: 0, lights_with_preferences: 0 }).counts)
+      .toEqual({ slots: 0, entries: 0, fixtures: 0 })
+    expect(describeLearnedLighting({ status: 'ok', preferences: { malformed: null },
+      learned_slots: 1, learned_combos: 0, lights_with_preferences: 0 }).counts)
+      .toEqual({ slots: 1, entries: null, fixtures: null })
+    expect(describeLearnedLighting({ status: 'error', preferences,
+      learned_slots: 2, learned_combos: 3, lights_with_preferences: 2 }).counts).toBeNull()
+  })
+
   it('uses one existing read endpoint and retains other Learning widgets', () => {
     expect(card).toContain("apiGet('/api/learning/lighting')")
     expect(card).not.toContain('apiPost')
     expect(card).toContain('not a report of what is currently applied')
+    expect(card).toContain('not separate observations or confidence')
+    expect(card).toContain('not proof of lasting intent')
     expect(section).toContain('<LearnedLightingCard />')
     expect(section).toContain('<LearnedRulesCard />')
     expect(section).toContain('<RuleSuggestionHistoryCard />')
