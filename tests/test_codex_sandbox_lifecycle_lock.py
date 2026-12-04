@@ -31,9 +31,147 @@ $ErrorActionPreference='Stop'
 $tokens=$null; $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile('{path}',[ref]$tokens,[ref]$errors)
 if($errors.Count){{ throw 'Parse failed' }}
-$names=@('Get-HomeHubToolGuide','Get-LifecycleRoot','Assert-LifecyclePath','Open-LifecycleLease','Assert-LifecycleWorktree','Resolve-Work','Open-WorkerLease','Read-QueuedState','Load-Json','Save-Json','UtcNow')
+$names=@('Enter-HomeHubGitIngress','Restore-HomeHubGitIngress','Get-HomeHubToolGuide','Get-LifecycleRoot','Assert-LifecyclePath','Open-LifecycleLease','Assert-LifecycleWorktree','Resolve-Work','Open-WorkerLease','Read-QueuedState','Load-Json','Save-Json','UtcNow')
 $ast.FindAll({{param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names}},$true) | ForEach-Object {{ Invoke-Expression $_.Extent.Text }}
 """
+
+    def test_git_ingress_exact_shape_and_atomic_refusal(self):
+        result = self.powershell(self.extraction() + r"""
+function Resolve-Work([string]$Raw){ return $Raw }
+function Clear-FixtureGit {
+ Get-ChildItem Env: | Where-Object { $_.Name -like 'GIT_*' } | ForEach-Object {
+  [Environment]::SetEnvironmentVariable($_.Name,$null,'Process')
+ }
+}
+$target='C:\Work\home-hub-project\worktrees\fixture-504'
+if(@(Enter-HomeHubGitIngress $target).Count){ throw 'Empty input changed' }
+foreach($value in @('*','C:/untrusted','$(throw "must not execute")',"secret`nvalue")){
+ $env:GIT_CONFIG_COUNT='1'; $env:GIT_CONFIG_KEY_0='safe.directory'; $env:GIT_CONFIG_VALUE_0=$value
+ $saved=@(Enter-HomeHubGitIngress $target)
+ if(@(Get-ChildItem Env: | Where-Object { $_.Name -like 'GIT_*' }).Count){ throw 'Not clean' }
+ Restore-HomeHubGitIngress $saved
+ if($env:GIT_CONFIG_VALUE_0 -cne $value){ throw 'Caller restoration failed' }
+ Clear-FixtureGit
+}
+$cases=@(
+ @{GIT_CONFIG_COUNT='1'},
+ @{GIT_CONFIG_COUNT='1';GIT_CONFIG_KEY_0='safe.directory'},
+ @{GIT_CONFIG_COUNT='01';GIT_CONFIG_KEY_0='safe.directory';GIT_CONFIG_VALUE_0='*'},
+ @{GIT_CONFIG_COUNT='2';GIT_CONFIG_KEY_0='safe.directory';GIT_CONFIG_VALUE_0='*';GIT_CONFIG_KEY_1='safe.directory';GIT_CONFIG_VALUE_1='*'},
+ @{GIT_CONFIG_COUNT='1';GIT_CONFIG_KEY_0='core.hooksPath';GIT_CONFIG_VALUE_0='*'},
+ @{GIT_CONFIG_COUNT='1';GIT_CONFIG_KEY_0='safe.directory';GIT_CONFIG_VALUE_0='*';GIT_CONFIG_NOSYSTEM='1'},
+ @{GIT_DIR='redirect'}, @{GIT_WORK_TREE='redirect'}, @{GIT_CONFIG='redirect'},
+ @{GIT_CONFIG_COUNT='1';GIT_CONFIG_KEY_0='safe.directory';GIT_CONFIG_VALUE_0='*';GIT_DIR='redirect'}
+)
+foreach($case in $cases){
+ foreach($name in $case.Keys){ [Environment]::SetEnvironmentVariable($name,$case[$name],'Process') }
+ $refused=$false
+ try { Enter-HomeHubGitIngress $target }catch{
+  if($_.Exception.Message -cne 'Inherited Git environment refused.'){ throw }
+  $refused=$true
+ }
+ if(-not $refused){ throw 'Unexpected shape accepted' }
+ $actual=@(Get-ChildItem Env: | Where-Object { $_.Name -like 'GIT_*' })
+ if($actual.Count -ne $case.Count){ throw 'Partial mutation' }
+ foreach($entry in $actual){ if($entry.Value -cne $case[$entry.Name]){ throw 'Value mutated' } }
+ Clear-FixtureGit
+}
+$env:GIT_DIR='foreign-unchanged'
+if(@(Enter-HomeHubGitIngress 'C:\Work\osrs-flip-assistant-project\main').Count){ throw 'Foreign ingress changed' }
+if($env:GIT_DIR -cne 'foreign-unchanged'){ throw 'Foreign environment mutated' }
+""")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_actual_ingress_order_restoration_and_worker_strictness(self):
+        # Execute real Start/Resume blocks up to lifecycle admission; no registry
+        # writes or child launch. Fail there to prove restoration on guard failure.
+        result = self.powershell(self.extraction() + r"""
+$source=[IO.File]::ReadAllText($ast.Extent.File)
+$start=$source.Substring($source.IndexOf("if($"+'Action -eq ''Start''){'))
+$start=$start.Substring(0,$start.IndexOf("if($"+'Action -eq ''Supersede''){'))
+$resume=$source.Substring($source.IndexOf("if($"+'Action -eq ''Resume''){'))
+$resume=$resume.Substring(0,$resume.IndexOf("if($"+'Action -ne ''Worker'')'))
+function Resolve-Work([string]$Raw){ return $Raw }
+function TaskFolder { return 'fixture' }
+function Load-Json { return @{workdir=$WorkDir} }
+function Open-LifecycleLease {
+ if(@(Get-ChildItem Env: | Where-Object { $_.Name -like 'GIT_*' }).Count){ throw 'Ingress too late' }
+ throw 'fixture admission failure'
+}
+$WorkDir='C:\Work\home-hub-project\worktrees\fixture-504'
+foreach($name in @('Start','Resume')){
+ $Action=$name
+ $env:GIT_CONFIG_COUNT='1'; $env:GIT_CONFIG_KEY_0='safe.directory'; $env:GIT_CONFIG_VALUE_0='*'
+ $block=if($name -eq 'Start'){ $start }else{ $resume }
+ try { & ([scriptblock]::Create($block)); throw 'Missing failure' }catch{
+  if($_.Exception.Message -ne 'fixture admission failure'){ throw }
+ }
+ if($env:GIT_CONFIG_COUNT -cne '1' -or $env:GIT_CONFIG_KEY_0 -cne 'safe.directory' -or $env:GIT_CONFIG_VALUE_0 -cne '*'){ throw 'Failure leaked environment' }
+}
+Write-Output 'ingress failure restoration passed'
+""")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # Real native registration/path checks remain active for Worker admission.
+        result = self.powershell(self.extraction() + f"""
+$env:GIT_CONFIG_COUNT='1'; $env:GIT_CONFIG_KEY_0='safe.directory'; $env:GIT_CONFIG_VALUE_0='*'
+$source=[IO.File]::ReadAllText($ast.Extent.File)
+$worker=$source.Substring($source.IndexOf("if($"+'Action -ne ''Worker'')'))
+function TaskFolder {{ return 'fixture' }}
+function Load-Json {{ return @{{workdir='{SCRIPT.parents[1]}'}} }}
+function Open-LifecycleLease {{ Assert-LifecycleWorktree '{SCRIPT.parents[1]}' '{SCRIPT.parents[1]}' }}
+function Open-WorkerLease {{ throw 'Worker progressed past strict admission' }}
+$Action='Worker'; $TaskId='a'*32
+try {{ & ([scriptblock]::Create($worker)); throw 'Worker accepted ingress' }}catch{{
+ if($_.Exception.Message -cne 'Refusing concurrent Codex worker: Inherited Git environment refused.'){{ throw }}
+}}
+Write-Output 'strict guard passed'
+""")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        text = SCRIPT.read_text(encoding="utf-8")
+        worker = text[text.index("if($Action -ne 'Worker')"):]
+        self.assertNotIn('Enter-HomeHubGitIngress', worker)
+
+    def test_start_dispatch_clean_child_and_restore(self):
+        with tempfile.TemporaryDirectory(dir=SCRIPT.parents[1]) as folder:
+            result = self.powershell(self.extraction() + f"$fixture='{folder}';\n" + r"""
+$source=[IO.File]::ReadAllText($ast.Extent.File)
+$start=$source.Substring($source.IndexOf("if($"+'Action -eq ''Start''){'))
+$start=$start.Substring(0,$start.IndexOf("if($"+'Action -eq ''Supersede''){'))
+$WorkDir='C:\Work\home-hub-project\worktrees\fixture-504'
+$env:TEMP=$fixture
+$PromptFile=Join-Path $fixture 'prompt.txt'
+[IO.File]::WriteAllText($PromptFile,'offline fixture')
+$Utf8=New-Object System.Text.UTF8Encoding($false)
+$Mode='Read'; $Model=''; $TaskId='a'*32; $Action='Start'
+function Resolve-Work([string]$Raw){ return $Raw }
+function Open-LifecycleLease {
+ if(@(Get-ChildItem Env: | Where-Object { $_.Name -like 'GIT_*' }).Count){ throw 'Dirty admission' }
+ return $null
+}
+function TaskFolder { return (Join-Path $fixture 'task') }
+function Git-Snapshot { return @{head='fixture';status=''} }
+function Start-Worker {
+ # Harmless real child checks process inheritance, never starts Codex.
+ $probe='if(@(Get-ChildItem Env: | Where-Object { $_.Name -like ''GIT_*'' }).Count){ exit 9 }; exit 0'
+ & powershell.exe -NoProfile -Command $probe
+ if($LASTEXITCODE -ne 0){ throw 'Dirty child inherited settings' }
+ if($script:failDispatch){ throw 'fixture dispatch failure' }
+ return 123
+}
+foreach($fail in @($false,$true)){
+ $script:failDispatch=$fail
+ if($fail){ $TaskId='b'*32; function TaskFolder { return (Join-Path $fixture 'failed-task') } }
+ $env:GIT_CONFIG_COUNT='1'; $env:GIT_CONFIG_KEY_0='safe.directory'; $env:GIT_CONFIG_VALUE_0='*'
+ $caught=$false
+ try { & ([scriptblock]::Create($start)) | Out-Null }catch{
+  if($_.Exception.Message -ne 'fixture dispatch failure'){ throw }; $caught=$true
+ }
+ if($caught -ne $fail){ throw 'Dispatch not reached' }
+ if($env:GIT_CONFIG_VALUE_0 -cne '*' -or $env:GIT_CONFIG_COUNT -cne '1' -or $env:GIT_CONFIG_KEY_0 -cne 'safe.directory'){ throw 'Dispatch restoration failed' }
+}
+Write-Output 'dispatch passed'
+""")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_root_child_case_and_foreign_paths(self):
         result = self.powershell(self.extraction() + r"""
@@ -204,6 +342,7 @@ function Open-LifecycleLease {
  return [IO.File]::Open((Join-Path $fixture 'lifecycle.lock'),'OpenOrCreate','ReadWrite','None')
 }
 function Start-Worker {
+ if(@(Get-ChildItem Env: | Where-Object { $_.Name -like 'GIT_*' }).Count){ throw 'Dirty child dispatch' }
  # Parent must have released task ownership before a child could acquire it.
  $probe=Open-WorkerLease $fixture; $probe.Dispose()
  return 123
@@ -230,7 +369,13 @@ foreach($actionName in @('Resume','Supersede')){
  $probe=Open-LifecycleLease; $probe.Dispose()
 }
 Reset-State
+# Target scope is stubbed only here; serialization still uses real file handles.
+function Get-LifecycleRoot { return 'fixture' }
+function Resolve-Work([string]$Raw){ return $Raw }
+$env:GIT_CONFIG_COUNT='1'; $env:GIT_CONFIG_KEY_0='safe.directory'; $env:GIT_CONFIG_VALUE_0='*'
 $Action='Resume'; & ([scriptblock]::Create($resume)) | Out-Null
+if($env:GIT_CONFIG_VALUE_0 -cne '*'){ throw 'Success leaked environment' }
+Remove-Item Env:GIT_CONFIG_COUNT,Env:GIT_CONFIG_KEY_0,Env:GIT_CONFIG_VALUE_0
 $queued=Load-Json (Join-Path $fixture 'state.json')
 if($queued.status -ne 'queued' -or $queued.queue_token -notmatch '^[0-9a-f]{32}$'){ throw 'Resume generation missing' }
 # Supersede wins before the delayed child arrives.

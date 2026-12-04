@@ -79,6 +79,33 @@ Check the needed executable and version before use. Do not assume bare python, p
 '@
 }
 
+function Enter-HomeHubGitIngress([string]$Dir){
+    # Only participating worktrees need this compatibility boundary. Resolve path
+    # spelling/ancestry first; this does not replace locked Git registration checks.
+    $work=Resolve-Work $Dir
+    if($null -eq (Get-LifecycleRoot $work)){ return }
+    $settings=@(Get-ChildItem Env: | Where-Object { $_.Name -like 'GIT_*' })
+    if(-not $settings.Count){ return }
+    $names=@('GIT_CONFIG_COUNT','GIT_CONFIG_KEY_0','GIT_CONFIG_VALUE_0')
+    if($settings.Count -ne 3 -or
+       @($settings | Where-Object { $_.Name -cnotin $names }).Count -or
+       $env:GIT_CONFIG_COUNT -cne '1' -or $env:GIT_CONFIG_KEY_0 -cne 'safe.directory'){
+        throw 'Inherited Git environment refused.'
+    }
+    # Never interpret, trust, pass to Git or log VALUE_0. Retain it only for
+    # caller restoration; child dispatch happens while all three are absent.
+    try {
+        foreach($setting in $settings){ [Environment]::SetEnvironmentVariable($setting.Name,$null,'Process') }
+    }catch{
+        Restore-HomeHubGitIngress $settings
+        throw
+    }
+    return $settings
+}
+function Restore-HomeHubGitIngress($Settings){
+    foreach($setting in $Settings){ [Environment]::SetEnvironmentVariable($setting.Name,$setting.Value,'Process') }
+}
+
 function Git-Snapshot([string]$Dir){
     # PowerShell 5.1 turns harmless native stderr warnings into terminating errors under Stop.
     $ErrorActionPreference='Continue'
@@ -251,6 +278,8 @@ if($Action -eq 'Status'){
     return
 }
 if($Action -eq 'Start'){
+    $gitIngress=@(Enter-HomeHubGitIngress $WorkDir)
+    try {
     $lifecycleLease=Open-LifecycleLease $WorkDir
     try {
     $work=Resolve-Work $WorkDir
@@ -298,6 +327,7 @@ Preserve unrelated tracked/untracked work. If tooling is missing, stop and repor
     [pscustomobject]@{task_id=$TaskId; launch_pid=$launchPid; folder=$folder; action='launched-detached'} | ConvertTo-Json
     return
     }finally{ if($lifecycleLease){ $lifecycleLease.Dispose() } }
+    }finally{ Restore-HomeHubGitIngress $gitIngress }
 }
 if($Action -eq 'Supersede'){
     $folder=TaskFolder $TaskId
@@ -317,6 +347,8 @@ if($Action -eq 'Supersede'){
 if($Action -eq 'Resume'){
     $folder=TaskFolder $TaskId
     $task=Load-Json (Join-Path $folder 'task.json')
+    $gitIngress=@(Enter-HomeHubGitIngress ([string]$task.workdir))
+    try {
     $lifecycleLease=Open-LifecycleLease ([string]$task.workdir)
     $workerLease=$null
     try {
@@ -340,6 +372,7 @@ if($Action -eq 'Resume'){
     [pscustomobject]@{task_id=$TaskId; expected_thread_id=$s.expected_thread_id; launch_pid=$launchPid; action='exact-thread-resume-launched'} | ConvertTo-Json
     return
     }finally{ if($workerLease){ $workerLease.Dispose() }; if($lifecycleLease){ $lifecycleLease.Dispose() } }
+    }finally{ Restore-HomeHubGitIngress $gitIngress }
 }
 if($Action -ne 'Worker'){ throw 'Unknown action.' }
 $folder=TaskFolder $TaskId
