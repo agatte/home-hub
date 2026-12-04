@@ -20,6 +20,7 @@ from sqlalchemy import delete, select, update
 from backend.database import async_session
 from backend.models import ActivityEvent, LearnedRule, RuleSuggestion
 from backend.services.ml.confidence_fusion import VALID_MODES
+from backend.services.ml.lighting_learner import has_complete_kitchen_pair, valid_brightness_targets
 from backend.services.weather_class import WEATHER_ANY
 
 # Pending rows older than this are auto-expired by `expire_stale_pending`,
@@ -58,6 +59,23 @@ _DEFAULT_SOURCE_WEIGHT = 1.0
 GENERATION_INTERVAL_HOURS = 6
 
 _DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def brightness_suggestion_targets(payload: dict) -> dict[str, int]:
+    """Read the offered targets, including the legacy single-light payload."""
+    if not isinstance(payload, dict):
+        raise ValueError("invalid brightness payload")
+    raw = payload.get("light_targets")
+    if raw is None:
+        raw = {str(payload["light_id"]): payload["suggested_bri"]} if (
+            "light_id" in payload and "suggested_bri" in payload
+        ) else {}
+    if not valid_brightness_targets(raw):
+        raise ValueError("invalid brightness targets")
+    if any(not isinstance(payload.get(key), str) or not payload[key]
+           for key in ("mode", "period", "weather_class")):
+        raise ValueError("missing brightness context")
+    return dict(raw)
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -671,6 +689,13 @@ class RuleEngineService:
         """
         import json as _json
 
+        try:
+            targets = brightness_suggestion_targets(candidate)
+        except ValueError:
+            return None
+        if not has_complete_kitchen_pair(candidate["mode"], targets):
+            return None
+
         scope = candidate.get("scope") or "light"
         light_id = str(candidate["light_id"])
         room = candidate.get("room")
@@ -759,7 +784,7 @@ class RuleEngineService:
 
         Returns the resolved row (with parsed payload) on success, None if
         the row is missing, already-resolved, or wrong kind. Caller writes
-        the learned pref through LightingLearner.write_learned_pref.
+        the offered batch through LightingPreferenceLearner.write_learned_prefs.
         """
         import json as _json
 

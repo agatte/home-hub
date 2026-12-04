@@ -35,6 +35,17 @@ describe('guarded brightness response consumer',()=>{
     expect(apiPost).toHaveBeenCalledOnce()
     expect(addError).toHaveBeenCalledOnce()
   })
+  it('shows definite save failure in the acceptance receipt',async()=>{
+    vi.mocked(apiPost).mockResolvedValue({
+      ...receipt,preference_saved:[],preference_not_saved:['1','2'],
+      applied_now:[],blocked:[],not_attempted:['1','2'],
+    })
+    const v=render(BrightnessSuggestionCard)
+    await fireEvent.click(v.getByRole('button',{name:'Apply automatically'}))
+    expect(v.getByRole('status').textContent).toContain('2 not saved')
+    expect(v.getByRole('status').textContent).toContain('0 acknowledged')
+    expect(apiPost).toHaveBeenCalledOnce()
+  })
   it('keeps earlier partial receipts identified until explicitly closed',async()=>{
     vi.mocked(apiPost).mockResolvedValueOnce(receipt).mockResolvedValueOnce({...receipt,preference_saved:['1'],preference_uncertain:['2'],applied_now:[],blocked:[],not_attempted:['1','2']})
     const v=render(BrightnessSuggestionCard)
