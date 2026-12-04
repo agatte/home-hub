@@ -23,13 +23,14 @@ function label(token) {
 /**
  * @typedef {{id: string, fixture: string, brightness: number|null, kelvin: number|null, hue: number|null, saturation: number|null}} Preference
  * @typedef {{key: string, activity: string, period: string, weather: string, zone: string|null, lights: Preference[]}} Context
- * @typedef {{state: 'ready'|'empty'|'partial'|'unavailable', contexts: Context[]}} LightingReport
+ * @typedef {{slots: number|null, entries: number|null, fixtures: number|null}} StoredCounts
+ * @typedef {{state: 'ready'|'empty'|'partial'|'unavailable', contexts: Context[], counts: StoredCounts|null}} LightingReport
  */
 
 /** @param {unknown} payload @returns {LightingReport} */
 export function describeLearnedLighting(payload) {
   if (!record(payload) || payload.status !== 'ok' || !record(payload.preferences)) {
-    return { state: 'unavailable', contexts: [] }
+    return { state: 'unavailable', contexts: [], counts: null }
   }
   /** @type {Context[]} */
   const contexts = []
@@ -65,5 +66,19 @@ export function describeLearnedLighting(payload) {
       zone: zone ? label(zone) : null, lights })
     else partial = true
   }
-  return { state: partial ? 'partial' : contexts.length ? 'ready' : 'empty', contexts }
+  // The API's counts describe stored entries, not independent observations.
+  // Derive a check from the complete raw map, not the filtered display rows.
+  const rawSlots = Object.values(payload.preferences)
+  const countable = rawSlots.every(record)
+  const rawEntries = countable ? rawSlots.flatMap(slot => Object.keys(slot)) : []
+  /** @param {unknown} value @param {number} expected */
+  const checkedCount = (value, expected) =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value === expected ? value : null
+  const counts = {
+    slots: checkedCount(payload.learned_slots, rawSlots.length),
+    entries: countable ? checkedCount(payload.learned_combos, rawEntries.length) : null,
+    fixtures: countable ? checkedCount(payload.lights_with_preferences, new Set(rawEntries).size) : null,
+  }
+  return { state: partial ? 'partial' : contexts.length ? 'ready' : 'empty', contexts,
+    counts: Object.values(counts).some(value => value !== null) ? counts : null }
 }
