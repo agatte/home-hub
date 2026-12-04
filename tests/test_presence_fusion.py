@@ -727,6 +727,72 @@ def test_latest_posture_desktop_stale_falls_back_to_latitude() -> None:
     assert fusion.latest_posture() == "upright"
 
 
+@pytest.mark.parametrize("desktop_posture", [None, "upright", "slouched"])
+def test_paired_bed_context_never_borrows_couch_posture(desktop_posture) -> None:
+    from backend.services.light_state_calculator import apply_zone_overlay
+
+    fusion = PresenceFusion()
+    fusion.on_observation(PresenceReading(
+        source="latitude", captured_at=_ago(3), face_present=True,
+        detection_source="yolo", zone="couch", posture="reclined",
+    ))
+    fusion.on_observation(PresenceReading(
+        source="desktop", captured_at=_now(), face_present=True,
+        detection_source="pose", zone="bed", posture=desktop_posture,
+    ))
+    assert fusion.latest_zone() == "bed"
+    zone, posture = fusion.latest_zone_posture()
+    assert (zone, posture) == ("bed", None)
+    state = {"1": {"on": True, "bri": 120}, "2": {"on": True, "bri": 100}}
+    assert apply_zone_overlay(state, "watching", "night", zone, posture) == state
+
+
+def test_paired_context_uses_newer_qualified_couch_reading() -> None:
+    fusion = PresenceFusion()
+    fusion.on_observation(PresenceReading(
+        source="desktop", captured_at=_ago(3), face_present=True,
+        detection_source="face", zone="desk", posture="slouched",
+    ))
+    fusion.on_observation(PresenceReading(
+        source="latitude", captured_at=_now(), face_present=True,
+        detection_source="yolo", zone="couch", posture="reclined",
+    ))
+    assert fusion.latest_zone_posture() == ("couch", "reclined")
+    assert fusion.latest_zone() == "couch"
+
+
+def test_paired_context_never_borrows_posture_for_desk() -> None:
+    fusion = PresenceFusion()
+    fusion.on_observation(PresenceReading(
+        source="latitude", captured_at=_ago(3), face_present=True,
+        detection_source="yolo", zone="couch", posture="reclined",
+    ))
+    fusion.on_observation(PresenceReading(
+        source="desktop", captured_at=_now(), face_present=True,
+        detection_source="face", zone="desk", posture=None,
+    ))
+    assert fusion.latest_zone_posture() == ("desk", None)
+    fusion.on_observation(PresenceReading(
+        source="desktop", captured_at=_now(), face_present=True,
+        detection_source="face", zone="desk", posture="upright",
+    ))
+    assert fusion.latest_zone_posture() == ("desk", "upright")
+
+
+def test_paired_context_abstains_without_qualified_zone() -> None:
+    fusion = PresenceFusion()
+    fusion.on_observation(PresenceReading(
+        source="desktop", captured_at=_now(), face_present=True,
+        detection_source="segmenter", posture="slouched",
+    ))
+    fusion.on_observation(PresenceReading(
+        source="latitude", captured_at=_ago(DEFAULT_FRESHNESS_S + 10),
+        face_present=True, detection_source="yolo",
+        zone="couch", posture="reclined",
+    ))
+    assert fusion.latest_zone_posture() == (None, None)
+
+
 def test_posture_confidence_surfaces_in_sources() -> None:
     """posture_confidence on PresenceReading should round-trip through
     get_sources() so /api/camera/status callers see it."""

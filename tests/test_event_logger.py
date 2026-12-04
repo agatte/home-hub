@@ -213,6 +213,9 @@ class _FakePresenceFusion:
     def latest_posture(self):
         return self._posture
 
+    def latest_zone_posture(self):
+        return self._zone, self._posture
+
 
 @pytest.mark.asyncio
 async def test_log_light_adjustment_enriches_with_presence_context(ml_db):

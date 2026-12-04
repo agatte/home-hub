@@ -3757,6 +3757,9 @@ class _StickyDeskPresence:
     def latest_posture(self):
         return None
 
+    def latest_zone_posture(self):
+        return self._zone, None
+
     def get_sources(self):
         return {}
 
@@ -6740,6 +6743,7 @@ class TestDeskFixtureComfortIntegration:
         presence = MagicMock()
         presence.latest_zone.return_value = "desk"
         presence.latest_posture.return_value = None
+        presence.latest_zone_posture.return_value = ('desk', None)
         return presence
 
     async def test_working_learner_clear_overlay_cannot_relift_l5(
@@ -7180,6 +7184,7 @@ class TestGamingResolutionIntegration:
         presence = MagicMock()
         presence.latest_zone.return_value = "desk"
         presence.latest_posture.return_value = None
+        presence.latest_zone_posture.return_value = ('desk', None)
         engine._presence_fusion = presence
         engine._now = MagicMock(
             return_value=datetime(2026, 4, 13, 13, 0, tzinfo=TZ),

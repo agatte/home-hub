@@ -421,3 +421,65 @@ def test_desktop_zone_hysteresis_clears_after_sustained_absence() -> None:
         assert agent._update_zone_candidate(None) is None
     finally:
         agent.close()
+
+
+@pytest.mark.parametrize(
+    ("candidate_zone", "committed_zone"),
+    [("bed", "bed"), ("bed", "desk"), (None, "desk"), (None, None)],
+)
+def test_desk_posture_cannot_escape_qualified_desk(
+    candidate_zone: str | None, committed_zone: str | None,
+) -> None:
+    from backend.services.pc_agent.emotion_capture import EmotionCapture
+
+    agent = EmotionCapture("http://test:8000")
+    pose = _make_pose(nose_y=0.20, shoulder_y=0.40, hip_y=0.70)
+    try:
+        for _ in range(POSTURE_HYSTERESIS_FRAMES):
+            posture, confidence = agent._observe_desk_posture(
+                candidate_zone="desk", committed_zone="desk",
+                face_present=True, pose_landmarks=pose,
+            )
+        assert posture == POSTURE_UPRIGHT
+        assert confidence is not None
+        assert agent._observe_desk_posture(
+            candidate_zone=candidate_zone, committed_zone=committed_zone,
+            face_present=True, pose_landmarks=pose,
+        ) == (None, None)
+        assert agent._posture_committed is None
+        assert agent._posture_confidence is None
+        assert agent._posture_candidate_streak == 0
+        for _ in range(POSTURE_HYSTERESIS_FRAMES - 1):
+            assert agent._observe_desk_posture(
+                candidate_zone="desk", committed_zone="desk",
+                face_present=True, pose_landmarks=pose,
+            ) == (None, None)
+        assert agent._observe_desk_posture(
+            candidate_zone="desk", committed_zone="desk",
+            face_present=True, pose_landmarks=pose,
+        )[0] == POSTURE_UPRIGHT
+    finally:
+        agent.close()
+
+
+def test_desk_posture_abstains_without_face_or_pose() -> None:
+    from backend.services.pc_agent.emotion_capture import EmotionCapture
+
+    agent = EmotionCapture("http://test:8000")
+    pose = _make_pose(nose_y=0.20, shoulder_y=0.40, hip_y=0.70)
+    try:
+        for _ in range(POSTURE_HYSTERESIS_FRAMES):
+            agent._observe_desk_posture(
+                candidate_zone="desk", committed_zone="desk",
+                face_present=True, pose_landmarks=pose,
+            )
+        assert agent._observe_desk_posture(
+            candidate_zone="desk", committed_zone="desk",
+            face_present=False, pose_landmarks=pose,
+        ) == (None, None)
+        assert agent._observe_desk_posture(
+            candidate_zone="desk", committed_zone="desk",
+            face_present=True, pose_landmarks=None,
+        ) == (None, None)
+    finally:
+        agent.close()

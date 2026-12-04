@@ -347,7 +347,7 @@ class EventLogger:
         if presence is None:
             return None, None
         try:
-            return presence.latest_zone(), presence.latest_posture()
+            return presence.latest_zone_posture()
         except Exception:  # pragma: no cover - defensive enrichment path
             return None, None
 
