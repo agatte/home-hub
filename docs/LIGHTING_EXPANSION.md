@@ -129,10 +129,11 @@ This should remain a warm modern listening-lounge apartment, not become a gaming
 **Current issue sequence:** [#147](https://github.com/agatte/home-hub/issues/147)
 owns the Play Light Bar plant/wall wash, followed by
 [#148](https://github.com/agatte/home-hub/issues/148) for the Flux cabinet
-cove. A motion sensor is not a Phase-1 purchase: revisit
-[#13](https://github.com/agatte/home-hub/issues/13) only if the bounded
-[#137](https://github.com/agatte/home-hub/issues/137) kitchen/path inference
-trial demonstrates that dedicated occupancy evidence is needed.
+cove. A motion sensor is not an automatic Phase-1 purchase. The December 4
+owner-reported kitchen failures justify evaluating a dedicated sensor under
+[#13](https://github.com/agatte/home-hub/issues/13) and
+[#137](https://github.com/agatte/home-hub/issues/137); see the dated shortlist
+in Phase 3. No purchase is yet approved.
 
 ### 1A. Living-room plant wash
 
@@ -323,6 +324,53 @@ https://www.philips-hue.com/en-us/p/hue-smart-plug/046677552343
 ---
 
 ## Phase 3 — Entry/path automation
+
+### Kitchen occupancy sensor — saved buying shortlist (December 4, 2026)
+
+**Status: research shortlist; no purchase, installation or integration approved.**
+The owner reports missed kitchen lighting and premature dimming during dark
+cooking/cleaning visits (#137). The bedroom and living-room cameras do not
+reliably cover the kitchen. A dedicated presence sensor is now a worthwhile
+candidate, separate from the cabinet cove and under-cabinet task lights.
+See [#13](https://github.com/agatte/home-hub/issues/13),
+[#137](https://github.com/agatte/home-hub/issues/137) and
+[#131](https://github.com/agatte/home-hub/issues/131).
+
+| Priority | Exact product / official purchase link | Price reference | Integration and tradeoff |
+|---|---|---|---|
+| First choice, conditional | [Everything Presence Lite (EPL), LD2450 version](https://shop.everythingsmart.io/products/everything-presence-lite) | £28 vendor listing, previously approximately $36 before shipping/tax | 2.4 GHz Wi-Fi, USB-C 5 V, enclosure and cable included; check wall adapter and US delivered total. ESPHome local API, four configurable zones, ambient light sensor. No additional Zigbee coordinator. Zone tracking and still-person reliability must be tested in this kitchen. |
+| Budget Zigbee option | [SONOFF SNZB-06P](https://sonoff.tech/en-us/products/sonoff-zigbee-human-presence-sensor-snzb-06p) + [ZBDongle-P](https://sonoff.tech/en-us/collections/gateway-sensors) | $17.90 + $24.90 = $42.80 before shipping/tax | 5.8 GHz presence, USB power, no coordinate-based zoning. Separate compatible Zigbee coordinator and Zigbee2MQTT/MQTT adapter; do not assume Hue Bridge accessory compatibility. |
+| Existing-Bridge option | [Philips Hue indoor motion sensor](https://www.philips-hue.com/en-us/p/hue-motion-sensor/046677570972) | $48.99 historical regular price | Battery PIR and daylight sensor. Native Hue Bridge pairing; motion is not reliable continuous stationary occupancy. Useful for path lighting, less suited to sustained cooking. |
+| Premium alternative | [Aqara FP2](https://us.aqara.com/products/presence-sensor-fp2) | Recheck current price | USB power, 2.4 GHz Wi-Fi and configurable zones. Direct local HomeHub integration and provisioning still need validation; avoid assuming native support. |
+| Additional alternative | [Aqara FP1E](https://us.aqara.com/products/presence-sensor-fp1e) | Recheck current price | USB-powered radar; compatible Zigbee hub/coordinator required. No assumption that Hue Bridge exposes occupancy. |
+
+Prices are dated references, not promises of stock or current delivered cost.
+Start with **one** sensor; do not buy a coordinator or a second sensor before
+validating the selected route. The EPL listing includes a case and USB cable
+but does not list a mains adapter. Confirm region/checkout, shipping, mounting,
+power and return policy. Prefer reversible placement, directed at useful
+counter space rather than the living-room sofa; avoid steam, heat, fans,
+metal reflections and interference with other zones. A device tracking
+presence does not identify eating, cooking or individual people.
+
+Integration references:
+- [EPL setup and zones](https://docs.everythingsmart.io/docs/products/everything-presence-lite-epl)
+- [EPL hardware options](https://docs.everythingsmart.io/s/products/doc/hardware-overview-Fa8hbU53Vn)
+- [ESPHome native API](https://esphome.io/components/api/) (Python client aioesphomeapi; a full Home Assistant runtime may not be necessary, but provisioning must be verified)
+- [SONOFF Zigbee2MQTT compatibility](https://www.zigbee2mqtt.io/devices/SNZB-06P.html)
+
+HomeHub currently consumes Hue v2 light events, not dependable accessory
+presence events. A new source-qualified, local, read-only adapter is required
+for whichever device is selected. First prove occupied, vacant, unknown,
+disconnect/reconnect, stationary work, kitchen/living-room boundary and false
+positives with no lighting writes. Do not retain raw coordinates or infer
+identity; use bounded categorical occupancy and freshness. Only after separate
+review may the existing lighting authority consume this evidence: paired
+L3/L4, sustained useful task light, gradual release, preserved manual/scene/
+Sleeping/Away/DND/external-off and other ownership. No competing autonomous
+Hue rules in the pilot. Under-cabinet task lighting remains an independent
+physical illumination option.
+
 
 ### Hue indoor motion sensor
 
