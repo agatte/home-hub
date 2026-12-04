@@ -48,13 +48,31 @@ uses native C:\Tools\Git\cmd instead of the historical git-shim, which changes
 Sandbox SAC policy temporarily; that shim must not be invoked by Codex. This remains
 Sandbox-only; real-host RDC is never a fallback.
 
+**Active Git ingress correction — 2026-12-04 ([#642](https://github.com/agatte/home-hub/pull/642)):** For participating HomeHub linked worktrees, use the normal launcher without manually changing inherited Git settings. Start/Resume now accept only the exact single `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=safe.directory`, `GIT_CONFIG_VALUE_0` triplet (or no Git variables), discard its value during admission/dispatch and restore the caller environment afterward. Other Git settings in this scope are refused without normalization; nonparticipating workspaces retain existing behavior. Worker still requires the original clean Git environment and all path, registration, queue and lifecycle checks. Never broaden the exception, log the value or weaken the guard. On recurrence, inspect effective script identity, variable names/shape and registry/liveness before retrying; do not assume an old launcher is current.
+
+The reviewed script was installed with owner approval, leaving the dirty main checkout's HEAD, unrelated files and wrapper unchanged. Exact merged commit `1c35f5ef7adad24fbd52f0c997a41a826b225825`; installed script blob `458c11e6485b26f46ab7206992410a34acbc41f3`. Both pre/post-merge CI passed, Windows regression tests 38 passed plus 56 subtests, independent review found no blocker. Actual Start with the inherited triplet present before and after completed task `fd71a2bdefbe461583b65b90c4b325ba` without caller normalization; see [#504 witness and recovery evidence](https://github.com/agatte/home-hub/issues/504#issuecomment-7414882512) and [rollback checkpoint](https://github.com/agatte/home-hub/issues/504#issuecomment-7414771035). Resume is offline-tested, not live re-witnessed; injector identity and interrupted removal fault injection remain unverified. No new host/credential/security settings or production changes. Any subsequent safety-sensitive launcher activation requires its own approval; this checkpoint is not a blanket grant.
+
 To start a task, place the prompt under Sandbox $env:TEMP. Run from the live
 Sandbox (replace angle-bracket placeholders):
 
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Work\PC-Performance-Audit\.rdc-sandbox-state\Invoke-CodexProjectTask.ps1" -WorkDir "C:\Work\home-hub-project\main" -PromptFile "<Sandbox TEMP prompt>" -Mode Write
 
 Read mode is ephemeral for scouting; Write mode persists the thread.
-Optional -Model overrides the default. The starter returns task_id after
+Optional -Model and -Effort configure the per-task request. The owner-approved
+[#645](https://github.com/agatte/home-hub/pull/645) engine and Start wrapper
+are active with CLI 0.166.0; e.g. append -Model gpt-6.2-sol -Effort medium.
+Allowed effort values: low, medium, high, xhigh, max (use only supported
+combinations); omitted/blank retains CLI default. Exact-thread Resume uses
+stored settings, not a new choice; legacy records lack explicit effort.
+See [admin hub](PROJECT_ADMIN_HUB.md) for model routing, evidence and limits.
+Installed engine blob 9318ba8e1e778460a8c1fc377a563431117eb281; wrapper
+SHA256 C72DEDB4143CE9F90CDF1CDFA1E7DE108A753AA9B18E69C3D4265FCE1E0EC7C2.
+Rollback and activation details: [#504](https://github.com/agatte/home-hub/issues/504#issuecomment-7418386039).
+The initial cross-directory wrapper replacement failed; the intact original
+was verified and a same-directory atomic replacement succeeded after a
+fixture test. No permissions or lifecycle guards changed. Preserve the
+original CLI and both exact launcher backups; no broad main sync or cleanup.
+The starter returns task_id after
 detaching its worker. Do not use the RDC output-process PID as a completion
 signal. The task registry is under:
 C:\Work\PC-Performance-Audit\.rdc-sandbox-state\codex-runs\<task-id>\.

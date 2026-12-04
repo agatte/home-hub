@@ -9,7 +9,8 @@ param(
     [string]$TaskId='',
     [string]$Reason='',
     [string]$QueueToken='',
-    [switch]$VerifiedNoCodexProcess
+    [switch]$VerifiedNoCodexProcess,
+    [string]$Effort=''
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -29,6 +30,34 @@ function Save-Json([string]$Path, $Value){
 function Load-Json([string]$Path){
     if(-not (Test-Path -LiteralPath $Path -PathType Leaf)){ throw "Missing task record: $Path" }
     return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json)
+}
+function Assert-Effort($Value){
+    if($Value -is [string]){
+        foreach($allowed in @('','low','medium','high','xhigh','max')){
+            if([string]::Equals($Value,$allowed,[StringComparison]::Ordinal)){ return }
+        }
+    }
+    throw 'Invalid effort. Use low, medium, high, xhigh, max, or blank for the CLI default.'
+}
+function Get-TaskEffort($Task,[string]$RequestedEffort,[string]$RequestedModel,$BoundParameters){
+    $storedEffort=''
+    foreach($property in $Task.PSObject.Properties){
+        if([string]::Equals($property.Name,'effort',[StringComparison]::OrdinalIgnoreCase)){
+            if(-not [string]::Equals($property.Name,'effort',[StringComparison]::Ordinal)){
+                throw 'Invalid effort metadata key.'
+            }
+            Assert-Effort $property.Value
+            $storedEffort=$property.Value
+        }
+    }
+    if($BoundParameters.ContainsKey('Effort')){
+        Assert-Effort $RequestedEffort
+        if(-not [string]::Equals($RequestedEffort,$storedEffort,[StringComparison]::Ordinal)){ throw 'Effort override conflicts with stored task effort.' }
+    }
+    if($BoundParameters.ContainsKey('Model') -and -not [string]::Equals($RequestedModel,[string]$Task.model,[StringComparison]::Ordinal)){
+        throw 'Model override conflicts with stored task model.'
+    }
+    return $storedEffort
 }
 function UtcNow { return [DateTime]::UtcNow.ToString('o') }
 function TaskFolder([string]$Id){
@@ -77,6 +106,33 @@ HomeHub Sandbox tool contract (use these exact executables from the admitted tas
 - Git: C:\Tools\Git\cmd\git.exe (native, not the historical policy-changing shim).
 Check the needed executable and version before use. Do not assume bare python, pip, ruff or codex works. The shared Python environment supplies dependencies, not the task's source; check imports resolve to the selected checkout. If a required tool is missing or blocked, report the exact command/failure and use only already-authorized fallback checks. Never install tools or change machine/user PATH. A zero worker exit does not prove requested changes or tests ran; report actual diff and test evidence.
 '@
+}
+
+function Enter-HomeHubGitIngress([string]$Dir){
+    # Only participating worktrees need this compatibility boundary. Resolve path
+    # spelling/ancestry first; this does not replace locked Git registration checks.
+    $work=Resolve-Work $Dir
+    if($null -eq (Get-LifecycleRoot $work)){ return }
+    $settings=@(Get-ChildItem Env: | Where-Object { $_.Name -like 'GIT_*' })
+    if(-not $settings.Count){ return }
+    $names=@('GIT_CONFIG_COUNT','GIT_CONFIG_KEY_0','GIT_CONFIG_VALUE_0')
+    if($settings.Count -ne 3 -or
+       @($settings | Where-Object { $_.Name -cnotin $names }).Count -or
+       $env:GIT_CONFIG_COUNT -cne '1' -or $env:GIT_CONFIG_KEY_0 -cne 'safe.directory'){
+        throw 'Inherited Git environment refused.'
+    }
+    # Never interpret, trust, pass to Git or log VALUE_0. Retain it only for
+    # caller restoration; child dispatch happens while all three are absent.
+    try {
+        foreach($setting in $settings){ [Environment]::SetEnvironmentVariable($setting.Name,$null,'Process') }
+    }catch{
+        Restore-HomeHubGitIngress $settings
+        throw
+    }
+    return $settings
+}
+function Restore-HomeHubGitIngress($Settings){
+    foreach($setting in $Settings){ [Environment]::SetEnvironmentVariable($setting.Name,$setting.Value,'Process') }
 }
 
 function Git-Snapshot([string]$Dir){
@@ -251,6 +307,10 @@ if($Action -eq 'Status'){
     return
 }
 if($Action -eq 'Start'){
+    if([string]::IsNullOrWhiteSpace($Effort)){ $Effort='' }
+    Assert-Effort $Effort
+    $gitIngress=@(Enter-HomeHubGitIngress $WorkDir)
+    try {
     $lifecycleLease=Open-LifecycleLease $WorkDir
     try {
     $work=Resolve-Work $WorkDir
@@ -282,7 +342,7 @@ Preserve unrelated tracked/untracked work. If tooling is missing, stop and repor
     $hash=(Get-FileHash -LiteralPath (Join-Path $folder 'combined-prompt.txt') -Algorithm SHA256).Hash
     $pre=Git-Snapshot $work
     $task=[ordered]@{
-        id=$TaskId; created_utc=(UtcNow); workdir=$work; mode=$Mode; model=$Model
+        id=$TaskId; created_utc=(UtcNow); workdir=$work; mode=$Mode; model=$Model; effort=$Effort
         ephemeral=($Mode -eq 'Read'); prompt_sha256=$hash; git_head_before=$pre.head
         git_status_before=$pre.status; policy='protected-sandbox-mappings'
     }
@@ -298,6 +358,7 @@ Preserve unrelated tracked/untracked work. If tooling is missing, stop and repor
     [pscustomobject]@{task_id=$TaskId; launch_pid=$launchPid; folder=$folder; action='launched-detached'} | ConvertTo-Json
     return
     }finally{ if($lifecycleLease){ $lifecycleLease.Dispose() } }
+    }finally{ Restore-HomeHubGitIngress $gitIngress }
 }
 if($Action -eq 'Supersede'){
     $folder=TaskFolder $TaskId
@@ -317,6 +378,10 @@ if($Action -eq 'Supersede'){
 if($Action -eq 'Resume'){
     $folder=TaskFolder $TaskId
     $task=Load-Json (Join-Path $folder 'task.json')
+    if([string]::IsNullOrWhiteSpace($Effort)){ $Effort='' }
+    $null=Get-TaskEffort $task $Effort $Model $PSBoundParameters
+    $gitIngress=@(Enter-HomeHubGitIngress ([string]$task.workdir))
+    try {
     $lifecycleLease=Open-LifecycleLease ([string]$task.workdir)
     $workerLease=$null
     try {
@@ -340,10 +405,13 @@ if($Action -eq 'Resume'){
     [pscustomobject]@{task_id=$TaskId; expected_thread_id=$s.expected_thread_id; launch_pid=$launchPid; action='exact-thread-resume-launched'} | ConvertTo-Json
     return
     }finally{ if($workerLease){ $workerLease.Dispose() }; if($lifecycleLease){ $lifecycleLease.Dispose() } }
+    }finally{ Restore-HomeHubGitIngress $gitIngress }
 }
 if($Action -ne 'Worker'){ throw 'Unknown action.' }
 $folder=TaskFolder $TaskId
 $task=Load-Json (Join-Path $folder 'task.json')
+if([string]::IsNullOrWhiteSpace($Effort)){ $Effort='' }
+$taskEffort=Get-TaskEffort $task $Effort $Model $PSBoundParameters
 # Hold OS-enforced file handles for the whole attempt: two concurrent launches,
 # or two different Write tasks racing on one workdir, must never run together.
 $workerLease=$null
@@ -394,6 +462,7 @@ try {
     $workerToolGuide=Get-HomeHubToolGuide ([string]$task.workdir) -Worker
     $argsList=@('exec','--dangerously-bypass-approvals-and-sandbox','--json','-C',[string]$task.workdir,'-o',$last)
     if(-not [string]::IsNullOrWhiteSpace([string]$task.model)){ $argsList+=@('-m',[string]$task.model) }
+    if($taskEffort){ $argsList+=@('-c',"model_reasoning_effort=$taskEffort") }
     $resuming=-not [string]::IsNullOrWhiteSpace([string]$s.expected_thread_id)
     if($resuming){ $argsList+=@('resume',[string]$s.expected_thread_id,'-') }
     else {

@@ -10,6 +10,10 @@ No external ML libraries required — pure math.
 """
 
 import logging
+import json
+import os
+import tempfile
+from pathlib import Path
 from copy import deepcopy
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -43,8 +47,11 @@ MIN_ADJUSTMENTS_WEATHER = 3
 # EMA decay factor — recent adjustments weighted ~3x more than older ones.
 EMA_ALPHA = 0.3
 
-# Light properties we learn from manual adjustments.
-LEARNABLE_PROPERTIES = ("bri", "hue", "sat", "ct")
+# Light properties we learn from manual adjustments and their Hue ranges.
+# Legacy inferred brightness can contain zero. Accepted targets must be on-range.
+LEARNABLE_PROPERTY_RANGES = {
+    "bri": (0, 254), "hue": (0, 65535), "sat": (0, 254), "ct": (153, 500),
+}
 
 # Only learn from user-initiated triggers (not automation or scenes).
 USER_TRIGGERS = ("ws", "rest", "all_lights")
@@ -94,6 +101,93 @@ ROOM_VARIANCE_RATIO = 0.75
 TZ = ZoneInfo("America/Indiana/Indianapolis")
 
 
+def has_complete_kitchen_pair(mode: str, targets: dict[str, int]) -> bool:
+    if mode not in PAIR_ENFORCED_MODES or not targets.keys() & KITCHEN_PAIR_IDS:
+        return True
+    front, back = KITCHEN_PAIR_IDS
+    return front in targets and back in targets and targets[front] == targets[back]
+
+
+def valid_brightness_targets(targets: object) -> bool:
+    return isinstance(targets, dict) and bool(targets) and all(
+        lid in LIGHT_ID_TO_ROOM and type(bri) is int and 1 <= bri <= 254
+        for lid, bri in targets.items()
+    )
+
+
+def _valid_effective_preferences(effective: object) -> bool:
+    return isinstance(effective, dict) and all(
+        isinstance(lights, dict) and all(
+            isinstance(values, dict) and bool(values) and all(
+                field in LEARNABLE_PROPERTY_RANGES and type(value) is int
+                and LEARNABLE_PROPERTY_RANGES[field][0] <= value <= LEARNABLE_PROPERTY_RANGES[field][1]
+                for field, value in values.items()
+            )
+            for values in lights.values()
+        )
+        for lights in effective.values()
+    )
+
+
+class LightingResetInProgress(RuntimeError):
+    """An earlier reset request still owns the reset operation."""
+
+
+class LightingPreferenceCommitError(OSError):
+    """Persistence outcome, distinct from immediate lighting application."""
+
+    def __init__(self, outcome: str, message: str):
+        super().__init__(message)
+        self.outcome = outcome
+
+
+def _atomic_json(path: Path, data: dict) -> None:
+    """Same-directory replace; fsync bytes before commit and directory after.
+
+    A failed replace is reconciled by reading the target, never called rollback.
+    Windows has no portable directory fsync: replace is atomic for readers but
+    power-loss durability there depends on the filesystem, not this API.
+    """
+    temporary = None
+    replaced = False
+    replacing = False
+    try:
+        encoded = json.dumps(data, indent=2, allow_nan=False).encode("utf-8")
+        previous = path.read_bytes() if path.exists() else None
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".lighting-",
+                                         suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        replacing = True
+        os.replace(temporary, path)
+        replaced = True
+        if os.name != "nt":
+            descriptor = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+    except Exception as exc:
+        outcome = "committed" if replaced else "not_committed"
+        if replacing and not replaced:
+            try:
+                current = path.read_bytes() if path.exists() else None
+                outcome = ("committed" if current == encoded else
+                           "not_committed" if current == previous else "unknown")
+            except Exception:
+                outcome = "unknown"
+        raise LightingPreferenceCommitError(outcome, str(exc)) from exc
+    finally:
+        if temporary is not None:
+            # Only our unique scratch file, never a preference/worktree cleanup.
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Lighting scratch file retained after failed cleanup")
+
+
 class LightingPreferenceLearner(HealthTrackable):
     """EMA-based per-light preference learning from manual adjustments.
 
@@ -108,6 +202,9 @@ class LightingPreferenceLearner(HealthTrackable):
         self._explicit_brightness: dict[str, dict[str, int]] = {}
         self._snapshot_invalid = False
         self._reset_revision = 0
+        self._reset_in_progress = False
+        self._reset_request_active = False
+        self._snapshot_versioned = False
         self._last_suggestion_scan: dict[str, Any] = {
             "candidate_count": 0,
             "rejection_counts": {},
@@ -118,46 +215,96 @@ class LightingPreferenceLearner(HealthTrackable):
 
     def _load_existing(self) -> None:
         """Load previously computed preferences from model storage."""
-        data = self._model_manager.get_model("lighting_prefs")
-        if data is None:
-            logger.info("No existing lighting preferences; starting fresh")
+        self._preferences = {}
+        self._explicit_brightness = {}
+        self._snapshot_invalid = False
+        self._snapshot_versioned = False
+        path = self._model_manager.data_dir / "lighting_prefs.json"
+        try:
+            # Lighting's file is authoritative even if metadata/cache is stale.
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            registered = self._model_manager._meta.get("lighting_prefs", {}).get("file")
+            if registered and registered != path.name:
+                self._snapshot_invalid = True
+                logger.error("Noncanonical lighting storage; abstaining pending recovery")
+            else:
+                logger.info("No existing lighting preferences; starting fresh")
+            return
+        except (OSError, ValueError):
+            self._snapshot_invalid = True
+            logger.error("Unreadable lighting snapshot; abstaining")
             return
         if not isinstance(data, dict):
             self._snapshot_invalid = True
             return
         if "schema_version" not in data:
             # Legacy values have unknown per-entry provenance.
+            if not _valid_effective_preferences(data):
+                self._snapshot_invalid = True
+                return
             self._preferences = data
             return
         effective = data.get("effective")
         explicit = data.get("explicit_brightness")
         if (type(data.get("schema_version")) is not int
                 or data["schema_version"] != 2
-                or not isinstance(effective, dict)
+                or set(data) != {"schema_version", "effective", "explicit_brightness"}
+                or not _valid_effective_preferences(effective)
                 or not isinstance(explicit, dict)
-                or any(not isinstance(lights, dict) for lights in effective.values())
-                or any(not isinstance(values, dict)
-                       for lights in effective.values() for values in lights.values())
                 or any(not isinstance(lights, dict) for lights in explicit.values())):
             self._snapshot_invalid = True
             logger.error("Lighting preference snapshot invalid; writes disabled")
             return
         for slot, lights in explicit.items():
+            if not has_complete_kitchen_pair(slot.split(":", 1)[0], lights):
+                self._snapshot_invalid = True
+                return
             for lid, bri in lights.items():
-                if (type(bri) is not int or not 1 <= bri <= 254
+                if (lid not in LIGHT_ID_TO_ROOM or type(bri) is not int or not 1 <= bri <= 254
                         or effective.get(slot, {}).get(lid, {}).get("bri") != bri):
                     self._snapshot_invalid = True
                     logger.error("Lighting explicit preference snapshot inconsistent")
                     return
         self._preferences = effective
         self._explicit_brightness = explicit
+        self._snapshot_versioned = True
+
+    @property
+    def reset_revision(self) -> int:
+        return self._reset_revision
+
+    @property
+    def reset_in_progress(self) -> bool:
+        return self._reset_in_progress
+
+    def begin_reset(self) -> int:
+        """Fence old queries/acceptances before storage or database awaits.
+
+        Failure leaves the fence closed until a deliberate reset retry. An empty
+        snapshot, rather than deletion, retains the later-format rollback target.
+        """
+        if self._reset_request_active:
+            raise LightingResetInProgress("Lighting reset already running")
+        self._reset_request_active = True
+        self._reset_revision += 1
+        self._reset_in_progress = True
+        try:
+            self._save_preference_snapshot({}, {}, metadata={}, resetting=True)
+        except BaseException:
+            self._reset_request_active = False
+            raise
+        return self._reset_revision
+
+    def finish_reset(self, revision: int, *, succeeded: bool = True) -> None:
+        if revision == self._reset_revision and self._reset_request_active:
+            self._reset_request_active = False
+            self._reset_in_progress = not succeeded
 
     def clear_preferences(self) -> None:
-        """Clear memory after model storage is cleared."""
-        self._reset_revision += 1
-        self._preferences = {}
-        self._explicit_brightness = {}
-        self._snapshot_invalid = False
+        """Deliberately reset both storage and memory, retaining input format."""
+        revision = self.begin_reset()
+        self.finish_reset(revision)
 
     def _save_preference_snapshot(
         self,
@@ -165,21 +312,50 @@ class LightingPreferenceLearner(HealthTrackable):
         explicit: dict[str, dict[str, int]],
         *,
         metadata: dict[str, Any],
+        resetting: bool = False,
     ) -> None:
-        """Both layers in one versioned payload; publish memory after save.
+        """Bridge preserves the input format; no activation/migration path."""
+        if self._snapshot_invalid or (self._reset_in_progress and not resetting):
+            raise LightingPreferenceCommitError(
+                "not_committed", "Lighting preferences blocked by invalid storage or reset",
+            )
+        if not _valid_effective_preferences(effective):
+            raise LightingPreferenceCommitError("not_committed", "Invalid learned light values")
+        payload = ({"schema_version": 2, "effective": effective,
+                    "explicit_brightness": explicit} if self._snapshot_versioned else effective)
+        manager = self._model_manager
+        path = manager.data_dir / "lighting_prefs.json"
+        # Pre-register the canonical filename for pre-bridge readers. Metadata
+        # contains no preference authority and may describe the previous commit.
+        projection = {**manager._meta.get("lighting_prefs", {}), **metadata,
+                      "file": path.name, "status": "active",
+                      "version": datetime.now(timezone.utc).isoformat()}
+        projected_meta = {**manager._meta, "lighting_prefs": projection}
+        try:
+            _atomic_json(manager.data_dir / "model_meta.json", projected_meta)
+        except Exception as exc:
+            raise LightingPreferenceCommitError("not_committed", "Lighting registration failed") from exc
+        manager._meta = projected_meta
+        try:
+            _atomic_json(path, payload)
+        except LightingPreferenceCommitError as exc:
+            if exc.outcome == "committed":
+                self._publish_snapshot(effective, explicit, payload)
+            elif exc.outcome == "unknown":
+                self._snapshot_invalid = True
+                self._preferences = {}
+                self._explicit_brightness = {}
+                manager._models.pop("lighting_prefs", None)
+            raise
+        self._publish_snapshot(effective, explicit, payload)
 
-        The existing ModelManager durability contract is unchanged.
-        """
-        if self._snapshot_invalid:
-            raise RuntimeError("Invalid lighting snapshot; reset/recovery required")
-        self._model_manager.save_model(
-            "lighting_prefs",
-            {"schema_version": 2, "effective": effective,
-             "explicit_brightness": explicit},
-            metadata=metadata,
-        )
+    def _publish_snapshot(self, effective, explicit, payload) -> None:
         self._preferences = effective
-        self._explicit_brightness = explicit
+        # Legacy acceptance remains an ordinary learned value. No new durable
+        # explicit provenance can be represented until separately gated activation.
+        self._explicit_brightness = explicit if self._snapshot_versioned else {}
+        self._snapshot_invalid = False
+        self._model_manager._models["lighting_prefs"] = payload
 
     @staticmethod
     def _preserve_explicit_brightness(
@@ -268,15 +444,34 @@ class LightingPreferenceLearner(HealthTrackable):
     ) -> None:
         """Persist a single learned bri value into the WEATHER-SPECIFIC bucket.
 
-        Called from the rule-engine's accept_brightness_suggestion path
-        when the user accepts a suggestion through the notification.
-        Persists via ModelManager so the value survives restarts.
+        Pair-enforced targets must be supplied together to write_learned_prefs.
         """
+        await self.write_learned_prefs(
+            {light_id: bri}, mode, time_period, weather_class, zone_at_time,
+        )
+
+    async def write_learned_prefs(
+        self, targets: dict[str, int], mode: str, time_period: str,
+        weather_class: str, zone_at_time: Optional[str] = None,
+        *, expected_reset_revision: Optional[int] = None,
+    ) -> None:
+        """Validate all targets before one synchronous commit, with no awaits.
+
+        Reset wins over acceptances begun before its fence. Acceptances committed
+        before reset are deliberately cleared; new ones are blocked during reset.
+        """
+        if (self._reset_in_progress or (expected_reset_revision is not None
+                and expected_reset_revision != self._reset_revision)):
+            raise LightingPreferenceCommitError("not_committed", "Lighting reset superseded acceptance")
+        if not valid_brightness_targets(targets):
+            raise LightingPreferenceCommitError("not_committed", "Invalid brightness targets")
+        if not has_complete_kitchen_pair(mode, targets):
+            raise LightingPreferenceCommitError(
+                "not_committed", "Both kitchen lights must have matching brightness targets",
+            )
         slot_key = self._slot_key(mode, time_period, weather_class, zone_at_time)
-        if type(bri) is not int or not 1 <= bri <= 254:
-            raise ValueError("Invalid explicit brightness")
         explicit = deepcopy(self._explicit_brightness)
-        explicit.setdefault(slot_key, {})[light_id] = bri
+        explicit.setdefault(slot_key, {}).update(targets)
         effective = self._preserve_explicit_brightness(self._preferences, explicit)
         self._save_preference_snapshot(
             effective, explicit,
@@ -288,10 +483,7 @@ class LightingPreferenceLearner(HealthTrackable):
                 "last_write_source": "suggestion_accept",
             },
         )
-        logger.info(
-            "Learned brightness written: light=%s slot=%s bri=%d",
-            light_id, slot_key, bri,
-        )
+        logger.info("Learned brightness batch written: slot=%s targets=%s", slot_key, targets)
 
     def _count_per_light_combos(self) -> int:
         # Per-light learned entries — matches recalculate()'s metadata.
@@ -305,6 +497,8 @@ class LightingPreferenceLearner(HealthTrackable):
             for light_id in lights
         })
         return {
+            "snapshot_format": "version_2" if self._snapshot_versioned else "legacy",
+            "persistence_blocked": self._snapshot_invalid or self._reset_in_progress,
             "learned_slots": len(self._preferences),
             "learned_combos": self._count_per_light_combos(),
             "lights_with_preferences": light_count,
@@ -318,12 +512,11 @@ class LightingPreferenceLearner(HealthTrackable):
 
     def health(self) -> dict:
         """Health entry for the /health ml block."""
-        # Always considered "active" — no shadow concept; the overlay
-        # is harmless when empty (just falls through to defaults).
+        # No shadow concept. Invalid storage is unhealthy and abstains.
         return HealthTrackable.health(
             self,
             is_shadow=False,
-            model_loaded=True,
+            model_loaded=not self._snapshot_invalid,
             extra={
                 "learned_slots": len(self._preferences),
                 "learned_combos": self._count_per_light_combos(),
@@ -351,7 +544,7 @@ class LightingPreferenceLearner(HealthTrackable):
         weather-specific overrides per-light, "any" is the floor.
         """
         reset_revision = self._reset_revision
-        if self._snapshot_invalid:
+        if self._snapshot_invalid or self._reset_in_progress:
             return
         try:
             async with async_session() as session:
@@ -440,7 +633,7 @@ class LightingPreferenceLearner(HealthTrackable):
                     new_prefs.setdefault(slot_key, {})[light_id] = learned
                     learned_count += 1
 
-            if reset_revision != self._reset_revision:
+            if reset_revision != self._reset_revision or self._reset_in_progress:
                 return  # Do not publish a pre-reset history snapshot.
             explicit = deepcopy(self._explicit_brightness)
             effective = self._preserve_explicit_brightness(new_prefs, explicit)
@@ -540,6 +733,9 @@ class LightingPreferenceLearner(HealthTrackable):
         for (light_id, mode, period, weather, zone), adjs in groups.items():
             if (str(light_id), mode, period, weather, zone) in room_covered:
                 rejection_counts["per_light_covered_by_room"] += 1
+                continue
+            if mode in PAIR_ENFORCED_MODES and str(light_id) in KITCHEN_PAIR_IDS:
+                rejection_counts["per_light_requires_kitchen_pair"] += 1
                 continue
             sample_count = len(adjs)
             distinct_days = self._distinct_local_days(adjs)
@@ -667,14 +863,11 @@ class LightingPreferenceLearner(HealthTrackable):
             return None
 
         if room == "kitchen" and mode in PAIR_ENFORCED_MODES:
-            paired_values = [
-                bri for lid, bri in target_lights.items() if lid in KITCHEN_PAIR_IDS
-            ]
-            if paired_values:
-                paired = round(sum(paired_values) / len(paired_values))
-                for lid in KITCHEN_PAIR_IDS:
-                    if lid in values_by_light and lid not in learned:
-                        target_lights[lid] = paired
+            if not all(lid in target_lights for lid in KITCHEN_PAIR_IDS):
+                rejection_counts["room_incomplete_kitchen_pair"] += 1
+                return None
+            paired = round(sum(target_lights[lid] for lid in KITCHEN_PAIR_IDS) / len(KITCHEN_PAIR_IDS))
+            target_lights.update(dict.fromkeys(KITCHEN_PAIR_IDS, paired))
 
         primary_light = sorted(target_lights)[0]
         base_targets: dict[str, int] = {}
@@ -825,7 +1018,7 @@ class LightingPreferenceLearner(HealthTrackable):
         """
         learned: dict[str, int] = {}
 
-        for prop in LEARNABLE_PROPERTIES:
+        for prop in LEARNABLE_PROPERTY_RANGES:
             after_attr = f"{prop}_after"
             values = [
                 getattr(adj, after_attr)

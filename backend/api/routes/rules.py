@@ -8,7 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from backend.api.auth import require_api_key
-from backend.services.light_state_calculator import ALL_LIGHT_IDS
+from backend.services.ml.lighting_learner import LightingPreferenceCommitError
+from backend.services.rule_engine_service import brightness_suggestion_targets
 from backend.services.ws_manual_light_guard import dispatch_manual_light
 
 logger = logging.getLogger("home_hub.rules")
@@ -29,29 +30,6 @@ def _get_service(request: Request):
 
 class RuleUpdate(BaseModel):
     enabled: bool
-
-
-def _brightness_targets(payload: dict) -> dict[str, int]:
-    """Validate the entire suggestion before saving or dispatching any target."""
-    if not isinstance(payload, dict):
-        raise ValueError("invalid brightness payload")
-    raw = payload.get("light_targets")
-    if raw is None:
-        raw = {str(payload["light_id"]): payload["suggested_bri"]} if (
-            "light_id" in payload and "suggested_bri" in payload
-        ) else {}
-    if not isinstance(raw, dict) or not raw:
-        raise ValueError("missing brightness targets")
-    if any(
-        type(light_id) is not str or light_id not in ALL_LIGHT_IDS
-        or type(bri) is not int or not 1 <= bri <= 254
-        for light_id, bri in raw.items()
-    ):
-        raise ValueError("invalid brightness target")
-    if any(not isinstance(payload.get(key), str) or not payload[key]
-           for key in ("mode", "period", "weather_class")):
-        raise ValueError("missing brightness context")
-    return dict(raw)
 
 
 async def _apply_brightness_targets_now(
@@ -258,7 +236,10 @@ async def accept_brightness_suggestion(sid: int, request: Request) -> dict:
     learner = getattr(request.app.state, "lighting_learner", None)
     if learner is None:
         raise HTTPException(status_code=503, detail="Lighting learner unavailable")
+    if learner.reset_in_progress:
+        raise HTTPException(status_code=409, detail="Lighting preferences are being reset")
     remote = getattr(request.client, "host", None) or "unknown"
+    reset_revision = learner.reset_revision
     resolved = await service.accept_brightness_suggestion(
         suggestion_id=sid, remote=remote,
     )
@@ -269,49 +250,60 @@ async def accept_brightness_suggestion(sid: int, request: Request) -> dict:
 
     payload = resolved.get("payload", {})
     try:
-        targets = _brightness_targets(payload)
-    except (TypeError, ValueError):
+        targets = brightness_suggestion_targets(payload)
+    except ValueError:
         # The suggestion has already been resolved. Do not retry or learn
         # a partial invalid target list.
         raise HTTPException(status_code=409, detail="Resolved suggestion has invalid targets; no lighting request sent") from None
 
     saved: list[str] = []
     preference_uncertain: list[str] = []
-    preference_not_attempted: list[str] = []
-    for light_id, bri in targets.items():
-        if preference_uncertain:
-            preference_not_attempted.append(light_id)
-            continue
-        try:
-            await learner.write_learned_pref(
-                light_id=light_id, mode=payload["mode"],
-                time_period=payload["period"], weather_class=payload["weather_class"],
-                bri=bri, zone_at_time=payload.get("zone_at_time"),
-            )
-            saved.append(light_id)
-        except Exception:
-            # Persistence can fail after a partial disk/in-memory change.
-            # The resolved row is not retryable; stop and report uncertainty.
-            logger.exception("Brightness suggestion preference write uncertain")
-            preference_uncertain.append(light_id)
+    preference_not_saved: list[str] = []
+    try:
+        await learner.write_learned_prefs(
+            targets=targets, mode=payload["mode"],
+            time_period=payload["period"], weather_class=payload["weather_class"],
+            zone_at_time=payload.get("zone_at_time"),
+            expected_reset_revision=reset_revision,
+        )
+        saved = list(targets)
+    except LightingPreferenceCommitError as exc:
+        if exc.outcome == "committed":
+            # The authoritative snapshot committed; projection/durability trouble
+            # must not be reported as a rollback of the accepted preferences.
+            saved = list(targets)
+            logger.exception("Brightness preference committed with follow-up failure")
+        elif exc.outcome == "not_committed":
+            preference_not_saved = list(targets)
+            logger.exception("Brightness preference batch was not committed")
+        else:
+            preference_uncertain = list(targets)
+            logger.exception("Brightness preference batch commit uncertain")
+    except Exception:
+        preference_uncertain = list(targets)
+        logger.exception("Brightness preference batch commit uncertain")
 
-    if preference_uncertain:
+    if preference_uncertain or preference_not_saved:
         return {
             "status": "partial_failure", "applied": payload, "applied_now": [],
             "blocked": [], "unavailable": [], "uncertain": [],
             "not_attempted": list(targets),
             "preference_saved": saved, "preference_uncertain": preference_uncertain,
-            "preference_not_attempted": preference_not_attempted,
+            "preference_not_saved": preference_not_saved,
+            "preference_not_attempted": [],
         }
 
     result = await _apply_brightness_targets_now(
-        request, targets, lambda: service.brightness_context_matches(payload),
+        request, targets, lambda: not learner.reset_in_progress
+        and learner.reset_revision == reset_revision
+        and service.brightness_context_matches(payload),
     )
     partial = any(result[key] for key in ("blocked", "unavailable", "uncertain"))
     return {
         "status": "partial_failure" if partial else "ok",
         "applied": payload, **result, "not_attempted": [],
         "preference_saved": saved, "preference_uncertain": [],
+        "preference_not_saved": [],
         "preference_not_attempted": [],
     }
 

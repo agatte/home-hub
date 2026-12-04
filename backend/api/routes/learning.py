@@ -358,26 +358,36 @@ async def reset_ml(request: Request) -> dict:
 
     from backend.database import async_session
     from backend.models import MLDecision, MLMetric
+    from backend.services.ml.lighting_learner import LightingResetInProgress
 
     mgr = _get_model_manager(request)
 
-    # Delete all tracked models
-    for name in list(mgr._meta.keys()):
-        mgr.delete_model(name)
+    lighting = getattr(request.app.state, "lighting_learner", None)
+    if lighting:
+        # Close the fence before storage changes and before any database await.
+        try:
+            reset_revision = lighting.begin_reset()
+        except LightingResetInProgress as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    # Clear ML tables
+    succeeded = False
     try:
+        # Delete all tracked models.
+        for name in list(mgr._meta.keys()):
+            if name == "lighting_prefs" and lighting:
+                continue  # Empty atomic snapshot is the lighting reset authority.
+            mgr.delete_model(name)
+
         async with async_session() as session:
             await session.execute(delete(MLDecision))
             await session.execute(delete(MLMetric))
             await session.commit()
+        succeeded = True
     except Exception as exc:
-        logger.error("Failed to clear ML tables: %s", exc, exc_info=True)
+        logger.error("Failed to clear ML models/tables: %s", exc, exc_info=True)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-    # Reload learners from empty state
-    lighting = getattr(request.app.state, "lighting_learner", None)
-    if lighting:
-        lighting.clear_preferences()
+    finally:
+        if lighting:
+            lighting.finish_reset(reset_revision, succeeded=succeeded)
 
     return {"status": "ok", "detail": "All ML data wiped"}

@@ -15,6 +15,7 @@ from backend.services.ml.lighting_learner import (
     ROOM_LIGHT_IDS,
     WEATHER_ANY,
     LightingPreferenceLearner,
+    LightingPreferenceCommitError,
 )
 
 
@@ -165,6 +166,15 @@ class TestWriteLearnedPref:
 
 @pytest.mark.asyncio
 class TestExplicitPreferenceLifetime:
+    @pytest.fixture(autouse=True)
+    def later_snapshot(self, learner):
+        # Simulate rollback FROM a separately activated release. Bridge itself
+        # must never create this format from legacy data.
+        path = learner._model_manager.data_dir / "lighting_prefs.json"
+        path.write_text(json.dumps({"schema_version": 2, "effective": {},
+                                    "explicit_brightness": {}}))
+        learner._load_existing()
+
     async def test_accepted_brightness_survives_recalc_and_reload(
         self, learner, ml_db, tmp_model_manager,
     ):
@@ -233,7 +243,7 @@ class TestExplicitPreferenceLifetime:
         def fail(*args, **kwargs):
             raise OSError("synthetic save failure")
 
-        monkeypatch.setattr(learner._model_manager, "save_model", fail)
+        monkeypatch.setattr("backend.services.ml.lighting_learner.os.replace", fail)
         with pytest.raises(OSError):
             await learner.write_learned_pref("2", "working", "day", "rain", 110)
         assert learner.get_overlay("working", "day", "rain")["2"]["bri"] == 180
@@ -248,8 +258,333 @@ class TestExplicitPreferenceLifetime:
         learner._load_existing()
         assert learner._snapshot_invalid
         assert learner.get_overlay("working", "day", "rain") is None
-        with pytest.raises(RuntimeError):
+        with pytest.raises(LightingPreferenceCommitError):
             await learner.write_learned_pref("2", "working", "day", "rain", 110)
+
+
+@pytest.mark.asyncio
+class TestBridgePersistence:
+    async def test_legacy_write_recalc_and_actual_prebridge_loader(self, learner, ml_db):
+        from backend.services.ml.model_manager import ModelManager
+
+        await learner.write_learned_prefs({"3": 170, "4": 170}, "working", "day", "rain")
+        path = learner._model_manager.data_dir / "lighting_prefs.json"
+        assert json.loads(path.read_text()) == {"working:day:rain": {
+            "3": {"bri": 170}, "4": {"bri": 170},
+        }}
+        assert learner._explicit_brightness == {}
+        old_manager = ModelManager(data_dir=path.parent)
+        await old_manager.load_all()
+        # Frozen pre-bridge _load_existing implementation from base 79e162ad.
+        # Run the actual loader logic, including len(integer) regression trigger.
+        from types import SimpleNamespace
+        import logging
+        old = SimpleNamespace(_model_manager=old_manager, _preferences={})
+        exec('''def load(self):
+    data = self._model_manager.get_model("lighting_prefs")
+    if isinstance(data, dict):
+        self._preferences = data
+        count = sum(len(lights) for lights in self._preferences.values())
+        logger.info("Loaded lighting preferences: %d light/slot combos", count)
+    else:
+        logger.info("No existing lighting preferences — starting fresh")
+''', scope := {"logger": logging.getLogger(__name__)})
+        scope["load"](old)
+        assert old._preferences == learner._preferences
+        async with ml_db() as session:
+            for _ in range(MIN_ADJUSTMENTS):
+                session.add(_make_adjustment(light_id="3", bri_after=80, weather_class="rain"))
+            await session.commit()
+        await learner.recalculate()
+        assert "schema_version" not in json.loads(path.read_text())
+        assert learner.get_overlay("working", "day", "rain")["3"]["bri"] == 80
+
+    async def test_bridge_rereads_prebridge_writer_values_as_legacy(self, learner):
+        from backend.services.ml.model_manager import ModelManager
+
+        await learner.write_learned_pref("2", "working", "day", "rain", 170)
+        manager = learner._model_manager
+        old_manager = ModelManager(data_dir=manager.data_dir)
+        # The pre-bridge writer used this plain ModelManager save path.
+        legacy = {
+            "working:day:any": {"2": {"bri": 0, "hue": 65535, "sat": 254, "ct": 500}},
+            "working:day:rain": {"2": {"bri": 110}},
+        }
+        old_manager.save_model("lighting_prefs", legacy)
+        path = manager.data_dir / "lighting_prefs.json"
+        original = path.read_bytes()
+
+        restored = LightingPreferenceLearner(manager)  # The shared manager's cache is stale.
+        assert restored.get_overlay("working", "day", "clear") == legacy["working:day:any"]
+        assert restored.get_overlay("working", "day", "rain") == {"2": {"bri": 110}}
+        assert restored._explicit_brightness == {}
+        assert path.read_bytes() == original
+        await restored.write_learned_pref("2", "working", "day", "rain", 120)
+        assert json.loads(path.read_bytes()) == {**legacy, "working:day:rain": {"2": {"bri": 120}}}
+        assert LightingPreferenceLearner(old_manager)._explicit_brightness == {}
+
+    @pytest.mark.parametrize("metadata", [{}, {"lighting_prefs": {"file": "missing.json"}}])
+    async def test_later_snapshot_ignores_stale_metadata_and_cache(self, tmp_path, metadata):
+        from backend.services.ml.model_manager import ModelManager
+        payload = {"schema_version": 2, "effective": {"working:day:rain": {"2": {"bri": 180}}},
+                   "explicit_brightness": {"working:day:rain": {"2": 180}}}
+        (tmp_path / "lighting_prefs.json").write_text(json.dumps(payload))
+        (tmp_path / "model_meta.json").write_text(json.dumps(metadata))
+        manager = ModelManager(data_dir=tmp_path)
+        await manager.load_all()
+        manager._models["lighting_prefs"] = {"stale": {}}
+        restored = LightingPreferenceLearner(manager)
+        assert restored.get_overlay("working", "day", "rain")["2"]["bri"] == 180
+        await restored.write_learned_pref("2", "working", "day", "rain", 120)
+        restarted = LightingPreferenceLearner(ModelManager(data_dir=tmp_path))
+        assert restarted._explicit_brightness["working:day:rain"]["2"] == 120
+        restarted.clear_preferences()
+        again = LightingPreferenceLearner(ModelManager(data_dir=tmp_path))
+        assert again._preferences == again._explicit_brightness == {}
+        assert json.loads((tmp_path / "lighting_prefs.json").read_text())["schema_version"] == 2
+
+    @pytest.mark.parametrize("stage,outcome,new_value", [
+        ("fsync", "not_committed", 170), ("before_replace", "not_committed", 170),
+        ("after_replace", "committed", 110), ("ambiguous", "unknown", None),
+    ])
+    async def test_commit_faults_reconcile_disk_memory_restart(
+        self, learner, monkeypatch, stage, outcome, new_value,
+    ):
+        from backend.services.ml import lighting_learner as module
+        from backend.services.ml.model_manager import ModelManager
+        await learner.write_learned_prefs({"3": 170, "4": 170}, "working", "day", "rain")
+        original = module.os.replace
+        sync = module.os.fsync
+        def replace(source, target):
+            if target.name != "lighting_prefs.json":
+                return original(source, target)
+            if stage == "after_replace":
+                original(source, target)
+            elif stage == "ambiguous":
+                target.write_text("unreadable")
+            raise OSError("synthetic replace failure")
+        sync_calls = 0
+        def fail_sync(fd):
+            nonlocal sync_calls
+            sync_calls += 1
+            # Register metadata successfully, then fail flushing snapshot bytes.
+            if sync_calls == (2 if module.os.name == "nt" else 3):
+                raise OSError("synthetic fsync failure")
+            return sync(fd)
+        if stage == "fsync":
+            monkeypatch.setattr(module.os, "fsync", fail_sync)
+        else:
+            monkeypatch.setattr(module.os, "replace", replace)
+        with pytest.raises(module.LightingPreferenceCommitError) as error:
+            await learner.write_learned_prefs({"3": 110, "4": 110}, "working", "day", "rain")
+        assert error.value.outcome == outcome
+        monkeypatch.setattr(module.os, "replace", original)
+        monkeypatch.setattr(module.os, "fsync", sync)
+        restored = LightingPreferenceLearner(ModelManager(data_dir=learner._model_manager.data_dir))
+        if new_value is None:
+            assert restored._snapshot_invalid and learner._snapshot_invalid
+            assert learner.get_overlay("working", "day", "rain") is None
+            assert learner._model_manager.get_model("lighting_prefs") is None
+        else:
+            for instance in (learner, restored):
+                overlay = instance.get_overlay("working", "day", "rain")
+                assert overlay["3"]["bri"] == overlay["4"]["bri"] == new_value
+
+    @pytest.mark.parametrize("targets", [{"3": 170}, {"4": 170}, {"3": 170, "4": 0}, {"3": 170, "4": 120}])
+    async def test_invalid_batch_never_partially_saves(self, learner, targets):
+        with pytest.raises(LightingPreferenceCommitError) as error:
+            await learner.write_learned_prefs(targets, "working", "day", "rain")
+        assert error.value.outcome == "not_committed"
+        assert learner._preferences == {}
+        assert not (learner._model_manager.data_dir / "lighting_prefs.json").exists()
+
+    async def test_nonfunctional_kitchen_mode_still_accepts_a_single_fixture(self, learner):
+        await learner.write_learned_pref("3", "relax", "day", "rain", 170)
+        assert learner.get_overlay("relax", "day", "rain") == {"3": {"bri": 170}}
+
+    async def test_reset_fences_queried_recalc_and_acceptances(self, learner, ml_db, monkeypatch):
+        import asyncio
+        from contextlib import asynccontextmanager
+        from backend.services.ml import lighting_learner as module
+        entered, release = asyncio.Event(), asyncio.Event()
+        @asynccontextmanager
+        async def paused_session():
+            async with ml_db() as session:
+                yield session
+            entered.set()
+            await release.wait()
+        async with ml_db() as session:
+            for _ in range(MIN_ADJUSTMENTS):
+                session.add(_make_adjustment(bri_after=90))
+            await session.commit()
+        monkeypatch.setattr(module, "async_session", paused_session)
+        revision = learner.reset_revision
+        task = asyncio.create_task(learner.recalculate())
+        await entered.wait()
+        learner.begin_reset()
+        with pytest.raises(module.LightingPreferenceCommitError):
+            await learner.write_learned_prefs({"2": 110}, "working", "day", "rain")
+        learner.finish_reset(learner.reset_revision)
+        with pytest.raises(module.LightingPreferenceCommitError):
+            await learner.write_learned_prefs({"2": 110}, "working", "day", "rain",
+                                              expected_reset_revision=revision)
+        release.set()
+        await task
+        assert learner._preferences == {}
+        assert json.loads((learner._model_manager.data_dir / "lighting_prefs.json").read_text()) == {}
+        await learner.write_learned_prefs({"2": 120}, "working", "day", "rain",
+                                          expected_reset_revision=learner.reset_revision)
+        assert learner.get_overlay("working", "day", "rain") == {"2": {"bri": 120}}
+
+    @pytest.mark.parametrize("database_fails", [False, True])
+    async def test_reset_route_fences_before_deletion_and_database_await(
+        self, learner, monkeypatch, database_fails,
+    ):
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+        from fastapi import HTTPException
+        from backend.api.routes import learning
+        from backend import database
+        await learner.write_learned_pref("2", "working", "day", "rain", 170)
+        manager = learner._model_manager
+        manager.save_model("disposable_test_model", {})
+        path = manager.data_dir / "lighting_prefs.json"
+        deleted = []
+        original = manager.delete_model
+        def delete(name):
+            assert learner._reset_in_progress and json.loads(path.read_text()) == {}
+            assert name != "lighting_prefs"
+            deleted.append(name)
+            original(name)
+        monkeypatch.setattr(manager, "delete_model", delete)
+        class Session:
+            async def execute(self, statement):
+                assert learner._reset_in_progress and learner._preferences == {}
+            async def commit(self):
+                if database_fails:
+                    raise OSError("synthetic database failure")
+        @asynccontextmanager
+        async def session():
+            yield Session()
+        monkeypatch.setattr(database, "async_session", session)
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+            model_manager=manager, lighting_learner=learner,
+        )))
+        if database_fails:
+            with pytest.raises(HTTPException):
+                await learning.reset_ml(request)
+            assert learner._reset_in_progress
+        else:
+            await learning.reset_ml(request)
+            assert not learner._reset_in_progress
+        assert deleted == ["disposable_test_model"]
+        assert path.exists() and learner._preferences == {}
+
+    async def test_overlapping_reset_rejected_and_failed_reset_can_retry(self, learner):
+        from backend.services.ml.lighting_learner import LightingResetInProgress
+
+        first = learner.begin_reset()
+        with pytest.raises(LightingResetInProgress):
+            learner.begin_reset()
+        assert learner.reset_revision == first
+        learner.finish_reset(first, succeeded=False)
+        with pytest.raises(LightingPreferenceCommitError) as error:
+            await learner.write_learned_pref("2", "working", "day", "rain", 120)
+        assert error.value.outcome == "not_committed"
+        second = learner.begin_reset()
+        learner.finish_reset(first)
+        assert learner.reset_in_progress
+        learner.finish_reset(second)
+        await learner.write_learned_pref("2", "working", "day", "rain", 120)
+
+    async def test_reset_route_rejects_newer_request_while_first_paused(self, learner, monkeypatch):
+        import asyncio
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+        from fastapi import HTTPException
+        from backend.api.routes import learning
+        from backend import database
+
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        class Session:
+            async def execute(self, statement):
+                calls.append("delete")
+                entered.set()
+                await release.wait()
+
+            async def commit(self):
+                calls.append("commit")
+
+        @asynccontextmanager
+        async def session():
+            yield Session()
+
+        monkeypatch.setattr(database, "async_session", session)
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+            model_manager=learner._model_manager, lighting_learner=learner,
+        )))
+        first = asyncio.create_task(learning.reset_ml(request))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            with pytest.raises(HTTPException) as error:
+                await learning.reset_ml(request)
+            assert error.value.status_code == 409
+            assert calls == ["delete"]
+            with pytest.raises(LightingPreferenceCommitError):
+                await learner.write_learned_pref("2", "working", "day", "rain", 120)
+            assert learner.reset_in_progress and learner._preferences == {}
+        finally:
+            release.set()
+            await first
+        assert calls == ["delete", "delete", "commit"]
+        assert not learner.reset_in_progress
+        await learner.write_learned_pref("2", "working", "day", "rain", 120)
+
+    @pytest.mark.parametrize("contents", [
+        None, {"schema_version": 3}, {"broken": 1},
+        {"working:day:any": {"2": {"bri": 110}}, "working:day:rain": {"2": {}}},
+        {"schema_version": 2, "effective": {"working:day:rain": {"2": {}}},
+         "explicit_brightness": {}},
+        {"working:day:rain": {"2": {"on": True}}},
+        {"schema_version": 2, "effective": {}, "explicit_brightness": {}, "future": {}},
+        {"schema_version": 2, "effective": {"working:day:rain": {"3": {"bri": 80}}},
+         "explicit_brightness": {"working:day:rain": {"3": 80}}},
+    ])
+    async def test_unsupported_or_inconsistent_snapshots_abstain(self, learner, contents, ml_db):
+        path = learner._model_manager.data_dir / "lighting_prefs.json"
+        original = (json.dumps(contents, indent=4) + "\n").encode()
+        path.write_bytes(original)
+        learner._load_existing()
+        assert learner._snapshot_invalid and learner._preferences == {}
+        await learner.recalculate()
+        with pytest.raises(LightingPreferenceCommitError) as error:
+            await learner.write_learned_pref("2", "working", "day", "rain", 120)
+        assert error.value.outcome == "not_committed"
+        with pytest.raises(LightingPreferenceCommitError):
+            learner.clear_preferences()
+        assert path.read_bytes() == original
+        assert not path.with_name("model_meta.json").exists()
+
+    @pytest.mark.parametrize("values", [
+        {"bri": 1, "on": True}, {"bri": True}, {"bri": 255}, {"bri": -1},
+        {"bri": 1.0}, {"hue": 65536}, {"sat": 255}, {"ct": 152}, {"ct": "370"},
+    ])
+    async def test_later_effective_fields_must_match_learner_contract(self, learner, values):
+        path = learner._model_manager.data_dir / "lighting_prefs.json"
+        slot = "working:day:rain"
+        original = json.dumps({
+            "schema_version": 2, "effective": {slot: {"2": values}}, "explicit_brightness": {},
+        }, indent=4).encode()
+        path.write_bytes(original)
+        learner._load_existing()
+        assert learner.get_status()["persistence_blocked"]
+        assert learner.get_overlay("working", "day", "rain") is None
+        with pytest.raises(LightingPreferenceCommitError) as error:
+            await learner.write_learned_pref("2", "working", "day", "rain", 120)
+        assert error.value.outcome == "not_committed"
+        assert path.read_bytes() == original
 
 
 class TestGetStatus:
@@ -572,6 +907,29 @@ class TestScanForSuggestions:
         assert suggestions[0]["light_targets"]["3"] == suggestions[0]["light_targets"]["4"]
         assert suggestions[0]["sample_count"] == 5
         assert suggestions[0]["distinct_days"] >= 3
+
+    @pytest.mark.parametrize("other_fixture_already_learned", [False, True])
+    async def test_kitchen_scan_does_not_offer_one_fixture(
+        self, learner, ml_db, other_fixture_already_learned,
+    ):
+        async with ml_db() as session:
+            for days_ago in range(1, 6):
+                session.add(self._recent_adjustment(
+                    light_id="3", mode_at_time="working", bri_before=160,
+                    bri_after=80, weather_class="clear", days_ago=days_ago,
+                ))
+            if other_fixture_already_learned:
+                learner._preferences["working:day:clear"] = {"4": {"bri": 130}}
+                session.add(self._recent_adjustment(
+                    light_id="4", mode_at_time="working", bri_before=160,
+                    bri_after=85, weather_class="clear", days_ago=6,
+                ))
+            await session.commit()
+
+        assert await learner.scan_for_suggestions() == []
+        rejections = learner.get_last_suggestion_scan_status()["rejection_counts"]
+        assert rejections["room_incomplete_kitchen_pair"] == 1
+        assert rejections["per_light_requires_kitchen_pair"] >= 1
 
     async def test_zone_context_included_in_candidate(self, learner, ml_db):
         async with ml_db() as session:

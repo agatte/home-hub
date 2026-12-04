@@ -136,6 +136,33 @@ def test_metadata_limits_and_unrecognized_model_are_not_leaked(tmp_path):
     assert result["requested_model_overrides"] == {"launcher default (unresolved)": 1}
 
 
+def test_requested_effort_distinguishes_legacy_default_and_invalid(tmp_path):
+    make_task(tmp_path, 1)
+    efforts = (
+        "", "low", "medium", "high", "xhigh", "max",
+        "PRIVATE-INVALID-EFFORT", "HIGH", " ", None, False, ["high"], {"effort": "high"}, "hi\u00adgh", "hi\u0000gh",
+    )
+    for index, effort in enumerate(efforts, 2):
+        path = make_task(tmp_path, index) / "task.json"
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+        metadata["effort"] = effort
+        path.write_text(json.dumps(metadata), encoding="utf-8")
+
+    path = make_task(tmp_path, 17) / "task.json"
+    metadata = json.loads(path.read_text(encoding="utf-8"))
+    metadata["Effort"] = "high"
+    path.write_text(json.dumps(metadata), encoding="utf-8")
+    result = report.summarize(tmp_path, NOW)
+    assert result["requested_efforts"] == {
+        "unknown (legacy metadata)": 1,
+        "CLI default (unresolved)": 1,
+        "low": 1, "medium": 1, "high": 1, "xhigh": 1, "max": 1,
+        "invalid": 10,
+    }
+    assert result["tasks"] == 17
+    assert "PRIVATE-INVALID-EFFORT" not in json.dumps(result)
+
+
 def test_cli_outputs_json_only(tmp_path, capsys):
     make_task(tmp_path, 1, created=datetime.now(timezone.utc), usage={
         "input_tokens": 50, "cached_input_tokens": 40, "output_tokens": 9,
