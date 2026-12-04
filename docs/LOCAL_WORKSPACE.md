@@ -58,7 +58,21 @@ Sandbox (replace angle-bracket placeholders):
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Work\PC-Performance-Audit\.rdc-sandbox-state\Invoke-CodexProjectTask.ps1" -WorkDir "C:\Work\home-hub-project\main" -PromptFile "<Sandbox TEMP prompt>" -Mode Write
 
 Read mode is ephemeral for scouting; Write mode persists the thread.
-Optional -Model overrides the default. The starter returns task_id after
+Optional -Model and -Effort configure the per-task request. The owner-approved
+[#645](https://github.com/agatte/home-hub/pull/645) engine and Start wrapper
+are active with CLI 0.166.0; e.g. append -Model gpt-6.2-sol -Effort medium.
+Allowed effort values: low, medium, high, xhigh, max (use only supported
+combinations); omitted/blank retains CLI default. Exact-thread Resume uses
+stored settings, not a new choice; legacy records lack explicit effort.
+See [admin hub](PROJECT_ADMIN_HUB.md) for model routing, evidence and limits.
+Installed engine blob 9318ba8e1e778460a8c1fc377a563431117eb281; wrapper
+SHA256 C72DEDB4143CE9F90CDF1CDFA1E7DE108A753AA9B18E69C3D4265FCE1E0EC7C2.
+Rollback and activation details: [#504](https://github.com/agatte/home-hub/issues/504#issuecomment-7418386039).
+The initial cross-directory wrapper replacement failed; the intact original
+was verified and a same-directory atomic replacement succeeded after a
+fixture test. No permissions or lifecycle guards changed. Preserve the
+original CLI and both exact launcher backups; no broad main sync or cleanup.
+The starter returns task_id after
 detaching its worker. Do not use the RDC output-process PID as a completion
 signal. The task registry is under:
 C:\Work\PC-Performance-Audit\.rdc-sandbox-state\codex-runs\<task-id>\.
