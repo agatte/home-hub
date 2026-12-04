@@ -60,8 +60,7 @@ local LLM experiments do not gain device, lifecycle or host authority.
   the task with repo/runtime evidence.
 - Follow the dated model/effort and availability table in
   [docs/PROJECT_ADMIN_HUB.md](docs/PROJECT_ADMIN_HUB.md). Prefer GPT-6 Luna
-  for bounded mechanical work, GPT-6.2 Sol for substantive engineering once
-  supported and verified, and GPT-6.1 Terra selectively for visual/desktop
+  for bounded mechanical work, GPT-6.2 Sol for substantive engineering, and GPT-6.1 Terra selectively for visual/desktop
   reasoning or focused fixes when available.
 - Sol Medium is the normal engineering target; High for difficult concurrency,
   lifecycle, ownership, performance, security/data-integrity or deep verification.
@@ -71,11 +70,13 @@ local LLM experiments do not gain device, lifecycle or host authority.
   justify the cost; consider Medium before Extra High. Max is exceptional and
   evidence-driven. No separate approval merely to select a model within the
   authorized task. Legacy models remain fallbacks.
-- At the Dec 4 capability checkpoint the installed CLI is 0.160.0, below the
-  documented 0.166.0 minimum for 6.2. Continue verified 6.1 Sol until an approved
-  compatible upgrade and access/real-task evidence; do not silently substitute.
-  Do not assume model entitlement or supported effort from API names alone.
-  Standard speed is the default policy; no quota-burning or routine Fast/Ultrafast.
+- The Dec 4 owner-approved CLI upgrade and #645 effort launcher are active.
+  Request the model and explicit supported effort through the normal wrapper
+  (e.g. -Model gpt-6.2-sol -Effort medium). Genuine 6.2 Sol/Astra tasks
+  completed; explicit Astra High native arguments and metadata were witnessed.
+  Retain 6.1 Sol as a fallback; no silent substitution, no assumption of all
+  model/effort combinations or server-resolved identity. Standard speed policy;
+  no quota-burning or routine Fast/Ultrafast. See the admin hub live checkpoint.
 - **Default dispatch:** answer narrow Git/CI/status questions, one-line docs and
   deterministic checks with direct tools. Delegate substantial multi-file
   implementation, unfamiliar cross-component bugs, extensive tests or difficult
