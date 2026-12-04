@@ -248,10 +248,10 @@ See [PROJECT_ADMIN_HUB.md](PROJECT_ADMIN_HUB.md) for the current dated model/eff
 
 - **GPT-6 Luna (Low/Medium):** bounded inventory, extraction, mechanical edits and focused tests; deterministic direct tools first.
 - **GPT-6.1 Terra (Medium):** selective visual/desktop reasoning and narrow verifiable fixes; use only when available and helpful.
-- **GPT-6.2 Sol (Medium):** preferred substantive default after supported client/account and real-task verification; verified 6.1 Sol remains the present fallback.
+- **GPT-6.2 Sol (Medium):** substantive default following successful genuine 6.2 dispatch; verified 6.1 Sol remains fallback.
 - **Sol High / Extra High:** difficult lifecycle, concurrency, ownership, security/data-integrity and deep multi-step work; Extra High only when justified.
 - **GPT-6.2 Astra (Medium / High):** selectively for hard architecture, stalled cross-component problems and consequential independent review. Extra High/Max only for demonstrated need and supported settings, not routine use. Model choice alone does not require separate approval inside authorized scope.
-- Standard speed, task-driven selection, no global pin. CLI 0.160.0 is below the 6.2 minimum 0.166.0 as of Dec 4; no unsupported launch, install or effort/launcher activation implied. #131 remains primary.
+- Standard speed policy, task-driven selection, no global pin. CLI 0.166.0 and #645 explicit effort dispatch active Dec 4; use the normal wrapper with supported -Model and -Effort. See admin hub for live evidence and remaining verification limits. #131 remains primary.
 
 ## Update discipline
 
