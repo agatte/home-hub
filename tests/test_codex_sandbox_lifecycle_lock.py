@@ -4,6 +4,7 @@ import importlib.util
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -31,7 +32,7 @@ $ErrorActionPreference='Stop'
 $tokens=$null; $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile('{path}',[ref]$tokens,[ref]$errors)
 if($errors.Count){{ throw 'Parse failed' }}
-$names=@('Enter-HomeHubGitIngress','Restore-HomeHubGitIngress','Get-HomeHubToolGuide','Get-LifecycleRoot','Assert-LifecyclePath','Open-LifecycleLease','Assert-LifecycleWorktree','Resolve-Work','Open-WorkerLease','Read-QueuedState','Load-Json','Save-Json','UtcNow')
+$names=@('Enter-HomeHubGitIngress','Restore-HomeHubGitIngress','Get-HomeHubToolGuide','Get-LifecycleRoot','Assert-LifecyclePath','Open-LifecycleLease','Assert-LifecycleWorktree','Resolve-Work','Open-WorkerLease','Read-QueuedState','Load-Json','Save-Json','UtcNow','Assert-Effort','Get-TaskEffort')
 $ast.FindAll({{param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names}},$true) | ForEach-Object {{ Invoke-Expression $_.Extent.Text }}
 """
 
@@ -332,6 +333,7 @@ $supersede=$source.Substring($source.IndexOf("if($"+'Action -eq ''Supersede''){'
 $supersede=$supersede.Substring(0,$supersede.IndexOf("if($"+'Action -eq ''Resume''){'))
 $resume=$source.Substring($source.IndexOf("if($"+'Action -eq ''Resume''){'))
 $resume=$resume.Substring(0,$resume.IndexOf("if($"+'Action -ne ''Worker'')'))
+$resume='param([string]$Effort="",[string]$Model="")'+[Environment]::NewLine+$resume
 function TaskFolder { return $fixture }
 function Task-View {
  $s=Load-Json (Join-Path $fixture 'state.json')
@@ -369,11 +371,35 @@ foreach($actionName in @('Resume','Supersede')){
  $probe=Open-LifecycleLease; $probe.Dispose()
 }
 Reset-State
+$statePath=Join-Path $fixture 'state.json'
+$before=[IO.File]::ReadAllText($statePath)
+$Action='Resume'
+$resumeBlock=[scriptblock]::Create($resume)
+foreach($override in @(@{Effort='high'},@{Effort='auto'},@{Effort=("hi"+[char]0x00AD+"gh")},@{Effort=("hi"+[char]0+"gh")},@{Model='other-model'})){
+ $refused=$false; try { & $resumeBlock @override }catch{
+  if($_.Exception.Message -notmatch 'Invalid effort|override conflicts'){ throw }
+  $refused=$true
+ }
+ if(-not $refused -or [IO.File]::ReadAllText($statePath) -cne $before){ throw 'Resume changed state for an override' }
+}
 # Target scope is stubbed only here; serialization still uses real file handles.
 function Get-LifecycleRoot { return 'fixture' }
 function Resolve-Work([string]$Raw){ return $Raw }
 $env:GIT_CONFIG_COUNT='1'; $env:GIT_CONFIG_KEY_0='safe.directory'; $env:GIT_CONFIG_VALUE_0='*'
-$Action='Resume'; & ([scriptblock]::Create($resume)) | Out-Null
+# Test exact matching non-default settings under strict mode.
+$taskPath=Join-Path $fixture 'task.json'
+Save-Json $taskPath @{workdir=$fixture;ephemeral=$false;model='gpt-6.2-sol';effort='high'}
+$storedBefore=[IO.File]::ReadAllText($taskPath)
+$Action='Resume'
+foreach($override in @(@{Effort=("hi"+[char]0x00AD+"gh")},@{Effort=("hi"+[char]0+"gh")},@{Model=("gpt-6.2-so"+[char]0x00AD+"l")},@{Model=("gpt-6.2-so"+[char]0+"l")})){
+ $refused=$false; try { & $resumeBlock @override }catch{
+  if($_.Exception.Message -notmatch 'Invalid effort|override conflicts'){ throw }
+  $refused=$true
+ }
+ if(-not $refused -or [IO.File]::ReadAllText($statePath) -cne $before){ throw 'Malformed override changed state' }
+}
+& { Set-StrictMode -Version Latest; & $resumeBlock -Effort high -Model gpt-6.2-sol | Out-Null }
+if([IO.File]::ReadAllText($taskPath) -cne $storedBefore){ throw 'Resume rewrote task settings' }
 if($env:GIT_CONFIG_VALUE_0 -cne '*'){ throw 'Success leaked environment' }
 Remove-Item Env:GIT_CONFIG_COUNT,Env:GIT_CONFIG_KEY_0,Env:GIT_CONFIG_VALUE_0
 $queued=Load-Json (Join-Path $fixture 'state.json')
@@ -390,6 +416,118 @@ try { & ([scriptblock]::Create($resume)) }catch{ $refused=$true }
 if(-not $refused){ throw 'Superseded task resumed' }
 $probe=Open-WorkerLease $fixture; $probe.Dispose()
 $probe=Open-LifecycleLease; $probe.Dispose()
+""")
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_effort_start_and_worker_arguments(self):
+        with tempfile.TemporaryDirectory(dir=SCRIPT.parents[1]) as folder:
+            fixture = Path(folder)
+            (fixture / "runner.cmd").write_text(
+                f'@"{sys.executable}" -B "%~dp0capture.py" %*\n', encoding="ascii",
+            )
+            (fixture / "capture.py").write_text(
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "Path(__file__).with_name('argv.json').write_text(json.dumps(sys.argv[1:]))\n"
+                'print(\'{"type":"thread.started","thread_id":"fixture-thread"}\')\n',
+                encoding="ascii",
+            )
+            result = self.powershell(self.extraction() + f"$fixture='{folder}';\n" + r"""
+Set-StrictMode -Version Latest
+$Utf8=New-Object System.Text.UTF8Encoding($false)
+$source=[IO.File]::ReadAllText($ast.Extent.File)
+$start=$source.Substring($source.IndexOf("if($"+'Action -eq ''Start''){'))
+$start=$start.Substring(0,$start.IndexOf("if($"+'Action -eq ''Supersede''){'))
+$params='param([string]$Effort="",[string]$Model="")'+[Environment]::NewLine
+$startBlock=[scriptblock]::Create($params+$start)
+$worker=$source.Substring($source.IndexOf("if($"+'Action -ne ''Worker'')'))
+$workerBlock=[scriptblock]::Create($params+$worker)
+$StateRoot=$fixture
+$env:TEMP=$fixture
+$WorkDir=$fixture
+$TaskId='a'*32
+$PromptFile=Join-Path $fixture 'prompt.txt'
+[IO.File]::WriteAllText($PromptFile,'fixture')
+$Mode='Read'
+function TaskFolder { return (Join-Path $fixture 'task') }
+function Resolve-Work([string]$Raw){ return $Raw }
+function Enter-HomeHubGitIngress { if($script:expectInvalid){ throw 'Admission reached for invalid effort' } }
+function Open-LifecycleLease {
+ return [IO.File]::Open((Join-Path $fixture 'lifecycle.lock'),'OpenOrCreate','ReadWrite','None')
+}
+function Git-Snapshot { return @{head='fixture'; status=''} }
+function Start-Worker { return 123 }
+$Action='Start'
+$script:expectInvalid=$true
+foreach($invalid in @('HIGH',' high','auto','high & echo unexpected',"high`n",("hi"+[char]0x00AD+"gh"),("hi"+[char]0+"gh"))){
+ $refused=$false; try { & $startBlock -Effort $invalid }catch{
+  if($_.Exception.Message -notmatch '^Invalid effort'){ throw }
+  $refused=$true
+ }
+ if(-not $refused -or (Test-Path -LiteralPath (TaskFolder))){ throw 'Invalid effort admitted' }
+}
+$script:expectInvalid=$false
+& $startBlock -Effort high -Model gpt-6.2-sol | Out-Null
+$taskPath=Join-Path (TaskFolder) 'task.json'
+$statePath=Join-Path (TaskFolder) 'state.json'
+$task=Load-Json $taskPath
+if($task.effort -cne 'high' -or $task.model -cne 'gpt-6.2-sol'){ throw 'Start lost requested settings' }
+$state=Load-Json $statePath
+$QueueToken=$state.queue_token
+$before=[IO.File]::ReadAllText($statePath)
+$Action='Worker'
+$Runner={ throw 'Worker must refuse before launch' }
+foreach($invalid in @($null,("hi"+[char]0x00AD+"gh"),("hi"+[char]0+"gh"))){
+ $task.effort=$invalid
+ Save-Json $taskPath $task
+ $refused=$false; try { & $workerBlock }catch{
+  if($_.Exception.Message -notmatch '^Invalid effort'){ throw }
+  $refused=$true
+ }
+ if(-not $refused -or [IO.File]::ReadAllText($statePath) -cne $before){ throw 'Invalid record changed state' }
+}
+$task.PSObject.Properties.Remove('effort')
+$task | Add-Member -NotePropertyName Effort -NotePropertyValue 'high'
+Save-Json $taskPath $task
+$refused=$false; try { & $workerBlock }catch{
+ if($_.Exception.Message -notmatch '^Invalid effort'){ throw }
+ $refused=$true
+}
+if(-not $refused -or [IO.File]::ReadAllText($statePath) -cne $before){ throw 'Noncanonical key changed state' }
+$task.PSObject.Properties.Remove('Effort')
+$task | Add-Member -NotePropertyName effort -NotePropertyValue 'high'
+$task.effort='high'
+Save-Json $taskPath $task
+$Runner=Join-Path $fixture 'runner.cmd'
+$argvPath=Join-Path $fixture 'argv.json'
+& $workerBlock
+$observedArgs=@(Load-Json $argvPath)
+$expected=@('-m','gpt-6.2-sol','-c','model_reasoning_effort=high','--ephemeral','-')
+if(($observedArgs[7..12] -join '|') -cne ($expected -join '|') -or $observedArgs.Count -ne 13){
+ throw 'Fresh worker CLI arguments differ'
+}
+$state.attempts=1
+$state.expected_thread_id='fixture-thread'
+$task.ephemeral=$false
+Save-Json $statePath $state
+Save-Json $taskPath $task
+& $workerBlock
+$observedArgs=@(Load-Json $argvPath)
+$expected=@('-m','gpt-6.2-sol','-c','model_reasoning_effort=high','resume','fixture-thread','-')
+if(($observedArgs[7..13] -join '|') -cne ($expected -join '|') -or $observedArgs.Count -ne 14){
+ throw 'Exact resume CLI arguments differ'
+}
+$state.attempts=2
+Save-Json $statePath $state
+$task.PSObject.Properties.Remove('effort')
+Save-Json $taskPath $task
+& $workerBlock
+$observedArgs=@(Load-Json $argvPath)
+$expected=@('-m','gpt-6.2-sol','resume','fixture-thread','-')
+if(($observedArgs[7..11] -join '|') -cne ($expected -join '|') -or $observedArgs.Count -ne 12){
+ throw 'Legacy resume CLI arguments differ'
+}
+if((Load-Json $statePath).status -cne 'completed'){ throw 'Fixture worker failed' }
 """)
             self.assertEqual(result.returncode, 0, result.stderr)
 

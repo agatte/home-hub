@@ -17,6 +17,7 @@ import re
 DEFAULT_REGISTRY = Path(r"C:\Work\PC-Performance-Audit\.rdc-sandbox-state\codex-runs")
 TASK_ID = re.compile(r"[0-9a-f]{32}\Z")
 MODEL_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\Z")
+REQUESTED_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens")
 MAX_METADATA_BYTES = 128 * 1024
 MAX_EVENT_LINE = 2 * 1024 * 1024
@@ -86,6 +87,7 @@ def summarize(registry: Path, now: datetime, days: int = 7) -> dict:
     statuses: Counter[str] = Counter()
     dates: Counter[str] = Counter()
     explicit_models: Counter[str] = Counter()
+    requested_efforts: Counter[str] = Counter()
     tasks = 0
     tasks_without_usage = 0
     skipped_invalid = 0
@@ -125,6 +127,17 @@ def summarize(registry: Path, now: datetime, days: int = 7) -> dict:
             explicit_models[model] += 1
         else:
             explicit_models["launcher default (unresolved)"] += 1
+        effort = task.get("effort")
+        if any(key != "effort" and key.lower() == "effort" for key in task):
+            requested_efforts["invalid"] += 1
+        elif "effort" not in task:
+            requested_efforts["unknown (legacy metadata)"] += 1
+        elif effort == "":
+            requested_efforts["CLI default (unresolved)"] += 1
+        elif isinstance(effort, str) and effort in REQUESTED_EFFORTS:
+            requested_efforts[effort] += 1
+        else:
+            requested_efforts["invalid"] += 1
         for name in TOKEN_FIELDS:
             totals[name] += used[name]
 
@@ -139,6 +152,7 @@ def summarize(registry: Path, now: datetime, days: int = 7) -> dict:
         "skipped_invalid_task_records": skipped_invalid,
         "tasks_by_utc_day": dict(sorted(dates.items())),
         "requested_model_overrides": dict(sorted(explicit_models.items())),
+        "requested_efforts": dict(sorted(requested_efforts.items())),
         "turns_with_usage": turns,
         "tokens": {
             **totals,
@@ -146,7 +160,7 @@ def summarize(registry: Path, now: datetime, days: int = 7) -> dict:
             "cached_input_fraction": round(cached / input_total, 4) if input_total else None,
         },
         "interpretation": (
-            "CLI usage, not billing, remaining quota or verified resolved model. "
+            "CLI usage, not billing, remaining quota or verified resolved model or effort. "
             "Cached input is included in input_tokens; do not add them together."
         ),
     }

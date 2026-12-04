@@ -9,7 +9,8 @@ param(
     [string]$TaskId='',
     [string]$Reason='',
     [string]$QueueToken='',
-    [switch]$VerifiedNoCodexProcess
+    [switch]$VerifiedNoCodexProcess,
+    [string]$Effort=''
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -29,6 +30,34 @@ function Save-Json([string]$Path, $Value){
 function Load-Json([string]$Path){
     if(-not (Test-Path -LiteralPath $Path -PathType Leaf)){ throw "Missing task record: $Path" }
     return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json)
+}
+function Assert-Effort($Value){
+    if($Value -is [string]){
+        foreach($allowed in @('','low','medium','high','xhigh','max')){
+            if([string]::Equals($Value,$allowed,[StringComparison]::Ordinal)){ return }
+        }
+    }
+    throw 'Invalid effort. Use low, medium, high, xhigh, max, or blank for the CLI default.'
+}
+function Get-TaskEffort($Task,[string]$RequestedEffort,[string]$RequestedModel,$BoundParameters){
+    $storedEffort=''
+    foreach($property in $Task.PSObject.Properties){
+        if([string]::Equals($property.Name,'effort',[StringComparison]::OrdinalIgnoreCase)){
+            if(-not [string]::Equals($property.Name,'effort',[StringComparison]::Ordinal)){
+                throw 'Invalid effort metadata key.'
+            }
+            Assert-Effort $property.Value
+            $storedEffort=$property.Value
+        }
+    }
+    if($BoundParameters.ContainsKey('Effort')){
+        Assert-Effort $RequestedEffort
+        if(-not [string]::Equals($RequestedEffort,$storedEffort,[StringComparison]::Ordinal)){ throw 'Effort override conflicts with stored task effort.' }
+    }
+    if($BoundParameters.ContainsKey('Model') -and -not [string]::Equals($RequestedModel,[string]$Task.model,[StringComparison]::Ordinal)){
+        throw 'Model override conflicts with stored task model.'
+    }
+    return $storedEffort
 }
 function UtcNow { return [DateTime]::UtcNow.ToString('o') }
 function TaskFolder([string]$Id){
@@ -278,6 +307,8 @@ if($Action -eq 'Status'){
     return
 }
 if($Action -eq 'Start'){
+    if([string]::IsNullOrWhiteSpace($Effort)){ $Effort='' }
+    Assert-Effort $Effort
     $gitIngress=@(Enter-HomeHubGitIngress $WorkDir)
     try {
     $lifecycleLease=Open-LifecycleLease $WorkDir
@@ -311,7 +342,7 @@ Preserve unrelated tracked/untracked work. If tooling is missing, stop and repor
     $hash=(Get-FileHash -LiteralPath (Join-Path $folder 'combined-prompt.txt') -Algorithm SHA256).Hash
     $pre=Git-Snapshot $work
     $task=[ordered]@{
-        id=$TaskId; created_utc=(UtcNow); workdir=$work; mode=$Mode; model=$Model
+        id=$TaskId; created_utc=(UtcNow); workdir=$work; mode=$Mode; model=$Model; effort=$Effort
         ephemeral=($Mode -eq 'Read'); prompt_sha256=$hash; git_head_before=$pre.head
         git_status_before=$pre.status; policy='protected-sandbox-mappings'
     }
@@ -347,6 +378,8 @@ if($Action -eq 'Supersede'){
 if($Action -eq 'Resume'){
     $folder=TaskFolder $TaskId
     $task=Load-Json (Join-Path $folder 'task.json')
+    if([string]::IsNullOrWhiteSpace($Effort)){ $Effort='' }
+    $null=Get-TaskEffort $task $Effort $Model $PSBoundParameters
     $gitIngress=@(Enter-HomeHubGitIngress ([string]$task.workdir))
     try {
     $lifecycleLease=Open-LifecycleLease ([string]$task.workdir)
@@ -377,6 +410,8 @@ if($Action -eq 'Resume'){
 if($Action -ne 'Worker'){ throw 'Unknown action.' }
 $folder=TaskFolder $TaskId
 $task=Load-Json (Join-Path $folder 'task.json')
+if([string]::IsNullOrWhiteSpace($Effort)){ $Effort='' }
+$taskEffort=Get-TaskEffort $task $Effort $Model $PSBoundParameters
 # Hold OS-enforced file handles for the whole attempt: two concurrent launches,
 # or two different Write tasks racing on one workdir, must never run together.
 $workerLease=$null
@@ -427,6 +462,7 @@ try {
     $workerToolGuide=Get-HomeHubToolGuide ([string]$task.workdir) -Worker
     $argsList=@('exec','--dangerously-bypass-approvals-and-sandbox','--json','-C',[string]$task.workdir,'-o',$last)
     if(-not [string]::IsNullOrWhiteSpace([string]$task.model)){ $argsList+=@('-m',[string]$task.model) }
+    if($taskEffort){ $argsList+=@('-c',"model_reasoning_effort=$taskEffort") }
     $resuming=-not [string]::IsNullOrWhiteSpace([string]$s.expected_thread_id)
     if($resuming){ $argsList+=@('resume',[string]$s.expected_thread_id,'-') }
     else {
