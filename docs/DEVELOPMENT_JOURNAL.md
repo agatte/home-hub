@@ -12,6 +12,10 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-04 - Codex execution recovery and learning review (#504 / #131)
+
+The owner raised a usage-accounting discrepancy after the morning's direct development. The known single inherited Git safe.directory triplet had refused Codex before registry admission; no guard bypass occurred. Native CLI login status confirmed ChatGPT authentication, and process-local normalization of the exact known triplet restored a genuine Read review of draft #640. Task `1a73c0acbf2d448fa8538babd2936ae2` completed a model turn with 335,923 input (291,072 cached) and 3,380 output tokens. Independent review requested changes for rollback, partial persistence, reset interleaving and paired-target consistency; exact changed blobs and no review edits independently verified. See [#504 recovery and seven-day usage evidence](https://github.com/agatte/home-hub/issues/504#issuecomment-7413948230) and [#640 review](https://github.com/agatte/home-hub/pull/640#issuecomment-7413947431). Reuse the existing reporting utility and distinguish actual delegated turns, direct work, and blocked launches in session updates. Account identity/dashboard correlation and automatic launcher repair are not established; no credential, security, production or feature integration changes. #131 remains primary after this bounded infrastructure correction.
+
 ### 2026-12-01 - Continuity and evening Desk lighting candidate (#370)
 
 Owner authorized offline implementation of [#370](https://github.com/agatte/home-hub/issues/370), with comfortable multitasking/sunset lighting as the acceptance criterion. Work remains uncommitted in `activity-continuity-370-20261201`, based on `206e8a8744fefb652b467680074ce4459494c3e1`; the four-file task03 candidate was preserved and extended. No network, production or host actions were authorized or performed.
