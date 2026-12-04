@@ -1490,6 +1490,9 @@ def desk_fill_rig(mock_hue_v2, mock_ws):
 async def test_qualified_manual_watching_diffuse_fill(desk_fill_rig, period, floor):
     req, engine, sync, presence, hue = desk_fill_rig
     engine._get_time_period = lambda: period
+    # This asserts steady-state endpoints, not the sunset interpolation.
+    # Leave real presence timestamps and the separate ramp tests untouched.
+    engine._twilight_progress = lambda period, now: None
     result = await receive_screen_color(ScreenColorReport(r=0, g=0, b=0), req)
     assert result["applied"]
     expected = floor if period == "evening" else int(floor * sync._smoothing_alpha_for("watching", period))

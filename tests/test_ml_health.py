@@ -150,16 +150,13 @@ class TestAggregatorBehavior:
 class TestPredictorHealthShapes:
     """Each predictor's health() must produce the contract shape."""
 
-    def test_lighting_learner_shape(self):
+    def test_lighting_learner_shape(self, tmp_path):
         from backend.services.ml.lighting_learner import (
             LightingPreferenceLearner,
         )
+        from backend.services.ml.model_manager import ModelManager
 
-        class _StubMM:
-            def get_model(self, name):
-                return None
-
-        learner = LightingPreferenceLearner(_StubMM())
+        learner = LightingPreferenceLearner(ModelManager(data_dir=tmp_path))
         h = learner.health()
         for key in (
             "status", "model_loaded", "last_predict_at",
