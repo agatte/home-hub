@@ -3637,7 +3637,7 @@ class AutomationEngine:
         presence = self._presence_fusion
         if presence is not None:
             try:
-                return presence.latest_zone(), presence.latest_posture()
+                return presence.latest_zone_posture()
             except Exception:
                 pass
         camera = self._camera_service
