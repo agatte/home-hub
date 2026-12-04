@@ -10,6 +10,7 @@ No external ML libraries required — pure math.
 """
 
 import logging
+from copy import deepcopy
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -104,6 +105,9 @@ class LightingPreferenceLearner(HealthTrackable):
     def __init__(self, model_manager: ModelManager) -> None:
         self._model_manager = model_manager
         self._preferences: dict[str, dict[str, dict[str, Any]]] = {}
+        self._explicit_brightness: dict[str, dict[str, int]] = {}
+        self._snapshot_invalid = False
+        self._reset_revision = 0
         self._last_suggestion_scan: dict[str, Any] = {
             "candidate_count": 0,
             "rejection_counts": {},
@@ -115,15 +119,79 @@ class LightingPreferenceLearner(HealthTrackable):
     def _load_existing(self) -> None:
         """Load previously computed preferences from model storage."""
         data = self._model_manager.get_model("lighting_prefs")
-        if isinstance(data, dict):
+        if data is None:
+            logger.info("No existing lighting preferences; starting fresh")
+            return
+        if not isinstance(data, dict):
+            self._snapshot_invalid = True
+            return
+        if "schema_version" not in data:
+            # Legacy values have unknown per-entry provenance.
             self._preferences = data
-            count = sum(
-                len(lights)
-                for lights in self._preferences.values()
-            )
-            logger.info("Loaded lighting preferences: %d light/slot combos", count)
-        else:
-            logger.info("No existing lighting preferences — starting fresh")
+            return
+        effective = data.get("effective")
+        explicit = data.get("explicit_brightness")
+        if (type(data.get("schema_version")) is not int
+                or data["schema_version"] != 2
+                or not isinstance(effective, dict)
+                or not isinstance(explicit, dict)
+                or any(not isinstance(lights, dict) for lights in effective.values())
+                or any(not isinstance(values, dict)
+                       for lights in effective.values() for values in lights.values())
+                or any(not isinstance(lights, dict) for lights in explicit.values())):
+            self._snapshot_invalid = True
+            logger.error("Lighting preference snapshot invalid; writes disabled")
+            return
+        for slot, lights in explicit.items():
+            for lid, bri in lights.items():
+                if (type(bri) is not int or not 1 <= bri <= 254
+                        or effective.get(slot, {}).get(lid, {}).get("bri") != bri):
+                    self._snapshot_invalid = True
+                    logger.error("Lighting explicit preference snapshot inconsistent")
+                    return
+        self._preferences = effective
+        self._explicit_brightness = explicit
+
+    def clear_preferences(self) -> None:
+        """Clear memory after model storage is cleared."""
+        self._reset_revision += 1
+        self._preferences = {}
+        self._explicit_brightness = {}
+        self._snapshot_invalid = False
+
+    def _save_preference_snapshot(
+        self,
+        effective: dict[str, dict[str, dict[str, Any]]],
+        explicit: dict[str, dict[str, int]],
+        *,
+        metadata: dict[str, Any],
+    ) -> None:
+        """Both layers in one versioned payload; publish memory after save.
+
+        The existing ModelManager durability contract is unchanged.
+        """
+        if self._snapshot_invalid:
+            raise RuntimeError("Invalid lighting snapshot; reset/recovery required")
+        self._model_manager.save_model(
+            "lighting_prefs",
+            {"schema_version": 2, "effective": effective,
+             "explicit_brightness": explicit},
+            metadata=metadata,
+        )
+        self._preferences = effective
+        self._explicit_brightness = explicit
+
+    @staticmethod
+    def _preserve_explicit_brightness(
+        inferred: dict[str, dict[str, dict[str, Any]]],
+        explicit: dict[str, dict[str, int]],
+    ) -> dict[str, dict[str, dict[str, Any]]]:
+        """Preserve exact-slot accepted brightness, not unrelated color."""
+        effective = deepcopy(inferred)
+        for slot, lights in explicit.items():
+            for lid, bri in lights.items():
+                effective.setdefault(slot, {}).setdefault(lid, {})["bri"] = bri
+        return effective
 
     # ------------------------------------------------------------------
     # Public API
@@ -205,22 +273,18 @@ class LightingPreferenceLearner(HealthTrackable):
         Persists via ModelManager so the value survives restarts.
         """
         slot_key = self._slot_key(mode, time_period, weather_class, zone_at_time)
-        if slot_key not in self._preferences:
-            self._preferences[slot_key] = {}
-        # Preserve any other learned properties for this light_id.
-        existing = self._preferences[slot_key].get(light_id, {})
-        existing["bri"] = int(bri)
-        self._preferences[slot_key][light_id] = existing
-        self._model_manager.save_model(
-            "lighting_prefs",
-            self._preferences,
+        if type(bri) is not int or not 1 <= bri <= 254:
+            raise ValueError("Invalid explicit brightness")
+        explicit = deepcopy(self._explicit_brightness)
+        explicit.setdefault(slot_key, {})[light_id] = bri
+        effective = self._preserve_explicit_brightness(self._preferences, explicit)
+        self._save_preference_snapshot(
+            effective, explicit,
             metadata={
                 "lights_with_learned_values": len({
-                    lid
-                    for lights in self._preferences.values()
-                    for lid in lights
+                    lid for lights in effective.values() for lid in lights
                 }),
-                "learned_combos": self._count_per_light_combos(),
+                "learned_combos": sum(len(lights) for lights in effective.values()),
                 "last_write_source": "suggestion_accept",
             },
         )
@@ -286,6 +350,9 @@ class LightingPreferenceLearner(HealthTrackable):
         ``get_overlay(mode, period, weather)`` merges them at read time —
         weather-specific overrides per-light, "any" is the floor.
         """
+        reset_revision = self._reset_revision
+        if self._snapshot_invalid:
+            return
         try:
             async with async_session() as session:
                 result = await session.execute(
@@ -373,20 +440,18 @@ class LightingPreferenceLearner(HealthTrackable):
                     new_prefs.setdefault(slot_key, {})[light_id] = learned
                     learned_count += 1
 
-            self._preferences = new_prefs
-
-            # Persist to disk
-            self._model_manager.save_model(
-                "lighting_prefs",
-                new_prefs,
+            if reset_revision != self._reset_revision:
+                return  # Do not publish a pre-reset history snapshot.
+            explicit = deepcopy(self._explicit_brightness)
+            effective = self._preserve_explicit_brightness(new_prefs, explicit)
+            self._save_preference_snapshot(
+                effective, explicit,
                 metadata={
                     "lights_with_learned_values": len({
-                        lid
-                        for lights in new_prefs.values()
-                        for lid in lights
+                        lid for lights in effective.values() for lid in lights
                     }),
                     "total_adjustments_used": len(adjustments),
-                    "learned_combos": learned_count,
+                    "learned_combos": sum(len(lights) for lights in effective.values()),
                 },
             )
             logger.info(

@@ -378,6 +378,6 @@ async def reset_ml(request: Request) -> dict:
     # Reload learners from empty state
     lighting = getattr(request.app.state, "lighting_learner", None)
     if lighting:
-        lighting._preferences = {}
+        lighting.clear_preferences()
 
     return {"status": "ok", "detail": "All ML data wiped"}

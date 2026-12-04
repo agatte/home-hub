@@ -163,6 +163,95 @@ class TestWriteLearnedPref:
         assert learner._model_manager.get_model("lighting_prefs") is not None
 
 
+@pytest.mark.asyncio
+class TestExplicitPreferenceLifetime:
+    async def test_accepted_brightness_survives_recalc_and_reload(
+        self, learner, ml_db, tmp_model_manager,
+    ):
+        from backend.services.ml.model_manager import ModelManager
+
+        await learner.write_learned_pref("2", "working", "day", "rain", 180)
+        async with ml_db() as session:
+            for _ in range(MIN_ADJUSTMENTS):
+                session.add(_make_adjustment(
+                    light_id="2", bri_after=80, weather_class="rain",
+                    ct_after=370,
+                ))
+                session.add(_make_adjustment(light_id="1", bri_after=90))
+            await session.commit()
+        await learner.recalculate()
+        assert learner.get_overlay("working", "day", "rain") == {
+            "1": {"bri": 90}, "2": {"bri": 180, "ct": 370},
+        }
+        assert learner.get_overlay("working", "day", "any")["2"]["bri"] == 80
+        reopened = ModelManager(data_dir=tmp_model_manager.data_dir)
+        await reopened.load_all()
+        restored = LightingPreferenceLearner(reopened)
+        assert restored.get_overlay("working", "day", "rain") == (
+            learner.get_overlay("working", "day", "rain")
+        )
+        await restored.recalculate()
+        assert restored.get_overlay("working", "day", "rain")["2"]["bri"] == 180
+        await restored.write_learned_pref("2", "working", "day", "rain", 110)
+        await restored.recalculate()
+        assert restored.get_overlay("working", "day", "rain")["2"]["bri"] == 110
+
+    async def test_unrelated_history_cannot_erase_explicit(self, learner, ml_db):
+        await learner.write_learned_pref("2", "working", "day", "rain", 180)
+        async with ml_db() as session:
+            for _ in range(MIN_ADJUSTMENTS):
+                session.add(_make_adjustment(light_id="1", bri_after=90))
+            await session.commit()
+        await learner.recalculate()
+        assert learner.get_overlay("working", "day", "rain")["2"] == {"bri": 180}
+        learner._model_manager.delete_model("lighting_prefs")
+        learner.clear_preferences()
+        await learner.recalculate()
+        assert learner.get_overlay("working", "day", "rain") == {"1": {"bri": 90}}
+        assert learner._explicit_brightness == {}
+
+    async def test_legacy_map_has_no_explicit_authority(self, learner, ml_db):
+        learner._model_manager.save_model(
+            "lighting_prefs", {"working:day:rain": {"2": {"bri": 180}}},
+        )
+        learner._load_existing()
+        assert learner._explicit_brightness == {}
+        async with ml_db() as session:
+            for _ in range(MIN_ADJUSTMENTS):
+                session.add(_make_adjustment(
+                    light_id="2", bri_after=80, weather_class="rain",
+                ))
+            await session.commit()
+        await learner.recalculate()
+        assert learner.get_overlay("working", "day", "rain")["2"]["bri"] == 80
+
+    async def test_failed_save_does_not_publish_learner_memory(
+        self, learner, monkeypatch,
+    ):
+        await learner.write_learned_pref("2", "working", "day", "rain", 180)
+
+        def fail(*args, **kwargs):
+            raise OSError("synthetic save failure")
+
+        monkeypatch.setattr(learner._model_manager, "save_model", fail)
+        with pytest.raises(OSError):
+            await learner.write_learned_pref("2", "working", "day", "rain", 110)
+        assert learner.get_overlay("working", "day", "rain")["2"]["bri"] == 180
+        assert learner._explicit_brightness["working:day:rain"]["2"] == 180
+
+    async def test_inconsistent_snapshot_abstains_and_blocks_writes(self, learner):
+        learner._model_manager.save_model("lighting_prefs", {
+            "schema_version": 2,
+            "effective": {"working:day:rain": {"2": {"bri": 80}}},
+            "explicit_brightness": {"working:day:rain": {"2": 180}},
+        })
+        learner._load_existing()
+        assert learner._snapshot_invalid
+        assert learner.get_overlay("working", "day", "rain") is None
+        with pytest.raises(RuntimeError):
+            await learner.write_learned_pref("2", "working", "day", "rain", 110)
+
+
 class TestGetStatus:
     def test_shape(self, learner):
         learner._preferences = {
