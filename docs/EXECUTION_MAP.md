@@ -244,11 +244,14 @@ The accepted design contains the full bundle schema, virtual wall/monotonic time
 
 ## Model economy
 
-- **Luna-class:** deterministic inventory/extraction, prescribed documentation reconciliation, tests, mechanical edits, and tightly specified bounded implementation.
-- **Sol-class:** substantive default for implementation, debugging, research, review, and multi-file engineering judgment.
-- **Higher Sol effort:** concurrency, lifecycle, ownership, cross-service, architecture, performance, security/data-integrity, or deep verification.
-- **Astra-class:** exceptional only when its specific strengths or genuinely independent/high-end review materially justify the extra cost. Do not add a separate approval gate when the current task authorization already covers its use.
-- **Terra/legacy-class:** fallback only.
+See [PROJECT_ADMIN_HUB.md](PROJECT_ADMIN_HUB.md) for the current dated model/effort matrix, capability gates and evidence. This map's earlier family/effort recommendations remain historical task-specific risk guidance, not proof of resolved CLI settings.
+
+- **GPT-6 Luna (Low/Medium):** bounded inventory, extraction, mechanical edits and focused tests; deterministic direct tools first.
+- **GPT-6.1 Terra (Medium):** selective visual/desktop reasoning and narrow verifiable fixes; use only when available and helpful.
+- **GPT-6.2 Sol (Medium):** preferred substantive default after supported client/account and real-task verification; verified 6.1 Sol remains the present fallback.
+- **Sol High / Extra High:** difficult lifecycle, concurrency, ownership, security/data-integrity and deep multi-step work; Extra High only when justified.
+- **GPT-6.2 Astra (Medium / High):** selectively for hard architecture, stalled cross-component problems and consequential independent review. Extra High/Max only for demonstrated need and supported settings, not routine use. Model choice alone does not require separate approval inside authorized scope.
+- Standard speed, task-driven selection, no global pin. CLI 0.160.0 is below the 6.2 minimum 0.166.0 as of Dec 4; no unsupported launch, install or effort/launcher activation implied. #131 remains primary.
 
 ## Update discipline
 
