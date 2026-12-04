@@ -58,18 +58,24 @@ local LLM experiments do not gain device, lifecycle or host authority.
 
 - Use the cheapest credible current model likely to finish correctly after narrowing
   the task with repo/runtime evidence.
-- Luna-class: scouting, extraction, inventory, classification, deterministic checks,
-  docs/tests, and mechanical or tightly specified bounded implementation.
-- Sol-class is the substantive default for implementation, debugging, research,
-  review, and multi-file engineering judgment.
-- Use higher Sol effort for genuinely difficult concurrency, lifecycle, ownership,
-  architecture, performance, security/data-integrity, deep verification, or failed
-  normal-effort work.
-- Astra-class is exceptional: use it only when its specific strengths or genuinely
-  independent/high-end review materially justify the extra cost. Do not stop merely
-  to ask Anthony for separate Astra permission when the current task authorization
-  already covers the work and Astra is the cheapest credible way to finish it.
-- Terra/legacy-class is fallback only.
+- Follow the dated model/effort and availability table in
+  [docs/PROJECT_ADMIN_HUB.md](docs/PROJECT_ADMIN_HUB.md). Prefer GPT-6 Luna
+  for bounded mechanical work, GPT-6.2 Sol for substantive engineering once
+  supported and verified, and GPT-6.1 Terra selectively for visual/desktop
+  reasoning or focused fixes when available.
+- Sol Medium is the normal engineering target; High for difficult concurrency,
+  lifecycle, ownership, performance, security/data-integrity or deep verification.
+  Extra High only for demonstrated complexity or failed simpler attempts.
+- GPT-6.2 Astra is a selective escalation for hard architecture, unresolved
+  cross-service defects or consequential independent review where its strengths
+  justify the cost; consider Medium before Extra High. Max is exceptional and
+  evidence-driven. No separate approval merely to select a model within the
+  authorized task. Legacy models remain fallbacks.
+- At the Dec 4 capability checkpoint the installed CLI is 0.160.0, below the
+  documented 0.166.0 minimum for 6.2. Continue verified 6.1 Sol until an approved
+  compatible upgrade and access/real-task evidence; do not silently substitute.
+  Do not assume model entitlement or supported effort from API names alone.
+  Standard speed is the default policy; no quota-burning or routine Fast/Ultrafast.
 - **Default dispatch:** answer narrow Git/CI/status questions, one-line docs and
   deterministic checks with direct tools. Delegate substantial multi-file
   implementation, unfamiliar cross-component bugs, extensive tests or difficult
@@ -79,9 +85,10 @@ local LLM experiments do not gain device, lifecycle or host authority.
   Avoid repeated Read scouts for the same question; after one bounded scout,
   either implement, use direct tools or document a genuine blocker.
 - **Token and review discipline:** specify intended model/effort and why in the
-  task brief; reserve higher effort for evidenced lifecycle, safety, ownership,
-  security or data-integrity complexity. Review proportionately and never
-  multiply reviewers without a new risk or failure. Use read-only
+  task brief, use explicit supported dispatch settings when available, and distinguish
+  prompt-only effort from configured/resolved effort. Reserve higher effort for
+  evidenced complexity. Review proportionately; never multiply reviewers without
+  a new risk or failure. Use read-only
   `scripts/report_codex_usage.py` to view aggregate registry token telemetry;
   cached input is part of input, not an extra cost, and launcher defaults do not
   identify the resolved model or account billing.
