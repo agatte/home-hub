@@ -195,7 +195,10 @@ async def test_reset_during_suggestion_resolution_prevents_saving(real_acceptanc
     dispatch.assert_not_awaited()
 
 
-async def test_active_reset_rejects_before_resolving_pending_suggestion(real_acceptance, monkeypatch):
+@pytest.mark.parametrize("activation", [False, True])
+async def test_active_reset_rejects_before_resolving_pending_suggestion(real_acceptance, monkeypatch, activation):
+    if not activation:
+        monkeypatch.setattr(lighting_learner, "CREATE_CONFIRMED_BRIGHTNESS_SNAPSHOTS", False)
     request, payload, path = real_acceptance
     state = request.app.state
     offer = await state.rule_engine.emit_brightness_suggestion(payload)
@@ -237,7 +240,8 @@ async def test_active_reset_rejects_before_resolving_pending_suggestion(real_acc
     assert not state.lighting_learner.reset_in_progress
     assert state.lighting_learner.get_overlay("working", "day", "rain") is None
     assert path.read_bytes() == original
-    assert json.loads(original) == {}
+    assert json.loads(original) == ({"schema_version": 2, "effective": {}, "explicit_brightness": {}}
+            if activation else {})
 
 
 @pytest.mark.parametrize("targets", [None, {"3": 130}, {"3": 130, "4": 140}])
@@ -385,7 +389,10 @@ async def test_deployed_bridge_reads_recalculates_replaces_and_resets_candidate_
     assert LightingPreferenceLearner(state.model_manager).get_preference_report()["explicit_brightness"] == {}
 
 
-async def test_completed_reset_during_final_dispatch_still_fences_write(real_acceptance):
+@pytest.mark.parametrize("activation", [False, True])
+async def test_completed_reset_during_final_dispatch_still_fences_write(real_acceptance, monkeypatch, activation):
+    if not activation:
+        monkeypatch.setattr(lighting_learner, "CREATE_CONFIRMED_BRIGHTNESS_SNAPSHOTS", False)
     request, payload, path = real_acceptance
     state = request.app.state
     offer = await state.rule_engine.emit_brightness_suggestion(payload)
@@ -398,7 +405,8 @@ async def test_completed_reset_during_final_dispatch_still_fences_write(real_acc
     state.hue.send_hook.assert_awaited_once()
     assert state.hue.calls == state.automation.stamps == result["applied_now"] == []
     assert result["uncertain"] == ["3"] and result["blocked"] == ["4"]
-    assert json.loads(path.read_bytes()) == {}
+    assert json.loads(path.read_bytes()) == ({"schema_version": 2, "effective": {}, "explicit_brightness": {}}
+            if activation else {})
 
 
 _CONFIRMED = "/api/learning/lighting/confirmed"
