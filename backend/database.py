@@ -5,7 +5,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
-from backend.config import DATA_DIR
+from backend.paths import DATA_DIR
 
 DATABASE_URL = f"sqlite+aiosqlite:///{DATA_DIR / 'home_hub.db'}"
 

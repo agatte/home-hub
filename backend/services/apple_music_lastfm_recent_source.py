@@ -9,13 +9,16 @@ from __future__ import annotations
 import json
 import hashlib
 import hmac
+import os
 import re
+import ssl
 import time
+from _ssl import get_default_verify_paths as _openssl_verify_paths
 from dataclasses import dataclass
 from collections.abc import Callable
 from urllib.parse import urlencode
 from urllib.request import (
-    HTTPRedirectHandler, HTTPSHandler, Request, build_opener,
+    HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener,
 )
 
 from backend.services.apple_music_lastfm_shadow_feasibility import (
@@ -28,6 +31,7 @@ MAX_TRACKS = 50
 REQUEST_TIMEOUT_SECONDS = 12
 _USER = re.compile(r"[A-Za-z0-9_-]{2,32}\Z", re.ASCII)
 _KEY = re.compile(r"[0-9a-fA-F]{32}\Z", re.ASCII)
+RecentHTTPS = Callable[..., bytes]
 
 
 class LastFmRecentUnavailable(ValueError):
@@ -70,11 +74,37 @@ class _NoRedirects(HTTPRedirectHandler):
         raise LastFmRecentUnavailable()
 
 
+def _direct_tls_context() -> ssl.SSLContext:
+    # The convenience loaders can honor SSLKEYLOGFILE and OpenSSL trust overrides.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.verify_flags |= ssl.VERIFY_X509_STRICT
+    if os.name == "nt":
+        for store in ("ROOT", "CA"):
+            for cert, encoding, trust in ssl.enum_certificates(store):
+                if encoding == "x509_asn" and (
+                    trust is True or ssl.Purpose.SERVER_AUTH.oid in trust
+                ):
+                    context.load_verify_locations(cadata=cert)
+    else:
+        # CPython's raw paths are the compiled defaults, without environment lookup.
+        _, cafile, _, capath = _openssl_verify_paths()
+        context.load_verify_locations(
+            cafile=cafile if os.path.isfile(cafile) else None,
+            capath=capath if os.path.isdir(capath) else None,
+        )
+    return context
+
+
 def _read_https(
     request: Request, *, still_authorized: Callable[[], bool] | None = None,
+    direct: bool = False,
 ) -> bytes:
     """Read a fixed provider HTTPS request with system TLS and no redirects."""
-    opener = build_opener(HTTPSHandler(), _NoRedirects())
+    if direct:
+        opener = build_opener(ProxyHandler({}), HTTPSHandler(context=_direct_tls_context()),
+                              _NoRedirects())
+    else:
+        opener = build_opener(HTTPSHandler(), _NoRedirects())
     # Setup may block. Fence the actual dispatch, not just worker entry.
     if still_authorized is not None and still_authorized() is not True:
         raise LastFmRecentUnavailable()
@@ -103,6 +133,7 @@ def _read_https(
 def _read_lastfm_json(
     params: dict, fetch_bytes: Callable[[Request], bytes] | None = None,
     *, still_authorized: Callable[[], bool] | None = None,
+    read_https: RecentHTTPS | None = None,
 ) -> dict:
     request = Request(
         ENDPOINT + "?" + urlencode({**params, "format": "json"}),
@@ -110,8 +141,9 @@ def _read_lastfm_json(
         method="GET",
     )
     if fetch_bytes is None:
-        raw = (_read_https(request) if still_authorized is None
-               else _read_https(request, still_authorized=still_authorized))
+        read = read_https or _read_https
+        raw = (read(request) if still_authorized is None
+               else read(request, still_authorized=still_authorized))
     else:
         if still_authorized is not None and still_authorized() is not True:
             raise LastFmRecentUnavailable()
@@ -126,7 +158,9 @@ def _read_lastfm_json(
     return data
 
 
-def _read_recent_tracks(username, api_key, limit, fetch_bytes, *, still_authorized=None):
+def _read_recent_tracks(
+    username, api_key, limit, fetch_bytes, *, still_authorized=None, read_https=None,
+):
     if (type(username) is not str or not _USER.fullmatch(username)
             or not isinstance(api_key, str) or not _KEY.fullmatch(api_key)
             or type(limit) is not int or not 1 <= limit <= MAX_TRACKS):
@@ -134,7 +168,7 @@ def _read_recent_tracks(username, api_key, limit, fetch_bytes, *, still_authoriz
     data = _read_lastfm_json({
         "method": "user.getrecenttracks", "user": username, "api_key": api_key,
         "limit": limit, "page": 1,
-    }, fetch_bytes, still_authorized=still_authorized)
+    }, fetch_bytes, still_authorized=still_authorized, read_https=read_https)
     envelope = data.get("recenttracks")
     if type(envelope) is not dict:
         raise LastFmRecentUnavailable()

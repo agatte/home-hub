@@ -465,3 +465,64 @@ listening selection tickets need fresh applicable authorization or an explicit
 design for revalidating selections after expiry or revocation. Existing
 exact-identity playback and ownership checks still apply. Caller registration,
 live account coverage, and production acceptance remain pending.
+
+## Owner terminal preview (2026-12-05)
+
+[PR #649](https://github.com/agatte/home-hub/pull/649) merged the one-shot
+listening-seed bridge at `5bdc239d55c818c5282349f8ed5222450ca43859`.
+The owner terminal runner uses that bridge with canonical HomeHub profile,
+taste and exact approval reads. The actual owner trial has yet to run.
+The earlier fictional ranking demo is still documented above.
+
+The original candidate passed 156 guarded tests, including 31 runner tests,
+and 15 subtests. After the three independent review fixes, the guarded
+Windows Sandbox run passed 170 tests, including 39 runner tests, and 15
+subtests. Both runs used disposable SQLite databases and mock providers.
+
+After coordinator verification and separate owner authorization for the trial,
+run this in an interactive terminal at the reviewed checkout.
+
+```powershell
+& 'C:\Work\home-hub-project\main\.venv\Scripts\python.exe' -B -m scripts.preview_lastfm_recommendations
+```
+
+1. Supply the absolute path to a local, already-consistent offline SQLite
+   backup with the current music tables and a completed library import. Its
+   filename must end in `.db`, `.sqlite` or `.sqlite3` and differ from
+   `home_hub.db`. Use a finalized rollback-journal-format copy with no
+   `-wal`, `-shm` or `-journal` sidecar. Keep the file offline and untouched
+   throughout the run. The runner opens SQLite with `mode=ro&immutable=1`
+   and checks integrity for the six music tables it reads. On Windows it
+   holds a handle that excludes concurrent write opens and renames. On
+   Linux it relies on the owner keeping the snapshot offline and untouched.
+   Supply the backup at its direct path. The Sandbox mapping can hide
+   hard-link counts, so the owner's confirmation establishes backup
+   provenance. Snapshot preparation and schema migration are separate from
+   this preview.
+2. Enter the Last.fm account and one offered HomeHub mode, then enter the API
+   key at the hidden prompt. The runner takes no arguments, configuration
+   secrets, or redirected input/output.
+3. Review the disclosure and type `PREVIEW` to attest to the snapshot and
+   authorize this run for the account and mode entered. Expect one Last.fm
+   page of up to 50 completed scrobbles plus one now-playing row. Only
+   completed, timestamped observations from the last seven days can seed
+   discovery. Last.fm may receive up to two seed artist names and Apple
+   may receive up to eight derived artist searches. Both can retain requests.
+   Preview HTTPS verifies certificates and hostnames with Windows certificate
+   stores or, on Linux, the CPython/OpenSSL build's system CA paths. It bypasses
+   inherited proxy, SSL CA file and directory, and TLS key-log settings.
+   Linux requires a system trust installation at the build's default locations.
+   Ctrl+C withdraws the grant. The runner checks the grant again after the
+   final filesystem check at each HTTPS dispatch. SQLite checks the same
+   30-second monotonic deadline during preflight and canonical queries, and
+   the runner interrupts active connections on cancellation or asyncio timeout.
+   SQLite interruption is cooperative and cannot bound an OS filesystem stall.
+   Withdrawal or expiry discards pending results. Requests already sent can finish.
+4. Assess the printed artist, track, iTunes identity and cluster score.
+   The preview is seeded-only with no baseline comparison, playback or
+   feedback write. It preserves the bridge's exclusions, including recent
+   artists, imported catalog artists and the mode's usual baseline seeds.
+   The ordinary baseline is skipped to avoid additional disclosures.
+   An empty result can mean sparse or excluded history, a provider failure
+   or no qualified catalog results. Scrobbles do not establish Apple source,
+   independent plays or preference. Keep the terminal output local.

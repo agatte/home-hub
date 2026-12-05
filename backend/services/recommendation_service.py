@@ -26,7 +26,11 @@ from backend.models import (
     RecommendationFeedback,
     TasteProfile,
 )
-from backend.services.apple_music_lastfm_recent_source import _read_https, _read_lastfm_json
+from backend.services.apple_music_lastfm_recent_source import (
+    RecentHTTPS,
+    _read_https,
+    _read_lastfm_json,
+)
 from backend.services.lastfm_recent_seeds import (
     MAX_SEED_ARTISTS,
     RECENT_LISTENING_DISCOVERY_SOURCE,
@@ -58,16 +62,23 @@ class RecommendationService:
     5. Persist as Recommendation rows
     """
 
-    def __init__(self, lastfm_api_key: Optional[str] = None) -> None:
+    def __init__(
+        self, lastfm_api_key: Optional[str] = None, *,
+        profile_session_factory=async_session, recent_seed_https: RecentHTTPS | None = None,
+    ) -> None:
         self._lastfm_key = lastfm_api_key
-        self._http = httpx.AsyncClient(timeout=15.0)
+        self._profile_session_factory = profile_session_factory
+        self._recent_seed_https = recent_seed_https
+        # The owner preview uses only the injected transport for seeded requests.
+        self._http = httpx.AsyncClient(timeout=15.0) if recent_seed_https is None else None
         # Semaphore for rate limiting external API calls
         self._api_sem = asyncio.Semaphore(1)
         self._semantic_tag_cache: dict[tuple[str, str], tuple[datetime, list[dict], timedelta]] = {}
 
     async def close(self) -> None:
         """Close the HTTP client."""
-        await self._http.aclose()
+        if self._http is not None:
+            await self._http.aclose()
 
     @property
     def enabled(self) -> bool:
@@ -76,7 +87,7 @@ class RecommendationService:
 
     async def _load_profile(self) -> Optional[TasteProfile]:
         """Load the current imported taste profile without mutating it."""
-        async with async_session() as session:
+        async with self._profile_session_factory() as session:
             result = await session.execute(select(TasteProfile).limit(1))
             return result.scalar_one_or_none()
 
@@ -223,7 +234,7 @@ class RecommendationService:
             data = _read_lastfm_json({
                 "method": "artist.getsimilar", "artist": artist_name,
                 "api_key": self._lastfm_key, "limit": 8,
-            }, still_authorized=allowed)
+            }, still_authorized=allowed, read_https=self._recent_seed_https)
             rows = data["similarartists"]["artist"]
             if type(rows) is not list:
                 return None
@@ -817,7 +828,8 @@ class RecommendationService:
 
                     def fetch():
                         if allowed():
-                            return _read_https(request, still_authorized=allowed)
+                            read = self._recent_seed_https or _read_https
+                            return read(request, still_authorized=allowed)
                         return None
 
                     try:

@@ -3,18 +3,15 @@ Application configuration — reads from .env file.
 
 All secrets and environment-specific values live in .env (never committed).
 """
-from pathlib import Path
 from typing import Optional
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from backend.paths import DATA_DIR, PROJECT_ROOT
 
-# Project root is home-hub/
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = PROJECT_ROOT / "backend" / "static"
 TTS_DIR = STATIC_DIR / "tts"
-DATA_DIR = PROJECT_ROOT / "data"
 LOG_DIR = PROJECT_ROOT / "logs"
 
 
