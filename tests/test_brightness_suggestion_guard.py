@@ -195,7 +195,10 @@ async def test_reset_during_suggestion_resolution_prevents_saving(real_acceptanc
     dispatch.assert_not_awaited()
 
 
-async def test_active_reset_rejects_before_resolving_pending_suggestion(real_acceptance, monkeypatch):
+@pytest.mark.parametrize("activation", [False, True])
+async def test_active_reset_rejects_before_resolving_pending_suggestion(real_acceptance, monkeypatch, activation):
+    if not activation:
+        monkeypatch.setattr(lighting_learner, "CREATE_CONFIRMED_BRIGHTNESS_SNAPSHOTS", False)
     request, payload, path = real_acceptance
     state = request.app.state
     offer = await state.rule_engine.emit_brightness_suggestion(payload)
@@ -237,7 +240,8 @@ async def test_active_reset_rejects_before_resolving_pending_suggestion(real_acc
     assert not state.lighting_learner.reset_in_progress
     assert state.lighting_learner.get_overlay("working", "day", "rain") is None
     assert path.read_bytes() == original
-    assert json.loads(original) == {}
+    assert json.loads(original) == ({"schema_version": 2, "effective": {}, "explicit_brightness": {}}
+            if activation else {})
 
 
 @pytest.mark.parametrize("targets", [None, {"3": 130}, {"3": 130, "4": 140}])
@@ -385,7 +389,10 @@ async def test_deployed_bridge_reads_recalculates_replaces_and_resets_candidate_
     assert LightingPreferenceLearner(state.model_manager).get_preference_report()["explicit_brightness"] == {}
 
 
-async def test_completed_reset_during_final_dispatch_still_fences_write(real_acceptance):
+@pytest.mark.parametrize("activation", [False, True])
+async def test_completed_reset_during_final_dispatch_still_fences_write(real_acceptance, monkeypatch, activation):
+    if not activation:
+        monkeypatch.setattr(lighting_learner, "CREATE_CONFIRMED_BRIGHTNESS_SNAPSHOTS", False)
     request, payload, path = real_acceptance
     state = request.app.state
     offer = await state.rule_engine.emit_brightness_suggestion(payload)
@@ -398,7 +405,8 @@ async def test_completed_reset_during_final_dispatch_still_fences_write(real_acc
     state.hue.send_hook.assert_awaited_once()
     assert state.hue.calls == state.automation.stamps == result["applied_now"] == []
     assert result["uncertain"] == ["3"] and result["blocked"] == ["4"]
-    assert json.loads(path.read_bytes()) == {}
+    assert json.loads(path.read_bytes()) == ({"schema_version": 2, "effective": {}, "explicit_brightness": {}}
+            if activation else {})
 
 
 _CONFIRMED = "/api/learning/lighting/confirmed"
@@ -443,14 +451,15 @@ def _lighting_client(app, *, peer="192.168.1.3", url=_OWNER_URL, headers=None):
 @pytest.mark.parametrize("activation", [False, True])
 async def test_legacy_routed_acceptance_and_stage1_reopen(lighting_http, monkeypatch, activation):
     app, candidate, path = lighting_http
-    assert lighting_learner.CREATE_CONFIRMED_BRIGHTNESS_SNAPSHOTS is False
+    assert lighting_learner.CREATE_CONFIRMED_BRIGHTNESS_SNAPSHOTS is True
     legacy = {"working:day:any": {"2": {"bri": 75}}}
     path.write_text(json.dumps(legacy), encoding="utf-8")
     app.state.lighting_learner._load_existing()
     offer = await app.state.rule_engine.emit_brightness_suggestion(candidate)
     sid = offer["id"]
     with monkeypatch.context() as gate:
-        gate.setattr(lighting_learner, "CREATE_CONFIRMED_BRIGHTNESS_SNAPSHOTS", activation)
+        if not activation:
+            gate.setattr(lighting_learner, "CREATE_CONFIRMED_BRIGHTNESS_SNAPSHOTS", False)
         async with _lighting_client(app, headers={}) as anonymous:
             for action in ("accept", "dismiss"):
                 assert (await anonymous.post(f"{_BRIGHTNESS}/{action}/{sid}")).status_code == 401
@@ -468,12 +477,14 @@ async def test_legacy_routed_acceptance_and_stage1_reopen(lighting_http, monkeyp
         if activation else saved
     )
 
-    rollback_reader = LightingPreferenceLearner(app.state.model_manager)
-    app.state.lighting_learner = rollback_reader
-    await rollback_reader.recalculate()
-    report = rollback_reader.get_preference_report()
-    assert report.get("explicit_brightness") == ({_SLOT: _TARGETS} if activation else None)
-    assert report["snapshot_format"] == ("version_2" if activation else "legacy")
+    with monkeypatch.context() as rollback:
+        rollback.setattr(lighting_learner, "CREATE_CONFIRMED_BRIGHTNESS_SNAPSHOTS", False)
+        rollback_reader = LightingPreferenceLearner(app.state.model_manager)
+        app.state.lighting_learner = rollback_reader
+        await rollback_reader.recalculate()
+        report = rollback_reader.get_preference_report()
+        assert report.get("explicit_brightness") == ({_SLOT: _TARGETS} if activation else None)
+        assert report["snapshot_format"] == ("version_2" if activation else "legacy")
 
 
 @pytest.mark.parametrize("headers,allowed", [
@@ -483,7 +494,7 @@ async def test_legacy_routed_acceptance_and_stage1_reopen(lighting_http, monkeyp
 ])
 async def test_stage1_reset_requires_owner_or_admin_before_effects(lighting_http, monkeypatch, ml_db, headers, allowed):
     app, _, path = lighting_http
-    assert not lighting_learner.CREATE_CONFIRMED_BRIGHTNESS_SNAPSHOTS
+    monkeypatch.setattr(lighting_learner, "CREATE_CONFIRMED_BRIGHTNESS_SNAPSHOTS", False)
     learner = app.state.lighting_learner
     await learner.write_learned_prefs(_TARGETS, "working", "day", "rain")
     before = path.read_bytes()
