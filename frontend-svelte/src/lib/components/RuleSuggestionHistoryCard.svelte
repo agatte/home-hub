@@ -105,7 +105,7 @@
     <input type="hidden" name="section" value="learning" />
     <label for="brightness-suggestion-id">Brightness suggestion ID</label>
     <input id="brightness-suggestion-id" name={brightnessReviewParam} type="text" inputmode="numeric"
-      required maxlength="16" pattern="[1-9][0-9]{0,15}" value={reviewParam ?? ''} />
+      required maxlength="16" pattern={'[1-9][0-9]{0,15}'} value={reviewParam ?? ''} />
     <button class="hist-action" type="submit">Review suggestion</button>
   </form>
   {#if loading}

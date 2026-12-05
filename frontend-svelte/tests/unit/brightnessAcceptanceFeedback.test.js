@@ -83,7 +83,7 @@ describe('guarded brightness response consumer',()=>{
 
 it('pins the reviewed ID through unlock reload, newer offers and reconnect', async () => {
   const target = { id: 87, kind: 'brightness', confidence: 80, sample_count: 8,
-    payload: { mode: 'working', period: 'day', weather_class: 'rain', light_targets: { '3': 130, '4': 130 } } }
+    payload: { mode: 'working', period: 'day', weather_class: 'rain', sample_count: 8, light_targets: { '3': 130, '4': 130 } } }
   const readUrl = '/api/rules/brightness-suggestion/review/87'
   const acceptUrl = '/api/rules/brightness-suggestion/accept/87'
   let unlocked = false
