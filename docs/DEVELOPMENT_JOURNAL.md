@@ -12,6 +12,12 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-05 - Confirmed preference activation candidate (#131)
+
+[Stage 1 #647](https://github.com/agatte/home-hub/pull/647) merged and deployed at `d618bc903b68c5dac5ea1a5f76a8fb53d9d6236b`. Exact master CI passed, Latitude backend and tunnel active, build `d618bc90` healthy, invocation journal errors zero. Before and after: legacy, persistence unblocked, 15 stored contexts and 20 fixture-context entries. [Deployment](https://github.com/agatte/home-hub/issues/131#issuecomment-7439256092) and [owner browser witness](https://github.com/agatte/home-hub/issues/131#issuecomment-7439309023) establish the hardened Stage 1 operational rollback baseline; counts do not prove identical values or a live rollback exercise.
+
+Stage 2 is the separately approved code-owned creation-gate change only. Genuine authorized acceptance may now create schema 2 and record exact confirmed targets; startup, recalculation, reset and legacy values do not invent confirmation. Tests exercise the enabled release default and explicitly disable the gate for the Stage 1 read/recalculate and reset contracts. No change to owner authority, lighting dispatch safeguards or correction/forget semantics. [Owner approval and scope](https://github.com/agatte/home-hub/issues/131#issuecomment-7439421940). Exact-head CI and review required before conditional integration; separate deployment approval, then real authorized acceptance and subsequent preference/provenance verification. No synthetic live acceptance or forced rollback. #131 remains open through its original per-action autonomy criteria.
+
 ### 2026-12-04 - Hardened brightness preference compatibility candidate (#131)
 
 Stage 1 keeps the code gate for creating schema 2 off. Authorized legacy acceptance saves ordinary brightness with unknown provenance. Existing v2 files keep explicit confirmations under owner or explicit-key acceptance and reset. Edit and forget use direct owner access in Settings → Learning, affect future preference only, and retain raw-value and revision fences. Malformed explicit slots block persistence and preserve the original bytes. [Review findings](https://github.com/agatte/home-hub/issues/131#issuecomment-7429979207) · [Rollout scope](https://github.com/agatte/home-hub/issues/131#issuecomment-7429988765).

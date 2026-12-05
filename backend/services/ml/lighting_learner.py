@@ -100,9 +100,9 @@ _CONTEXT_TOKEN = re.compile(r"[a-z][a-z0-9_]*")
 _PERIODS = frozenset({"day", "evening", "night", "late_night"})
 _WEATHERS = WEATHER_OBSERVED | {WEATHER_ANY}
 
-# Stage 1 reads and maintains existing v2 confirmations. Creating a v2 file
-# from legacy storage requires the separately approved Stage 2 code change.
-CREATE_CONFIRMED_BRIGHTNESS_SNAPSHOTS = False
+# Stage 2 allows the first authorized acceptance to create a v2 snapshot.
+# The deployed Stage 1 rollback baseline reads and maintains existing v2 data.
+CREATE_CONFIRMED_BRIGHTNESS_SNAPSHOTS = True
 
 
 def valid_brightness_context(mode: object, period: object, weather: object, zone: object) -> bool:
