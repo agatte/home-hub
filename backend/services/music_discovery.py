@@ -493,16 +493,33 @@ class MusicDiscoveryService:
 
         excluded = {_key(row.artist) for row in assertions}
         excluded.update(_key(row["artist_name"]) for row in baseline if row.get("artist_name"))
-        private_phrases = {
-            _recent_text_key(value) for row in assertions for value in (row.artist, row.title)
-        } - {""}
+        private_phrases = set()
+        private_symbols = set()
+        for row in assertions:
+            for value in (row.artist, row.title):
+                phrase = _recent_text_key(value)
+                if phrase:
+                    private_phrases.add(phrase)
+                else:
+                    # Punctuation and symbol-only titles still constitute
+                    # private listening text; normalization must not erase them.
+                    private_symbols.add(value.strip().casefold())
+                    decoded = unquote_plus(value).strip().casefold()
+                    if decoded:
+                        private_symbols.add(decoded)
 
         def echoes_assertion(value: str) -> bool:
             normalized = f" {_recent_text_key(value)} "
-            return any(f" {phrase} " in normalized for phrase in private_phrases)
+            literal = value.casefold()
+            decoded = unquote_plus(value).casefold()
+            return (
+                any(f" {phrase} " in normalized for phrase in private_phrases)
+                or any(symbol in literal or symbol in decoded for symbol in private_symbols)
+            )
 
         def permits_catalog_artist(value: str) -> bool:
-            return type(value) is str and bool(value.strip()) and not echoes_assertion(value)
+            return (type(value) is str and bool(_recent_text_key(value))
+                    and not echoes_assertion(value))
 
         candidates = await retrieve(
             mode, tuple(row.artist for row in seeds.values()), excluded_artists=excluded,
@@ -515,7 +532,7 @@ class MusicDiscoveryService:
         qualified = []
         for candidate in candidates:
             artist_name = candidate["artist_name"]
-            if _key(artist_name) in excluded or echoes_assertion(artist_name):
+            if not permits_catalog_artist(artist_name) or _key(artist_name) in excluded:
                 continue
             tracks = []
             for track in candidate["tracks"]:

@@ -722,3 +722,55 @@ async def test_named_transport_fences_after_opener_setup(lane, change, monkeypat
             pending.cancel()
             await asyncio.gather(pending, return_exceptions=True)
         await source.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("private_title", ["...", "+++", "\u266a", "\U0001f319"])
+async def test_symbol_only_assertions_never_echo_to_catalog_or_results(
+    private_title, listening, pipeline, monkeypatch,
+):
+    from urllib.parse import quote
+
+    public_catalog = pipeline.transport
+    encoded_title = quote(private_title, safe="")
+    # Dots are not escaped by quote; explicitly exercise percent decoding.
+    if private_title == "...":
+        encoded_title = "%2E%2E%2E"
+
+    def adjacency(request, *, still_authorized):
+        assert still_authorized()
+        return encoded({"similarartists": {"artist": [
+            {"name": private_title, "match": 1},
+            {"name": "Live " + private_title, "match": 1},
+            {"name": "Encoded " + encoded_title, "match": 1},
+            {"name": "Seeded Candidate", "match": 0.95},
+        ]}})
+
+    def catalog(request):
+        name = request.url.params["term"]
+        assert name in {"Baseline Candidate", "Seeded Candidate"}
+        response = public_catalog(request)
+        if name == "Baseline Candidate":
+            return response
+        payload = response.json()
+        payload["results"][:0] = [
+            {"artistName": name, "trackName": "Echo " + private_title, "trackId": 90},
+            {"artistName": name, "trackName": "Encoded echo", "trackId": 91,
+             "trackViewUrl": "https://music.apple.com/us/song/" + encoded_title + "/91"},
+        ]
+        return httpx.Response(200, json=payload)
+
+    monkeypatch.setattr(reader, "_read_https", adjacency)
+    pipeline.transport = catalog
+    recent = LastFmNamedRecentSource(
+        USER, KEY, fetch_bytes=lambda req: encoded(document(row(title=private_title))),
+    )
+    adapter = RecentListeningSeedAdapter(recent, OwnerFixture(recent), clock=lambda: NOW)
+    async with listening() as (service, _):
+        baseline = await service.preview(REQUEST, count=4)
+        actual = await service.preview(REQUEST, count=4, recent_listening=adapter)
+    assert pipeline.catalog_queries == ["Baseline Candidate", "Seeded Candidate"]
+    seeded, unchanged = actual.discovery.clusters
+    assert unchanged == baseline.discovery.clusters[0]
+    assert seeded.artist_name == "Seeded Candidate"
+    assert [track.provider_id for track in seeded.tracks] == ["21"]
