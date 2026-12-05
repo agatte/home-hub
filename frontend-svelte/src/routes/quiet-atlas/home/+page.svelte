@@ -1,6 +1,7 @@
 <script>
   // #461 default Home: HomeHub status comes only from guarded REST. Lighting uses the existing WebSocket commands.
   import { onMount } from 'svelte'
+  import { page } from '$app/stores'
   import { activityTone, houseTone } from '$lib/quietAtlas/widgetTone.js'
   import { connected, deviceStatus } from '$lib/stores/connection.js'
   import { lights } from '$lib/stores/lights.js'
@@ -12,6 +13,12 @@
   import QuietAtlasHomeModeControls from '$lib/components/QuietAtlasHomeModeControls.svelte'
   import QuietAtlasAllOff from '$lib/components/QuietAtlasAllOff.svelte'
   import QuietAtlasHomeSuggestions from '$lib/components/QuietAtlasHomeSuggestions.svelte'
+  import BrightnessSuggestionReview from '$lib/components/BrightnessSuggestionReview.svelte'
+  import { brightnessReviewId, brightnessReviewParam } from '$lib/quietAtlas/brightnessSuggestionReview.js'
+  import { ambientContext } from '$lib/quietAtlas/ambient.js'
+  $: reviewParam = $page.url.searchParams.get(brightnessReviewParam)
+  $: reviewId = brightnessReviewId(reviewParam)
+  $: canReviewOnHome = $connected && ['home', 'winding_down'].includes($ambientContext?.house_state ?? '')
   let selectedRoom = null
   function toggleRoom(id) {
     selectedRoom = selectedRoom === id ? null : id
@@ -322,6 +329,12 @@
 <svelte:window on:keydown={closeLighting} />
 
 <main class:daylight class="home-review" aria-label="HomeHub Home">
+  {#if reviewParam !== null}
+    {#key reviewParam}
+      <BrightnessSuggestionReview id={reviewId} canDismiss={canReviewOnHome}
+        canAccept={canReviewOnHome && $deviceStatus.hue === true && $deviceStatus.light_command_results === true} />
+    {/key}
+  {/if}
   <header class="foreword">
     <div>
       <p class="eyebrow">YOUR HOME</p>
@@ -419,7 +432,7 @@
   <!-- Lighting is the primary task on both phone and kiosk. -->
   <QuietAtlasHomeModeControls />
   <QuietAtlasAllOff />
-  <QuietAtlasHomeSuggestions />
+  <QuietAtlasHomeSuggestions reviewingBrightness={reviewParam !== null} />
 
   <section class="phone-apartment-entry" aria-labelledby="phone-apartment-title">
     <h2 id="phone-apartment-title" class="sr-only">Other tools</h2>

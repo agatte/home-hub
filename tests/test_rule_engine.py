@@ -1148,7 +1148,7 @@ class TestBrightnessSuggestion:
 
     @pytest.mark.asyncio
     async def test_accept_expires_when_context_no_longer_matches(self, db_and_service):
-        _, service, ws, session_factory = db_and_service
+        _, service, _, session_factory = db_and_service
         service.set_brightness_suggestion_deps(
             automation=FakeAutomation(mode="working", period="day", weather="rain"),
         )
@@ -1170,8 +1170,6 @@ class TestBrightnessSuggestion:
         history = await service.get_suggestion_history(status="expired", limit=10)
         row = next(r for r in history if r["id"] == emitted["id"])
         assert row["resolved_source"] == "context_mismatch:test"
-        dismissed = [b for b in ws.broadcasts if b[0] == "brightness_suggestion_dismissed"]
-        assert dismissed[-1][1] == {"id": emitted["id"]}
 
     @pytest.mark.asyncio
     async def test_accept_succeeds_when_context_still_matches(self, db_and_service):

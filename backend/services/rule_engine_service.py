@@ -8,19 +8,26 @@ suggestion via WebSocket. The user can accept or dismiss — rules never
 auto-apply in v1.
 """
 import asyncio
+import ipaddress
 import json
 import logging
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 
+from backend.config import settings
 from backend.database import async_session
 from backend.models import ActivityEvent, LearnedRule, RuleSuggestion
 from backend.services.ml.confidence_fusion import VALID_MODES
-from backend.services.ml.lighting_learner import has_complete_kitchen_pair, valid_brightness_targets
+from backend.services.ml.lighting_learner import (
+    has_complete_kitchen_pair,
+    valid_brightness_context,
+    valid_brightness_targets,
+)
 from backend.services.weather_class import WEATHER_ANY
 
 # Pending rows older than this are auto-expired by `expire_stale_pending`,
@@ -72,9 +79,11 @@ def brightness_suggestion_targets(payload: dict) -> dict[str, int]:
         ) else {}
     if not valid_brightness_targets(raw):
         raise ValueError("invalid brightness targets")
-    if any(not isinstance(payload.get(key), str) or not payload[key]
-           for key in ("mode", "period", "weather_class")):
-        raise ValueError("missing brightness context")
+    if not valid_brightness_context(
+        payload.get("mode"), payload.get("period"), payload.get("weather_class"),
+        payload.get("zone_at_time"),
+    ):
+        raise ValueError("invalid brightness context")
     return dict(raw)
 
 
@@ -83,6 +92,52 @@ def _as_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def _suggestion_cutoff(now: datetime, minutes: int = SUGGESTION_MAX_AGE_MINUTES) -> datetime:
+    return now - timedelta(minutes=minutes)
+
+
+def _brightness_slot(payload: dict) -> tuple:
+    return tuple(payload.get(key) for key in ("mode", "period", "weather_class", "zone_at_time"))
+
+
+def _brightness_review_url(suggestion_id: int) -> str | None:
+    """Use an allowlisted origin only when it identifies the direct LAN TLS listener."""
+    if (settings.APP_ENV == "development" or not settings.HOME_HUB_SERVER_TLS_CERTFILE
+            or not settings.HOME_HUB_SERVER_TLS_KEYFILE):
+        return None
+    try:
+        bind = ipaddress.ip_address(settings.HOME_HUB_SERVER_TLS_HOST.strip())
+    except ValueError:
+        return None
+    lan_networks = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+    if not any(bind in ipaddress.ip_network(network) for network in lan_networks):
+        return None
+    # Browsers serialize the exact Origin, omitting the default HTTPS port
+    # and normalizing IP literals and ports. Never link to a spelling that
+    # the owner session allowlist would subsequently reject.
+    if getattr(bind, "scope_id", None):
+        return None
+    host = f"[{bind.compressed}]" if bind.version == 6 else bind.compressed
+    port = settings.HOME_HUB_SERVER_TLS_PORT
+    canonical = f"https://{host}" + (f":{port}" if port != 443 else "")
+    matching = set()
+    for entry in settings.HOME_HUB_OWNER_ALLOWED_ORIGINS.split(","):
+        origin = entry.strip()
+        try:
+            parsed = urlsplit(origin)
+            if (origin == f"https://{parsed.netloc}" and parsed.username is None and parsed.password is None
+                    and ipaddress.ip_address(parsed.hostname or "") == bind
+                    and (443 if parsed.port is None else parsed.port) == port):
+                if origin != canonical:
+                    return None
+                matching.add(origin)
+        except ValueError:
+            continue
+    if len(matching) != 1:
+        return None
+    return f"{matching.pop()}/?brightness_suggestion={suggestion_id}"
 
 
 def _suggestion_to_dict(
@@ -193,6 +248,8 @@ class RuleEngineService:
         self._notifier = notifier_service
         self._automation = automation
         self._presence = presence
+        self.brightness_acceptance_lock = asyncio.Lock()
+        self._latest_brightness_claim: dict[str, int] = {}
         self._public_base_url = (
             (public_base_url or "").rstrip("/")
             or "http://192.168.86.210:8000"
@@ -780,15 +837,7 @@ class RuleEngineService:
         suggestion_id: int,
         remote: str = "unknown",
     ) -> Optional[dict[str, Any]]:
-        """Resolve a specific brightness suggestion as accepted.
-
-        Returns the resolved row (with parsed payload) on success, None if
-        the row is missing, already-resolved, or wrong kind. Caller writes
-        the offered batch through LightingPreferenceLearner.write_learned_prefs.
-        """
-        import json as _json
-
-        now_utc = datetime.now(timezone.utc)
+        """Claim under the caller's brightness lock, without broadcasting."""
         async with async_session() as session:
             row = (await session.execute(
                 select(RuleSuggestion).where(
@@ -799,64 +848,112 @@ class RuleEngineService:
             )).scalar_one_or_none()
             if row is None:
                 return None
-            payload = {}
-            if row.payload:
-                try:
-                    payload = _json.loads(row.payload)
-                except Exception:
-                    payload = {}
-
-            if not self._brightness_context_matches(payload):
-                result = await session.execute(
-                    update(RuleSuggestion)
-                    .where(
-                        RuleSuggestion.id == suggestion_id,
-                        RuleSuggestion.status == "pending",
-                    )
-                    .values(
-                        status="expired",
-                        resolved_at=now_utc,
-                        resolved_source=f"context_mismatch:{remote}",
-                    )
-                )
-                await session.commit()
-                if result.rowcount == 0:
-                    return None
-                await self._broadcast_brightness_dismissed(suggestion_id)
-                return {
-                    "id": suggestion_id,
-                    "kind": "brightness",
-                    "status": "expired",
-                    "payload": payload,
-                    "resolved_at": now_utc.isoformat(),
-                }
+            offer = _suggestion_to_dict(row)
+            payload = offer.get("payload", {})
+            now_utc = datetime.now(timezone.utc)
+            cutoff = _suggestion_cutoff(now_utc)
+            review = self._brightness_review_state(offer, cutoff)
+            status, source = {
+                "pending": ("accepted", f"user_accept:{remote}"),
+                "expired": ("expired", "auto_expire"),
+                "context_changed": ("expired", f"context_mismatch:{remote}"),
+                "invalid": ("expired", "invalid_brightness_offer"),
+            }[review]
 
             result = await session.execute(
                 update(RuleSuggestion)
                 .where(
                     RuleSuggestion.id == suggestion_id,
+                    RuleSuggestion.kind == "brightness",
                     RuleSuggestion.status == "pending",
+                    RuleSuggestion.fired_at <= cutoff if review == "expired"
+                    else RuleSuggestion.fired_at > cutoff,
                 )
+                .execution_options(synchronize_session=False)
                 .values(
-                    status="accepted",
+                    status=status,
                     resolved_at=now_utc,
-                    resolved_source=f"user_accept:{remote}",
+                    resolved_source=source,
                 )
             )
-            await session.commit()
             if result.rowcount == 0:
                 return None
+            superseded = []
+            if status == "accepted":
+                targets = brightness_suggestion_targets(payload)
+                # Fence queued physical dispatches even if the newer request
+                # is cancelled or cannot establish its persistence outcome.
+                self._latest_brightness_claim.update(dict.fromkeys(targets, suggestion_id))
+                # A later offer retires earlier pending offers with overlapping
+                # targets in the exact slot, including across restart. Never
+                # split an offer to preserve just its unaffected targets.
+                earlier = (await session.execute(select(RuleSuggestion).where(
+                    RuleSuggestion.id < suggestion_id,
+                    RuleSuggestion.kind == "brightness",
+                    RuleSuggestion.status == "pending",
+                    RuleSuggestion.fired_at > cutoff,
+                ))).scalars()
+                for candidate in earlier:
+                    older_payload = _suggestion_to_dict(candidate).get("payload", {})
+                    try:
+                        older_targets = brightness_suggestion_targets(older_payload)
+                    except ValueError:
+                        continue
+                    if targets.keys() & older_targets.keys() and _brightness_slot(older_payload) == _brightness_slot(payload):
+                        superseded.append(candidate.id)
+                if superseded:
+                    await session.execute(update(RuleSuggestion).where(
+                        RuleSuggestion.id.in_(superseded), RuleSuggestion.status == "pending",
+                    ).values(status="superseded", resolved_at=now_utc, resolved_source="newer_brightness_claim"))
+            await session.commit()
 
-        # Drop the dashboard card (other WS clients also clear).
-        await self._broadcast_brightness_dismissed(row.id)
+        return {**offer, "status": status, "review_state": review, "superseded": superseded}
 
-        return {
-            "id": row.id,
-            "kind": "brightness",
-            "status": "accepted",
-            "payload": payload,
-            "resolved_at": now_utc.isoformat(),
-        }
+    def brightness_claim_is_current(self, suggestion_id: int, targets: dict[str, int]) -> bool:
+        return all(self._latest_brightness_claim.get(lid) == suggestion_id for lid in targets)
+
+    def brightness_claim_state(self, offer: dict) -> str:
+        """Recheck the original offer after the database await, before save."""
+        return self._brightness_review_state(offer, _suggestion_cutoff(datetime.now(timezone.utc)))
+
+    async def expire_brightness_claim(self, suggestion_id: int, reason: str) -> None:
+        async with async_session() as session:
+            await session.execute(update(RuleSuggestion).where(
+                RuleSuggestion.id == suggestion_id,
+                RuleSuggestion.kind == "brightness",
+                RuleSuggestion.status == "accepted",
+            ).values(status="expired", resolved_source=reason))
+            await session.commit()
+
+    def _brightness_review_state(self, offer: dict, cutoff: datetime) -> str:
+        if datetime.fromisoformat(offer["fired_at"]) <= cutoff:
+            return "expired"
+        payload = offer.get("payload", {})
+        try:
+            targets = brightness_suggestion_targets(payload)
+        except ValueError:
+            return "invalid"
+        if not has_complete_kitchen_pair(payload["mode"], targets):
+            return "invalid"
+        return "pending" if self.brightness_context_matches(payload) else "context_changed"
+
+    async def get_brightness_review(self, suggestion_id: int) -> dict:
+        """Read one exact offer. Review never resolves a row."""
+        async with async_session() as session:
+            row = await session.get(RuleSuggestion, suggestion_id)
+            if row is None:
+                return {"state": "missing"}
+            if row.kind != "brightness":
+                return {"state": "wrong_kind"}
+            offer = _suggestion_to_dict(row)
+        if offer["status"] == "pending":
+            state = self.brightness_claim_state(offer)
+        elif offer["status"] == "expired":
+            source = offer["resolved_source"] or ""
+            state = "context_changed" if source.startswith("context_mismatch") else "expired"
+        else:
+            state = "resolved"
+        return {"state": state, "offer": offer}
 
     async def scan_and_emit_brightness_suggestions(self) -> int:
         """Run the LightingLearner scanner, persist candidates as suggestions,
@@ -906,8 +1003,7 @@ class RuleEngineService:
                 continue  # duplicate of an already-pending bucket or inactive context
             emitted += 1
 
-            # Broadcast a WS event so the dashboard's BrightnessSuggestionCard
-            # can render without waiting for the next reconnect or poll.
+            # Publish immediately to open dashboards.
             try:
                 await self._ws_manager.broadcast("brightness_suggestion", row)
             except Exception:
@@ -919,20 +1015,17 @@ class RuleEngineService:
             if self._notifier:
                 try:
                     body = self._format_brightness_body(candidate)
-                    accept_url = (
-                        f"{self._public_base_url}"
-                        f"/api/rules/brightness-suggestion/accept/{row['id']}"
-                    )
-                    dismiss_url = (
-                        f"{self._public_base_url}"
-                        f"/api/rules/brightness-suggestion/dismiss/{row['id']}"
-                    )
+                    review_url = _brightness_review_url(row["id"])
+                    body += f" Suggestion #{row['id']}."
+                    if review_url:
+                        body += " Connect to home Wi-Fi to review it."
+                    else:
+                        body += " On home Wi-Fi, open the owner dashboard and enter this ID in Settings → Learning → Suggestion History."
                     await self._notifier.emit_suggestion(
                         suggestion_id=row["id"],
                         title="Brightness preference?",
                         body=body,
-                        accept_url=accept_url,
-                        dismiss_url=dismiss_url,
+                        review_url=review_url,
                         extra={"payload": candidate},
                     )
                 except Exception:
@@ -992,21 +1085,19 @@ class RuleEngineService:
             label = str(room).replace("_", " ")
             return (
                 f"{label.title()} {mode}/{period} has been landing around "
-                f"~{target_str} during {weather} ({evidence}). "
-                f"Apply this now and remember it for similar moments?"
+                f"~{target_str} during {weather} ({evidence})."
             )
 
         bri_str = _pct(bri)
         base_str = f" (default {_pct(base)})" if base else ""
         return (
             f"You've been setting L{light_id} to ~{bri_str}{base_str} "
-            f"during {weather} {mode}/{period} ({evidence}). "
-            f"Apply this now and remember it for similar moments?"
+            f"during {weather} {mode}/{period} ({evidence})."
         )
 
 
 
-    async def _broadcast_brightness_dismissed(self, suggestion_id: int) -> None:
+    async def broadcast_brightness_dismissed(self, suggestion_id: int) -> None:
         try:
             await self._ws_manager.broadcast(
                 "brightness_suggestion_dismissed", {"id": suggestion_id},
@@ -1024,7 +1115,7 @@ class RuleEngineService:
     def _brightness_context_matches(self, payload: dict[str, Any]) -> bool:
         """True only while a brightness suggestion's context is active."""
         automation = self._automation
-        if automation is None:
+        if automation is None or not isinstance(payload, dict):
             return False
         expected_mode = payload.get("mode")
         if expected_mode and getattr(automation, "current_mode", None) != expected_mode:
@@ -1227,30 +1318,31 @@ class RuleEngineService:
         drops the card.
         """
         now_utc = datetime.now(timezone.utc)
-        cutoff = now_utc - timedelta(minutes=max_age_minutes)
+        cutoff = _suggestion_cutoff(now_utc, max_age_minutes)
 
         async with async_session() as session:
             stale = (await session.execute(
-                select(RuleSuggestion).where(
+                update(RuleSuggestion).where(
                     RuleSuggestion.status == "pending",
-                    RuleSuggestion.fired_at < cutoff,
-                )
-            )).scalars().all()
-
-            if not stale:
-                return 0
-
-            stale_ids = {row.id for row in stale}
-            for row in stale:
-                row.status = "expired"
-                row.resolved_at = now_utc
-                row.resolved_source = "auto_expire"
+                    or_(
+                        RuleSuggestion.fired_at < cutoff,
+                        (RuleSuggestion.kind == "brightness") & (RuleSuggestion.fired_at == cutoff),
+                    ),
+                ).values(status="expired", resolved_at=now_utc, resolved_source="auto_expire")
+                .returning(RuleSuggestion.id, RuleSuggestion.kind)
+            )).all()
             await session.commit()
 
+        if not stale:
+            return 0
+        stale_ids = {row.id for row in stale}
         cached_id = (self._last_suggestion or {}).get("suggestion_id")
         if cached_id is not None and cached_id in stale_ids:
             self._last_suggestion = None
             await self._ws_manager.broadcast("mode_suggestion_dismissed", {})
+        for row in stale:
+            if row.kind == "brightness":
+                await self.broadcast_brightness_dismissed(row.id)
 
         logger.info("Expired %d stale rule suggestion(s)", len(stale_ids))
         return len(stale_ids)

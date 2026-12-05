@@ -225,6 +225,13 @@ async def require_owner_or_explicit_key(
     await require_explicit_api_key(request, x_api_key, x_skill_token)
 
 
+async def require_direct_owner(request: Request) -> None:
+    from backend.api.owner_session import valid_session
+
+    if TUNNEL_ORIGIN_HEADER in request.headers or not valid_session(request):
+        raise HTTPException(403, "Direct owner browser session required")
+
+
 def source_from_request(request: Request, fallback: str) -> str:
     """Extract the X-Source header for telemetry, with a route-specific fallback.
 

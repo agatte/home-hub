@@ -1,5 +1,6 @@
 ﻿<script>
   import { onMount } from 'svelte'
+  import { ownerLoginTransport } from '$lib/quietAtlas/brightnessSuggestionReview.js'
   let password = ''
   let authenticated = false
   let checking = true
@@ -7,8 +8,14 @@
   let open = false
   let busy = false
   let error = ''
+  let legalTransport = false
 
   onMount(async () => {
+    legalTransport = ownerLoginTransport(window.location)
+    if (!legalTransport) {
+      checking = false
+      return
+    }
     try {
       const response = await fetch('/api/owner/session', { credentials: 'same-origin', cache: 'no-store' })
       authenticated = (await response.json()).authenticated === true
@@ -17,7 +24,7 @@
   })
 
   async function unlock() {
-    if (busy) return
+    if (busy || !ownerLoginTransport(window.location)) return
     busy = true
     error = ''
     const secret = password
@@ -52,7 +59,7 @@
 <section class="owner-unlock" aria-label="Owner device access">
   <div class="access-heading">
     <strong>Owner access</strong>
-    <small>{checking ? 'Checking this device…' : authenticated ? 'This device is trusted' : 'Unlock to use protected controls'}</small>
+    <small>{checking ? 'Checking this device…' : !legalTransport ? 'Open your configured HTTPS HomeHub address to unlock.' : authenticated ? 'This device is trusted' : 'Unlock to use protected controls'}</small>
   </div>
   {#if !checking && authenticated}
     {#if confirmLock}
@@ -64,7 +71,7 @@
     {:else}
       <button type="button" on:click={() => confirmLock = true} disabled={busy}>Lock this device</button>
     {/if}
-  {:else if !checking}
+  {:else if !checking && legalTransport}
     <button type="button" on:click={() => open = !open} aria-expanded={open} aria-controls="owner-login">Unlock owner controls</button>
     {#if open}
       <form id="owner-login" on:submit|preventDefault={unlock}>

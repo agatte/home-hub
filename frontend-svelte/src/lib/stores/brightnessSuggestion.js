@@ -34,6 +34,9 @@ import { writable } from 'svelte/store'
 /** @type {import('svelte/store').Writable<BrightnessSuggestion | null>} */
 export const brightnessSuggestion = writable(null)
 
+/** @type {import('svelte/store').Writable<{id: number}|null>} */
+export const brightnessSuggestionResolution = writable(null)
+
 /** @param {BrightnessSuggestion} data */
 export function showBrightnessSuggestion(data) {
   brightnessSuggestion.set(data)

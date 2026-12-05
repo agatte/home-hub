@@ -2,12 +2,12 @@
 Rule engine endpoints — view, manage, and interact with learned rules.
 """
 import logging
-from typing import Optional
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel
 
-from backend.api.auth import require_api_key
+from backend.api.auth import require_api_key, require_direct_owner, require_owner_or_explicit_key
 from backend.services.ml.lighting_learner import LightingPreferenceCommitError
 from backend.services.rule_engine_service import brightness_suggestion_targets
 from backend.services.ws_manual_light_guard import dispatch_manual_light
@@ -215,23 +215,50 @@ async def dismiss_suggestion_by_id(sid: int, request: Request) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Brightness-kind suggestions — addressable by id (ntfy.sh action targets
-# need a stable URL per suggestion, can't always read "latest pending").
+# Brightness suggestions use exact IDs, including notification reviews.
 # ---------------------------------------------------------------------------
+
+BrightnessSuggestionId = Annotated[int, Path(ge=1, le=2**53 - 1)]
+
+
+@router.post("/brightness-suggestion/review/{sid}", dependencies=[Depends(require_direct_owner)])
+async def review_brightness_suggestion(sid: BrightnessSuggestionId, request: Request, response: Response) -> dict:
+    """Read only. Use the browser's POST Origin for direct owner authorization."""
+    response.headers["Cache-Control"] = "no-store"
+    return await _get_service(request).get_brightness_review(sid)
+
+
+def _save_brightness_targets(learner, payload: dict, targets: dict, reset_revision: int) -> dict:
+    outcome = "saved"
+    confirms = learner.confirms_suggestion_brightness
+    try:
+        learner.commit_suggestion_brightness(
+            targets=targets, mode=payload["mode"],
+            time_period=payload["period"], weather_class=payload["weather_class"],
+            zone_at_time=payload.get("zone_at_time"), expected_reset_revision=reset_revision,
+        )
+    except LightingPreferenceCommitError as exc:
+        outcome = {"committed": "saved", "not_committed": "not_saved"}.get(exc.outcome, "uncertain")
+        logger.exception("Brightness preference batch: %s (storage reported a failure)", outcome)
+    except Exception:
+        outcome = "uncertain"
+        logger.exception("Brightness preference batch commit uncertain")
+
+    return {
+        "preference_saved": list(targets) if outcome == "saved" else [],
+        "preference_confirmed": list(targets) if outcome == "saved" and confirms else [],
+        "preference_uncertain": list(targets) if outcome == "uncertain" else [],
+        "preference_not_saved": list(targets) if outcome == "not_saved" else [],
+        "preference_not_attempted": [],
+    }
 
 
 @router.post(
     "/brightness-suggestion/accept/{sid}",
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_owner_or_explicit_key)],
 )
-async def accept_brightness_suggestion(sid: int, request: Request) -> dict:
-    """Accept a brightness suggestion. Writes a learned pref into the
-    LightingLearner for the suggested bucket so the heuristic stops
-    applying there and the learned value takes over.
-
-    Returns 410 Gone when the row was auto-expired, superseded, or
-    already-resolved between push and click — UI handles silently.
-    """
+async def accept_brightness_suggestion(sid: BrightnessSuggestionId, request: Request) -> dict:
+    """Save the offered brightness for its exact context, then request adjustment."""
     service = _get_service(request)
     learner = getattr(request.app.state, "lighting_learner", None)
     if learner is None:
@@ -240,79 +267,63 @@ async def accept_brightness_suggestion(sid: int, request: Request) -> dict:
         raise HTTPException(status_code=409, detail="Lighting preferences are being reset")
     remote = getattr(request.client, "host", None) or "unknown"
     reset_revision = learner.reset_revision
-    resolved = await service.accept_brightness_suggestion(
-        suggestion_id=sid, remote=remote,
-    )
-    if not resolved:
-        raise HTTPException(status_code=410, detail="suggestion no longer pending")
-    if resolved.get("status") != "accepted":
-        raise HTTPException(status_code=410, detail="suggestion context no longer active")
+    async with service.brightness_acceptance_lock:
+        if learner.reset_in_progress or learner.reset_revision != reset_revision:
+            raise HTTPException(status_code=409, detail="Lighting reset superseded acceptance")
+        resolved = await service.accept_brightness_suggestion(suggestion_id=sid, remote=remote)
+        if not resolved:
+            raise HTTPException(status_code=410, detail="suggestion no longer pending")
+        payload = resolved.get("payload", {})
+        state = resolved["review_state"]
+        if resolved["status"] == "accepted":
+            # No broadcast or other await between this final check and save.
+            state = service.brightness_claim_state(resolved)
+            if state == "pending":
+                targets = brightness_suggestion_targets(payload)
+                persistence = _save_brightness_targets(learner, payload, targets, reset_revision)
 
-    payload = resolved.get("payload", {})
-    try:
-        targets = brightness_suggestion_targets(payload)
-    except ValueError:
-        # The suggestion has already been resolved. Do not retry or learn
-        # a partial invalid target list.
-        raise HTTPException(status_code=409, detail="Resolved suggestion has invalid targets; no lighting request sent") from None
+    if state != "pending":
+        if resolved["status"] == "accepted":
+            await service.expire_brightness_claim(sid, {
+                "expired": "auto_expire", "context_changed": "context_mismatch_after_claim",
+                "invalid": "invalid_brightness_offer",
+            }[state])
+        await service.broadcast_brightness_dismissed(sid)
+        raise HTTPException(status_code=410, detail=state)
 
-    saved: list[str] = []
-    preference_uncertain: list[str] = []
-    preference_not_saved: list[str] = []
-    try:
-        await learner.write_learned_prefs(
-            targets=targets, mode=payload["mode"],
-            time_period=payload["period"], weather_class=payload["weather_class"],
-            zone_at_time=payload.get("zone_at_time"),
-            expected_reset_revision=reset_revision,
-        )
-        saved = list(targets)
-    except LightingPreferenceCommitError as exc:
-        if exc.outcome == "committed":
-            # The authoritative snapshot committed; projection/durability trouble
-            # must not be reported as a rollback of the accepted preferences.
-            saved = list(targets)
-            logger.exception("Brightness preference committed with follow-up failure")
-        elif exc.outcome == "not_committed":
-            preference_not_saved = list(targets)
-            logger.exception("Brightness preference batch was not committed")
-        else:
-            preference_uncertain = list(targets)
-            logger.exception("Brightness preference batch commit uncertain")
-    except Exception:
-        preference_uncertain = list(targets)
-        logger.exception("Brightness preference batch commit uncertain")
+    await service.broadcast_brightness_dismissed(sid)
+    for older_id in resolved["superseded"]:
+        await service.broadcast_brightness_dismissed(older_id)
 
-    if preference_uncertain or preference_not_saved:
+    if not persistence["preference_saved"]:
         return {
             "status": "partial_failure", "applied": payload, "applied_now": [],
             "blocked": [], "unavailable": [], "uncertain": [],
             "not_attempted": list(targets),
-            "preference_saved": saved, "preference_uncertain": preference_uncertain,
-            "preference_not_saved": preference_not_saved,
-            "preference_not_attempted": [],
+            "superseded": not service.brightness_claim_is_current(sid, targets),
+            **persistence,
         }
 
     result = await _apply_brightness_targets_now(
         request, targets, lambda: not learner.reset_in_progress
         and learner.reset_revision == reset_revision
-        and service.brightness_context_matches(payload),
+        and service.brightness_claim_is_current(sid, targets)
+        and service.brightness_claim_state(resolved) == "pending",
     )
     partial = any(result[key] for key in ("blocked", "unavailable", "uncertain"))
     return {
         "status": "partial_failure" if partial else "ok",
         "applied": payload, **result, "not_attempted": [],
-        "preference_saved": saved, "preference_uncertain": [],
-        "preference_not_saved": [],
-        "preference_not_attempted": [],
+        "superseded": not service.brightness_claim_is_current(sid, targets),
+        **persistence,
     }
 
 
 @router.post(
     "/brightness-suggestion/dismiss/{sid}",
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_owner_or_explicit_key)],
 )
-async def dismiss_brightness_suggestion(sid: int, request: Request) -> dict:
+async def dismiss_brightness_suggestion(sid: BrightnessSuggestionId, request: Request) -> dict:
     """Dismiss a brightness suggestion by id. Idempotent (200 on no-op)."""
     service = _get_service(request)
     remote = getattr(request.client, "host", None) or "unknown"
