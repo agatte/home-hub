@@ -2,19 +2,35 @@
 from __future__ import annotations
 
 import asyncio
-
+import re
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Protocol
+from urllib.parse import unquote_plus
 
+from backend.services.lastfm_recent_seeds import (
+    MAX_SEED_ARTISTS,
+    RECENT_LISTENING_DISCOVERY_SOURCE,
+    SEED_USE_SECONDS,
+    RecentListeningSeedAdapter,
+    seeded_itunes_id,
+)
 from backend.services.music_semantics import (
     DeterministicSemanticIntentResolver,
     MusicSemanticAnalyzer,
     SemanticIntent,
     SemanticMusicMatch,
 )
-from backend.services.music_taste import CandidateTasteMatch, MusicTasteProvider
-from backend.services.playlist_catalog import MusicCatalog
+from backend.services.music_taste import (
+    CandidateTasteMatch,
+    MusicTasteProvider,
+    MusicTasteSnapshot,
+    _key,
+    _track_key,
+)
+from backend.services.music_trust import MusicApprovalService
+from backend.services.playlist_catalog import MusicCatalog, VerifiedMusicCandidate
 
 DISCOVERY_POLICIES = ("gentle", "explore")
 DISCOVERY_SOURCE_CACHE_TTL = timedelta(hours=1)
@@ -38,6 +54,14 @@ class MusicDiscoverySource(Protocol):
         count: int = 8,
         tracks_per_artist: int = 3,
     ) -> list[dict]: ...
+
+
+class RecentSeedDiscoverySource(Protocol):
+    def __call__(
+        self, mode: str, seed_artists: tuple[str, ...], *,
+        excluded_artists: set[str], tracks_per_artist: int, still_authorized: Callable[[], bool],
+        permits_catalog_artist: Callable[[str], bool],
+    ) -> Awaitable[list[dict]]: ...
 
 
 @dataclass(frozen=True)
@@ -184,6 +208,11 @@ def _qualified_track_taste(
     return None if match.classification == "rejected" else match
 
 
+def _recent_text_key(value: str) -> str:
+    # Match phrases in display text and URL slugs, including escaped URLs.
+    return re.sub(r"[\W_]+", " ", unquote_plus(value).casefold()).strip()
+
+
 class MusicDiscoveryService:
     """Ranks external discovery candidates using canonical HomeHub taste evidence."""
 
@@ -237,6 +266,8 @@ class MusicDiscoveryService:
         tracks_per_artist: int = 3,
         intent: Optional[str] = None,
         explicit_user_intent: bool = False,
+        recent_listening: RecentListeningSeedAdapter | None = None,
+        approval_service: MusicApprovalService | None = None,
     ) -> MusicDiscoveryResult:
         if policy not in DISCOVERY_POLICIES:
             raise ValueError(f"unsupported discovery policy: {policy}")
@@ -299,7 +330,15 @@ class MusicDiscoveryService:
                 )
             if raw:
                 self._source_cache[cache_key] = (now, list(raw))
-        if not raw:
+        seeded_source = (
+            getattr(self._source, "discover_recent_seed_candidates", None)
+            if recent_listening is not None else None
+        )
+        use_recent_listening = (
+            recent_listening is not None and approval_service is not None
+            and callable(seeded_source) and not (intent and intent.strip())
+        )
+        if not raw and not use_recent_listening:
             return MusicDiscoveryResult(
                 status="no_candidates",
                 mode=mode,
@@ -313,10 +352,11 @@ class MusicDiscoveryService:
 
         snapshot = None
         taste_note = None
-        try:
-            snapshot = await self._taste_provider.snapshot()
-        except Exception as exc:
-            taste_note = f"taste snapshot unavailable: {type(exc).__name__}"
+        if raw:
+            try:
+                snapshot = await self._taste_provider.snapshot()
+            except Exception as exc:
+                taste_note = f"taste snapshot unavailable: {type(exc).__name__}"
 
         clusters: list[DiscoveryArtistCluster] = []
         # Retrieval has its own 14s cap; share a further 10s/36-call budget
@@ -387,6 +427,21 @@ class MusicDiscoveryService:
                 continue
             if cluster is not None:
                 clusters.append(cluster)
+        if use_recent_listening and (snapshot is not None or not raw):
+            try:
+                async with asyncio.timeout(SEED_USE_SECONDS) as deadline:
+                    supplemental = await self._recent_listening_clusters(
+                        mode, policy=policy, tracks_per_artist=tracks_per_artist,
+                        semantic_intent=semantic_intent, snapshot=snapshot, baseline=raw,
+                        recent_listening=recent_listening, approval_service=approval_service,
+                        retrieve=seeded_source,
+                    )
+                    if not deadline.expired():
+                        clusters.extend(supplemental)
+            except Exception:
+                # Supplemental retrieval is optional and its exceptions may
+                # contain private provider data.
+                pass
         clusters.sort(key=lambda item: (-item.score, item.artist_name.casefold()))
         clusters = clusters[: max(1, count)]
         return MusicDiscoveryResult(
@@ -396,10 +451,141 @@ class MusicDiscoveryService:
             generated_at=now,
             clusters=tuple(clusters),
             source=source_name,
-            taste_available=snapshot is not None,
+            taste_available=snapshot is not None or (not raw and bool(clusters)),
             source_cache_hit=source_cache_hit,
-            note=taste_note,
+            note=taste_note if raw else None,
         )
+
+    async def _recent_listening_clusters(
+        self, mode: str, *, policy: str, tracks_per_artist: int,
+        semantic_intent: SemanticIntent, snapshot: MusicTasteSnapshot | None, baseline: list[dict],
+        recent_listening: RecentListeningSeedAdapter, approval_service: MusicApprovalService,
+        retrieve: RecentSeedDiscoverySource,
+    ) -> list[DiscoveryArtistCluster]:
+        assertions = await recent_listening.collect(mode)
+        if not assertions or not recent_listening.active(mode):
+            return []
+        if snapshot is None:
+            snapshot = await self._taste_provider.snapshot()
+        if snapshot is None or not recent_listening.active(mode):
+            return []
+        seeds = {}
+        for row in assertions:
+            artist_key = _key(row.artist)
+            artist = _TasteCandidate("artist", row.artist, {"artist_name": row.artist})
+            track = _TasteCandidate("track", row.title, {"artist_name": row.artist})
+            track_evidence = snapshot.tracks.get(_track_key(row.title, row.artist))
+            if (artist_key in seeds
+                    or snapshot.classify_candidate(artist, mode=mode).classification == "rejected"
+                    or (track_evidence is not None and
+                        snapshot.classify_candidate(track, mode=mode).classification == "rejected")):
+                continue
+            seeds[artist_key] = row
+            if len(seeds) == MAX_SEED_ARTISTS:
+                break
+        if not seeds:
+            return []
+
+        oldest = min(row.second for row in seeds.values())
+
+        def still_authorized() -> bool:
+            return recent_listening.active(mode, oldest_second=oldest)
+
+        excluded = {_key(row.artist) for row in assertions}
+        excluded.update(_key(row["artist_name"]) for row in baseline if row.get("artist_name"))
+        private_phrases = set()
+        private_symbols = set()
+        for row in assertions:
+            for value in (row.artist, row.title):
+                phrase = _recent_text_key(value)
+                if phrase:
+                    private_phrases.add(phrase)
+                else:
+                    # Punctuation and symbol-only titles still constitute
+                    # private listening text; normalization must not erase them.
+                    private_symbols.add(value.strip().casefold())
+                    decoded = unquote_plus(value).strip().casefold()
+                    if decoded:
+                        private_symbols.add(decoded)
+
+        def echoes_assertion(value: str) -> bool:
+            normalized = f" {_recent_text_key(value)} "
+            literal = value.casefold()
+            decoded = unquote_plus(value).casefold()
+            return (
+                any(f" {phrase} " in normalized for phrase in private_phrases)
+                or any(symbol in literal or symbol in decoded for symbol in private_symbols)
+            )
+
+        def permits_catalog_artist(value: str) -> bool:
+            return (type(value) is str and bool(_recent_text_key(value))
+                    and not echoes_assertion(value))
+
+        candidates = await retrieve(
+            mode, tuple(row.artist for row in seeds.values()), excluded_artists=excluded,
+            tracks_per_artist=tracks_per_artist, still_authorized=still_authorized,
+            permits_catalog_artist=permits_catalog_artist,
+        )
+        if not candidates or not still_authorized():
+            return []
+
+        qualified = []
+        for candidate in candidates:
+            artist_name = candidate["artist_name"]
+            if not permits_catalog_artist(artist_name) or _key(artist_name) in excluded:
+                continue
+            tracks = []
+            for track in candidate["tracks"]:
+                provider_id = track.get("provider_id")
+                if (track.get("provider") != "itunes_search" or type(provider_id) is not str
+                        or not seeded_itunes_id(provider_id)):
+                    continue
+                if any(
+                    value is not None and (type(value) is not str or echoes_assertion(value))
+                    for value in (
+                        track.get("track_name"), track.get("album_name"),
+                        track.get("album_external_url"), track.get("preview_url"),
+                        track.get("artwork_url"), track.get("external_url"),
+                        track.get("playback_reference"),
+                    )
+                ):
+                    continue
+                if _qualified_track_taste(
+                    track, artist_name=artist_name, mode=mode, snapshot=snapshot,
+                ) is not None:
+                    tracks.append(track)
+            if tracks:
+                qualified.append({
+                    **candidate, "tracks": tracks, "seed_artist": "recent listening",
+                    "source": RECENT_LISTENING_DISCOVERY_SOURCE,
+                })
+        if not qualified or not still_authorized():
+            return []
+        identities = [
+            VerifiedMusicCandidate(
+                track["provider"], track["provider_id"], "track", track["track_name"],
+                "", RECENT_LISTENING_DISCOVERY_SOURCE,
+            )
+            for candidate in qualified for track in candidate["tracks"]
+        ]
+        actions = await approval_service.latest_actions(identities)
+        clusters = []
+        for candidate in qualified:
+            if not still_authorized():
+                return []
+            tracks = [
+                track for track in candidate["tracks"]
+                if actions.get((track["provider"], track["provider_id"])) in (None, "approve")
+            ]
+            if not tracks:
+                continue
+            cluster = await self._build_cluster(
+                {**candidate, "tracks": tracks}, mode=mode, policy=policy, snapshot=snapshot,
+                semantic_intent=semantic_intent,
+            )
+            if cluster is not None:
+                clusters.append(cluster)
+        return clusters if still_authorized() else []
 
     async def _build_cluster(
         self,
@@ -520,7 +706,8 @@ class MusicDiscoveryService:
 
         semantic_match = track_semantics or SemanticMusicMatch(available=False)
         analyzer = self._semantic_analyzer
-        if track_semantics is None and analyzer is not None and getattr(analyzer, "enabled", False):
+        if (source != RECENT_LISTENING_DISCOVERY_SOURCE and track_semantics is None
+                and analyzer is not None and getattr(analyzer, "enabled", False)):
             try:
                 semantic_coro = analyzer.analyze(
                     artist_name=artist_name,
@@ -558,6 +745,8 @@ class MusicDiscoveryService:
             if source == "lastfm_mood_tag+itunes_search"
             else f"Last.fm adjacency to {seed_artist} ({source_match:.2f})"
         )
+        if source == RECENT_LISTENING_DISCOVERY_SOURCE:
+            source_reason = "Artist adjacency from recent listening"
         reasons = [
             source_reason,
             f"{exploratory_count}/{len(tracks)} tracks new-to-HomeHub",

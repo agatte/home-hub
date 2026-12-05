@@ -398,3 +398,70 @@ tests. Initial local evidence was developed in isolated worktree
 `lastfm-evidence-contract-431-20261111`, branch
 `work/431-lastfm-evidence-contract-20261111`; GitHub publication/merge and any
 future release are evidenced separately under issue #431.
+
+## Named Last.fm seeds for listening-first requests
+
+The #431/#254 offline implementation starts at
+`735cc4b2c4d8da2c9231c9ff750ed20935b201d7`. The selected input is Scrobblie
+Free feeding Last.fm. Delivery may be incomplete or delayed. The read uses
+the reported scrobble time and ignores chart/history totals. A completed
+row provides a textual artist, title and UTC second with unknown capture
+source and Sonos overlap. Missing, late or stale coverage carries no taste
+signal.
+
+An in-process caller may pass a fresh `RecentListeningSeedAdapter` to
+`MusicRequestService.preview(..., recent_listening=...)` for a listening-first
+request. The caller supplies a `LastFmNamedRecentSource` and implements
+`RecentListeningAuthorization` for the exact source instance and resolved
+mode. The authorization check must be thread-safe and reflect withdrawal
+when queried. The adapter consumes its single attempt before reading. The
+supplemental discovery step has a 30-second budget that includes a taste
+snapshot when the baseline had no candidates. A denied, spent, or empty read
+leaves an empty baseline without a supplemental taste snapshot. A read
+requests one fixed HTTPS page with at most 50 completed rows plus one
+now-playing row and requires the returned account to be a matching string.
+It skips malformed, now-playing, future and older-than-seven-day
+observations, and deduplicates artist/title/second combinations by
+case and surrounding whitespace.
+
+Mode-based listening requests may use up to two distinct recent artists for
+Last.fm adjacency, yielding up to four additional candidate clusters from
+at most eight exact-artist iTunes searches. The supplemental pool requires
+an imported profile, a canonical taste snapshot and the approval ledger.
+A baseline candidate keeps its original score and provenance when retrieved
+by both paths. The supplemental pool uses canonical taste, including any
+effective reversal of earlier judgments, and checks exact provider revocations.
+It requires a canonical positive decimal iTunes track ID within the signed
+64-bit range before a track reaches the ledger or result.
+
+The named recent read and both derivative queries check permission and
+cancellation in the HTTPS helper after opener setup, immediately before
+calling open, and discard withdrawn responses. The seeded iTunes search
+also checks permission inside the shared API semaphore. It uses fixed-endpoint HTTPS with no
+redirects, a byte limit and socket timeouts. Seeded searches omit request URLs,
+terms and transport errors from application logs. Seeded clusters skip
+shared semantic tag lookups and their cache. Requests with explicit semantic
+text use the existing retrieval path, including track-level calm qualification.
+If a supplemental dependency fails or permission lapses, discovery can return
+the baseline without the affected supplemental output. The source and
+discovery services keep no named history or seeded candidate cache. Returned
+seeded candidates use generic provenance. Adjacency names echoing reported
+artist or track phrases are excluded before Apple catalog queries; the same
+filter also excludes echoes from returned catalog text. Scrobbles provide retrieval inputs only.
+
+Live integration requires focused independent review and separate owner
+approval for the named read, disclosure of up to two seed artist names to
+Last.fm for adjacency, and disclosure of up to eight derived artist names
+to Apple through iTunes Search. Both providers can retain requests they
+receive. A future caller must bind an authenticated owner to the selected
+Last.fm account and a server-owned, expiring, revocable grant, supply
+credentials through the approved secret boundary, and keep query URLs and
+request locals out of telemetry. The caller also owns response retention,
+including any caching and withdrawal of previously displayed suggestions.
+Revocation and timeout can stop new dispatch and discard responses locally.
+An in-flight network call can finish after the caller returns, and HomeHub
+cannot recall a dispatched request or an already returned response. Future
+listening selection tickets need fresh applicable authorization or an explicit
+design for revalidating selections after expiry or revocation. Existing
+exact-identity playback and ownership checks still apply. Caller registration,
+live account coverage, and production acceptance remain pending.

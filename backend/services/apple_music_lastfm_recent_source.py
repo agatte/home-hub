@@ -12,14 +12,14 @@ import hmac
 import re
 import time
 from dataclasses import dataclass
-from typing import Callable
+from collections.abc import Callable
 from urllib.parse import urlencode
 from urllib.request import (
     HTTPRedirectHandler, HTTPSHandler, Request, build_opener,
 )
 
 from backend.services.apple_music_lastfm_shadow_feasibility import (
-    LastFmShadowRefused, assess_lastfm_recent_pages, _unix_second,
+    assess_lastfm_recent_pages, _unix_second,
 )
 
 ENDPOINT = "https://ws.audioscrobbler.com/2.0/"
@@ -70,9 +70,14 @@ class _NoRedirects(HTTPRedirectHandler):
         raise LastFmRecentUnavailable()
 
 
-def _read_https(request: Request) -> bytes:
-    """Only the official endpoint; system TLS verification; no redirects."""
+def _read_https(
+    request: Request, *, still_authorized: Callable[[], bool] | None = None,
+) -> bytes:
+    """Read a fixed provider HTTPS request with system TLS and no redirects."""
     opener = build_opener(HTTPSHandler(), _NoRedirects())
+    # Setup may block. Fence the actual dispatch, not just worker entry.
+    if still_authorized is not None and still_authorized() is not True:
+        raise LastFmRecentUnavailable()
     with opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
         if response.status != 200:
             raise LastFmRecentUnavailable()
@@ -95,6 +100,55 @@ def _read_https(request: Request) -> bytes:
         return raw
 
 
+def _read_lastfm_json(
+    params: dict, fetch_bytes: Callable[[Request], bytes] | None = None,
+    *, still_authorized: Callable[[], bool] | None = None,
+) -> dict:
+    request = Request(
+        ENDPOINT + "?" + urlencode({**params, "format": "json"}),
+        headers={"Accept": "application/json", "User-Agent": "HomeHub-readonly-431/1"},
+        method="GET",
+    )
+    if fetch_bytes is None:
+        raw = (_read_https(request) if still_authorized is None
+               else _read_https(request, still_authorized=still_authorized))
+    else:
+        if still_authorized is not None and still_authorized() is not True:
+            raise LastFmRecentUnavailable()
+        raw = fetch_bytes(request)
+    if still_authorized is not None and still_authorized() is not True:
+        raise LastFmRecentUnavailable()
+    if type(raw) is not bytes or not 0 < len(raw) <= MAX_RESPONSE_BYTES:
+        raise LastFmRecentUnavailable()
+    data = json.loads(raw.decode("utf-8"))
+    if type(data) is not dict or "error" in data:
+        raise LastFmRecentUnavailable()
+    return data
+
+
+def _read_recent_tracks(username, api_key, limit, fetch_bytes, *, still_authorized=None):
+    if (type(username) is not str or not _USER.fullmatch(username)
+            or not isinstance(api_key, str) or not _KEY.fullmatch(api_key)
+            or type(limit) is not int or not 1 <= limit <= MAX_TRACKS):
+        raise LastFmRecentUnavailable()
+    data = _read_lastfm_json({
+        "method": "user.getrecenttracks", "user": username, "api_key": api_key,
+        "limit": limit, "page": 1,
+    }, fetch_bytes, still_authorized=still_authorized)
+    envelope = data.get("recenttracks")
+    if type(envelope) is not dict:
+        raise LastFmRecentUnavailable()
+    meta = envelope.get("@attr")
+    account = meta.get("user") if type(meta) is dict else None
+    if (type(account) is not str or not _USER.fullmatch(account)
+            or account.casefold() != username.casefold()):
+        raise LastFmRecentUnavailable()
+    tracks = envelope.get("track")
+    if type(tracks) is not list or len(tracks) > limit + 1:
+        raise LastFmRecentUnavailable()
+    return data, meta, tracks
+
+
 def read_lastfm_recent_summary(
     username: str,
     api_key: str,
@@ -111,43 +165,12 @@ def read_lastfm_recent_summary(
     no scheduling behavior of its own.
     """
     try:
-        if (not isinstance(username, str) or not _USER.fullmatch(username)
-                or not isinstance(api_key, str) or not _KEY.fullmatch(api_key)
-                or type(limit) is not int or not 1 <= limit <= MAX_TRACKS):
-            raise LastFmRecentUnavailable()
         if now_seconds is None:
             now_seconds = int(time.time())
         if type(now_seconds) is not int or not 946684800 <= now_seconds < 4102444800:
             raise LastFmRecentUnavailable()
 
-        query = urlencode({
-            "method": "user.getrecenttracks",
-            "user": username,
-            "api_key": api_key,
-            "format": "json",
-            "limit": limit,
-            "page": 1,
-        })
-        request = Request(
-            ENDPOINT + "?" + query,
-            headers={"Accept": "application/json", "User-Agent": "HomeHub-readonly-431/1"},
-            method="GET",
-        )
-        raw = (fetch_bytes or _read_https)(request)
-        if type(raw) is not bytes or not 0 < len(raw) <= MAX_RESPONSE_BYTES:
-            raise LastFmRecentUnavailable()
-        data = json.loads(raw.decode("utf-8"))
-        if type(data) is not dict or "error" in data:
-            raise LastFmRecentUnavailable()
-        envelope = data.get("recenttracks")
-        if type(envelope) is not dict:
-            raise LastFmRecentUnavailable()
-        meta = envelope.get("@attr")
-        if type(meta) is not dict or str(meta.get("user", "")).casefold() != username.casefold():
-            raise LastFmRecentUnavailable()
-        tracks = envelope.get("track")
-        if type(tracks) is not list or len(tracks) > limit + 1:
-            raise LastFmRecentUnavailable()
+        data, meta, tracks = _read_recent_tracks(username, api_key, limit, fetch_bytes)
 
         assessed = assess_lastfm_recent_pages([data])
         if (assessed.now_playing_observations > 1

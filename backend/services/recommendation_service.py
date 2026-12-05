@@ -6,11 +6,15 @@ for track metadata and 30-second preview URLs. Generates per-mode
 recommendations based on the user's taste profile.
 """
 import asyncio
+import json
 import logging
 import math
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
+from threading import Event
 from typing import Optional
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlencode
+from urllib.request import Request
 
 import httpx
 from sqlalchemy import delete, select, update
@@ -21,6 +25,12 @@ from backend.models import (
     Recommendation,
     RecommendationFeedback,
     TasteProfile,
+)
+from backend.services.apple_music_lastfm_recent_source import _read_https, _read_lastfm_json
+from backend.services.lastfm_recent_seeds import (
+    MAX_SEED_ARTISTS,
+    RECENT_LISTENING_DISCOVERY_SOURCE,
+    seeded_itunes_id,
 )
 from backend.services.library_import_service import GENRE_MODE_MAP
 
@@ -98,17 +108,63 @@ class RecommendationService:
             for a in profile.top_artists
             if isinstance(a, dict) and a.get("name")
         }
+        return await self._discover_from_artist_seeds(
+            seeds[:5], owned_artists, count=count, tracks_per_artist=tracks_per_artist,
+        )
+
+    async def discover_recent_seed_candidates(
+        self, mode: str, seed_artists: tuple[str, ...], *,
+        excluded_artists: set[str], tracks_per_artist: int, still_authorized: Callable[[], bool],
+        permits_catalog_artist: Callable[[str], bool],
+    ) -> list[dict]:
+        """Retrieve a small separate pool with redacted provenance and no seed cache."""
+        if not self.enabled or not seed_artists or not still_authorized():
+            return []
+        profile = await self._load_profile()
+        if profile is None:
+            return []
+        owned = {
+            str(a.get("name") or "").strip().casefold()
+            for a in profile.top_artists
+            if isinstance(a, dict) and a.get("name")
+        }
+        # The baseline already queried its mode-selected seeds. Other owned
+        # artists can still be useful as seeds for finding unowned neighbors.
+        baseline_seeds = {
+            name.strip().casefold()
+            for name in self._get_seed_artists(profile, mode)[:5]
+        }
+        seeds = tuple(name for name in seed_artists if name.casefold() not in baseline_seeds)
+        return await self._discover_from_artist_seeds(
+            seeds[:MAX_SEED_ARTISTS], owned | excluded_artists,
+            count=4, tracks_per_artist=max(1, min(5, tracks_per_artist)),
+            still_authorized=still_authorized, permits_catalog_artist=permits_catalog_artist,
+        )
+
+    async def _discover_from_artist_seeds(
+        self, seeds: Sequence[str], excluded_artists: set[str], *,
+        count: int, tracks_per_artist: int, still_authorized: Callable[[], bool] | None = None,
+        permits_catalog_artist: Callable[[str], bool] | None = None,
+    ) -> list[dict]:
+        recent = still_authorized is not None
+        if recent and permits_catalog_artist is None:
+            return []
         candidates: dict[str, dict] = {}
-        for seed_name in seeds[:5]:
-            similar = await self._get_similar_artists(
-                seed_name, persist_cache=False,
-            )
+        for seed_name in seeds:
+            if still_authorized is not None:
+                if not still_authorized():
+                    return []
+                similar = await self._query_recent_seed_similar(seed_name, still_authorized)
+                if similar is None:
+                    return []
+            else:
+                similar = await self._get_similar_artists(seed_name, persist_cache=False)
             for artist_info in similar:
                 name = str(artist_info.get("name") or "").strip()
                 if not name:
                     continue
                 key = name.casefold()
-                if key in owned_artists:
+                if key in excluded_artists or (recent and not permits_catalog_artist(name)):
                     continue
                 try:
                     match = max(0.0, min(1.0, float(artist_info.get("match", 0.0))))
@@ -118,7 +174,7 @@ class RecommendationService:
                 if current is None or match > current["source_match"]:
                     candidates[key] = {
                         "artist_name": name,
-                        "seed_artist": seed_name,
+                        "seed_artist": "recent listening" if recent else seed_name,
                         "source_match": match,
                     }
 
@@ -126,21 +182,67 @@ class RecommendationService:
             candidates.values(),
             key=lambda item: (-item["source_match"], item["artist_name"].casefold()),
         )
+        if recent:
+            ranked = ranked[:8]
         results: list[dict] = []
         for candidate in ranked:
+            if still_authorized is not None and not still_authorized():
+                return []
+            search_options = {"still_authorized": still_authorized} if recent else {}
             tracks = await self._search_itunes_tracks(
-                candidate["artist_name"], limit=tracks_per_artist,
+                candidate["artist_name"], limit=tracks_per_artist, **search_options,
             )
+            if still_authorized is not None and not still_authorized():
+                return []
             if not tracks:
                 continue
             results.append({
                 **candidate,
-                "source": "lastfm_similar+itunes_search",
+                "source": (
+                    RECENT_LISTENING_DISCOVERY_SOURCE if recent else "lastfm_similar+itunes_search"
+                ),
                 "tracks": tracks,
             })
             if len(results) >= max(1, count):
                 break
         return results
+
+    async def _query_recent_seed_similar(
+        self, artist_name: str, still_authorized: Callable[[], bool],
+    ) -> list[dict] | None:
+        # The normal httpx request logger and similarity DB cache can expose
+        # query names. Use the bounded Last.fm transport for these seeds.
+        cancelled = Event()
+
+        def allowed():
+            return not cancelled.is_set() and still_authorized() is True
+
+        def fetch():
+            if not allowed():
+                return None
+            data = _read_lastfm_json({
+                "method": "artist.getsimilar", "artist": artist_name,
+                "api_key": self._lastfm_key, "limit": 8,
+            }, still_authorized=allowed)
+            rows = data["similarartists"]["artist"]
+            if type(rows) is not list:
+                return None
+            return [
+                row for row in rows[:8]
+                if type(row) is dict and type(row.get("name")) is str
+                and 0 < len(row["name"]) <= 200 and row["name"].isprintable()
+                and math.isfinite(float(row.get("match", 0)))
+            ]
+
+        async with self._api_sem:
+            try:
+                result = await asyncio.to_thread(fetch)
+                await asyncio.sleep(0.2)
+                return result if allowed() else None
+            except Exception:
+                return None
+            finally:
+                cancelled.set()
 
     async def similar_tracks_for_artist(self, artist: str) -> list[dict]:
         """Read-only bounded adjacency for a user-selected session tail."""
@@ -682,23 +784,53 @@ class RecommendationService:
 
     async def _search_itunes_tracks(
         self, artist_name: str, *, limit: int = 3,
+        still_authorized: Callable[[], bool] | None = None,
     ) -> list[dict]:
         """Return verified iTunes tracks for exactly the requested artist."""
         async with self._api_sem:
             try:
-                resp = await self._http.get(
-                    ITUNES_SEARCH,
-                    params={
-                        "term": artist_name,
-                        "media": "music",
-                        "entity": "song",
-                        "limit": max(5, min(25, limit * 3)),
-                    },
-                )
-                await asyncio.sleep(0.5)
-                if resp.status_code != 200:
-                    return []
-                data = resp.json()
+                params = {
+                    "term": artist_name,
+                    "media": "music",
+                    "entity": "song",
+                    "limit": max(5, min(25, limit * 3)),
+                }
+                if still_authorized is None:
+                    resp = await self._http.get(ITUNES_SEARCH, params=params)
+                    await asyncio.sleep(0.5)
+                    if resp.status_code != 200:
+                        return []
+                    data = resp.json()
+                else:
+                    if not still_authorized():
+                        return []
+                    # This request carries a derived artist name. Use the
+                    # byte-capped HTTPS reader without HTTPX request logging.
+                    request = Request(
+                        ITUNES_SEARCH + "?" + urlencode(params),
+                        headers={"Accept": "application/json"},
+                    )
+                    cancelled = Event()
+
+                    def allowed():
+                        return not cancelled.is_set() and still_authorized() is True
+
+                    def fetch():
+                        if allowed():
+                            return _read_https(request, still_authorized=allowed)
+                        return None
+
+                    try:
+                        raw = await asyncio.to_thread(fetch)
+                    finally:
+                        # A worker that has already entered HTTPS may still finish.
+                        cancelled.set()
+                    if raw is None or not still_authorized():
+                        return []
+                    await asyncio.sleep(0.5)
+                    if not still_authorized():
+                        return []
+                    data = json.loads(raw)
                 results = data.get("results", [])
                 verified: list[dict] = []
                 seen: set[str] = set()
@@ -708,7 +840,10 @@ class RecommendationService:
                         continue
                     result_artist = str(result.get("artistName") or "").strip()
                     track_name = str(result.get("trackName") or "").strip()
-                    provider_id = str(result.get("trackId") or "").strip()
+                    provider_id = (
+                        seeded_itunes_id(result.get("trackId")) if still_authorized is not None
+                        else str(result.get("trackId") or "").strip()
+                    )
                     if result_artist.casefold() != wanted or not track_name or not provider_id:
                         continue
                     if provider_id in seen:
@@ -725,7 +860,10 @@ class RecommendationService:
                         "artist_name": result_artist,
                         "track_name": track_name,
                         "album_name": result.get("collectionName"),
-                        "album_provider_id": str(result.get("collectionId") or ""),
+                        "album_provider_id": (
+                            seeded_itunes_id(result.get("collectionId"))
+                            if still_authorized is not None else str(result.get("collectionId") or "")
+                        ),
                         "album_external_url": result.get("collectionViewUrl"),
                         "preview_url": result.get("previewUrl"),
                         "artwork_url": result.get("artworkUrl100"),
@@ -735,7 +873,8 @@ class RecommendationService:
                         break
                 return verified
             except Exception as exc:
-                logger.error("iTunes discovery search failed for '%s': %s", artist_name, exc)
+                if still_authorized is None:
+                    logger.error("iTunes discovery search failed for '%s': %s", artist_name, exc)
                 return []
 
     async def _search_itunes(self, artist_name: str) -> dict:

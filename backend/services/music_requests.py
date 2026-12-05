@@ -4,6 +4,7 @@ import re
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Optional
 
+from backend.services.lastfm_recent_seeds import RecentListeningSeedAdapter
 from backend.services.music_curator import MusicIntent
 from backend.services.music_discovery import MusicDiscoveryResult, MusicDiscoveryService
 from backend.services.music_semantics import DeterministicSemanticIntentResolver
@@ -252,6 +253,7 @@ class MusicRequestService:
         *,
         count: int = 6,
         tracks_per_artist: int = 3,
+        recent_listening: RecentListeningSeedAdapter | None = None,
     ) -> MusicRequestResult:
         if count < 1 or count > 10:
             raise ValueError("count must be between 1 and 10")
@@ -279,6 +281,11 @@ class MusicRequestService:
 
         discovery_result: Optional[MusicDiscoveryResult] = None
         if discovery_limit:
+            discovery_options: dict[str, Any] = {}
+            if request.listening and recent_listening is not None:
+                discovery_options.update(
+                    recent_listening=recent_listening, approval_service=self._approval_service,
+                )
             discovery_result = await self._discovery.preview(
                 resolved.mode,
                 policy=resolved.policy,
@@ -286,6 +293,7 @@ class MusicRequestService:
                 tracks_per_artist=tracks_per_artist,
                 intent=resolved.semantic_request,
                 explicit_user_intent=bool(resolved.semantic_request),
+                **discovery_options,
             )
 
         has_discovery = bool(discovery_result and discovery_result.clusters)
