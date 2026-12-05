@@ -2,6 +2,7 @@
   import { apiPost } from '$lib/api.js'
   import { validBrightnessSuggestion, validModeSuggestion } from '$lib/quietAtlas/suggestionValidation.js'
   import { brightnessAcceptanceFeedback } from '$lib/quietAtlas/brightnessAcceptanceFeedback.js'
+  import { brightnessResponseFailure, brightnessReviewDetails } from '$lib/quietAtlas/brightnessSuggestionReview.js'
   import { connected, deviceStatus } from '$lib/stores/connection.js'
   import { ambientContext } from '$lib/quietAtlas/ambient.js'
   import { modeSuggestion, dismissModeSuggestion } from '$lib/stores/modeSuggestion.js'
@@ -10,6 +11,7 @@
   import { playFavorite } from '$lib/stores/init.js'
 
   const MODES = { working:'Working', gaming:'Gaming', watching:'Watching', cooking:'Cooking', relax:'Relax', social:'Party' }
+  export let reviewingBrightness = false
   let pending = false
   let feedback = ''
   /** @type {Set<number>} */
@@ -29,7 +31,8 @@
   // Require house-state evidence received on the current connection.
   $: available = $connected && ['home','winding_down'].includes($ambientContext?.house_state ?? '')
   $: mode = available && $modeSuggestion && validModeSuggestion($modeSuggestion) ? $modeSuggestion : null
-  $: brightness = available && $brightnessSuggestion && validBrightnessSuggestion($brightnessSuggestion) ? $brightnessSuggestion : null
+  $: brightness = !reviewingBrightness && available && $brightnessSuggestion && validBrightnessSuggestion($brightnessSuggestion) ? $brightnessSuggestion : null
+  $: brightnessDetails = brightnessReviewDetails(brightness)
   $: canAcceptBrightness = available && $deviceStatus.hue === true && $deviceStatus.light_command_results === true
   $: music = available && $deviceStatus.sonos && $musicSuggestion && typeof $musicSuggestion.title === 'string' && $musicSuggestion.title.trim() ? $musicSuggestion : null
 
@@ -60,6 +63,7 @@
     const intended = brightness
     attemptedBrightness = new Set([...attemptedBrightness,id])
     pending = true
+    let locked = false
     recordReceipt(id, action === 'accept' ? 'Saving brightness preference…' : 'Dismissing suggestion…', false)
     try {
       const result = await apiPost('/api/rules/brightness-suggestion/' + action + '/' + id, undefined, {timeout:20000})
@@ -67,11 +71,13 @@
         : result?.status === 'ok' ? 'Dismissal acknowledged.' : 'Dismissal unconfirmed.'
       recordReceipt(id,message,true)
     } catch (error) {
-      recordReceipt(id, /failed: 410\b/.test(error instanceof Error ? error.message : String(error))
-        ? 'Suggestion no longer pending. No retry sent.'
-        : action === 'accept' ? 'Brightness acceptance unconfirmed. Check saved preferences and actual lights before another action.' : 'Dismissal unconfirmed. No retry sent.', true)
+      const status = Number(/failed: (\d{3})$/.exec(error instanceof Error ? error.message : '')?.[1])
+      const response = brightnessResponseFailure(status, action)
+      locked = response.locked
+      recordReceipt(id, response.message, true)
+      if (locked) attemptedBrightness = new Set([...attemptedBrightness].filter(attempted => attempted !== id))
     } finally {
-      if ($brightnessSuggestion === intended) dismissBrightnessSuggestion()
+      if (!locked && $brightnessSuggestion === intended) dismissBrightnessSuggestion()
       pending = false
     }
   }
@@ -89,14 +95,6 @@
     } catch { feedback = 'Playback unconfirmed. Check your speaker before another action.' }
     finally { if ($musicSuggestion === intended) dismissMusicSuggestion(); pending = false }
   }
-  /** @param {unknown} payload */
-  function brightnessLabel(payload) {
-    if (!payload || typeof payload !== 'object') return 'Brightness preference'
-    const p = /** @type {Record<string, any>} */ (payload)
-    const pct = Number.isFinite(p.target_pct) ? p.target_pct : Number.isFinite(p.suggested_bri) ? Math.round(p.suggested_bri / 254 * 100) : null
-    const target = p.scope === 'room' && typeof p.room === 'string' ? p.room.replaceAll('_',' ') : typeof p.light_id === 'string' ? 'L' + p.light_id : 'Lighting'
-    return target + (pct !== null && pct >= 0 && pct <= 100 ? ' · about ' + pct + '%' : '')
-  }
 </script>
 
 {#if mode || brightness || music || ($connected && $musicAutoPlayed) || feedback || brightnessReceipts.length}
@@ -107,9 +105,18 @@
         <div class="actions"><button type="button" disabled={pending || attemptedModes.has(mode.suggestion_id)} on:click={() => resolveMode('dismiss',mode.suggestion_id)}>Dismiss</button><button class="primary" type="button" disabled={pending || attemptedModes.has(mode.suggestion_id)} on:click={() => resolveMode('accept',mode.suggestion_id)}>Switch</button></div>
       </article>
     {/if}
-    {#if brightness}
+    {#if brightness && brightnessDetails}
       <article>
-        <div><span class="eyebrow">LEARNED LIGHTING</span><strong>{brightnessLabel(brightness.payload)}</strong><p>{brightness.payload.mode} · {brightness.payload.period} · {brightness.payload.weather_class}. Save preference and request an immediate adjustment? Existing lighting protections apply.</p>{#if !canAcceptBrightness}<p>Acceptance unavailable until guarded lighting is connected.</p>{/if}</div>
+        <div>
+          <strong>Brightness suggestion</strong>
+          <p>{brightnessDetails.context}</p>
+          {#each brightnessDetails.targets as target}
+            <p>{target.fixture} · {target.percent}%</p>
+          {/each}
+          <p>Save this preference and request an immediate adjustment. Existing lighting protections apply.</p>
+          <a href={'/?brightness_suggestion=' + brightness.id}>Review suggestion #{brightness.id}</a>
+          {#if !canAcceptBrightness}<p>Acceptance unavailable until guarded lighting is connected.</p>{/if}
+        </div>
         <div class="actions"><button type="button" disabled={pending || attemptedBrightness.has(brightness.id)} on:click={() => resolveBrightness('dismiss',brightness.id)}>Dismiss</button><button type="button" class="primary" disabled={pending || !canAcceptBrightness || attemptedBrightness.has(brightness.id)} on:click={() => resolveBrightness('accept',brightness.id)}>Save preference</button></div>
       </article>
     {/if}
@@ -138,6 +145,7 @@
   .eyebrow {font-size:10px;letter-spacing:.12em;font-weight:750;color:var(--hh-accent);}
   strong {font-size:15px;}
   p {font-size:12px;line-height:1.5;color:var(--hh-muted);margin:0;}
+  a {font-size:13px;color:var(--hh-accent);justify-self:start;}
   .actions {display:flex;flex-wrap:wrap;gap:8px;}
   button {min-height:44px;padding:8px 12px;border:1px solid var(--hh-line);border-radius:var(--hh-radius-control);background:var(--hh-control);color:var(--hh-ink);font:inherit;font-size:13px;font-weight:650;cursor:pointer;}
   button.primary {background:var(--hh-accent);color:var(--hh-panel-deep);}

@@ -1,28 +1,96 @@
 <script>
   import { onMount } from 'svelte'
   import { apiGet } from '$lib/api.js'
-  import { describeLearnedLighting } from '$lib/quietAtlas/learnedLighting.js'
+  import {
+    changeConfirmedLighting,
+    confirmedBrightnessPercent,
+    describeLearnedLighting,
+    rawConfirmedBrightness,
+  } from '$lib/quietAtlas/learnedLighting.js'
 
   let loading = true
+  let active = false
+  let busy = false
   let report = describeLearnedLighting(null)
+  let access = ''
+  let receipt = ''
+  /** @type {{control: import('$lib/quietAtlas/learnedLighting.js').ConfirmedControl, action: 'edit'|'forget'}|null} */
+  let draft = null
+  /** @type {number|undefined} */
+  let percent
+  $: replacement = rawConfirmedBrightness(percent)
+
   onMount(() => {
-    let active = true
-    apiGet('/api/learning/lighting')
-      .then(payload => { if (active) report = describeLearnedLighting(payload) })
-      .catch(() => { if (active) report = describeLearnedLighting(null) })
-      .finally(() => { if (active) loading = false })
+    active = true
+    loadPreferences()
     return () => { active = false }
   })
+
+  async function loadPreferences() {
+    loading = true
+    access = ''
+    let next = describeLearnedLighting(null)
+    try {
+      next = describeLearnedLighting(await apiGet('/api/learning/lighting', { cache: 'no-store' }))
+      if (active && next.contexts.some(context => context.lights.some(light => light.brightnessConfirmed))) {
+        // Same-origin POST supplies Origin, which a GET may omit.
+        const response = await fetch('/api/learning/lighting/confirmed/read', {
+          method: 'POST', credentials: 'same-origin', redirect: 'error',
+          cache: 'no-store', signal: AbortSignal.timeout(8000),
+        })
+        if (response.ok) next = describeLearnedLighting(await response.json(), true)
+        else access = response.status === 403 ? 'owner' : 'unavailable'
+      }
+    } catch {
+      access = 'unavailable'
+    } finally {
+      if (active) {
+        report = next
+        loading = false
+      }
+    }
+  }
+
+  /** @param {import('$lib/quietAtlas/learnedLighting.js').ConfirmedControl} control @param {'edit'|'forget'} action */
+  function startChange(control, action) {
+    if (busy || loading) return
+    draft = { control, action }
+    percent = confirmedBrightnessPercent(control.brightness)
+    receipt = ''
+  }
+
+  async function submitChange() {
+    if (!draft || busy || loading) return
+    const { control, action } = draft
+    const brightness = action === 'forget' ? null : rawConfirmedBrightness(percent)
+    if (action === 'edit' && (brightness === null || brightness === control.brightness)) return
+    busy = true
+    receipt = 'Saving preference…'
+    const result = await changeConfirmedLighting(control.selection, brightness)
+    if (!active) return
+    receipt = result
+    draft = null
+    await loadPreferences()
+    busy = false
+  }
 </script>
 
 <section class="widget" aria-label="Learned lighting preferences">
   <h2 class="widget-title">Learned lighting preferences</h2>
-  <p class="explanation">What HomeHub has stored from manual adjustments and accepted brightness suggestions. These values may influence future lighting, but are not a report of what is currently applied.</p>
+  <p class="explanation">Stored preferences can influence future lighting. Check the dashboard for current light settings.</p>
+  {#if receipt}<p class="explanation" role="status">{receipt}</p>{/if}
   {#if loading}
     <p class="explanation" role="status">Loading learned preferences…</p>
   {:else if report.state === 'unavailable'}
-    <p class="explanation" role="status">Learned preferences unavailable. Try reopening Learning.</p>
+    <p class="explanation" role="status">Learned preferences unavailable.</p>
+    <button type="button" on:click={loadPreferences}>Refresh preferences</button>
   {:else}
+    {#if access === 'owner'}
+      <p class="explanation">To edit or forget confirmed brightness, open HomeHub directly at your configured HTTPS or localhost address. Open More and select Unlock owner controls.</p>
+    {:else if access === 'unavailable'}
+      <p class="explanation" role="status">Editing controls could not be refreshed.</p>
+      <button type="button" on:click={loadPreferences}>Refresh preferences</button>
+    {/if}
     {#if report.counts}
       <dl class="summary" aria-label="Stored preference totals">
         {#if report.counts.slots !== null}
@@ -35,13 +103,13 @@
           <div><dt>Fixtures with values</dt><dd>{report.counts.fixtures}</dd></div>
         {/if}
       </dl>
-      <p class="explanation">These totals count stored entries, not separate observations or confidence. One adjustment can contribute to several overlapping contexts.</p>
+      <p class="explanation">Totals count stored entries. One adjustment can contribute to several overlapping contexts.</p>
     {/if}
     {#if report.state === 'empty'}
       <p class="explanation">No lighting preferences are stored yet.</p>
     {:else}
     {#if report.state === 'partial'}
-      <p class="explanation" role="status">Some stored preferences could not be displayed.</p>
+      <p class="explanation" role="status">Some preferences could not be verified. Available brightness values are shown as stored.</p>
     {/if}
     <div class="contexts">
       {#each report.contexts as context (context.key)}
@@ -53,7 +121,7 @@
               <h4>{light.fixture}</h4>
               <dl>
                 {#if light.brightness !== null}
-                  <div><dt>Brightness</dt><dd>{light.brightness}%</dd></div>
+                  <div><dt>{light.brightnessConfirmed ? 'Confirmed brightness' : 'Stored brightness'}</dt><dd>{light.brightness}%</dd></div>
                 {/if}
                 {#if light.kelvin !== null}
                   <div><dt>White temperature</dt><dd>{light.kelvin} K</dd></div>
@@ -67,12 +135,40 @@
               </dl>
             </div>
           {/each}
+          {#each context.controls || [] as control (control.id)}
+            <div class="light controls">
+              <h4>{control.fixture}</h4>
+              {#if draft?.control === control}
+                <form on:submit|preventDefault={submitChange}>
+                  <p class="explanation">This changes the learned preference for future lighting only. Current lights keep their settings.</p>
+                  {#if draft.action === 'edit'}
+                    <label>Future brightness (%) <input type="number" min="0.4" max="100" step="0.1" required bind:value={percent} disabled={busy} /></label>
+                    {#if replacement !== null && replacement !== control.brightness && confirmedBrightnessPercent(replacement) !== percent}
+                      <p class="explanation">Will save at {confirmedBrightnessPercent(replacement)}%.</p>
+                    {/if}
+                  {:else}
+                    <p class="explanation">Forget this confirmed brightness? HomeHub may infer a value again from future learning.</p>
+                  {/if}
+                  <div class="actions">
+                    <button type="button" on:click={() => draft = null} disabled={busy}>Cancel</button>
+                    <button type="submit" disabled={busy || (draft.action === 'edit' && (replacement === null || replacement === control.brightness))}>
+                      {draft.action === 'edit' ? 'Save brightness' : 'Confirm forget'}
+                    </button>
+                  </div>
+                </form>
+              {:else}
+                <div class="actions">
+                  <button type="button" aria-label={'Edit confirmed brightness for ' + control.fixture} disabled={busy} on:click={() => startChange(control, 'edit')}>Edit</button>
+                  <button type="button" aria-label={'Forget confirmed brightness for ' + control.fixture} disabled={busy} on:click={() => startChange(control, 'forget')}>Forget</button>
+                </div>
+              {/if}
+            </div>
+          {/each}
         </article>
       {/each}
     </div>
-    <p class="explanation">The learner does not provide per-preference evidence counts, intent or confidence here. White temperature and color are separate stored properties, not a combined light command. Contexts can overlap.</p>
+    <p class="explanation">Confirmed brightness comes from an accepted suggestion. Other stored values have no recorded confirmation.</p>
     {/if}
-    <p class="explanation">Manual adjustments are evidence of possible preferences, not proof of lasting intent. Stored values can come from repeated adjustments or accepted suggestions. The learner does not distinguish every temporary change from a deliberate correction.</p>
   {/if}
 </section>
 
@@ -88,4 +184,10 @@
   dl { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; }
   dt { color: var(--text-secondary); font-size: 11px; }
   dd { font-size: 13px; font-variant-numeric: tabular-nums; margin: 2px 0 0; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  button, input { font: inherit; font-size: 13px; border: 1px solid var(--border, #607065); border-radius: 8px; padding: 7px 10px; min-height: 44px; color: var(--text-primary); background: transparent; }
+  button { cursor: pointer; }
+  button:disabled { opacity: .55; cursor: default; }
+  label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; margin: 8px 0; }
+  input { width: 7ch; box-sizing: content-box; min-height: 28px; }
 </style>

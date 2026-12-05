@@ -1,12 +1,18 @@
 """ML learning endpoints — model status, decisions, and manual controls."""
 
 import logging
-from typing import Optional
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
-from backend.api.auth import require_api_key
+from backend.api.auth import require_api_key, require_direct_owner, require_owner_or_explicit_key
+from backend.services.ml.lighting_learner import (
+    InvalidConfirmedBrightness,
+    LightingPreferenceCommitError,
+    LightingPreferenceConflict,
+)
 
 logger = logging.getLogger("home_hub.ml")
 
@@ -185,11 +191,72 @@ async def log_audio_decision(body: AudioDecisionReport, request: Request) -> dic
 async def get_lighting_preferences(request: Request) -> dict:
     """Return current learned lighting preferences."""
     learner = _get_lighting_learner(request)
-    return {
-        "status": "ok",
-        "preferences": learner._preferences,
-        **learner.get_status(),
-    }
+    return {"status": "ok", **learner.get_preference_report()}
+
+
+HueBrightness = Annotated[int, Field(strict=True, ge=1, le=254)]
+
+
+class ConfirmedBrightnessSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    revision: str = Field(pattern=r"^[0-9a-f]{32}$", min_length=32, max_length=32)
+    mode: str = Field(max_length=50)
+    period: str = Field(max_length=10)
+    weather_class: str = Field(max_length=20)
+    zone_at_time: str | None = Field(default=None, max_length=20)
+    expected_brightness: dict[str, HueBrightness] = Field(min_length=1, max_length=2)
+
+
+class ConfirmedBrightnessCorrection(ConfirmedBrightnessSelection):
+    brightness: HueBrightness
+
+
+@router.post("/lighting/confirmed/read", dependencies=[Depends(require_direct_owner)])
+async def read_confirmed_lighting(request: Request, response: Response) -> dict:
+    """Read an editable snapshot using the same browser-origin gate as writes."""
+    response.headers["Cache-Control"] = "no-store"
+    learner = _get_lighting_learner(request)
+    return {"status": "ok", **learner.get_preference_report(include_revision=True)}
+
+
+def _change_confirmed_lighting(
+    request: Request, body: ConfirmedBrightnessSelection, replacement: int | None = None,
+) -> JSONResponse:
+    status, receipt = 200, {"outcome": "committed", "follow_up_failed": False}
+    try:
+        _get_lighting_learner(request).change_confirmed_brightness(
+            body.expected_brightness, body.mode, body.period, body.weather_class,
+            body.zone_at_time, expected_revision=body.revision, replacement=replacement,
+        )
+    except HTTPException:
+        status, receipt = 503, {"outcome": "not_committed", "reason": "unavailable"}
+    except LightingPreferenceConflict:
+        status, receipt = 409, {"outcome": "not_committed", "reason": "stale"}
+    except InvalidConfirmedBrightness:
+        status, receipt = 422, {"outcome": "not_committed", "reason": "invalid"}
+    except LightingPreferenceCommitError as exc:
+        logger.exception("Confirmed brightness storage reported %s", exc.outcome)
+        if exc.outcome == "committed":
+            receipt["follow_up_failed"] = True
+        elif exc.outcome == "not_committed":
+            status, receipt = 503, {"outcome": "not_committed", "reason": "storage"}
+        else:
+            status, receipt = 503, {"outcome": "unknown"}
+    except Exception:
+        logger.exception("Confirmed brightness storage outcome uncertain")
+        status, receipt = 503, {"outcome": "unknown"}
+    return JSONResponse(receipt, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+@router.patch("/lighting/confirmed", dependencies=[Depends(require_direct_owner)])
+async def correct_confirmed_lighting(body: ConfirmedBrightnessCorrection, request: Request) -> JSONResponse:
+    return _change_confirmed_lighting(request, body, body.brightness)
+
+
+@router.delete("/lighting/confirmed", dependencies=[Depends(require_direct_owner)])
+async def forget_confirmed_lighting(body: ConfirmedBrightnessSelection, request: Request) -> JSONResponse:
+    return _change_confirmed_lighting(request, body)
 
 
 @router.post("/lighting/recalculate", dependencies=[Depends(require_api_key)])
@@ -346,7 +413,7 @@ async def retune_weights(request: Request) -> dict:
     }
 
 
-@router.delete("/reset", dependencies=[Depends(require_api_key)])
+@router.delete("/reset", dependencies=[Depends(require_owner_or_explicit_key)])
 async def reset_ml(request: Request) -> dict:
     """Wipe all ML models and decision/metric tables.
 

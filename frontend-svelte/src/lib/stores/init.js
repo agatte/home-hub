@@ -14,7 +14,7 @@ import { automation, automationStateFromStatus, mergeAutomationUpdate } from './
 import { connected, deviceStatus } from './connection.js'
 import { showMusicSuggestion, showMusicAutoPlayed, dismissMusicSuggestion, musicAutoPlayed } from './music.js'
 import { modeSuggestion, showModeSuggestion, dismissModeSuggestion } from './modeSuggestion.js'
-import { brightnessSuggestion, showBrightnessSuggestion, dismissBrightnessSuggestion } from './brightnessSuggestion.js'
+import { brightnessSuggestion, brightnessSuggestionResolution, showBrightnessSuggestion, dismissBrightnessSuggestion } from './brightnessSuggestion.js'
 import { ambient } from './ambient.js'
 import { camera } from './camera.js'
 import { pipeline } from './pipeline.js'
@@ -221,6 +221,7 @@ export function initStores() {
           if (Number.isSafeInteger(data?.id)) {
             invalidBrightnessIds.add(data.id)
             brightnessSuggestion.update(current => current?.id === data.id ? null : current)
+            brightnessSuggestionResolution.set({ id: data.id })
           }
           else if (data?.id == null) dismissBrightnessSuggestion()
           break

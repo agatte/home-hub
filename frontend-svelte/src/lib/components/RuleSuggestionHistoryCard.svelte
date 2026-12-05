@@ -1,7 +1,10 @@
 <script>
   import { onMount } from 'svelte'
-  import { apiGet, apiPost } from '$lib/api.js'
+  import { page } from '$app/stores'
+  import { apiGet } from '$lib/api.js'
   import { modeColor, modeLabel } from '$lib/theme.js'
+  import BrightnessSuggestionReview from './BrightnessSuggestionReview.svelte'
+  import { brightnessReviewId, brightnessReviewParam } from '$lib/quietAtlas/brightnessSuggestionReview.js'
 
   /**
    * @typedef {Object} SuggestionRow
@@ -22,6 +25,8 @@
   /** @type {SuggestionRow[] | null} */
   let history = null
   let loading = true
+  $: reviewParam = $page.url.searchParams.get(brightnessReviewParam)
+  $: reviewId = brightnessReviewId(reviewParam)
 
   onMount(loadHistory)
 
@@ -37,15 +42,7 @@
     }
   }
 
-  async function resolveBrightness(row, action) {
-    try {
-      await apiPost(`/api/rules/brightness-suggestion/${action}/${row.id}`)
-      await loadHistory()
-    } catch {
-      await loadHistory()
-    }
-  }
-
+  /** @param {SuggestionRow} row */
   function isPendingBrightness(row) {
     return row.status === 'pending' && row.kind === 'brightness' && row.payload
   }
@@ -99,6 +96,18 @@
 
 <section class="widget">
   <h2 class="widget-title">Suggestion History</h2>
+  {#if reviewParam !== null}
+    {#key reviewParam}
+      <BrightnessSuggestionReview id={reviewId} on:response={loadHistory} />
+    {/key}
+  {/if}
+  <form method="GET" action="/quiet-atlas/settings" class="hist-search">
+    <input type="hidden" name="section" value="learning" />
+    <label for="brightness-suggestion-id">Brightness suggestion ID</label>
+    <input id="brightness-suggestion-id" name={brightnessReviewParam} type="text" inputmode="numeric"
+      required maxlength="16" pattern={'[1-9][0-9]{0,15}'} value={reviewParam ?? ''} />
+    <button class="hist-action" type="submit">Review suggestion</button>
+  </form>
   {#if loading}
     <p class="hist-empty">Loading…</p>
   {:else if history?.length}
@@ -110,10 +119,9 @@
           <span class="hist-conf">{row.confidence}%</span>
           <span class="hist-status hist-status-{row.status}">{row.status}</span>
           {#if isPendingBrightness(row)}
-            <span class="hist-actions">
-              <button class="hist-action hist-action-accept" on:click={() => resolveBrightness(row, 'accept')}>Apply</button>
-              <button class="hist-action" on:click={() => resolveBrightness(row, 'dismiss')} aria-label="Dismiss suggestion">Dismiss</button>
-            </span>
+            <a class="hist-action" href={'?section=learning&' + brightnessReviewParam + '=' + row.id + '#brightness-review'}>
+              Review #{row.id}
+            </a>
           {/if}
         </div>
       {/each}
@@ -194,26 +202,23 @@
     border-color: color-mix(in srgb, var(--accent, #4a6cf7) 50%, transparent);
     background: color-mix(in srgb, var(--accent, #4a6cf7) 12%, transparent);
   }
-  .hist-actions {
-    display: inline-flex;
-    gap: 6px;
-    flex-shrink: 0;
-  }
+  .hist-search {display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:8px 0 12px;}
+  .hist-search input[type="text"] {min-height:44px;max-width:10em;padding:0 8px;border:1px solid var(--hh-line);border-radius:var(--hh-radius-control);background:var(--hh-control);color:var(--hh-ink);font:inherit;}
   .hist-action {
+    display:inline-flex;
+    align-items:center;
+    box-sizing:border-box;
+    min-height:44px;
     border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.04);
     color: var(--text-primary, #fff);
     cursor: pointer;
-    font-size: 11px;
-    padding: 4px 8px;
+    font-size: 13px;
+    padding: 4px 10px;
   }
   .hist-action:hover {
     border-color: var(--accent, #4a6cf7);
-  }
-  .hist-action-accept {
-    color: var(--accent, #4a6cf7);
-    background: color-mix(in srgb, var(--accent, #4a6cf7) 16%, transparent);
   }
   .hist-empty {
     color: var(--text-muted);

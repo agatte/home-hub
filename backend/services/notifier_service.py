@@ -528,11 +528,12 @@ class NotifierService:
         suggestion_id: int,
         title: str,
         body: str,
-        accept_url: str,
-        dismiss_url: str,
+        accept_url: Optional[str] = None,
+        dismiss_url: Optional[str] = None,
+        review_url: Optional[str] = None,
         extra: Optional[dict[str, Any]] = None,
     ) -> None:
-        """Fire a notification with Accept / Dismiss action buttons.
+        """Fire a suggestion notification with the supplied action URLs.
 
         Bypasses the mode-change / brightness-shift decision logic — the
         caller (RuleEngineService.emit_brightness_suggestion) has already
@@ -540,16 +541,21 @@ class NotifierService:
         ntfy.sh fan-out as the auto path so the desktop notifier + iOS
         app render identical action-button rows.
         """
+        actions = []
+        if review_url:
+            actions = [{"type": "view", "label": "Review suggestion", "url": review_url}]
+        elif accept_url and dismiss_url:
+            actions = [
+                {"label": "Accept", "url": accept_url, "method": "POST"},
+                {"label": "Dismiss", "url": dismiss_url, "method": "POST"},
+            ]
         payload: dict[str, Any] = {
             "title": title,
             "subtitle": body,
             "body": body,
             "factors": [],
             "output_delta": None,
-            "actions": [
-                {"label": "Accept", "url": accept_url, "method": "POST"},
-                {"label": "Dismiss", "url": dismiss_url, "method": "POST"},
-            ],
+            "actions": actions,
             "suggestion_id": suggestion_id,
             "kind": "suggestion",
             "timestamp": datetime.now(timezone.utc).isoformat(),

@@ -8,10 +8,16 @@ export function validBrightnessSuggestion(row) {
   const p = row.payload
   if (!p || typeof p !== 'object' || Array.isArray(p) ||
       !['mode','period','weather_class'].every(k => typeof p[k] === 'string' && p[k].trim())) return false
-  const raw = p.light_targets ?? (['string','number'].includes(typeof p.light_id) ? {[String(p.light_id)]:p.suggested_bri} : null)
+  const raw = brightnessOfferTargets(p)
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
   const targets = Object.entries(raw)
   return targets.length > 0 && targets.every(([id,bri]) => ['1','2','3','4','5','6'].includes(id) && typeof bri === 'number' && Number.isInteger(bri) && bri >= 1 && bri <= 254)
+}
+
+/** @param {any} payload */
+export function brightnessOfferTargets(payload) {
+  return payload.light_targets ?? (['string','number'].includes(typeof payload.light_id)
+    ? {[String(payload.light_id)]: payload.suggested_bri} : null)
 }
 
 /** @param {any} row */
