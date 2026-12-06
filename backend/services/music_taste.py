@@ -8,6 +8,7 @@ about what is known versus merely adjacent.
 from __future__ import annotations
 
 import math
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Protocol
@@ -22,6 +23,7 @@ from backend.models import (
     SonosPlaybackEvent,
     TasteProfile,
 )
+from backend.services.apple_replay_page import TRACK_COUNT, ReplayTrack
 from backend.services.music_learning_provenance import (
     OWNED_RETENTION_EVENT,
     index_owned_playback_origins,
@@ -29,6 +31,8 @@ from backend.services.music_learning_provenance import (
 )
 
 PLAYBACK_LOOKBACK = timedelta(days=180)
+APPLE_REPLAY_RANK_SOURCE = "apple_replay_rank"
+MAX_APPLE_REPLAY_PREFERENCE = 0.15
 EXPLICIT_FEEDBACK_WEIGHTS = {
     "fits_me": (3.0, 0.0),
     "interesting": (0.5, 0.0),
@@ -101,10 +105,26 @@ class CandidateTasteMatch:
     positive_weight: float
     negative_weight: float
     sources: tuple[str, ...]
+    apple_replay_rank: int | None = None
+    _preference_without_replay: float | None = field(default=None, repr=False)
+
+    @property
+    def baseline_preference(self) -> float:
+        if self._preference_without_replay is not None:
+            return self._preference_without_replay
+        return self.preference
+
+    @property
+    def baseline_sources(self) -> tuple[str, ...]:
+        return tuple(source for source in self.sources if source != APPLE_REPLAY_RANK_SOURCE)
 
     def to_dict(self) -> dict[str, Any]:
+        """Report taste evidence without private Replay rank or preference."""
         data = asdict(self)
-        data["sources"] = list(self.sources)
+        data.pop("apple_replay_rank")
+        data.pop("_preference_without_replay")
+        data["preference"] = self.baseline_preference
+        data["sources"] = list(self.baseline_sources)
         return data
 
 
@@ -117,6 +137,9 @@ class MusicTasteSnapshot:
     artists: dict[str, TasteEntityEvidence]
     tracks: dict[str, TasteEntityEvidence]
     favorites: dict[str, TasteEntityEvidence]
+    apple_replay_ranks: dict[str, tuple[int, ReplayTrack]] = field(default_factory=dict, repr=False)
+    _replay_rejected_tracks: set[tuple[str, str]] = field(default_factory=set, repr=False)
+    _replay_rejected_artists: set[str] = field(default_factory=set, repr=False)
 
     def classify_candidate(self, candidate: Any, *, mode: Optional[str] = None) -> CandidateTasteMatch:
         title = str(getattr(candidate, "title", "") or "").strip()
@@ -146,12 +169,6 @@ class MusicTasteSnapshot:
         artist = self.artists.get(_key(artist_name)) if artist_name else None
         related = artist if artist is not primary else None
         entities = [entity for entity in (primary, related) if entity is not None]
-        if not entities:
-            return CandidateTasteMatch(
-                classification="exploratory", familiarity=0.0, preference=0.0,
-                artist_depth=0, positive_weight=0.0, negative_weight=0.0, sources=(),
-            )
-
         # Familiarity belongs to the candidate identity itself.  A known artist
         # may make a new track adjacent/promising, but never makes that track
         # familiar by implication.
@@ -190,6 +207,35 @@ class MusicTasteSnapshot:
         else:
             classification = "exploratory"
 
+        replay_rank = None
+        preference_without_replay = None
+        provider_id = getattr(candidate, "provider_id", None)
+        if (
+            self.apple_replay_ranks
+            and media_type in {"track", "song"}
+            and getattr(candidate, "provider", None) == "itunes_search"
+            and isinstance(provider_id, str)
+            and metadata.get("apple_music_canonical", f"song:{provider_id}") == f"song:{provider_id}"
+            and preference >= 0
+            and classification != "rejected"
+            and _key(artist_name) not in self._replay_rejected_artists
+            and (_key(artist_name), _key(track_name or title)) not in self._replay_rejected_tracks
+        ):
+            ranked_track = self.apple_replay_ranks.get(provider_id)
+            if ranked_track is not None:
+                rank, replay_track = ranked_track
+                if (
+                    _key(track_name or title) == _key(replay_track.title)
+                    and _key(artist_name) == _key(replay_track.artist)
+                ):
+                    replay_rank = rank
+                    preference_without_replay = round(preference, 4)
+                    # Apply after classification and preserve the nonnegative
+                    # preference gate. Rank contributes no behavioral weight.
+                    rank_bonus = MAX_APPLE_REPLAY_PREFERENCE * (TRACK_COUNT + 1 - rank) / TRACK_COUNT
+                    preference = min(1.0, preference + rank_bonus)
+                    sources = tuple(sorted((*sources, APPLE_REPLAY_RANK_SOURCE)))
+
         return CandidateTasteMatch(
             classification=classification,
             familiarity=round(familiarity, 4),
@@ -198,6 +244,8 @@ class MusicTasteSnapshot:
             positive_weight=round(positive, 4),
             negative_weight=round(negative, 4),
             sources=sources,
+            apple_replay_rank=replay_rank,
+            _preference_without_replay=preference_without_replay,
         )
 
     def summary(self, *, limit: int = 10) -> dict[str, Any]:
@@ -314,11 +362,15 @@ def build_music_taste_snapshot(
     explicit_feedback: Optional[list[Any]] = None,
     profile: Any = None,
     generated_at: Optional[datetime] = None,
+    apple_replay_tracks: tuple[ReplayTrack, ...] = (),
 ) -> MusicTasteSnapshot:
     generated_at = generated_at or datetime.now(timezone.utc)
     artist_acc: dict[str, _Accumulator] = {}
     track_acc: dict[str, _Accumulator] = {}
     favorite_acc: dict[str, _Accumulator] = {}
+    rejected_replay_ids: set[str] = set()
+    rejected_replay_tracks: set[tuple[str, str]] = set()
+    rejected_replay_artists: set[str] = set()
 
     def entity(store: dict[str, _Accumulator], kind: str, identity: str) -> _Accumulator:
         key = _key(identity)
@@ -360,6 +412,11 @@ def build_music_taste_snapshot(
         source = f"recommendation_{status}"
         artist_name = str(getattr(rec, "artist_name", "") or "").strip()
         track_name = str(getattr(rec, "track_name", "") or "").strip()
+        if apple_replay_tracks and status == "dismissed" and artist_name:
+            if track_name:
+                rejected_replay_tracks.add((_key(artist_name), _key(track_name)))
+            else:
+                rejected_replay_artists.add(_key(artist_name))
         observed_at = getattr(rec, "created_at", None)
         mode = str(getattr(rec, "source_mode", "") or "").strip() or None
         if artist_name:
@@ -395,6 +452,15 @@ def build_music_taste_snapshot(
         artist_name = str(getattr(feedback, "artist_name", "") or "").strip()
         track_name = str(getattr(feedback, "target_track_name", "") or "").strip()
         provider = str(getattr(feedback, "provider", "") or "unknown").strip().casefold()
+        if apple_replay_tracks and action == "not_for_me":
+            provider_id = str(getattr(feedback, "provider_id", "") or "").strip()
+            if target_kind == "artist" and artist_name:
+                rejected_replay_artists.add(_key(artist_name))
+            elif target_kind == "track":
+                if provider == "itunes_search" and provider_id:
+                    rejected_replay_ids.add(provider_id)
+                elif artist_name and track_name:
+                    rejected_replay_tracks.add((_key(artist_name), _key(track_name)))
         source = f"explicit_feedback:{action}:{provider}"
         observed_at = getattr(feedback, "created_at", None)
         mode = str(getattr(feedback, "mode", "") or "").strip() or None
@@ -503,17 +569,31 @@ def build_music_taste_snapshot(
         artists={key: value.finalize() for key, value in artist_acc.items()},
         tracks={key: value.finalize() for key, value in track_acc.items()},
         favorites={key: value.finalize() for key, value in favorite_acc.items()},
+        apple_replay_ranks={
+            track.track_id: (rank, track)
+            for rank, track in enumerate(apple_replay_tracks, 1)
+            if track.track_id not in rejected_replay_ids
+        },
+        _replay_rejected_tracks=rejected_replay_tracks,
+        _replay_rejected_artists=rejected_replay_artists,
     )
 
 
 class MusicTasteService:
     """Build snapshots from current durable evidence; performs no writes."""
 
-    def __init__(self, *, session_factory=async_session) -> None:
+    def __init__(
+        self,
+        *,
+        session_factory=async_session,
+        apple_replay_reader: Callable[[datetime], Awaitable[tuple[ReplayTrack, ...]]] | None = None,
+    ) -> None:
         self._session_factory = session_factory
+        self._apple_replay_reader = apple_replay_reader
 
     async def snapshot(self) -> MusicTasteSnapshot:
-        cutoff = datetime.now(timezone.utc) - PLAYBACK_LOOKBACK
+        now = datetime.now(timezone.utc)
+        cutoff = now - PLAYBACK_LOOKBACK
         async with self._session_factory() as session:
             profile_result = await session.execute(select(TasteProfile).limit(1))
             profile = profile_result.scalar_one_or_none()
@@ -539,10 +619,13 @@ class MusicTasteService:
             playback_events = list(playback_result.scalars().all())
             explicit_feedback = list(feedback_result.scalars().all())
 
+        replay_tracks = await self._apple_replay_reader(now) if self._apple_replay_reader else ()
         return build_music_taste_snapshot(
             artists=artists,
             recommendations=recommendations,
             playback_events=playback_events,
             explicit_feedback=explicit_feedback,
             profile=profile,
+            generated_at=now,
+            apple_replay_tracks=replay_tracks,
         )

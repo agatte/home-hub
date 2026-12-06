@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 
 from fastapi import FastAPI
 
-from backend.config import PROJECT_ROOT, STATIC_DIR, TTS_DIR, settings
+from backend.config import PROJECT_ROOT, STATIC_DIR, TTS_DIR, read_apple_replay_url, settings
 from backend.database import init_db
 from backend.services.automation_engine import AutomationEngine
 from backend.services.event_logger import EventLogger
@@ -627,6 +627,7 @@ async def lifespan(app: FastAPI):
         MusicCurator,
         MusicCuratorContextBuilder,
     )
+    from backend.services.apple_replay_sync import AppleReplaySync
     from backend.services.music_discovery import MusicDiscoveryService
     from backend.services.music_assisted_playback import MusicAssistedPlaybackService
     from backend.services.music_feedback import MusicFeedbackService
@@ -670,7 +671,12 @@ async def lifespan(app: FastAPI):
     app.state.music_approval = music_approval
     music_trust_policy = MusicTrustPolicy()
     app.state.music_trust_policy = music_trust_policy
-    music_taste = MusicTasteService()
+    apple_replay = AppleReplaySync.from_config(
+        settings.APPLE_REPLAY_SYNC_ENABLED, read_apple_replay_url,
+    )
+    music_taste = MusicTasteService(
+        apple_replay_reader=apple_replay.fresh_tracks if apple_replay is not None else None,
+    )
     app.state.music_taste = music_taste
     music_discovery = MusicDiscoveryService(
         source=rec_service,
@@ -1593,16 +1599,23 @@ async def lifespan(app: FastAPI):
     app_logger.info("Home Hub is ready")
 
     app.state.bootstrap_ready = True
+    replay_task = (
+        asyncio.create_task(apple_replay.run(), name="apple_replay_sync")
+        if apple_replay is not None else None
+    )
     try:
         yield
     finally:
         # Clear before shutdown I/O, including exceptional lifespan unwinding.
         app.state.bootstrap_ready = False
+        # Revoke delayed/transient Hue work before the first shutdown await.
+        lighting_transition_boundary.authority.close()
+        if replay_task is not None:
+            replay_task.cancel()
+            await asyncio.gather(replay_task, return_exceptions=True)
 
     # Shutdown
     app_logger.info("Shutting down Home Hub...")
-    # Revoke delayed/transient Hue work before the first shutdown await.
-    lighting_transition_boundary.authority.close()
     from backend.api.routes.scenes import close_scene_trials
     await _safe_shutdown("scene_trials", close_scene_trials)
     await _safe_shutdown("rust_event", rust_event.close)

@@ -176,11 +176,13 @@ class CuratorSuggestion:
     taste_classification: Optional[str] = None
     taste_preference: Optional[float] = None
     artist_depth: int = 0
+    _score_without_replay: float | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
+        score = self.score if self._score_without_replay is None else self._score_without_replay
         return {
             "candidate": self.candidate.to_dict(),
-            "score": round(self.score, 4),
+            "score": round(score, 4),
             "reason": self.reason,
             "bandit_mean": self.bandit_mean,
             "taste_classification": self.taste_classification,
@@ -744,6 +746,8 @@ class MusicCurator:
                 taste_snapshot.classify_candidate(candidate, mode=context.mode)
                 if taste_snapshot is not None else None
             )
+            baseline_preference = None
+            ranking_preference = 0.0
             if taste_match is not None:
                 if taste_match.classification == "proven":
                     score += 0.18
@@ -753,8 +757,8 @@ class MusicCurator:
                     score += 0.08 * intent.novelty
                 elif taste_match.classification == "rejected":
                     score -= 0.35
-                score += 0.12 * taste_match.preference
-            score = max(0.0, min(1.0, score))
+                baseline_preference = taste_match.baseline_preference
+                ranking_preference = taste_match.preference
 
             reasons = ["provider-verified queueable favorite"]
             matched = candidate.metadata.get("matched_concepts") or []
@@ -766,24 +770,24 @@ class MusicCurator:
                 reasons.append("current deterministic fallback")
             if bandit_mean is not None:
                 reasons.append(f"bandit mean {bandit_mean:.2f}")
-            if taste_match is not None:
+            if taste_match is not None and baseline_preference is not None:
                 reasons.append(
-                    f"taste {taste_match.classification} ({taste_match.preference:+.2f})"
+                    f"taste {taste_match.classification} ({baseline_preference:+.2f})"
                 )
                 if taste_match.artist_depth:
                     reasons.append(f"artist depth {taste_match.artist_depth}")
+            display_score = score + 0.12 * (baseline_preference or 0.0)
             ranked.append(CuratorSuggestion(
                 candidate=candidate,
-                score=score,
+                score=max(0.0, min(1.0, score + 0.12 * ranking_preference)),
                 reason="; ".join(reasons),
                 bandit_mean=bandit_mean,
                 taste_classification=(
                     taste_match.classification if taste_match is not None else None
                 ),
-                taste_preference=(
-                    taste_match.preference if taste_match is not None else None
-                ),
+                taste_preference=baseline_preference,
                 artist_depth=taste_match.artist_depth if taste_match is not None else 0,
+                _score_without_replay=max(0.0, min(1.0, display_score)),
             ))
         ranked.sort(key=lambda item: (-item.score, item.candidate.title.casefold()))
         return ranked

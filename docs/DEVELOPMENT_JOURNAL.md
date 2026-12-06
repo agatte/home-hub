@@ -12,6 +12,48 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-05 — Apple Replay capture and local rank evidence (#431)
+
+The owner approved weekly capture from a single annual Replay share link after
+one successful retrieval showed 100 unique, ordered song IDs and the first
+three ranks matched the owner’s screen. The local implementation starts
+default-off, uses a private grant file, and stores the latest complete snapshot
+and bounded rank changes in the existing SQLite settings table. Canonical taste
+uses only the current exact song rank. Playback trust and listening evidence
+retain their existing sources.
+
+The implementation is in `apple-replay-sync-431-20261205` at base
+`c3d8347425f99672be2b45d1705dc60886f31904`. Offline verification passed 66
+focused tests and 938 tests across the broader music and scheduler paths.
+Independent verification found and corrected a missing navigation-intent URL
+on a live Apple page and a dropped provider identity in discovery. The corrected
+parser retrieved 100/100 exact public-example IDs, and 87 focused Replay and
+discovery tests passed. The pre-remediation independent run passed 154 tests.
+Review `dcc900e7bb88473d8be4b4340220a5f9` held the candidate for exposed preview
+scores and rank provenance, artist-wide bleed from track rejection, and
+grant-file permission and symlink checks.
+
+The local remediation retains Replay-adjusted ordering and reports scores,
+preferences, and reasons calculated without Replay in shared previews.
+Track rejection applies to the targeted track and direct artist rejection
+applies to that artist. Negative preference still blocks the rank bonus.
+The Latitude reader opens the grant without following symlinks or blocking
+on FIFOs and checks file type, owner, and permissions on the opened descriptor
+before a bounded read. Grant deletion or replacement takes effect on restart.
+Privileged debug SQL and full SQLite backups can still expose stored ranks.
+
+The Windows Sandbox run passed 966 Replay and affected music tests with
+disposable data and blocked outbound network. One native POSIX filesystem
+test was skipped. Simulated POSIX tests covered the open flags, file-type,
+owner and mode checks, and refusal of symlink opens. Ruff and Git whitespace
+checks passed.
+
+The candidate remains uncommitted, pending review of the remediation,
+separate integration authorization, native Latitude grant verification, first
+live owner capture and a real weekly refresh. Individual native iPhone
+playback acceptance under #431/#254 remains open.
+[Operator validation](APPLE_REPLAY_SYNC_431.md)
+
 ### 2026-12-05 — Owner terminal recommendation preview (#431)
 
 The owner selected a one-shot trial of the real recommendation pipeline.
