@@ -49,6 +49,15 @@ class ReplayTrack:
     title: str
     artist: str
 
+    def matches_catalog_identity(self, provider: object, provider_id: object, metadata: dict) -> bool:
+        """Interpret the Apple catalog identity at the Replay adapter boundary."""
+        return (
+            provider == "itunes_search"
+            and isinstance(provider_id, str)
+            and provider_id == self.track_id
+            and metadata.get("apple_music_canonical", f"song:{provider_id}") == f"song:{provider_id}"
+        )
+
 
 def parse_replay_link(value: str | None) -> ReplayLink:
     match = _PLAYLIST_URL.fullmatch(value) if isinstance(value, str) and len(value) <= 256 else None

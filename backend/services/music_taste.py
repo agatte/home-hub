@@ -213,9 +213,7 @@ class MusicTasteSnapshot:
         if (
             self.apple_replay_ranks
             and media_type in {"track", "song"}
-            and getattr(candidate, "provider", None) == "itunes_search"
             and isinstance(provider_id, str)
-            and metadata.get("apple_music_canonical", f"song:{provider_id}") == f"song:{provider_id}"
             and preference >= 0
             and classification != "rejected"
             and _key(artist_name) not in self._replay_rejected_artists
@@ -225,7 +223,8 @@ class MusicTasteSnapshot:
             if ranked_track is not None:
                 rank, replay_track = ranked_track
                 if (
-                    _key(track_name or title) == _key(replay_track.title)
+                    replay_track.matches_catalog_identity(getattr(candidate, "provider", None), provider_id, metadata)
+                    and _key(track_name or title) == _key(replay_track.title)
                     and _key(artist_name) == _key(replay_track.artist)
                 ):
                     replay_rank = rank
