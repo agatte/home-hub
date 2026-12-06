@@ -9,7 +9,7 @@ import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Event, current_thread
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 from sqlalchemy import create_engine, event
@@ -194,6 +194,23 @@ def test_terminal_preview_uses_canonical_database_and_only_confirmed_queries(
     ]
     assert snapshot.read_bytes() == original
     assert list(snapshot.parent.iterdir()) == [snapshot]
+
+
+async def test_snapshot_uri_bypasses_engine_url_decoding(snapshot, mocked_providers, monkeypatch):
+    create_async_engine = pilot.create_async_engine
+
+    def decode_engine_url(url, **kwargs):
+        return create_async_engine(unquote(url), **kwargs)
+
+    monkeypatch.setattr(pilot, "create_async_engine", decode_engine_url)
+    try:
+        result = await pilot._run(str(snapshot), ACCOUNT, KEY, "gaming")
+    except Exception as exc:
+        pytest.fail(
+            f"Synthetic preview failed before completion ({type(exc).__name__})", pytrace=False,
+        )
+    assert result == 0
+    assert len(mocked_providers.requests) == 3
 
 
 def test_preview_tls_ignores_environment_overrides(snapshot, mocked_providers, monkeypatch):

@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import Event
 from urllib.parse import parse_qs, urlsplit
 
-from aiosqlite import Connection
+from aiosqlite import Connection, connect
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -155,8 +155,8 @@ class OfflineSnapshot:
             return False
 
     @property
-    def url(self) -> str:
-        return f"sqlite+aiosqlite:///{self.path.as_uri()}?mode=ro&immutable=1&uri=true"
+    def sqlite_uri(self) -> str:
+        return f"{self.path.as_uri()}?mode=ro&immutable=1"
 
 
 class OwnerRunGrant:
@@ -219,8 +219,13 @@ async def _preview(
     grant: OwnerRunGrant, read_https, private_text,
     connections: set[Connection],
 ) -> tuple[str, ...]:
+    async def connect_snapshot() -> Connection:
+        # SQLite must decode the filename after it has parsed its URI options.
+        return await connect(snapshot.sqlite_uri, uri=True, timeout=0, check_same_thread=False)
+
     engine = create_async_engine(
-        snapshot.url, poolclass=NullPool, hide_parameters=True, connect_args={"timeout": 0},
+        "sqlite+aiosqlite://", poolclass=NullPool, hide_parameters=True,
+        async_creator=connect_snapshot,
     )
 
     @event.listens_for(engine.sync_engine, "connect")
