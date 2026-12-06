@@ -147,3 +147,33 @@ it('keeps the expressive mood tiles accessible and selection-driven', async () =
   expect(screen.getByRole('button', { name: 'Party' })).toHaveAttribute('aria-pressed', 'false')
   expect(post).toHaveBeenCalledTimes(1)
 })
+
+
+it('opens each verified mix track externally without requesting Sonos playback', async () => {
+  const track = { provider: 'itunes_search', provider_id: '21', title: 'Song One', artist: 'Artist' }
+  const mix = { id: 'artist_mix:21,22', kind: 'artist_mix', title: 'Mood mix', tracks: [
+    { ...track, apple_music_url: 'https://music.apple.com/us/album/example/100?i=21' },
+    { ...track, provider_id: '22', title: 'Song Two', apple_music_url: 'https://music.apple.com/gb/song/example/22' },
+    { ...track, title: 'Wrong song', apple_music_url: 'https://music.apple.com/us/album/example/100?i=22' },
+    { ...track, title: 'Unexpected host', apple_music_url: 'https://music.apple.com.evil.example/us/song/example/21' },
+    { ...track, title: 'Extra query', apple_music_url: 'https://music.apple.com/us/album/example/100?i=21&i=22' },
+    { ...track, title: 'Missing destination' },
+  ] }
+  post.mockResolvedValue(response([mix]))
+  render(ListeningChoices)
+  await fireEvent.click(screen.getByRole('button', { name: 'Relaxing' }))
+  const details = (await screen.findByText('View mix')).closest('details')
+  expect(details).not.toBeNull()
+  if (!details) throw Error('Missing mix details')
+  details.open = true
+  const first = screen.getByRole('link', { name: 'Open Song One in Apple Music' })
+  expect(first).toHaveAttribute('href', 'https://music.apple.com/us/album/example/100?i=21')
+  expect(first).toHaveAttribute('target', '_blank')
+  expect(first).toHaveAttribute('rel', 'noopener noreferrer')
+  expect(screen.getByRole('link', { name: 'Open Song Two in Apple Music' })).toHaveAttribute('href', 'https://music.apple.com/gb/song/example/22')
+  expect(screen.getAllByRole('link')).toHaveLength(2)
+  expect(screen.queryByRole('button', { name: 'Play on Sonos' })).not.toBeInTheDocument()
+  first.addEventListener('click', e => e.preventDefault(), { once: true })
+  await fireEvent.click(first)
+  expect(post).toHaveBeenCalledTimes(1)
+})

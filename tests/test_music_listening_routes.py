@@ -77,3 +77,17 @@ def test_preview_and_start_require_direct_owner_context(monkeypatch, caplog):
     assert client.post("/api/music/listening/start", json={**payload, "owner_scope": "forged"},
                        headers=headers).status_code == 422
     assert len(service.calls) == 2
+
+
+def test_mix_phone_links_are_read_only_without_a_sonos_ticket(monkeypatch):
+    client, service = client_for(monkeypatch)
+    body = client.post("/api/music/request/preview",
+                       json={"request": "relaxing", "listening": True}).json()
+    mix = next(choice for choice in body["listening"]["choices"] if choice["kind"] == "artist_mix")
+    assert [track["apple_music_url"] for track in mix["tracks"]] == [
+        "https://music.apple.com/us/album/example/1?i=11",
+        "https://music.apple.com/us/album/example/1?i=12",
+    ]
+    assert body["listening_selection"]["status"] == "unavailable"
+    assert body["listening"]["actuation_allowed"] is False
+    assert service.calls == []

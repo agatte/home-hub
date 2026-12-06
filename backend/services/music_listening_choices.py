@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 
 def _album_link(track: dict[str, Any]) -> tuple[str, str] | None:
@@ -28,6 +28,39 @@ def _album_link(track: dict[str, Any]) -> tuple[str, str] | None:
         return album_id, urlunsplit(("https", parsed.netloc, parsed.path, "", ""))
     except ValueError:
         return None
+
+
+def _mix_track(track: dict[str, Any]) -> dict[str, Any]:
+    # This projection is called only for members of the existing verified mix.
+    # Treat the provider URL as an external destination, not a playback command.
+    identity = track["provider_id"]
+    member = {
+        "provider": "itunes_search", "provider_id": identity,
+        "title": track["track_name"], "artist": track["artist_name"],
+    }
+    url = track.get("playback_reference")
+    if not isinstance(url, str) or any(ord(char) < 33 or ord(char) == 127 for char in url):
+        return member
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.netloc not in {"music.apple.com", "itunes.apple.com"}:
+            return member
+        shape = re.fullmatch(r"/[a-z]{2}/(song|album)/(?:[\w.%~-]+/)?(?:id)?([0-9]+)", parsed.path, re.ASCII)
+        if not shape:
+            return member
+        kind, page_id = shape.groups()
+        song_ids = parse_qs(parsed.query, keep_blank_values=True).get("i", [])
+        if kind == "song" and page_id == identity and not song_ids:
+            query = ""
+        elif kind == "album" and song_ids == [identity]:
+            query = "i=" + identity
+        else:
+            return member
+        # Retain just the storefront/catalog path and, on album URLs, the
+        # verified song ID. Do not carry any tracking, share or fragment data.
+        return {**member, "apple_music_url": urlunsplit(("https", parsed.netloc, parsed.path, query, ""))}
+    except ValueError:
+        return member
 
 
 def build_listening_choices(payload: dict[str, Any], *, limit: int = 6) -> dict[str, Any]:
@@ -135,11 +168,7 @@ def build_listening_choices(payload: dict[str, Any], *, limit: int = 6) -> dict[
                 "id": "artist_mix:" + ",".join(identities),
                 "kind": "artist_mix",
                 "title": artist + " mix",
-                "tracks": [
-                    {"provider": "itunes_search", "provider_id": track["provider_id"],
-                     "title": track["track_name"], "artist": artist}
-                    for track in playable
-                ],
+                "tracks": [{**_mix_track(track), "artist": artist} for track in playable],
                 "sonos": "session_required",
                 "apple_music_url": None,
             }
@@ -167,9 +196,7 @@ def build_listening_choices(payload: dict[str, Any], *, limit: int = 6) -> dict[
         discovery.insert(0, {
             "id": "artist_mix:" + ",".join(t["provider_id"] for t in mood_tracks),
             "kind": "artist_mix", "title": "Mood mix", "artist": None,
-            "tracks": [{"provider": "itunes_search", "provider_id": t["provider_id"],
-                        "title": t["track_name"], "artist": t["artist_name"]}
-                       for t in mood_tracks],
+            "tracks": [_mix_track(track) for track in mood_tracks],
             "sonos": "session_required", "apple_music_url": None,
         })
 
