@@ -33,6 +33,18 @@ their subject is actually involved.
 - **Sandbox-only worktree-retirement policy (#504; OWNER-ACTIVATED; EACH TARGET REQUIRES SEPARATE APPROVAL):** The reviewed policy wording merged in [PR #510](https://github.com/agatte/home-hub/pull/510), and the owner separately approved activation in [issue #504](https://github.com/agatte/home-hub/issues/504#issuecomment-6717817509) on 2026-11-08. This narrow exception applies **only** in the verified protected Windows Sandbox as `WDAGUtilityAccount`, to direct `C:\Work\home-hub-project\worktrees` children, via reviewed repo-local `scripts/safe_retire_worktree.py` with the effective cooperating Start/Resume/Worker lifecycle-lock launcher. Policy activation is **not** permission for any target removal, remote read/ref update or real-host administration. The first separately approved exact-target retirement completed on 2026-11-08 ([#504 acceptance](https://github.com/agatte/home-hub/issues/504#issuecomment-6725057403)); no other target is thereby approved. If protected environment or effective launcher identity is uncertain, stop. The real-host guard remains unchanged.
 - **Every future Sandbox worktree retirement still requires separate exact-target owner authorization:** verify target/HEAD/branch, clean tracked/submodule/index/untracked and ignored contents, ancestry and fresh remote `master`, task registry plus legacy aliases and operator/process/host quiescence, and permission for any needed fetch-only ref alignment, remote read, and `--apply --verify-remote`. Never automatically clean, force, prune, raw-delete, retry an uncertain partial removal or assume cooperative locks protect against direct Git/editors, old launchers, host writers or path races. Only the guard's native `git worktree remove <exact-target>` may retire that target. See `docs/LOCAL_WORKSPACE.md` and #504.
 
+## Execution ownership and Dot handoff
+
+The owner may assign a bounded milestone directly to the Dot as execution
+coordinator and technical lead; ChatGPT Project conversations remain useful for
+product planning, design and independent reassessment. Work is optional, not
+a mandatory intermediary. Follow the same canonical rules, guarded Sandbox
+Codex routing, verification and approval gates regardless of coordinator.
+Before executing, recover the owning issue's current scope and ownership;
+never compete with an active coordinator or unresolved worker. Discussion
+alone is not authorization. See the [admin hub](docs/PROJECT_ADMIN_HUB.md#direct-dot-coordination)
+for the short handoff and continuation contract.
+
 ## Durable knowledge workflow
 
 For substantive work, follow [docs/KNOWLEDGE_WORKFLOW.md](docs/KNOWLEDGE_WORKFLOW.md)

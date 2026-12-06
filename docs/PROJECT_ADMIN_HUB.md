@@ -19,6 +19,48 @@ Start here for the conversation-level view, then follow the owning source for li
 
 This is the Vault-readable navigation layer for [#365](https://github.com/agatte/home-hub/issues/365), not a separate editable backlog or live runtime report. The journal uses reviewed dated summaries; detailed issue comments remain on GitHub. Existing scheduled Markdown delivery can carry these files without a host configuration change; current delivery must be verified separately.
 
+## Direct Dot coordination
+
+Owner-selected workflow (Dec 6, #504): discuss/design in the HomeHub Project
+or directly with Dot; assign one bounded objective through its owning issue.
+The assigned Dot may lead engineering, delegate substantive work and
+independent review through the existing guarded Sandbox Codex launcher,
+verify results, and integrate under existing scoped approvals. ChatGPT may
+assist with architecture/reassessment; native Work is optional. Do not run
+two execution coordinators for the same milestone.
+
+**Short handoff:** owning issue/PR; objective and acceptance test; scope and
+exclusions; applicable owner approval; execution owner; next exact gate.
+Link the latest canonical checkpoint rather than copying chats or mutable
+policy. Recover exact refs/worktree/task IDs from current evidence. Ask only
+at a genuine missing authority or consequential decision. No automatic
+inheritance of ChatGPT Project-only instructions is assumed: read current
+repository policy and obtain any additional owner constraints from the handoff.
+
+**Continuation:** consume bounded tool output and monitor the exact existing
+worker/review/CI while the active turn permits. Do not end merely because a
+short operation is pending. Reuse completed preflight evidence; refresh
+freshness-critical facts, avoid full registry dumps and redundant review.
+If a turn must end, persist the checkpoint and recover the same operation
+on the next supported wake. The owner approved bounded operation-specific
+one-time wakes for the #431 trial; for later milestones use only separately
+applicable authorization, verify actual availability and timing, prevent
+overlap, and stop on completion, blocker, supersession or approval gate.
+No permanent watcher, fixed hourly Work workflow, direct cross-chat
+messaging or completion-trigger capability is presumed. Notify the owner
+at completion or real exceptions, not routine transitions.
+
+**Observed evidence:** [scheduled Work trial](https://github.com/agatte/home-hub/issues/504#issuecomment-7465946522)
+ended after three preflight-only runs without dispatch; protected Sandbox
+reads succeeded. [Direct Dot trial](https://github.com/agatte/home-hub/issues/504#issuecomment-7466316233)
+delivered #653 from transfer to green master in 22m29s, with one guarded
+Write and one independent Read (configured Sol/medium), 108 tests plus
+20 subtests, zero CI reruns and zero avoidable continuation prompts.
+This demonstrates active-turn coordination, not post-turn automatic
+resumption or universal reliability. Keep #504 open for its original
+measured two-milestone and owner acceptance gates. No production or
+private-data authority follows from orchestration.
+
 ## Start with the question
 
 | Question | Where to look | Rule |

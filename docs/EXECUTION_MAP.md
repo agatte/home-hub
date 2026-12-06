@@ -16,6 +16,16 @@
 
 This file exists so a future ChatGPT/Codex session can answer **what should we do next, what is actually ready, and what model/depth is appropriate** without rediscovering the whole architecture.
 
+**Dec 6 execution routing:** [direct Dot coordination](PROJECT_ADMIN_HUB.md#direct-dot-coordination)
+is the owner-selected option for bounded assigned milestones, following the
+[#653 witness](https://github.com/agatte/home-hub/issues/504#issuecomment-7466316233).
+Use one execution owner, the same guarded Sandbox Codex routing and existing
+risk gates; Work is optional. This does not change feature priorities or
+acceptance criteria. Music #431/#254 remains open for trustworthy native
+iPhone listening; #131 stays at genuine-use acceptance. Select any other
+trial only through owner direction, record its exact scope, and preserve
+pending Music deployment/Replay activation gates.
+
 ## How to use this map
 
 1. Read `AGENTS.md` and the relevant portion of `PROJECT_SPEC.md` first.
