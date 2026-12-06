@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Optional
 
 from backend.services.lastfm_recent_seeds import RecentListeningSeedAdapter
@@ -72,11 +72,13 @@ class FamiliarMusicSuggestion:
     taste_preference: float
     reasons: tuple[str, ...]
     trust: MusicTrustDecision | None = None
+    _score_without_replay: float | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
+        score = self.score if self._score_without_replay is None else self._score_without_replay
         return {
             "candidate": self.candidate.to_dict(),
-            "score": round(self.score, 4),
+            "score": round(score, 4),
             "taste_classification": self.taste_classification,
             "taste_preference": round(self.taste_preference, 4),
             "reasons": list(self.reasons),
@@ -459,16 +461,19 @@ class MusicRequestService:
             if match.classification not in {"familiar", "proven"}:
                 continue
             class_score = 1.0 if match.classification == "proven" else 0.8
-            preference = max(-1.0, min(1.0, float(match.preference)))
-            preference_score = (preference + 1.0) / 2.0
             catalog_score = max(
                 0.0,
                 min(1.0, float(candidate.metadata.get("catalog_match_score") or 0.0)),
             )
-            score = min(1.0, 0.72 * class_score + 0.18 * preference_score + 0.10 * catalog_score)
+            def score_for(preference: float) -> float:
+                bounded = max(-1.0, min(1.0, float(preference)))
+                preference_score = (bounded + 1.0) / 2.0
+                return min(1.0, 0.72 * class_score + 0.18 * preference_score + 0.10 * catalog_score)
+
+            baseline_preference = match.baseline_preference
             reasons = [
                 "catalog-verified, Sonos-playback-capable favorite",
-                f"taste {match.classification} ({match.preference:+.2f})",
+                f"taste {match.classification} ({baseline_preference:+.2f})",
             ]
             matched = candidate.metadata.get("matched_concepts") or []
             if matched:
@@ -479,11 +484,12 @@ class MusicRequestService:
             )
             ranked.append(FamiliarMusicSuggestion(
                 candidate=candidate,
-                score=score,
+                score=score_for(match.preference),
                 taste_classification=match.classification,
-                taste_preference=match.preference,
+                taste_preference=baseline_preference,
                 reasons=tuple(reasons),
                 trust=trust,
+                _score_without_replay=score_for(baseline_preference),
             ))
         ranked.sort(key=lambda item: (-item.score, item.candidate.title.casefold()))
         note = None if ranked else "no favorite currently has enough evidence to call it familiar"

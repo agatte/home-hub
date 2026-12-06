@@ -3,6 +3,8 @@ Application configuration — reads from .env file.
 
 All secrets and environment-specific values live in .env (never committed).
 """
+import os
+import stat
 from typing import Optional
 
 from pydantic import model_validator
@@ -74,6 +76,7 @@ class Settings(BaseSettings):
     LASTFM_SHADOW_ENABLED: bool = False
     LASTFM_SHADOW_USERNAME: str = ""
     LASTFM_SHADOW_POLL_MINUTES: int = 15
+    APPLE_REPLAY_SYNC_ENABLED: bool = False
 
     # Plant App Integration
     PLANT_APP_API_URL: Optional[str] = None
@@ -212,6 +215,36 @@ class Settings(BaseSettings):
         if self.WEATHER_LONGITUDE is not None and not -180 <= self.WEATHER_LONGITUDE <= 180:
             raise ValueError("WEATHER_LONGITUDE must be between -180 and 180")
         return self
+
+
+def read_apple_replay_url() -> str | None:
+    """Open the private grant file only after the Replay opt-in check."""
+    path = DATA_DIR / "apple_replay_url"
+    posix = os.name == "posix"
+    max_url_bytes = 256
+
+    def open_posix_grant(filename: str, flags: int) -> int:
+        return os.open(filename, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    try:
+        if not posix and (path.is_symlink() or not path.is_file()):
+            return None
+        with open(path, "rb", buffering=0, opener=open_posix_grant if posix else None) as grant:
+            info = os.fstat(grant.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            if posix and (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & ~0o600):
+                return None
+            # Bound the read to 256 URL bytes, a possible CRLF and one sentinel.
+            read_limit = max_url_bytes + 3
+            payload = grant.read(read_limit)
+            if len(payload) == read_limit or grant.read(1):
+                return None
+        ending = b"\r\n" if payload.endswith(b"\r\n") else b"\n"
+        url = payload.removesuffix(ending)
+        return url.decode("ascii") if len(url) <= max_url_bytes else None
+    except (AttributeError, OSError, UnicodeError):
+        return None
 
 
 settings = Settings()

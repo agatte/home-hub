@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Protocol
 from urllib.parse import unquote_plus
@@ -109,14 +109,16 @@ class DiscoveryArtistCluster:
     matched_semantics: tuple[str, ...]
     tracks: tuple[DiscoveryTrack, ...]
     reasons: tuple[str, ...]
+    _score_without_replay: float | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
+        score = self.score if self._score_without_replay is None else self._score_without_replay
         return {
             "artist_name": self.artist_name,
             "seed_artist": self.seed_artist,
             "source": self.source,
             "source_match": round(self.source_match, 4),
-            "score": round(self.score, 4),
+            "score": round(score, 4),
             "artist_classification": self.artist_classification,
             "artist_preference": round(self.artist_preference, 4),
             "artist_depth": self.artist_depth,
@@ -168,6 +170,8 @@ class _TasteCandidate:
     media_type: str
     title: str
     metadata: dict[str, Any]
+    provider: str | None = None
+    provider_id: str | None = None
 
 
 def _empty_match() -> CandidateTasteMatch:
@@ -202,6 +206,8 @@ def _qualified_track_taste(
             _TasteCandidate(
                 media_type="track", title=track_name,
                 metadata={"artist_name": artist_name, "track_name": track_name},
+                provider=raw_track.get("provider"),
+                provider_id=raw_track.get("provider_id"),
             ),
             mode=mode,
         )
@@ -689,27 +695,13 @@ class MusicDiscoveryService:
                 artwork_url=raw_track.get("artwork_url"),
                 external_url=raw_track.get("external_url"),
                 taste_classification=track_match.classification,
-                taste_preference=track_match.preference,
-                taste_sources=track_match.sources,
+                taste_preference=track_match.baseline_preference,
+                taste_sources=track_match.baseline_sources,
             ))
         if not tracks:
             return None
 
         novelty_ratio = exploratory_count / len(tracks)
-        avg_track_preference = (
-            sum(track_preferences) / len(track_preferences)
-            if track_preferences else 0.0
-        )
-        base_score = 0.68 * source_match
-        base_score += 0.14 * artist_match.preference
-        base_score += 0.08 * avg_track_preference
-        base_score += min(0.06, 0.015 * artist_match.artist_depth)
-        if policy == "gentle":
-            base_score += 0.06 * (1.0 - novelty_ratio)
-        else:
-            base_score += 0.08 * novelty_ratio
-        base_score = max(0.0, min(1.0, base_score))
-
         semantic_match = track_semantics or SemanticMusicMatch(available=False)
         analyzer = self._semantic_analyzer
         if (source != RECENT_LISTENING_DISCOVERY_SOURCE and track_semantics is None
@@ -730,21 +722,26 @@ class MusicDiscoveryService:
                 )
             except Exception:
                 semantic_match = SemanticMusicMatch(available=False)
-        score = base_score
-        if semantic_match.available:
-            # Source/taste adjacency is still evidence, but a manually requested
-            # calm mood must not be overwhelmed by similar (possibly loud) artists.
-            # Missing/failed semantic evidence retains the exact baseline score.
-            semantic_weight = (
-                EXPLICIT_RELAX_SEMANTIC_WEIGHT
-                if explicit_intent and semantic_intent.key == "relax"
-                else 0.15
-            )
-            score = (
-                (1.0 - semantic_weight) * base_score
-                + semantic_weight * semantic_match.score
-            )
-        score = max(0.0, min(1.0, score))
+
+        def cluster_score(avg_track_preference: float) -> float:
+            score = 0.68 * source_match
+            score += 0.14 * artist_match.preference
+            score += 0.08 * avg_track_preference
+            score += min(0.06, 0.015 * artist_match.artist_depth)
+            if policy == "gentle":
+                score += 0.06 * (1.0 - novelty_ratio)
+            else:
+                score += 0.08 * novelty_ratio
+            score = max(0.0, min(1.0, score))
+            if semantic_match.available:
+                # Deliberate calm requests give semantic fit more weight than adjacency.
+                semantic_weight = (
+                    EXPLICIT_RELAX_SEMANTIC_WEIGHT
+                    if explicit_intent and semantic_intent.key == "relax"
+                    else 0.15
+                )
+                score = (1.0 - semantic_weight) * score + semantic_weight * semantic_match.score
+            return max(0.0, min(1.0, score))
 
         source_reason = (
             f"Last.fm mood-tag candidate: {seed_artist.removeprefix('tag:').strip()}"
@@ -794,7 +791,7 @@ class MusicDiscoveryService:
             seed_artist=seed_artist,
             source=source,
             source_match=source_match,
-            score=score,
+            score=cluster_score(sum(track_preferences) / len(tracks)),
             artist_classification=artist_match.classification,
             artist_preference=artist_match.preference,
             artist_depth=artist_match.artist_depth,
@@ -808,4 +805,7 @@ class MusicDiscoveryService:
             ),
             tracks=tuple(tracks),
             reasons=tuple(reasons),
+            _score_without_replay=cluster_score(
+                sum(track.taste_preference for track in tracks) / len(tracks)
+            ),
         )
