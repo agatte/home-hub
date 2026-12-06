@@ -12,6 +12,7 @@ from urllib.request import Request
 from backend.services.apple_music_lastfm_recent_source import (
     MAX_TRACKS,
     LastFmRecentUnavailable,
+    RecentHTTPS,
     _read_recent_tracks,
 )
 from backend.services.apple_music_lastfm_shadow_feasibility import (
@@ -57,17 +58,19 @@ class RecentListeningAssertion:
 class LastFmNamedRecentSource:
     """One bounded recent page per read, with caller-supplied account and transport."""
 
-    __slots__ = ("_username", "_api_key", "_fetch_bytes", "_limit")
+    __slots__ = ("_username", "_api_key", "_fetch_bytes", "_limit", "_read_https")
 
     def __init__(
         self, username: str, api_key: str, *,
         fetch_bytes: Callable[[Request], bytes] | None = None,
         limit: int = MAX_TRACKS,
+        read_https: RecentHTTPS | None = None,
     ) -> None:
         self._username = username
         self._api_key = api_key
         self._fetch_bytes = fetch_bytes
         self._limit = limit
+        self._read_https = read_https
 
     def __reduce_ex__(self, protocol):
         raise LastFmRecentUnavailable()
@@ -80,7 +83,7 @@ class LastFmNamedRecentSource:
                 raise LastFmRecentUnavailable()
             _, meta, tracks = _read_recent_tracks(
                 self._username, self._api_key, self._limit, self._fetch_bytes,
-                still_authorized=still_authorized,
+                still_authorized=still_authorized, read_https=self._read_https,
             )
             if meta.get("page", "1") != "1":
                 raise LastFmRecentUnavailable()

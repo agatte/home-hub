@@ -224,12 +224,14 @@ class MusicDiscoveryService:
         semantic_analyzer: Optional[MusicSemanticAnalyzer] = None,
         intent_resolver: Optional[DeterministicSemanticIntentResolver] = None,
         playable_catalog: Optional[MusicCatalog] = None,
+        recent_seed_only: bool = False,
     ) -> None:
         self._source = source
         self._taste_provider = taste_provider
         self._semantic_analyzer = semantic_analyzer
         self._intent_resolver = intent_resolver or DeterministicSemanticIntentResolver()
         self._playable_catalog = playable_catalog
+        self._recent_seed_only = recent_seed_only
         self._source_cache: dict[
             tuple[str, int, int, Optional[str]], tuple[datetime, list[dict]]
         ] = {}
@@ -300,7 +302,9 @@ class MusicDiscoveryService:
         source_cache_hit = False
         raw: list[dict]
         cached = self._source_cache.get(cache_key)
-        if cached is not None and now - cached[0] <= DISCOVERY_SOURCE_CACHE_TTL:
+        if self._recent_seed_only:
+            raw = []
+        elif cached is not None and now - cached[0] <= DISCOVERY_SOURCE_CACHE_TTL:
             raw = list(cached[1])
             source_cache_hit = True
         else:
@@ -352,10 +356,12 @@ class MusicDiscoveryService:
 
         snapshot = None
         taste_note = None
-        if raw:
+        if raw or self._recent_seed_only:
             try:
                 snapshot = await self._taste_provider.snapshot()
             except Exception as exc:
+                if self._recent_seed_only:
+                    raise
                 taste_note = f"taste snapshot unavailable: {type(exc).__name__}"
 
         clusters: list[DiscoveryArtistCluster] = []

@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass, replace
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from backend.services.lastfm_recent_seeds import RecentListeningSeedAdapter
-from backend.services.music_curator import MusicIntent
 from backend.services.music_discovery import MusicDiscoveryResult, MusicDiscoveryService
 from backend.services.music_semantics import DeterministicSemanticIntentResolver
 from backend.services.music_taste import MusicTasteProvider
 from backend.services.music_trust import MusicApprovalService, MusicTrustDecision, MusicTrustPolicy
 from backend.services.playlist_catalog import MusicCatalog, VerifiedMusicCandidate
+
+if TYPE_CHECKING:
+    from backend.services.music_curator import MusicIntent
 
 REQUEST_KINDS = ("familiar", "discovery", "mood", "recommendation")
 REQUEST_MODES = ("general", "gameday", "social", "gaming", "working", "relax")
@@ -328,6 +330,8 @@ class MusicRequestService:
         if not provider or not provider_id:
             raise ValueError("provider and provider_id are required")
 
+        from backend.services.music_curator import MusicIntent
+
         identity_intent = MusicIntent(
             energy=0.5, familiarity=1.0, novelty=0.0, nostalgia=0.5,
             singalong=0.5, aggressiveness=0.3, background_focus=0.5,
@@ -486,6 +490,8 @@ class MusicRequestService:
         return tuple(ranked[:limit]), note
 
     def _catalog_intent(self, resolved: ResolvedMusicRequest) -> MusicIntent:
+        from backend.services.music_curator import MusicIntent
+
         concepts = resolved.semantic_concepts
         return MusicIntent(
             energy=0.5,

@@ -12,6 +12,29 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-05 — Owner terminal recommendation preview (#431)
+
+The owner selected a one-shot trial of the real recommendation pipeline.
+[Bridge #649](https://github.com/agatte/home-hub/pull/649) merged at
+`5bdc239d55c818c5282349f8ed5222450ca43859`. The terminal runner applies
+canonical taste, imported profile and exact approval evidence from an
+owner-supplied offline snapshot. It uses seeded discovery only to avoid the
+ordinary baseline's separate queries. Output is local catalog suggestions.
+The implementation and disposable provider/database verification are in
+`431-owner-preview-20261205`. The actual owner trial has yet to run.
+
+The local candidate addresses the three independent review findings with
+explicit preview TLS trust, a grant recheck at dispatch, and a shared
+deadline and interruption for SQLite preflight and canonical queries.
+Guarded Windows checks passed 170 tests and 15 subtests with disposable
+SQLite snapshots and mocked providers.
+[Independent findings](https://github.com/agatte/home-hub/issues/431#issuecomment-7446899472).
+
+**Next:** Coordinator verification under the owner's conditional integration
+approval. The later trial requires the owner, a consistent rollback-journal
+snapshot, a Last.fm key entered at the hidden prompt and explicit per-run
+consent. [Owner instructions](APPLE_MUSIC_LASTFM_NO_DEVELOPER_FEASIBILITY_431.md#owner-terminal-preview-2026-12-05) · [Conditional approval](https://github.com/agatte/home-hub/issues/431#issuecomment-7443803828).
+
 ### 2026-12-05 - Confirmed preference activation candidate (#131)
 
 [Stage 1 #647](https://github.com/agatte/home-hub/pull/647) merged and deployed at `d618bc903b68c5dac5ea1a5f76a8fb53d9d6236b`. Exact master CI passed, Latitude backend and tunnel active, build `d618bc90` healthy, invocation journal errors zero. Before and after: legacy, persistence unblocked, 15 stored contexts and 20 fixture-context entries. [Deployment](https://github.com/agatte/home-hub/issues/131#issuecomment-7439256092) and [owner browser witness](https://github.com/agatte/home-hub/issues/131#issuecomment-7439309023) establish the hardened Stage 1 operational rollback baseline; counts do not prove identical values or a live rollback exercise.
