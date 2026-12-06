@@ -55,6 +55,10 @@ def test_interleaves_verified_favorites_albums_and_exact_artist_mixes():
     mix = result["choices"][1]
     assert mix["id"] == "artist_mix:12,21"
     assert [track["artist"] for track in mix["tracks"]] == ["Example Artist", "Other"]
+    assert [track["apple_music_url"] for track in mix["tracks"]] == [
+        "https://music.apple.com/us/album/example/1?i=12",
+        "https://music.apple.com/us/album/example/1?i=21",
+    ]
     album = result["choices"][2]
     assert album["id"] == "itunes_album:100"
     assert album["apple_music_url"] == "https://music.apple.com/us/album/example/100"
@@ -121,3 +125,42 @@ def test_playable_artist_keeps_album_destination():
     assert _build(cluster, limit=1)["choices"][0]["kind"] == "artist_mix"
     crowded = _build(cluster, favorites=[_favorite("1"), _favorite("2")], limit=2)
     assert [c["kind"] for c in crowded["choices"]] == ["favorite", "album"]
+
+
+def test_artist_mix_strips_non_catalog_parameters_and_keeps_exact_song_destinations():
+    result = _build(_cluster(
+        {**_track(), "playback_reference": "https://music.apple.com/us/album/example/1?i=12&uo=4#fragment"},
+        {**_track("13"), "playback_reference": "https://music.apple.com/gb/song/other-song/13?at=abc"},
+    ))
+    mix = next(choice for choice in result["choices"] if choice["kind"] == "artist_mix")
+    assert [track["apple_music_url"] for track in mix["tracks"]] == [
+        "https://music.apple.com/us/album/example/1?i=12",
+        "https://music.apple.com/gb/song/other-song/13",
+    ]
+    assert mix["apple_music_url"] is None
+    assert result["actuation_allowed"] is False
+
+
+def test_external_destination_abstains_without_changing_existing_mix_members(monkeypatch):
+    from backend.services.sonos_service import SonosService
+
+    # Even if the separate playback parser treats these as exact, the browser
+    # destination must independently reject aliases and ambiguous identities.
+    monkeypatch.setattr(SonosService, "_canonical_apple_music_share_link",
+                        staticmethod(lambda ref: "song:13" if ref.endswith("/13") else "song:12"))
+    for unsafe in (
+        "https://music.apple.com/us/album/example/1?i=12&i=12",
+        "https://music.apple.com/us/album/example/1?i=99",
+        "https://music.apple.com/us/song/example/99?i=12",
+        "https://music.apple.com.evil.example/us/song/example/12",
+        "http://music.apple.com/us/song/example/12",
+        "https://music.apple.com@evil.example/us/song/example/12",
+    ):
+        result = _build(_cluster(
+            {**_track(), "playback_reference": unsafe},
+            {**_track("13"), "playback_reference": "https://music.apple.com/us/song/example/13"},
+        ))
+        mix = next(choice for choice in result["choices"] if choice["kind"] == "artist_mix")
+        first, second = mix["tracks"]
+        assert first["provider_id"] == "12" and "apple_music_url" not in first
+        assert second["apple_music_url"] == "https://music.apple.com/us/song/example/13"

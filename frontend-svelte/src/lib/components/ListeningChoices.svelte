@@ -170,6 +170,23 @@
     }
   }
 
+  /** @param {any} track */
+  function trackLink(track) {
+    const id = track?.provider_id
+    const raw = track?.apple_music_url
+    if (track?.provider !== 'itunes_search' || typeof id !== 'string' || !/^[0-9]+$/.test(id) || typeof raw !== 'string') return null
+    try {
+      const url = new URL(raw)
+      if (url.href !== raw || url.protocol !== 'https:' || !['music.apple.com', 'itunes.apple.com'].includes(url.host) || url.username || url.password || url.hash) return null
+      const match = url.pathname.match(/^\/[a-z]{2}\/(song|album)\/(?:[\w.%~-]+\/)?(?:id)?([0-9]+)$/)
+      if (!match) return null
+      const [, kind, pageId] = match
+      return (kind === 'song' ? pageId === id && !url.search : url.search === '?i=' + id) ? url.href : null
+    } catch {
+      return null
+    }
+  }
+
   /** @param {any} choice */
   function subtitle(choice) {
     if (choice.kind === 'favorite') return 'Sonos favorite'
@@ -223,7 +240,21 @@
               {#if choice.familiarity === 'familiar' || choice.familiarity === 'proven'}<span class="taste">{choice.kind === 'favorite' ? 'Familiar to you' : 'Familiar artist'}</span>{:else if choice.familiarity === 'exploratory'}<span class="taste">Explore this artist</span>{/if}
               {#if choice.kind === 'album' && choice.matched_track}<p>Suggested from {choice.matched_track}</p>{/if}
               {#if choice.kind === 'artist_mix'}
-                <details><summary>View mix</summary><ul>{#each choice.tracks || [] as track}<li>{track.title}{#if track.artist} ? {track.artist}{/if}</li>{/each}</ul></details>
+                <details>
+                  <summary>View mix</summary>
+                  <ul>
+                    {#each choice.tracks || [] as track}
+                      {@const href = trackLink(track)}
+                      <li>
+                        <span>{track.title}{#if track.artist} · {track.artist}{/if}</span>
+                        {#if href}
+                          <a class="track-link" {href} target="_blank" rel="noopener noreferrer"
+                            aria-label={`Open ${track.title} in Apple Music`}>Open in Apple Music <ArrowUpRight size={13} aria-hidden="true"/></a>
+                        {/if}
+                      </li>
+                    {/each}
+                  </ul>
+                </details>
               {/if}
               {#if albumLink(choice)}
                 <a class="open external" href={albumLink(choice) || undefined} target="_blank" rel="noopener noreferrer">Open album in Apple Music (external) <ArrowUpRight size={15}/></a>
@@ -285,6 +316,7 @@
   .choice details {font-size:12px;color:var(--hh-muted);}
   .choice summary {cursor:pointer;min-height:44px;display:list-item;padding:10px 0;}
   .choice ul {padding-left:16px;}
+  .track-link {display:flex;align-items:center;gap:5px;min-height:44px;width:fit-content;max-width:100%;color:var(--hh-accent);}
   .open {width:100%;justify-self:start;text-align:center;box-sizing:border-box;}
   .open.external {color:var(--hh-ink);background:var(--hh-control);border-color:var(--hh-line);}
   .footnote {display:flex;align-items:flex-start;gap:8px;}
