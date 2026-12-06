@@ -23,6 +23,19 @@ The Windows `HomeHub Knowledge Vault` is a **read-oriented Obsidian snapshot** o
 
 Read a **specific** issue/spec or code surface rather than indexing the entire repo by default. At the start of substantive HomeHub work, retrieve current GitHub `AGENTS.md`, this workflow and `PROJECT_ADMIN_HUB.md`, then only task-relevant specs, owning issues/PRs and newest relevant comments. On a new chat, confirm GitHub `master`, local branch/worktree, issue/PR head and applicable gates before resuming an old handoff. Resolve dated status conflicts using newer primary evidence; an open issue can mean residual acceptance after functional success. Do not ask the user to repeat retrievable history before attempting connected GitHub retrieval. If access fails, identify the failed read and uncertainty. Before a new Sandbox worker, inspect its persistent registry per [LOCAL_WORKSPACE.md](LOCAL_WORKSPACE.md). At handoff, preserve decisions/evidence and next steps in the owning authority. Merely reading this guidance does not prove fresh-chat recovery or host acceptance.
 
+### Cross-agent handoff
+
+ChatGPT Project, Dot, Work and Codex share the existing canonical sources,
+not a parallel memory store. Use the [short handoff contract](PROJECT_ADMIN_HUB.md#direct-dot-coordination);
+record execution ownership and the applicable scope/approval in the owning
+issue before delegation or transfer. Recover current Git/worktree/task/CI
+evidence before resuming; do not dispatch a second coordinator or worker
+on ambiguous ownership. Record a terminal outcome or an exact outstanding
+operation and next gate before ending a turn. Do not assume a checkpoint
+automatically wakes another chat. Preserve material decisions and lessons
+in reviewed journal/spec updates for normal Vault delivery, not raw chat
+exports. Verify actual Vault freshness separately; do not edit the mirror.
+
 ## Three checkpoints for substantive tasks
 
 ### 1. Before work — orient

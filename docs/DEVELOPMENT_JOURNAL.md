@@ -12,6 +12,26 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-06 — Direct Dot orchestration (#504)
+
+The owner selected direct Dot coordination after a native Work trial
+completed three preflight-only executions without launching a worker.
+Sandbox reads and launcher identity checks succeeded; premature turn
+completion and hourly continuation gaps caused the observed stall.
+[Work trial closure](https://github.com/agatte/home-hub/issues/504#issuecomment-7465946522).
+
+Direct Dot ownership then delivered the real #431 synthetic evaluator
+([#653](https://github.com/agatte/home-hub/pull/653)): transfer to merge
+17m08s, to green master 22m29s, one guarded implementation and one independent
+review, 108 tests plus 20 subtests, zero CI reruns or avoidable owner
+continuation prompts. The owner reported receiving the completion
+notification. [Trial evidence](https://github.com/agatte/home-hub/issues/504#issuecomment-7466316233).
+No fallback wake was needed; post-turn resumption is untested. Adopt
+the [direct coordination contract](PROJECT_ADMIN_HUB.md#direct-dot-coordination)
+for assigned milestones, with Work optional and no additional permissions.
+Original #504 acceptance, a second genuine trial, natural Vault delivery
+of this change and real Music capture acceptance remain separate gates.
+
 ### 2026-12-06 — Native iPhone listening evidence qualification (#431)
 
 The local evaluator matches fictional capture receipts to a bounded
