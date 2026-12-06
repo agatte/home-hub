@@ -12,6 +12,29 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-06 — Bounded Journal incident inspection (#14 / #504)
+
+The Journal candidate reads the selected Indianapolis calendar day through
+the existing activity, lighting and Sonos feeds. Each source reads at most
+six overlapping pages. An exhausted query or a page that reaches past the
+day's start can yield a bounded result. A rolling cutoff inside the day,
+truncation, page drift or a tie spanning pages leaves coverage incomplete.
+Offset queries cannot establish a stable snapshot. Review clarified that
+recorded legacy modes can differ from the effective house state or activity
+during an Away hold. The Journal labels those modes and ScreenSync triggers
+as recorded evidence and keeps zero distinct from missing light settings.
+Indianapolis clock times include EDT or EST. Paging and timeline ordering
+retain the microseconds supplied by the feeds.
+
+Sandbox verification passed the 21 existing event-query tests, 18 targeted
+frontend tests, Svelte diagnostics, production build, and synthetic compiled
+desktop and mobile checks. This is source-only verification, not a deploy,
+real incident reconstruction or evidence of physical light changes. Broader
+#14 acceptance remains open. See the [owner scope](https://github.com/agatte/home-hub/issues/14#issuecomment-7466544135),
+[independent review](https://github.com/agatte/home-hub/issues/14#issuecomment-7466894232),
+and [delivery trial](https://github.com/agatte/home-hub/issues/504) for exact
+integration evidence.
+
 ### 2026-12-06 — Direct Dot orchestration (#504)
 
 The owner selected direct Dot coordination after a native Work trial

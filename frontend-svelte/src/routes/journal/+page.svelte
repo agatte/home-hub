@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import { BookOpen, CalendarDays, Lightbulb, Music, Activity, RefreshCw, ChevronLeft, ChevronRight } from 'lucide-svelte'
   import { apiGet, apiPost } from '$lib/api.js'
-  import { JOURNAL_FEEDS, journalLocalDate, journalYesterday, journalDateLabel, journalMomentTime, parseJournalFeed, journalDayMoments } from '$lib/quietAtlas/journalMoments.js'
+  import { JOURNAL_DAYS, JOURNAL_FEEDS, journalLocalDate, shiftJournalDate, journalYesterday, journalDateLabel, journalMomentTime, journalDayBounds, compareJournalInstants, readJournalDay } from '$lib/quietAtlas/journalMoments.js'
 
   /** @type {{date:string,size_bytes:number,modified_utc:string}[]} */
   let entries = []
@@ -17,26 +17,26 @@
   let alive = false
   let filter = 'all'
   let visibleLimit = 12
-  /** @type {Array<{kind:string,report:ReturnType<typeof parseJournalFeed>}>} */
+  let momentsRequest = 0
+  let summaryRequest = 0
+  /** @type {Awaited<ReturnType<typeof readJournalDay>>[]} */
   let feeds = []
   const filters = [{id:'all',label:'All moments'},{id:'activity',label:'Activity'},{id:'lights',label:'Lighting'},{id:'sonos',label:'Music'}]
   const icons = {activity:Activity,lights:Lightbulb,sonos:Music}
-  const recentDates = Array.from({length:7},(_,i)=>{
-    const d=new Date(journalLocalDate(new Date())+'T12:00:00Z')
-    d.setUTCDate(d.getUTCDate()-i)
-    return d.toISOString().slice(0,10)
-  })
+  const coverageLabels = {bounded:'Bounded result',partial:'Incomplete',unavailable:'Unavailable'}
+  const recentDates = Array.from({length:JOURNAL_DAYS},(_,i)=>shiftJournalDate(activeDate,-i))
   $: dates = [...new Set([...recentDates,...entries.map(e=>e.date)])].sort().reverse()
   $: activeIndex = dates.indexOf(activeDate)
   $: hasSummary = entries.some(e=>e.date===activeDate)
   $: inRecentWindow = recentDates.includes(activeDate)
-  $: day = journalDayMoments(feeds,activeDate,filter)
+  $: visibleFeeds = feeds.filter(feed=>filter==='all'||feed.kind===filter)
+  $: moments = visibleFeeds.flatMap(feed=>feed.items).sort((a,b)=>compareJournalInstants(b,a)||a.key.localeCompare(b.key))
   $: busy = listLoading || loading || regenerating
 
   onMount(() => {
     alive = true
-    void loadEntries().then(()=>{if(alive)void selectDate(activeDate)})
-    void loadMoments()
+    void loadEntries().then(()=>{if(alive)void loadSummary(activeDate)})
+    void loadMoments(activeDate)
     return ()=>{alive=false}
   })
 
@@ -60,30 +60,41 @@
     }
   }
 
-  async function loadMoments() {
-    momentsLoading=true
+  /** @param {string} date */
+  async function loadMoments(date) {
+    const request = ++momentsRequest
+    const current = () => alive && request === momentsRequest
     feeds=[]
-    const reports=await Promise.all(JOURNAL_FEEDS.map(async feed=>{
-      try{return {kind:feed.kind,report:parseJournalFeed(feed.kind,await apiGet(feed.path))}}
-      catch{return {kind:feed.kind,report:null}}
-    }))
-    if(alive){feeds=reports;momentsLoading=false}
+    momentsLoading=recentDates.includes(date)
+    if(!momentsLoading)return
+    const bounds = journalDayBounds(date)
+    const reports = await Promise.all(JOURNAL_FEEDS.map(feed=>readJournalDay(apiGet,feed.kind,bounds,current)))
+    if(current()){feeds=reports;momentsLoading=false}
   }
 
   /** @param {string} date */
   async function selectDate(date) {
     if(!validDate(date))return
-    activeDate=date;markdown='';loadError='';filter='all';visibleLimit=12
+    activeDate=date;filter='all';visibleLimit=12
+    void loadMoments(date)
+    await loadSummary(date)
+  }
+
+  /** @param {string} date */
+  async function loadSummary(date) {
+    const request = ++summaryRequest
+    const current = () => alive && request === summaryRequest
+    markdown='';loadError=''
     if(!entries.some(e=>e.date===date)){loading=false;return}
     loading=true
     try {
       const data=/** @type {any} */(await apiGet(`/api/journal/${date}`))
       if(data?.date!==date||typeof data.markdown!=='string')throw Error('Invalid journal entry')
-      if(alive&&activeDate===date)markdown=data.markdown
+      if(current())markdown=data.markdown
     } catch {
-      if(alive&&activeDate===date)loadError='Saved summary unavailable'
+      if(current())loadError='Saved summary unavailable'
     } finally {
-      if(alive&&activeDate===date)loading=false
+      if(current())loading=false
     }
   }
 
@@ -190,37 +201,59 @@
 
   <section class="moments-section" aria-labelledby="moments-title" aria-busy={momentsLoading}>
     <div class="section-head"><div><p class="eyebrow">RECORDED HISTORY</p><h2 id="moments-title">Moments of the day</h2></div>
-      {#if inRecentWindow}<button class="rail-action" type="button" disabled={momentsLoading} on:click={loadMoments}><RefreshCw size={15} aria-hidden="true"/> Refresh</button>{/if}
+      {#if inRecentWindow}<button class="rail-action" type="button" disabled={momentsLoading} on:click={()=>loadMoments(activeDate)}><RefreshCw size={15} aria-hidden="true"/> Refresh</button>{/if}
     </div>
     {#if !inRecentWindow}
       <p class="notice">Recent event details are available for the latest seven calendar dates. The saved summary below is your archive for older days.</p>
     {:else if momentsLoading}
       <p class="notice" role="status">Reading recorded moments…</p>
     {:else}
-      <p class="coverage">Latest 50 records per category from the past seven days. Counts reflect only sampled records for this date, not complete daily totals.</p>
-      {#if day.unavailable>0}<p class="notice warning" role="status">Some history is unavailable: {feeds.filter(f=>!f.report).map(f=>JOURNAL_FEEDS.find(x=>x.kind===f.kind)?.label||f.kind).join(', ')}.</p>{/if}
-      {#if day.limited}<p class="notice">Some feeds contain more records than this sample. Older moments may be missing.</p>{/if}
+      <p class="coverage">Counts show moments found in the recent logs. Even a bounded result can miss records as logs change or age out.</p>
+      <p class="coverage">Recorded modes may differ from the effective house state or activity. Light settings show recorded values only.</p>
       <div class="moment-counts">
-        {#each JOURNAL_FEEDS as feed}
-          <div class="count-card"><span>{feed.label}</span><strong>{feeds.find(f=>f.kind===feed.kind)?.report ? day.counts[/** @type {'activity'|'lights'|'sonos'} */(feed.kind)] : '—'}</strong><small>Sample records</small></div>
+        {#each feeds as feed, index (feed.kind)}
+          <div class="count-card"><span>{JOURNAL_FEEDS[index].label}</span><strong>{feed.coverage==='bounded'||feed.items.length ? feed.items.length : '—'}</strong><small>{coverageLabels[feed.coverage]}</small></div>
         {/each}
       </div>
       <div class="filters" role="group" aria-label="Filter moments">
         {#each filters as item}<button type="button" aria-pressed={filter===item.id} class:active={filter===item.id} on:click={()=>{filter=item.id;visibleLimit=12}}>{item.label}</button>{/each}
       </div>
-      {#if day.items.length}
+      {#if moments.length}
         <ol class="timeline">
-          {#each day.items.slice(0,visibleLimit) as item (item.key)}
+          {#each moments.slice(0,visibleLimit) as item (item.key)}
             <li data-palette={item.palette}>
               <time datetime={new Date(item.at).toISOString()}>{journalMomentTime(item.at)}</time>
               <span class="moment-icon"><svelte:component this={icons[/** @type {'activity'|'lights'|'sonos'} */(item.kind)]} size={18} aria-hidden="true"/></span>
-              <div class="moment-copy"><strong>{item.title}</strong>{#if item.detail}<p>{item.detail}</p>{/if}<small>{item.source}</small></div>
+              <div class="moment-copy">
+                <strong>{item.title}</strong>
+                {#if item.detail}<p>{item.detail}</p>{/if}
+                <small>{item.kind==='activity'?'Source · ':item.kind==='lights'?'Recorded trigger · ':''}{item.source}</small>
+                {#if item.settings}
+                  {#if item.settings.length}
+                    <dl class="light-settings" aria-label="Recorded light settings">
+                      {#each item.settings as setting (setting.label)}
+                        <div><dt>{setting.label}</dt><dd>Before {setting.before ?? 'not recorded'} · After {setting.after ?? 'not recorded'}</dd></div>
+                      {/each}
+                    </dl>
+                  {:else}
+                    <p>Before and after settings were not recorded.</p>
+                  {/if}
+                {/if}
+              </div>
             </li>
           {/each}
         </ol>
-        {#if day.items.length>visibleLimit}<button type="button" class="rail-action latest" on:click={()=>visibleLimit+=12}>Show more moments ({day.items.length-visibleLimit} remaining)</button>{/if}
+        {#if moments.length>visibleLimit}<button type="button" class="rail-action latest" on:click={()=>visibleLimit+=12}>Show more moments ({moments.length-visibleLimit} remaining)</button>{/if}
       {:else}
-        <p class="notice">{day.unavailable===feeds.length?'Moment history unavailable.':'No displayable moments in this sample for the selected date and filter.'}</p>
+        {#if visibleFeeds.every(feed=>feed.coverage==='unavailable')}
+          <p class="notice">Moment history unavailable for this date and filter.</p>
+        {:else if visibleFeeds.some(feed=>feed.coverage!=='bounded')}
+          <p class="notice">No moments found in the available results. History is incomplete for this date and filter.</p>
+        {:else if visibleFeeds.some(feed=>feed.recorded>0)}
+          <p class="notice">The bounded results contain records without displayable moments.</p>
+        {:else}
+          <p class="notice">No records for this date and filter in the bounded results.</p>
+        {/if}
       {/if}
     {/if}
   </section>
@@ -278,13 +311,16 @@
   .filters,.summary-actions{display:flex;gap:7px;flex-wrap:wrap}
   .filters button.active{border-color:var(--hh-accent);color:var(--hh-accent)}
   .timeline{list-style:none;display:grid;gap:0;padding:0;margin:0}
-  .timeline li{position:relative;display:grid;grid-template-columns:70px 36px minmax(0,1fr);gap:10px;align-items:start;padding:13px 0;border-bottom:1px solid var(--hh-line)}
+  .timeline li{position:relative;display:grid;grid-template-columns:84px 36px minmax(0,1fr);gap:10px;align-items:start;padding:13px 0;border-bottom:1px solid var(--hh-line)}
   .timeline li:last-child{border-bottom:0}
   .timeline time{font-size:12px;color:var(--hh-muted);padding-top:10px;font-variant-numeric:tabular-nums}
   .moment-icon{display:grid;place-items:center;width:36px;height:36px;border-radius:12px;background:var(--hh-expressive,var(--hh-control));color:var(--event-accent,var(--hh-accent))}
   .moment-copy{display:grid;gap:4px;min-width:0;padding-top:2px}
   .moment-copy strong{font-size:14px;font-weight:650;line-height:1.4}
   .moment-copy p,.moment-copy small{color:var(--hh-muted);font-size:12px;line-height:1.45}
+  .light-settings{display:grid;gap:6px;margin:4px 0 0;font-size:12px;line-height:1.45}
+  .light-settings dt{font-weight:650}
+  .light-settings dd{margin:0;color:var(--hh-muted)}
   .journal-content{min-width:0;border-top:1px solid var(--hh-line);padding-top:18px}
   .journal-content :global(h1){font:400 clamp(24px,4vw,34px)/1.2 var(--hh-display);margin:0 0 18px}
   .journal-content :global(h2){font:650 15px/1.4 var(--hh-font);color:var(--hh-accent);margin:24px 0 10px}
@@ -294,5 +330,5 @@
   .journal-content :global(em){color:var(--hh-muted)}
   .latest{justify-self:start}
   @media(min-width:1080px){.day-header{grid-template-columns:1fr minmax(280px,.85fr);align-items:center}}
-  @media(max-width:600px){.journal-workspace{padding:18px 12px 32px;gap:12px}.count-card{padding:12px 8px}.timeline li{grid-template-columns:59px 32px minmax(0,1fr);gap:8px}.moment-icon{width:32px;height:32px}.timeline time{font-size:11px}}
+  @media(max-width:600px){.journal-workspace{padding:18px 12px 32px;gap:12px}.count-card{padding:12px 8px}.timeline li{grid-template-columns:76px 32px minmax(0,1fr);gap:8px}.moment-icon{width:32px;height:32px}.timeline time{font-size:11px}}
 </style>
