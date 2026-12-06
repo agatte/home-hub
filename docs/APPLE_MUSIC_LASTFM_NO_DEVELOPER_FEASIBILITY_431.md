@@ -264,6 +264,66 @@ Music app during travel should eventually improve HomeHub suggestions with
 zero presence/room or Sonos actuation. Neither this fictional module nor
 the manual export satisfies that real-world outcome.
 
+## Native iPhone listening evidence qualification
+
+`backend.services.apple_music_listening_evidence.evaluate_listening_evidence`
+compares one fictional session with normalized fictional capture receipts in
+memory. It accepts up to 128 non-overlapping ground-truth plays in a four-hour
+session and 256 receipts on a session-relative integer second clock. Track keys
+and optional stable receipt keys use the `synthetic:` namespace. Declare each
+play's start, end and outcome (completed, early skip or partial), and annotate
+any pause/resume intervals within that play. The session's half-open time
+window and the gaps between its plays define the no-play controls.
+
+The evaluator pairs a receipt and play only when they are each other's sole
+candidate and the receipt has a known exact track key. Only a directly observed
+start can narrow candidates by time, using a predeclared tolerance of 0–30
+seconds. Missing, estimated and ambiguous start evidence can support a
+unique track match without supplying timing. If several plays or receipts
+remain plausible, coverage stays unknown. Identical assertions with the
+same stable receipt key count as retries even if they arrived at different
+times. Distinct keys and equal timestamps do not prove retries, and a key
+with conflicting assertions cannot earn a match.
+
+The report gives matched, missing and unknown counts by ground-truth outcome,
+plus the pause/resume subset. A match to a skip or partial listen is a capture
+of that test case. Pause/resume counts describe capture of the play containing
+the pause, with no second ground-truth play at resume. A known-track receipt
+with an observed start in a no-play gap and no candidate counts as a false
+positive. Unresolved receipts stay unknown and direct starts outside the
+session have their own counter. Timing output gives the sample count, sum and
+maximum of absolute error for matched direct starts within tolerance. Both
+error statistics are null with no samples. This matched sample cannot estimate
+error over missing or excluded starts. Arrival time never affects matching or
+timing.
+
+### Future owner-present controlled evaluation
+
+1. After separate device and capture-source authorization, predeclare a short
+   session for each combination of foreground vs background/locked and saved
+   library vs streamed non-library tracks in the native Music app. Specify
+   the phone and capture app state, the session clock and tolerance, the
+   receipt collection cutoff, and the coverage, false-positive and timing
+   criteria before looking at the results. Distinguish any force-quit or
+   disconnected/catch-up run as its own condition.
+2. Use a scripted order with complete plays, a deliberate repeat of the same
+   track, a quick skip, a longer stopped partial listen, a pause then resume
+   within one play, and a no-play control away from the start tolerance
+   boundaries. Record actual start and end, pause and resume, and outcome
+   independently of the capture source. Keep other listeners and playback
+   sources out of the controlled window.
+3. Within the approved local review, associate capture observations with the
+   test set using independently supported identities. Deduplicate only with
+   documented stable receipt evidence. Record start provenance and clock
+   resolution explicitly. Treat an opaque scrobble time as ambiguous and keep
+   delayed receipt arrival separate. Report per-condition aggregate coverage,
+   false positives, duplicates, unknowns and timing sample/error counts.
+   Share no titles, identifiers, exact timestamps, screenshots or raw receipts.
+
+The regression fixtures exercise the matching and reporting contract offline.
+Provider accuracy, locked/background behavior and original #431 acceptance
+remain to be established through separately authorized evidence.
+
 ## Offline canonical ranking preview � #431 bounded development milestone
 
 `python -B scripts/demo_lastfm_taste_preview.py` runs a wholly synthetic,
