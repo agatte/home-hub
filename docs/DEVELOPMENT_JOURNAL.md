@@ -12,6 +12,23 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-06 — Native iPhone listening evidence qualification (#431)
+
+The local evaluator matches fictional capture receipts to a bounded
+ground-truth session and reports coverage, duplicates, no-play false positives,
+unknowns and timing error as aggregates. Receipt arrival carries no start
+evidence. Repeated plays require distinct, unambiguous matches. The
+[controlled evaluation procedure](APPLE_MUSIC_LASTFM_NO_DEVELOPER_FEASIBILITY_431.md#future-owner-present-controlled-evaluation)
+specifies a future owner-present test of locked/background and library coverage.
+
+The Sandbox implementation used an isolated checkout. Coordinator
+verification passed 108 tests plus 20 subtests and Ruff; a separate Codex
+review found no blockers. [Implementation and review evidence](https://github.com/agatte/home-hub/issues/431#issuecomment-7466104048).
+
+**Next:** Separately approved controlled iPhone qualification.
+The synthetic checks leave iPhone and provider accuracy and original #431
+acceptance open. [Owner scope](https://github.com/agatte/home-hub/issues/431#issuecomment-7465978495)
+
 ### 2026-12-05 — Apple Replay capture and local rank evidence (#431)
 
 The owner approved weekly capture from a single annual Replay share link after
