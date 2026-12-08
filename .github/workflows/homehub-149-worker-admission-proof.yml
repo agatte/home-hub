@@ -1,0 +1,40 @@
+name: HomeHub 149 worker admission proof (temporary)
+on:
+  push:
+    branches: ['verify/149-worker-admission-20261208']
+    paths: ['.github/workflows/homehub-149-worker-admission-proof.yml']
+permissions:
+  contents: read
+jobs:
+  isolated-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13.18'
+      - name: Prepare pinned public packages in the temporary runner
+        shell: bash
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PIP_CONFIG_FILE=/dev/null python -m pip install --disable-pip-version-check --no-cache-dir --index-url https://pypi.org/simple uvicorn==0.44.0 pytest==9.1.1
+      - name: Verify exact candidate and run isolated lock tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = '9a38278eda7ded98ff3030a32402bbd912649ddb'
+          sha256sum -c <<'END'
+          afd436fa4523b1c9bcbaf7fb6963eee9c36bf726fbde08aa64e869ac4224ba34  run.py
+          2ce8b544ac30ea7774dbc41179698c4df00660778b9acbecc2ef95e6b0baa16d  backend/worker_admission.py
+          b09de7a63b9bc83d38a0a657edfbe48dff793b0dc8918813fc99d2d0d2bab624  tests/test_worker_admission.py
+          END
+          uname -sr
+          python --version
+          out="$(mktemp)"
+          trap 'rm -f "$out"' EXIT
+          env -i PATH="$PATH" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -B -m pytest --noconftest -p no:cacheprovider -vv -rs tests/test_worker_admission.py 2>&1 | tee "$out"
+          grep -Eq '=+ 11 passed(, [0-9]+ warnings)? in ' "$out"
+          grep -Eq 'test_.*(native|process).*PASSED' "$out"

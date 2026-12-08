@@ -9,6 +9,7 @@ import asyncio
 import copy
 import ipaddress
 import ssl
+import sys
 from pathlib import Path
 
 import uvicorn
@@ -107,20 +108,29 @@ class DualTransportServer(uvicorn.Server):
         self.servers.append(listener)
 
 
-def main() -> None:
+def main(*, worker_admission: bool = False) -> None:
     """Start the Home Hub server."""
+    app = "backend.main:app"
+    app_options = {}
+    if worker_admission:
+        app = "backend.worker_admission:create_app"
+        app_options = {"factory": True}
+
     context = _tls_context()
     if context is not None:
         config = uvicorn.Config(
-            "backend.main:app", host="0.0.0.0", port=8000,
+            app, host="0.0.0.0", port=8000,
             reload=False, workers=1, proxy_headers=False,
             log_level=settings.LOG_LEVEL.lower(), ws_ping_interval=30, ws_ping_timeout=60,
+            **app_options,
         )
         DualTransportServer(config, context, settings.HOME_HUB_SERVER_TLS_HOST,
                             settings.HOME_HUB_SERVER_TLS_PORT).run()
         return
+    if worker_admission:
+        app_options["workers"] = 1
     uvicorn.run(
-        "backend.main:app",
+        app,
         host="0.0.0.0",
         port=8000,
         reload=settings.APP_ENV == "development",
@@ -131,8 +141,9 @@ def main() -> None:
         # one-minute screen-off without dropping the connection.
         ws_ping_interval=30,
         ws_ping_timeout=60,
+        **app_options,
     )
 
 
 if __name__ == "__main__":
-    main()
+    main(worker_admission="--worker-admission-candidate" in sys.argv[1:])
