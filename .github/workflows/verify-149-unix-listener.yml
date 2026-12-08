@@ -1,0 +1,27 @@
+name: '#149 private Unix socket proof'
+on:
+  push:
+    branches: ['verify/149-private-unix-listener-20261208']
+    paths: ['tests/lifecycle_listener_feasibility.py']
+permissions:
+  contents: read
+jobs:
+  listener:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact fixture and run seven kernel cases
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD^)" = '9a38278eda7ded98ff3030a32402bbd912649ddb'
+          sha256sum --check <<'EOF'
+          c9208342fa5e9c5d5564a447b9abbc905cc023769ac9ff671beecf5ff52df2e4  tests/lifecycle_listener_feasibility.py
+          2b8ab5f17d5e6ba18d5dbdca671a3037bf2bae24d76a10a42ecef101b9e35173  backend/services/away_manager.py
+          EOF
+          uname -sr
+          python3 --version
+          env -i PATH=/usr/bin:/bin "$(command -v python3)" -I -B tests/lifecycle_listener_feasibility.py -v ListenerProof
