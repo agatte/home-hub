@@ -2,7 +2,7 @@ name: '#149 private Unix socket proof'
 on:
   push:
     branches: ['verify/149-private-unix-listener-20261208']
-    paths: ['tests/lifecycle_listener_feasibility.py']
+    paths: ['tests/lifecycle_listener_feasibility.py', '.github/workflows/verify-149-unix-listener.yml']
 permissions:
   contents: read
 jobs:
@@ -12,15 +12,16 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify exact fixture and run seven kernel cases
         shell: bash
         run: |
-          test "$(git rev-parse HEAD^)" = '9a38278eda7ded98ff3030a32402bbd912649ddb'
+          test "$(git rev-parse HEAD^)" = 'be3820d9e43202366e3d4be90161b4a2ffa709d2'
+          test "$(git rev-parse HEAD^^)" = '9a38278eda7ded98ff3030a32402bbd912649ddb'
           sha256sum --check <<'EOF'
           c9208342fa5e9c5d5564a447b9abbc905cc023769ac9ff671beecf5ff52df2e4  tests/lifecycle_listener_feasibility.py
-          2b8ab5f17d5e6ba18d5dbdca671a3037bf2bae24d76a10a42ecef101b9e35173  backend/services/away_manager.py
+          cf67733defcc22abea25b1d8de08399c0dad54e3af230edc72f7d0d25bc9be31  backend/services/away_manager.py
           EOF
           uname -sr
           python3 --version
