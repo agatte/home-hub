@@ -26,8 +26,10 @@ RETURNING_HOME_STATE_FILE = (
 )
 HOSTCTL = PROJECT_ROOT / "scripts" / "homehub-hostctl.sh"
 DNS_WARNING = (
-    "Apartment DNS may still depend on the Latitude while #145 is open. "
-    "Travel Mode does not reconfigure Google/Nest Wifi DNS."
+    "Travel Mode does not reconfigure apartment DNS. "
+    "On September 4, 2026, normal DNS worked on the desktop and iPhone in tests "
+    "with the Latitude's Pi-hole offline. DNS fallback does not provide Pi-hole filtering. "
+    "Current connectivity and filtering are not checked here."
 )
 
 

@@ -17,6 +17,14 @@ from backend.api.routes import host
 from backend.main import app
 
 
+EXPECTED_DNS_WARNING = (
+    "Travel Mode does not reconfigure apartment DNS. "
+    "On September 4, 2026, normal DNS worked on the desktop and iPhone in tests "
+    "with the Latitude's Pi-hole offline. DNS fallback does not provide Pi-hole filtering. "
+    "Current connectivity and filtering are not checked here."
+)
+
+
 def _bash_executable() -> str:
     if os.name == "nt":
         git_bash = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/bin/bash.exe"
@@ -195,7 +203,9 @@ def test_host_status_reads_persistent_marker(monkeypatch, tmp_path: Path):
     with TestClient(app) as client:
         response = client.get("/api/host/status")
         assert response.status_code == 200
-        assert response.json()["mode"] == "HOME"
+        payload = response.json()
+        assert payload["mode"] == "HOME"
+        assert payload["dns_warning"] == EXPECTED_DNS_WARNING
 
         marker.write_text("2026-09-02T13:00:00-04:00 source=test\n", encoding="utf-8")
         response = client.get("/api/host/status")
@@ -239,7 +249,7 @@ def test_enter_travel_acknowledges_before_detached_shutdown(monkeypatch, tmp_pat
     assert payload["status"] == "arming"
     assert payload["mode"] == "TRAVEL"
     assert payload["helper_unit"] == "travel-test.service"
-    assert "DNS" in payload["dns_warning"]
+    assert payload["dns_warning"] == EXPECTED_DNS_WARNING
 
 
 def test_schedule_travel_uses_detached_user_systemd(monkeypatch, tmp_path: Path):
