@@ -37,9 +37,14 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
+from backend.services.occupancy_persistence import (
+    AWAY_STATE_KEY,
+    OccupancyTransitionError as OccupancyTransitionError,
+    persist_occupancy_strict,
+)
+
 logger = logging.getLogger("home_hub.away")
 
-AWAY_STATE_KEY = "away_state"
 AWAY_CONFIG_KEY = "away_config"
 
 # Lights-off fade on leave (deciseconds): 3s — unhurried, not abrupt.
@@ -56,10 +61,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Pause Sonos on leave when something is actually playing.
     "pause_music_on_leave": True,
 }
-
-
-class OccupancyTransitionError(RuntimeError):
-    """A durable Away/Home transition could not be committed safely."""
 
 
 class HomeReconciliationError(RuntimeError):
@@ -227,41 +228,14 @@ class AwayManager:
     async def _persist_occupancy_strict(
         self, payload: dict[str, Any], *, transition: str,
     ) -> None:
-        """Persist one occupancy transition or prove that it committed.
-
-        Runtime suppression must never be released/armed from a transition
-        whose durable state is unknown. If the write raises after committing,
-        a matching read-back is accepted; otherwise the transition fails
-        before runtime occupancy flags are changed.
-        """
-        save_error: Optional[Exception] = None
-        try:
-            await self._save_setting(AWAY_STATE_KEY, payload)
-            return
-        except Exception as exc:
-            save_error = exc
-            logger.error(
-                "%s persistence raised: %s", transition, exc, exc_info=True,
-            )
-
-        try:
-            saved = await self._load_setting(AWAY_STATE_KEY)
-        except Exception as load_exc:
-            raise OccupancyTransitionError(
-                f"{transition} persistence failed and read-back was unavailable"
-            ) from load_exc
-
-        if isinstance(saved, dict) and all(
-            saved.get(key) == value for key, value in payload.items()
-        ):
-            logger.warning(
-                "%s committed despite a write-path exception", transition,
-            )
-            return
-
-        raise OccupancyTransitionError(
-            f"{transition} did not commit durably"
-        ) from save_error
+        """Persist ordinary occupancy before changing runtime suppression."""
+        await persist_occupancy_strict(
+            payload,
+            transition=transition,
+            save_setting=self._save_setting,
+            load_setting=self._load_setting,
+            logger=logger,
+        )
 
     async def _establish_home_locked(
         self, *, state_source: str, engine_source: str,

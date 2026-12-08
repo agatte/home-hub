@@ -4,11 +4,13 @@ persistence restore, TTS quiet-hours gating, and the new engine hooks
 (arm_away_suppression / reapply_current_mode).
 """
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from backend.services import occupancy_persistence
 from backend.services.away_manager import (
     AWAY_STATE_KEY,
     LEAVE_FADE_TRANSITIONTIME,
@@ -678,6 +680,177 @@ class TestPhysicalOccupancyReconciliation:
         assert mgr.away is False
         assert engine._away_hold is False
         assert AWAY_STATE_KEY not in settings.store
+
+
+async def test_legacy_occupancy_imports_preserve_identity():
+    assert AWAY_STATE_KEY is occupancy_persistence.AWAY_STATE_KEY
+    assert OccupancyTransitionError is occupancy_persistence.OccupancyTransitionError
+    assert issubclass(OccupancyTransitionError, RuntimeError)
+
+
+@pytest.mark.parametrize("leaving", [True, False], ids=["leave", "physical-home"])
+@pytest.mark.parametrize("legacy_id", [None, "previous-return"], ids=["untagged", "tagged"])
+@pytest.mark.parametrize(
+    "outcome", ["saved", "pre-commit-error", "matching", "mismatched", "unreadable"],
+)
+async def test_ordinary_occupancy_persistence(leaving, legacy_id, outcome, caplog):
+    class WriteError(OccupancyTransitionError):
+        pass
+
+    now = datetime.now(timezone.utc)
+    prior = {
+        "away": not leaving,
+        "since_utc": None if leaving else (now - timedelta(seconds=2)).isoformat(),
+        "source": "previous-event",
+    }
+    if legacy_id is not None:
+        prior["home_reconciliation_id"] = legacy_id
+    presence = PresenceFusion()
+    settings = FakeSettings({AWAY_STATE_KEY: prior})
+    mgr, engine, _, hue, sonos, tts, notifier = _make_manager(
+        settings=settings, presence=presence, sonos_state="PLAYING",
+    )
+    await mgr.load_state()
+
+    events = []
+    write_error = WriteError("save failed")
+    read_error = OSError("read failed")
+    source = "ios_shortcut" if leaving else "camera:desktop"
+    transition = f"{'AWAY' if leaving else 'HOME'} ({source})"
+    expected = {"away": leaving, "since_utc": None, "source": source}
+    if leaving and legacy_id is not None:
+        expected["home_reconciliation_id"] = legacy_id
+    mismatched = {}
+
+    def assert_original_runtime_state():
+        assert mgr.away is (not leaving)
+        assert engine._away_hold is (not leaving)
+        assert engine._external_off_detected is (not leaving)
+
+    async def save(key, payload):
+        assert key == AWAY_STATE_KEY
+        assert_original_runtime_state()
+        events.append("save")
+        if leaving:
+            assert datetime.fromisoformat(payload["since_utc"]) >= now
+            expected["since_utc"] = payload["since_utc"]
+        assert payload == expected
+        if outcome == "mismatched":
+            mismatch = "home_reconciliation_id" if leaving and legacy_id else "source"
+            mismatched.update(payload, **{mismatch: "other-event"})
+            await settings.save(key, mismatched)
+        elif outcome != "pre-commit-error":
+            await settings.save(key, payload)
+        if outcome != "saved":
+            raise write_error
+
+    async def load(key):
+        saved = await settings.load(key)
+        if key != AWAY_STATE_KEY:
+            return saved
+        assert_original_runtime_state()
+        events.append("read-back")
+        if outcome == "unreadable":
+            raise read_error
+        if outcome == "matching":
+            saved = dict(saved, extra_field="ignored")
+            if not leaving:
+                del saved["since_utc"]  # A missing field compares as None.
+        return saved
+
+    def arm(source):
+        assert settings.store[AWAY_STATE_KEY] == expected
+        assert mgr.away is True
+        events.append("arm")
+        arm_original(source)
+
+    async def release(source):
+        assert settings.store[AWAY_STATE_KEY] == expected
+        assert mgr.away is False
+        assert engine._away_hold is True
+        events.append("release")
+        await engine._clear(source)
+
+    async def lights_off(*args):
+        assert engine._away_hold is True
+        events.append("off")
+        return True
+
+    async def relight(**kwargs):
+        assert engine._away_hold is False
+        assert engine._external_off_detected is False
+        events.append("relight")
+
+    mgr._save_setting = save
+    mgr._load_setting = load
+    persist = AsyncMock(wraps=mgr._persist_occupancy_strict)
+    mgr._persist_occupancy_strict = persist
+    arm_original = engine.arm_away_suppression
+    engine.arm_away_suppression = MagicMock(side_effect=arm)
+    engine.prepare_home_occupancy_transition.side_effect = lambda _: events.append("prepare")
+    engine.signal_presence.side_effect = release
+    engine.reapply_current_mode.side_effect = relight
+    hue.set_light.side_effect = lights_off
+    sonos.pause.side_effect = lambda: events.append("pause")
+    notifier.emit_alert.side_effect = lambda **_: events.append("notify")
+
+    if leaving:
+        event = mgr.handle_event("leave", source)
+    else:
+        reading = TestPhysicalOccupancyReconciliation._desktop_reading(now)
+        presence.on_observation(reading)
+        event = mgr.handle_presence_observation(reading)
+
+    expected_events = ["save"] if leaving else ["prepare", "save"]
+    if outcome != "saved":
+        expected_events.append("read-back")
+    succeeded = outcome in {"saved", "matching"}
+    if succeeded:
+        result = await event
+        assert result["changed"] is True
+        assert result["away"] is leaving
+        assert mgr.away is leaving
+        assert engine._away_hold is leaving
+        assert engine._external_off_detected is leaving
+        assert mgr._last_home_reconciliation_id == (legacy_id if leaving else None)
+        expected_events.extend(
+            ["arm", "off", "notify", "pause"] if leaving else ["release", "relight"]
+        )
+    else:
+        with pytest.raises(OccupancyTransitionError) as failure:
+            await event
+        assert type(failure.value) is OccupancyTransitionError
+        if outcome == "unreadable":
+            assert str(failure.value) == (
+                f"{transition} persistence failed and read-back was unavailable"
+            )
+            assert failure.value.__cause__ is read_error
+        else:
+            assert str(failure.value) == f"{transition} did not commit durably"
+            assert failure.value.__cause__ is write_error
+        assert_original_runtime_state()
+        assert mgr._last_home_reconciliation_id == legacy_id
+
+    expected_stored = {"pre-commit-error": prior, "mismatched": mismatched}.get(outcome, expected)
+    assert settings.store[AWAY_STATE_KEY] == expected_stored
+    persist.assert_awaited_once_with(expected, transition=transition)
+    assert events == expected_events
+    tts.speak.assert_not_awaited()
+
+    records = [
+        record for record in caplog.records
+        if record.name == "home_hub.away" and record.levelno >= logging.WARNING
+    ]
+    expected_logs = [] if outcome == "saved" else [
+        (logging.ERROR, f"{transition} persistence raised: save failed"),
+    ]
+    if outcome == "matching":
+        expected_logs.append(
+            (logging.WARNING, f"{transition} committed despite a write-path exception")
+        )
+    assert [(record.levelno, record.getMessage()) for record in records] == expected_logs
+    if records:
+        assert records[0].exc_info[1] is write_error
 
 
 # ---------------------------------------------------------------------------
