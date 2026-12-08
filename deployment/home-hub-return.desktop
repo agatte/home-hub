@@ -2,8 +2,8 @@
 Type=Application
 Name=HomeHub Return Home
 Comment=Restore HomeHub after taking the Latitude away
-Exec=/bin/bash -lc "$HOME/home-hub/scripts/homehub-hostctl.sh home"
+Exec=/bin/bash -lc "\\"\\$HOME/home-hub/scripts/homehub-hostctl.sh\\" home || { status=\\$?; echo \\"HomeHub Return Home failed (exit \\$status). Press Enter to close.\\"; read -r; exit \\"\\$status\\"; }"
 Icon=go-home
-Terminal=false
+Terminal=true
 Categories=Utility;
 StartupNotify=true
