@@ -5,6 +5,15 @@
   import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
   import SettingButton from '$lib/components/settings/SettingButton.svelte'
 
+  const DNS_WARNING =
+    'Travel Mode does not reconfigure apartment DNS. ' +
+    'On September 4, 2026, normal DNS worked on the desktop and iPhone in tests ' +
+    "with the Latitude's Pi-hole offline. DNS fallback does not provide Pi-hole filtering. " +
+    'Current connectivity and filtering are not checked here.'
+  const LEGACY_DNS_WARNING =
+    'Apartment DNS may still depend on the Latitude while #145 is open. ' +
+    'Travel Mode does not reconfigure Google/Nest Wifi DNS.'
+
   /** @type {any} */
   let status = null
   let loading = true
@@ -13,6 +22,10 @@
   let error = null
   /** @type {string | null} */
   let armedMessage = null
+
+  $: dnsWarning = status?.dns_warning === LEGACY_DNS_WARNING
+    ? DNS_WARNING
+    : (status?.dns_warning ?? DNS_WARNING)
 
   onMount(async () => {
     try {
@@ -29,7 +42,7 @@
       'Take the Latitude out of the apartment?\n\n' +
       'HomeHub, the Latitude streaming detector, tunnel proxy, and kiosk will stop and stay off across reboot/login. ' +
       'Use “HomeHub Return Home” from Ubuntu when the Latitude is back.\n\n' +
-      'Apartment DNS may still depend on this Latitude while #145 is open.'
+      DNS_WARNING
     )
     if (!confirmed) return
 
@@ -74,7 +87,7 @@
 
     <div class="warning-row">
       <TriangleAlert size={17} strokeWidth={1.7} />
-      <span>{status?.dns_warning ?? 'Apartment DNS failover is tracked separately in #145.'}</span>
+      <span>{dnsWarning}</span>
     </div>
 
     {#if armedMessage}
