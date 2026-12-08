@@ -1,0 +1,30 @@
+name: HomeHub 149 offline departure proof (temporary)
+on:
+  push:
+    branches: ['verify/149-offline-departure-20261208']
+    paths: ['.github/workflows/homehub-149-offline-departure-proof.yml']
+permissions:
+  contents: read
+jobs:
+  isolated-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify exact source and run synthetic proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^ 2>/dev/null || true)" != "$(git rev-parse HEAD)"
+          sha256sum -c <<'END'
+          b2d8d42db3eaed19895f78dd27660e57a16fb6858ed46a7e9c1a4d3998a533ec  tests/lifecycle_offline_departure.py
+          END
+          uname -sr
+          /usr/bin/python3 --version
+          out="$(mktemp)"
+          trap 'rm -f "$out"' EXIT
+          env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -S -B tests/lifecycle_offline_departure.py -v 2>&1 | tee "$out"
+          grep -Eq '^Ran 17 tests in ' "$out"
+          grep -qx 'OK' "$out"
