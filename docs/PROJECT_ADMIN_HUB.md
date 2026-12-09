@@ -27,7 +27,13 @@ The assigned Dot may lead engineering, delegate substantive work and
 independent review through the existing guarded Sandbox Codex launcher,
 verify results, and integrate under existing scoped approvals. ChatGPT may
 assist with architecture/reassessment; native Work is optional. Do not run
-two execution coordinators for the same milestone.
+two execution coordinators for the same milestone. An occupied worker is
+an execution-admission constraint, not a reason to stop non-conflicting
+product research, planning, architecture, design or independent read-only
+verification. Preserve the selected primary engineering milestone; other
+bounded work needs compatible scope, ownership and worktrees. Do not
+silently reprioritize, create competing workers or assume permission for
+unrelated writes.
 
 **Short handoff:** owning issue/PR; objective and acceptance test; scope and
 exclusions; applicable owner approval; execution owner; next exact gate.
@@ -36,10 +42,26 @@ policy. Recover exact refs/worktree/task IDs from current evidence. Ask only
 at a genuine missing authority or consequential decision. No automatic
 inheritance of ChatGPT Project-only instructions is assumed: read current
 repository policy and obtain any additional owner constraints from the handoff.
+When the owner approves implementation intended for Dot, provide the
+canonical handoff even if execution must wait. Record the approved scope,
+intended execution owner, contention and exact admission gate in the
+owning issue. Do not infer that a drafted handoff was delivered or that
+Dot accepted it; recover the actual transfer and current task before
+dispatch. A temporary worker hold is not a planning blocker.
 
 **Continuation:** consume bounded tool output and monitor the exact existing
 worker/review/CI while the active turn permits. Do not end merely because a
-short operation is pending. Reuse completed preflight evidence; refresh
+short operation is pending. At every worker/CI/side-work closeout and
+before a focus switch, reconcile the primary milestone, not just the last
+individual task: advance the next safe authorized step; record the exact
+in-flight operation and verified applicable follow-up; or document a
+genuine blocker, acceptance impact, owner and concrete reopening condition.
+An integration hold is not by itself a source-development hold, but an
+actual blocked review or safety gate must not be retried or routed around.
+Keep the primary checkpoint across temporary assignments; an explicitly
+blocked or owner-paused milestone may yield to separately authorized work.
+Do not create an idle polling loop for a gate that cannot be resolved by
+polling. Reuse completed preflight evidence; refresh
 freshness-critical facts, avoid full registry dumps and redundant review.
 If a turn must end, persist the checkpoint and recover the same operation
 on the next supported wake. The owner approved bounded operation-specific
@@ -57,7 +79,14 @@ delivered #653 from transfer to green master in 22m29s, with one guarded
 Write and one independent Read (configured Sol/medium), 108 tests plus
 20 subtests, zero CI reruns and zero avoidable continuation prompts.
 This demonstrates active-turn coordination, not post-turn automatic
-resumption or universal reliability. Keep #504 open for its original
+resumption or universal reliability. The later
+[Travel continuation audit](https://github.com/agatte/home-hub/issues/149#issuecomment-7531751067)
+establishes successful one-shot wakes but also a missing primary checkpoint
+across side work. The [Concierge handoff](https://github.com/agatte/home-hub/issues/262#issuecomment-7536024239)
+establishes approved transfer despite earlier worker contention, followed
+by [guarded admission](https://github.com/agatte/home-hub/issues/262#issuecomment-7536048352).
+Long-term prompt-free continuity and autonomous quota-reset recovery remain
+unproven. Keep #504 open for its original
 measured two-milestone and owner acceptance gates. No production or
 private-data authority follows from orchestration.
 

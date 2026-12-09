@@ -41,8 +41,18 @@ product planning, design and independent reassessment. Work is optional, not
 a mandatory intermediary. Follow the same canonical rules, guarded Sandbox
 Codex routing, verification and approval gates regardless of coordinator.
 Before executing, recover the owning issue's current scope and ownership;
-never compete with an active coordinator or unresolved worker. Discussion
-alone is not authorization. See the [admin hub](docs/PROJECT_ADMIN_HUB.md#direct-dot-coordination)
+never compete with an active coordinator or unresolved worker on the same
+milestone. Execution exclusivity is not project-wide inactivity: continue
+non-conflicting planning, design, research and read-only verification.
+For approved implementation intended for Dot, prepare a short issue-based
+handoff even when a worker is occupied; preserve the assignment and defer
+dispatch until current ownership, worktree and contention gates pass.
+At worker/CI/side-work closeout and before focus switches, reconcile the
+primary milestone with its next safe authorized action, exact in-flight
+follow-up or explicit blocker and reopening condition. Integration holds
+do not themselves forbid otherwise authorized source work; never route
+around a blocked review or other safety gate. Discussion alone is not
+authorization. See the [admin hub](docs/PROJECT_ADMIN_HUB.md#direct-dot-coordination)
 for the short handoff and continuation contract.
 
 ## Durable knowledge workflow

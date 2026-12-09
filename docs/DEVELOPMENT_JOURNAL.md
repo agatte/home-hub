@@ -12,6 +12,29 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-08 — Milestone continuity and handoff correction (#504)
+
+The Travel Mode assignment produced source-only [#656](https://github.com/agatte/home-hub/pull/656),
+[#657](https://github.com/agatte/home-hub/pull/657) and [#658](https://github.com/agatte/home-hub/pull/658),
+with green post-merge CI. Dot completed overnight engineering and
+operation-specific wakes fired, but the primary assignment was not
+reconciled after a separate task closed and attention moved to Lounge work.
+The [continuation audit](https://github.com/agatte/home-hub/issues/149#issuecomment-7531751067)
+records the gap and the independent-review blocker; the larger lifecycle
+candidate is unmerged, undeployed and not accepted. Do not retry the blocked
+review. Actual Return Home validation remains a separate gate.
+
+The [Concierge admission checkpoint](https://github.com/agatte/home-hub/issues/262#issuecomment-7535912177)
+then confused a temporary worker constraint with a reason not to prepare a
+Dot handoff. The owner transferred #262 after [scope recovery](https://github.com/agatte/home-hub/issues/262#issuecomment-7536024239);
+[guarded admission](https://github.com/agatte/home-hub/issues/262#issuecomment-7536048352)
+followed the Lounge closeout. Clarify in the existing coordination contract:
+prepare approved handoffs despite contention; continue non-conflicting
+planning; reconcile the primary checkpoint at each closeout/focus switch.
+No new scheduler, runtime or permissions. Long-term prompt-free continuity
+and autonomous quota-reset recovery are still unproven; #504 remains open.
+
+
 ### 2026-12-06 — Bounded Journal incident inspection (#14 / #504)
 
 The Journal candidate reads the selected Indianapolis calendar day through
