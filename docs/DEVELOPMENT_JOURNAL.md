@@ -12,6 +12,22 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-11 — Journal calendar rollover Cloud trial (#14, #504)
+
+The approved source-only trial reproduced a stale TODAY label across Indianapolis
+midnight with a fake clock. The Journal now reconciles its seven-date window at
+midnight, on tab resume, and on Refresh. It keeps the selected date available
+when it ages out and discards its recent-event coverage. Synthetic fixtures cover
+both DST transitions, skipped days, request races, and timer/listener cleanup.
+The scoped PR records the Cloud task identity and verification results. Broader
+Replay acceptance and production validation remain open. [Acceptance packet](https://github.com/agatte/home-hub/issues/14#issuecomment-7607819152).
+
+The aggregate CI source from #661 landed at `f25f2816`. The owner activated
+the master ruleset, and this trial rechecked the effective PR requirement,
+strict current-base `Required CI` from GitHub Actions, and required review-thread
+resolution. Native auto-merge is disabled. Final-head review remains a separate
+integration gate. [Protection activation receipt](https://github.com/agatte/home-hub/issues/504#issuecomment-7607723250).
+
 ### 2026-12-10 - Apartment Canvas D: artifact cutover (#217)
 
 The owner assigned this bounded storage milestone to ChatGPT. Future artifacts

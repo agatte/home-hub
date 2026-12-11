@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
+import { tick } from 'svelte'
 import Journal from '../../src/routes/journal/+page.svelte'
 import { JOURNAL_LIMIT, journalLocalDate, journalYesterday } from '$lib/quietAtlas/journalMoments.js'
 import { apiGet, apiPost } from '$lib/api.js'
@@ -28,6 +29,14 @@ function setup({fail=false,empty=false}={}){
 }
 beforeEach(()=>{vi.clearAllMocks();vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(now)})
 afterEach(()=>{cleanup();vi.useRealTimers()})
+
+/** @param {Date} clock */
+function useCalendarClock(clock) {
+  vi.useRealTimers()
+  vi.useFakeTimers({toFake:['Date','setTimeout','clearTimeout']})
+  vi.setSystemTime(clock)
+}
+
 it('shows recorded modes, light settings, source and trigger in the selected day',async()=>{
   setup()
   render(Journal)
@@ -152,4 +161,119 @@ it('discards a pending day after rapid selection and preserves the newer selecti
   expect(screen.getByText('Recorded mode · Gaming')).toBeInTheDocument()
   expect(screen.queryByText('Recorded mode · Working')).toBeNull()
   expect(screen.queryByText('Recorded mode · Sleeping')).toBeNull()
+})
+
+it('rolls the recent window at Indianapolis midnight and keeps the selected day', async()=>{
+  setup()
+  useCalendarClock(new Date('2026-12-01T04:59:59Z'))
+  render(Journal)
+  await vi.advanceTimersByTimeAsync(0)
+
+  const picker = /** @type {HTMLSelectElement} */ (screen.getByLabelText('Choose a date'))
+  expect(picker).toHaveValue(today)
+  expect(screen.getByText('TODAY')).toBeInTheDocument()
+  expect(picker.options[0].value).toBe(today)
+
+  await vi.advanceTimersByTimeAsync(1000)
+
+  expect(screen.queryByText('TODAY')).toBeNull()
+  expect(picker).toHaveValue(today)
+  expect(picker.options[0].value).toBe('2026-12-01')
+  expect(picker.querySelector('option[value="2026-11-24"]')).toBeNull()
+
+  await fireEvent.change(picker,{target:{value:'2026-12-01'}})
+  expect(screen.getByText('TODAY')).toBeInTheDocument()
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['spring forward', '2026-03-08T05:00:00Z', 23, '2026-03-09'],
+  ['fall back', '2026-11-01T04:00:00Z', 25, '2026-11-02'],
+])('uses the local day length across %s', async(_transition, start, hours, nextDate)=>{
+  setup({empty:true})
+  useCalendarClock(new Date(start))
+  render(Journal)
+  await vi.advanceTimersByTimeAsync(hours * 3600000 - 1)
+  expect(screen.getByText('TODAY')).toBeInTheDocument()
+  const picker = /** @type {HTMLSelectElement} */ (screen.getByLabelText('Choose a date'))
+  expect([...picker.options].map(option=>option.value)).not.toContain(nextDate)
+
+  await vi.advanceTimersByTimeAsync(1)
+  expect(screen.queryByText('TODAY')).toBeNull()
+  expect([...picker.options].map(option=>option.value)).toContain(nextDate)
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('reconciles Refresh before the timer and reloads the selected day only once', async()=>{
+  setup()
+  render(Journal)
+  await screen.findByText('Recorded mode · Working')
+  const picker = screen.getByLabelText('Choose a date')
+  vi.mocked(apiGet).mockClear()
+  vi.setSystemTime(new Date('2026-12-01T05:00:00Z'))
+
+  await fireEvent.click(screen.getByRole('button',{name:'Refresh'}))
+  await fireEvent(document,new Event('visibilitychange'))
+  expect(picker).toHaveValue(today)
+  expect(screen.queryByText('TODAY')).toBeNull()
+  expect(screen.getByRole('option',{name:'Tuesday, December 1, 2026'})).toBeInTheDocument()
+  expect(apiGet).toHaveBeenCalledTimes(3)
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('keeps an unsaved day selected after several hidden days and discards its pending coverage', async()=>{
+  setup()
+  const visibility = vi.spyOn(document,'visibilityState','get').mockReturnValue('hidden')
+  try {
+    render(Journal)
+    await screen.findByText('Recorded mode · Working')
+    const original = vi.mocked(apiGet).getMockImplementation()
+    let release = (/** @type {unknown} */ _value)=>{}
+    const pending = new Promise(resolve=>{release=resolve})
+    vi.mocked(apiGet).mockImplementation(async path=>path.startsWith('/api/events/activity') ? pending : original?.(path))
+    await fireEvent.click(screen.getByRole('button',{name:'Refresh'}))
+    expect(screen.getByText('Reading recorded moments…')).toBeInTheDocument()
+    vi.mocked(apiGet).mockClear()
+    vi.setSystemTime(new Date('2026-12-08T18:00:00Z'))
+    await fireEvent(document,new Event('visibilitychange'))
+    expect(screen.getByText('TODAY')).toBeInTheDocument()
+
+    visibility.mockReturnValue('visible')
+    await fireEvent(document,new Event('visibilitychange'))
+    const picker = /** @type {HTMLSelectElement} */ (screen.getByLabelText('Choose a date'))
+    expect(picker).toHaveValue(today)
+    expect([...picker.options].slice(0,8).map(option=>option.value)).toEqual([
+      '2026-12-08','2026-12-07','2026-12-06','2026-12-05','2026-12-04','2026-12-03','2026-12-02',today,
+    ])
+    expect(screen.queryByText('TODAY')).toBeNull()
+    expect(screen.getByText(/archive for older days/)).toBeInTheDocument()
+    expect(screen.queryByText('Bounded result')).toBeNull()
+
+    release(page([row]))
+    await pending
+    await tick()
+    expect(screen.queryByText('Recorded mode · Working')).toBeNull()
+    expect(screen.queryByRole('button',{name:'Refresh'})).toBeNull()
+    expect(apiGet).not.toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
+  } finally {
+    visibility.mockRestore()
+  }
+})
+
+it('cleans up its midnight timer and visibility listener on unmount', async()=>{
+  setup()
+  useCalendarClock(now)
+  const {unmount} = render(Journal)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(vi.getTimerCount()).toBe(1)
+  unmount()
+  expect(vi.getTimerCount()).toBe(0)
+  vi.mocked(apiGet).mockClear()
+
+  await vi.advanceTimersByTimeAsync(86400000)
+  await fireEvent(document,new Event('visibilitychange'))
+  expect(vi.getTimerCount()).toBe(0)
+  expect(apiGet).not.toHaveBeenCalled()
+  expect(apiPost).not.toHaveBeenCalled()
 })

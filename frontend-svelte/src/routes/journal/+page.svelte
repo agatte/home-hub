@@ -6,7 +6,8 @@
 
   /** @type {{date:string,size_bytes:number,modified_utc:string}[]} */
   let entries = []
-  let activeDate = journalLocalDate(new Date())
+  let today = journalLocalDate(Date.now())
+  let activeDate = today
   let markdown = ''
   let listError = false
   let loadError = ''
@@ -19,13 +20,15 @@
   let visibleLimit = 12
   let momentsRequest = 0
   let summaryRequest = 0
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let midnightTimer
   /** @type {Awaited<ReturnType<typeof readJournalDay>>[]} */
   let feeds = []
   const filters = [{id:'all',label:'All moments'},{id:'activity',label:'Activity'},{id:'lights',label:'Lighting'},{id:'sonos',label:'Music'}]
   const icons = {activity:Activity,lights:Lightbulb,sonos:Music}
   const coverageLabels = {bounded:'Bounded result',partial:'Incomplete',unavailable:'Unavailable'}
-  const recentDates = Array.from({length:JOURNAL_DAYS},(_,i)=>shiftJournalDate(activeDate,-i))
-  $: dates = [...new Set([...recentDates,...entries.map(e=>e.date)])].sort().reverse()
+  let recentDates = recentJournalDates(today)
+  $: dates = [...new Set([...recentDates,...entries.map(e=>e.date),activeDate])].sort().reverse()
   $: activeIndex = dates.indexOf(activeDate)
   $: hasSummary = entries.some(e=>e.date===activeDate)
   $: inRecentWindow = recentDates.includes(activeDate)
@@ -35,10 +38,37 @@
 
   onMount(() => {
     alive = true
+    syncCalendar(true)
     void loadEntries().then(()=>{if(alive)void loadSummary(activeDate)})
-    void loadMoments(activeDate)
-    return ()=>{alive=false}
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => {
+      alive = false
+      clearTimeout(midnightTimer)
+      document.removeEventListener('visibilitychange', handleVisibility)
+    }
   })
+
+  /** @param {string} date */
+  function recentJournalDates(date) {
+    return Array.from({length:JOURNAL_DAYS}, (_, index) => shiftJournalDate(date, -index))
+  }
+
+  function handleVisibility() {
+    if (document.visibilityState === 'visible') syncCalendar()
+  }
+
+  function syncCalendar(refresh = false) {
+    const now = Date.now()
+    const currentDate = journalLocalDate(now)
+    const dateChanged = currentDate !== today
+    if (dateChanged) {
+      today = currentDate
+      recentDates = recentJournalDates(today)
+    }
+    clearTimeout(midnightTimer)
+    midnightTimer = setTimeout(() => syncCalendar(), journalDayBounds(today).end - now)
+    if (dateChanged || refresh) void loadMoments(activeDate)
+  }
 
   /** @param {unknown} value */
   function validDate(value) {
@@ -186,7 +216,7 @@
 
   <section class="day-header" aria-label="Journal day">
     <div class="day-heading">
-      <p class="eyebrow"><CalendarDays size={14} aria-hidden="true"/> {activeDate===recentDates[0]?'TODAY':'APARTMENT HISTORY'}</p>
+      <p class="eyebrow"><CalendarDays size={14} aria-hidden="true"/> {activeDate===today?'TODAY':'APARTMENT HISTORY'}</p>
       <h2>{journalDateLabel(activeDate)}</h2>
       <p>Indianapolis local time · Recorded events, not verified presence</p>
     </div>
@@ -201,7 +231,7 @@
 
   <section class="moments-section" aria-labelledby="moments-title" aria-busy={momentsLoading}>
     <div class="section-head"><div><p class="eyebrow">RECORDED HISTORY</p><h2 id="moments-title">Moments of the day</h2></div>
-      {#if inRecentWindow}<button class="rail-action" type="button" disabled={momentsLoading} on:click={()=>loadMoments(activeDate)}><RefreshCw size={15} aria-hidden="true"/> Refresh</button>{/if}
+      {#if inRecentWindow}<button class="rail-action" type="button" disabled={momentsLoading} on:click={()=>syncCalendar(true)}><RefreshCw size={15} aria-hidden="true"/> Refresh</button>{/if}
     </div>
     {#if !inRecentWindow}
       <p class="notice">Recent event details are available for the latest seven calendar dates. The saved summary below is your archive for older days.</p>
