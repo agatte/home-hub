@@ -111,3 +111,21 @@ jobs:
       # Playwright e2e tests require a live backend + frontend; not run in
       # CI yet. Run locally with `npm run test:e2e` after starting the dev
       # server, or against a deployed instance via PLAYWRIGHT_BASE_URL.
+
+  required-ci:
+    name: Required CI
+    needs: [scope, lint, test, frontend]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify CI scope and results
+        env:
+          CI_EVENT_NAME: ${{ github.event_name }}
+          CI_NEEDS_JSON: ${{ toJSON(needs) }}
+        run: python3 -I scripts/ci_required_gate.py

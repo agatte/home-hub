@@ -21,13 +21,14 @@ This is the Vault-readable navigation layer for [#365](https://github.com/agatte
 
 ## Direct Dot coordination
 
-Owner-selected workflow (Dec 6, #504): discuss/design in the HomeHub Project
-or directly with Dot; assign one bounded objective through its owning issue.
-The assigned Dot may lead engineering, delegate substantive work and
-independent review through the existing guarded Sandbox Codex launcher,
-verify results, and integrate under existing scoped approvals. ChatGPT may
-assist with architecture/reassessment; native Work is optional. Do not run
-two execution coordinators for the same milestone. An occupied worker is
+Discuss and design in the HomeHub Project or with Dot. Assign one direct
+execution owner and one bounded objective through the owning issue. That
+owner can coordinate from the assigned ChatGPT session or Dot, using the
+existing guarded Sandbox Codex launcher for substantive work and independent
+review. Ship coherent batches with a meaningful outcome under existing scoped
+approvals. ChatGPT can also assist with architecture and reassessment. A manual
+ChatGPT-to-Dot transfer and native Work are optional. Follow the existing
+delivery loop and issue checkpoint. An occupied worker is
 an execution-admission constraint, not a reason to stop non-conflicting
 product research, planning, architecture, design or independent read-only
 verification. Preserve the selected primary engineering milestone; other
@@ -126,6 +127,51 @@ Use this **one-milestone loop** for normal HomeHub changes. It implements the ex
 **Review and delegation default:** Reuse an existing clean, owned checkout and consume any finished Codex evidence before launching a worker. For routine docs, deterministic tests, read-only analysis or presentation-only changes, direct work plus focused checks may be sufficient; there is no mandatory second agent or heavyweight review. For actual lifecycle, security, data-integrity, device/lighting ownership or concurrency changes, use independent review proportional to the demonstrated risk. A failed assertion or new evidence can justify escalation; a hypothetical concern alone does not become a new prerequisite.
 
 **Approval and notification default:** Avoid serial continue/check-again requests. The owner's request to complete a bounded **low-risk** feature milestone preauthorizes its scoped commit, push, PR update and merge **only when** final-head CI and review are green, branch rules pass and scope/risk remain unchanged. A missing/failing check, scope ambiguity or high-risk integration requires a fresh explicit decision. Deployments, credentials/private data, live DB writes/migrations, host/device/lighting changes, restarts and destructive actions remain separately gated. Check available CI status in the same interaction; never promise unconfigured background polling. Prefer existing GitHub notifications; do not add a watcher/bot/duplicate queue without opt-in. End with **changed / verified / usable / blocked / next exact gate**.
+
+### December 10 delivery audit and proposed CI gate (#504)
+
+The 60-run Actions sample showed median durations of 4m12.5s for successful
+PR runs and 4m26s for master runs. Documented handoff and continuation failures
+show avoidable delay outside CI; the run sample does not attribute the entire
+delivery time or measure approval, review and owner-idle latency.
+The owner approved recording the audit and starting source improvements in the
+existing delivery loop. [Measured audit](https://github.com/agatte/home-hub/issues/504#issuecomment-7606672917) · [Owner approval](https://github.com/agatte/home-hub/issues/504#issuecomment-7606866837).
+
+1. Review the `Required CI` candidate at its exact head. Focused fixtures
+   cover docs-only, frontend-only, full PR, master/manual and failure cases.
+   Use this genuine workflow-changing PR to verify hosted wiring and the
+   GitHub Actions app identity, then verify full master after approved merge.
+   Observe narrower scopes on the next genuine changes; do not manufacture
+   test PRs or wait for unrelated features merely to activate this safeguard.
+   The aggregate checks existing scope and suite results. A privileged author
+   can change its workflow, so proportional final-head review still applies.
+2. After separate owner approval, require PRs and the `Required CI` check
+   from the verified GitHub Actions app on `master`. Preserve deletion and
+   non-fast-forward restrictions and configure no bypass. Proposed initial
+   settings: current-base checks on (strict), PRs required with zero numeric
+   human approvals, and unresolved review conversations must be resolved.
+   Strict checks can require revalidation when `master` moves; coherent
+   batches reduce unnecessary reruns without accepting a stale tested base. Verify the applied rules
+   and blocked and allowed outcomes. The current GitHub connector exposes no
+   supported admin mutation. Activation requires a separately authorized,
+   supported admin path. During rollback, preserve effective protections or
+   hold merges until they are restored and verified.
+3. Keep proportional final-head review in the delivery procedure. A solo
+   owner cannot satisfy a mandatory second human approval, and a zero-review
+   setting does not enforce independent review. Keep native auto-merge off
+   until a verified mechanism binds scope approval and review to the exact
+   final head and invalidates both when it changes. GitHub auto-merge can stay
+   enabled after a write-authorized actor pushes, so passed CI alone cannot
+   establish review or scope approval for unattended integration.
+
+GitHub references: [required-check failure and skip handling](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks),
+[ruleset controls](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets),
+and [auto-merge behavior](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/automatically-merging-a-pull-request).
+
+The next bounded capability trial is Codex Cloud for source-only work. The
+trial is prospective and carries no production credentials, private data or
+hardware connectivity. The current Sandbox policy remains in force. Server
+enforcement, auto-merge and Cloud migration each require a separate decision.
 
 ### Codex delegation and usage check (#504)
 

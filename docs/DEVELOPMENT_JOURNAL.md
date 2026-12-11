@@ -12,6 +12,26 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-10 — Delivery audit and aggregate CI candidate (#504)
+
+The owner approved documenting the delivery audit and starting improvements.
+In the 60-run CI sample, successful PR runs took a median of 4m12.5s and
+master runs 4m26s. Recorded coordination failures show avoidable delay outside
+CI, without establishing full delivery-time attribution. The sample covers Actions durations only. [Audit](https://github.com/agatte/home-hub/issues/504#issuecomment-7606672917) · [Owner approval](https://github.com/agatte/home-hub/issues/504#issuecomment-7606866837).
+
+The source candidate adds `Required CI` using the existing scope and suite
+results. The next gate is exact-head review and hosted CI evidence. Server
+enforcement needs separate owner approval. The [staged proposal](PROJECT_ADMIN_HUB.md#december-10-delivery-audit-and-proposed-ci-gate-504)
+also records direct execution ownership, coherent batches, and a prospective
+source-only Codex Cloud trial. The managed Vault was untouched and delivery
+was unverified.
+
+### 2026-12-10 — Normal Travel and app cycle acceptance (#149)
+
+The owner accepted the normal Travel and app cycle. Retry and recovery
+behavior remain outside that acceptance. The larger lifecycle candidate's
+held review remains blocked. [Owner acceptance](https://github.com/agatte/home-hub/issues/149#issuecomment-7606196090).
+
 ### 2026-12-08 — Milestone continuity and handoff correction (#504)
 
 The Travel Mode assignment produced source-only [#656](https://github.com/agatte/home-hub/pull/656),
