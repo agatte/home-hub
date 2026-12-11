@@ -12,6 +12,30 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-10 - Apartment Canvas D: artifact cutover (#217)
+
+The owner assigned this bounded storage milestone to ChatGPT. Future artifacts
+use host `D:\HomeHub-Data\artifacts\apartment-canvas`, exposed as
+`C:\Work\ApartmentCanvasData`; the original C: artifact folder remains intact
+and cannot be retired without separate exact-folder approval. The
+[canonical runbook](dashboard/APARTMENT_CANVAS_RUNBOOK.md) replaces old launch
+routing and identifies intentional C: toolchain dependencies.
+
+Direct work preserved both D-side compatibility fixes as maintained scripts,
+updated active instructions/launcher, and added 17 passing synthetic regressions.
+Normal mapped sample/full verification passed; a separate normal full-stage
+proof wrote fresh matching posters and a manifest without rerendering the clip.
+All 921 sealed input entries reverified; original C-tree metadata (10,825 files),
+selected source/log hashes and `cutover-originals` were unchanged. [Evidence](https://github.com/agatte/home-hub/issues/217#issuecomment-7610214876).
+
+Codex task `b3c2928ba11344179f19f5a7b3a7b963` failed before edits on missing
+authentication; there was no completed delegation, independent model review or
+completion-token telemetry. No credential changes/retries were attempted.
+Protected WSB/host-task inspection, HD owner playback acceptance and retirement
+remain separate gates. Atmospheric work stays parked; the managed Vault was
+untouched and its delivery was not verified.
+
+
 ### 2026-12-10 — Delivery audit and aggregate CI candidate (#504)
 
 The owner approved documenting the delivery audit and starting improvements.
