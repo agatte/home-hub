@@ -202,7 +202,8 @@ class DeskOwnerDispatch(unittest.IsolatedAsyncioTestCase):
         e, _, _, _ = runtime('general')
         for zone in ('desk', None, 'bed', 'couch'):
             e._presence_fusion = SimpleNamespace(latest_zone=lambda: zone,
-                latest_posture=lambda: None, seconds_since_at_desk=lambda: None)
+                latest_posture=lambda: None, latest_zone_posture=lambda: (zone, None),
+                seconds_since_at_desk=lambda: None)
             e._read_fresh_bedroom_lux = lambda: (None, None)
             base = CALC['resolve_activity_state']('working', 'day')
             composed = e._compose_general_state(base, 'day')

@@ -1517,12 +1517,12 @@ class EmotionCapture:
                 zone = self._update_zone_candidate(
                     candidate, immediate=candidate == "desk",
                 )
-                if raw_face_present and pose_landmarks is not None:
-                    posture, posture_confidence = self._classify_pose_landmarks(
-                        pose_landmarks,
-                    )
-                else:
-                    self._update_posture_candidate(None, None)
+                posture, posture_confidence = self._observe_desk_posture(
+                    candidate_zone=candidate,
+                    committed_zone=zone,
+                    face_present=raw_face_present,
+                    pose_landmarks=pose_landmarks,
+                )
 
                 if zone == "bed":
                     # Calibrated pose remains Bed authority.
@@ -1654,6 +1654,31 @@ class EmotionCapture:
             return None
         poses = getattr(result, "pose_landmarks", None) or []
         return poses[0] if poses else None
+
+    def _observe_desk_posture(
+        self,
+        *,
+        candidate_zone: Optional[str],
+        committed_zone: Optional[str],
+        face_present: bool,
+        pose_landmarks: Any,
+    ) -> tuple[Optional[str], Optional[float]]:
+        """Report desk posture only with current qualified Desk evidence.
+
+        Desk head-drop ratios cannot establish standing or reclining.
+        A stale Desk zone cannot lend posture authority to a non-Desk
+        observation. Returning to Desk requires a fresh posture streak.
+        """
+        if candidate_zone != "desk" or committed_zone != "desk":
+            self._posture_committed = None
+            self._posture_candidate = None
+            self._posture_candidate_streak = 0
+            self._posture_confidence = None
+            return None, None
+        if not face_present or pose_landmarks is None:
+            self._update_posture_candidate(None, None)
+            return None, None
+        return self._classify_pose_landmarks(pose_landmarks)
 
     def _classify_pose_landmarks(
         self, pose_landmarks: Any,
