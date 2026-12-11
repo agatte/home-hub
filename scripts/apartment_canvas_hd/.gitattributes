@@ -1,0 +1,4 @@
+# Preserve deployed script bytes (including original CRLF) for SHA-256 equality.
+# Recognize CR line endings while retaining the normal whitespace checks.
+*.py -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+*.ps1 -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

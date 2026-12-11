@@ -295,6 +295,8 @@ Reject a candidate if wall treatment, z-height, extrusion, or occlusion makes th
 
 After the projected physical-world model is accepted, #217 owns the next presentation gate: build and visually accept a cinematic Premium Hero renderer **before** broad Story/live-state polish. The beige/static preview remains a geometry/state validation scaffold. Only after Premium Hero acceptance should Director Board, live lights, device state, ambient events, causality, or surrounding Home UI be layered in.
 
+Current private artifact storage and job routing: [Apartment Canvas runbook](dashboard/APARTMENT_CANVAS_RUNBOOK.md). Storage verification does not close visual or live-state acceptance.
+
 ## Still-open visual questions
 
 These are visual-model explorations, not geometry, desktop-camera, or broad cutaway uncertainties:
