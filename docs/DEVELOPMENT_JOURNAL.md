@@ -12,7 +12,7 @@
 
 ## Recent meaningful sessions
 
-### 2026-12-12 — Website and kiosk copy, Personalization polling (#666)
+### 2026-12-12 — Website and kiosk copy, Personalization and diagnostic weather polling (#666)
 
 [PR #667](https://github.com/agatte/home-hub/pull/667) merged at `5b3ffb4e`.
 Home labels its display previews as examples, kiosk navigation distinguishes
@@ -22,13 +22,24 @@ Sonos target from confirmed playback and report age from sensor time.
 
 The [maintenance audit](https://github.com/agatte/home-hub/issues/666#issuecomment-7658014434)
 found that leaving Personalization during initialization could leave a mood
-poll running. The source candidate ties the five-second interval to the
+poll running. [PR #668](https://github.com/agatte/home-hub/pull/668)
+merged at `a25dab55` and ties the five-second interval to the
 mounted page, including the Quiet Atlas route. With delayed mocked responses,
 the cumulative mood requests at 0, 5, 10 and 15 seconds after release fell
 from 1/2/3/4 to 1/1/1/1. Mounted checks cover normal polling and teardown.
-Polling awaits direct review and exact-head CI. Release and actual phone and
-kiosk acceptance are separate gates for both batches.
 [Batch 2 scope](https://github.com/agatte/home-hub/issues/666#issuecomment-7658197786).
+[Master CI passed all five checks](https://github.com/agatte/home-hub/actions/runs/49016407025).
+
+The [diagnostic weather candidate](https://github.com/agatte/home-hub/issues/666#issuecomment-7658430120)
+moves the five-minute poll from general startup to the connected Insights
+board. Timing indicators stay subscribed after close, so the board owns
+cleanup and reads the current weather sector directly on rapid reopen.
+With intercepted requests on phone and kiosk layouts, cold Home weather
+GETs fell from two to one. Each board opening now requests a report.
+Home report validation and backend weather policy remain unchanged.
+
+**Next:** Review the exact patch and verify CI. Deployment and actual
+phone and kiosk acceptance remain separate for all three batches.
 
 ### 2026-12-12 — Settings connection freshness Cloud trial (#504)
 

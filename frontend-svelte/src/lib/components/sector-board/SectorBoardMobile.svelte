@@ -1,6 +1,6 @@
 <script>
   import { Cpu, Video, Mic, Clock, Sun, Cloud, Music, Lightbulb } from 'lucide-svelte'
-  import { sectorBoard } from '$lib/stores/sectorBoard.js'
+  import { sectorBoard, displayedWeather } from '$lib/stores/sectorBoard.js'
   import { modeColor } from '$lib/theme.js'
   import { decisionModeLabel, fusionConfidenceLabel } from './decisionPresentation.js'
   import { voterWeightLabel, lightPresentation } from './presentation.js'
@@ -40,7 +40,7 @@
 
   <div class="input-grid">
     {#each INPUT_IDS as id}
-      {@const data = $sectorBoard.sectors[id]}
+      {@const data = id === 'weather' ? $displayedWeather : $sectorBoard.sectors[id]}
       {@const meta = META[id]}
       {@const Icon = ICON_MAP[meta.icon]}
       {@const weightLabel = voterWeightLabel(data?.kind, data)}
