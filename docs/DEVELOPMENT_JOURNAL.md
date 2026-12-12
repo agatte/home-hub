@@ -23,9 +23,27 @@ historical timestamp and clears the HTTP-derived status. Live updates still
 report the browser's own WebSocket independently.
 
 Mounted tests use mocked health responses, visibility and time to cover
-overlapping triggers, timeout, invalidation and recovery. The next gate is
-coordinator review and exact-head Required CI. Production use and the original
-#504 acceptance remain open. [Approved scope](https://github.com/agatte/home-hub/issues/504#issuecomment-7653675412) · [Successor dispatch](https://github.com/agatte/home-hub/issues/504#issuecomment-7654477431).
+overlapping triggers, timeout, invalidation and recovery. [PR #664](https://github.com/agatte/home-hub/pull/664)
+merged to 5abc4ac1 after exact-head CI and direct review; 601 tests and all
+five master checks passed. Final authorization to green master took 18m04s
+(50m55s from initial assignment including permission correction), no owner
+prompt/result relay or separate model reviewer during implementation.
+Production use and original #504 acceptance remain open. [Measured
+closeout](https://github.com/agatte/home-hub/issues/504#issuecomment-7654929066).
+
+### 2026-12-12 — Workflow simplification and model routing (#504)
+
+Owner selected native Cloud as the preferred ordinary source route after
+#664. Keep one coordinator, native task recovery, focused direct review for
+low-risk work and protected CI; reserve independent review for consequential
+risk. Retain guarded Windows-specific execution; do not require it for Cloud.
+Astra6.3 is a preferred native model for hard work; active Sandbox remains
+0.166.0 and the staged 0.177.3 correction remains held. Current native Windows
+MXC is a promising prospective simplification, not yet qualified or approved
+on the host. Historical wipe recovery remains closed. No service, MCP,
+credential, security, host or production changes. [Decision and evidence](https://github.com/agatte/home-hub/issues/504#issuecomment-7655469855)
+· [Workflow](PROJECT_ADMIN_HUB.md#direct-dot-coordination)
+· [Local boundary](LOCAL_WORKSPACE.md#protected-windows-sandbox--host-boundary).
 
 ### 2026-12-11 — Journal calendar rollover Cloud trial (#14, #504)
 

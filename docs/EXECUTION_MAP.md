@@ -16,15 +16,17 @@
 
 This file exists so a future ChatGPT/Codex session can answer **what should we do next, what is actually ready, and what model/depth is appropriate** without rediscovering the whole architecture.
 
-**Dec 6 execution routing:** [direct Dot coordination](PROJECT_ADMIN_HUB.md#direct-dot-coordination)
-is the owner-selected option for bounded assigned milestones, following the
-[#653 witness](https://github.com/agatte/home-hub/issues/504#issuecomment-7466316233).
-Use one execution owner, the same guarded Sandbox Codex routing and existing
-risk gates; Work is optional. This does not change feature priorities or
-acceptance criteria. Music #431/#254 remains open for trustworthy native
-iPhone listening; #131 stays at genuine-use acceptance. Select any other
-trial only through owner direction, record its exact scope, and preserve
-pending Music deployment/Replay activation gates.
+**Dec 12 execution routing:** [direct Dot coordination and native Cloud](PROJECT_ADMIN_HUB.md#direct-dot-coordination)
+is the preferred route for owner-selected, bounded ordinary source milestones,
+following the [#664 witness](https://github.com/agatte/home-hub/issues/504#issuecomment-7654929066).
+Keep one execution owner. Use native task identity/callback and the verified
+environment; keep guarded Sandbox for Windows-specific work and local fallback.
+Direct review and relevant tests/CI suffice for low-risk work; independent
+review is proportional to actual consequential risk. No permission or product
+priority change. The 0.177.3 launcher correction and direct CLI #14 remain held.
+Work is optional. Preserve Music #431/#254 listening acceptance, #131 genuine-use
+acceptance, and #217 Canvas ownership/physical gates. Select subsequent useful
+milestones through owner direction, not another qualification-only trial.
 
 ## How to use this map
 
@@ -260,8 +262,8 @@ See [PROJECT_ADMIN_HUB.md](PROJECT_ADMIN_HUB.md) for the current dated model/eff
 - **GPT-6.1 Terra (Medium):** selective visual/desktop reasoning and narrow verifiable fixes; use only when available and helpful.
 - **GPT-6.2 Sol (Medium):** substantive default following successful genuine 6.2 dispatch; verified 6.1 Sol remains fallback.
 - **Sol High / Extra High:** difficult lifecycle, concurrency, ownership, security/data-integrity and deep multi-step work; Extra High only when justified.
-- **GPT-6.2 Astra (Medium / High):** selectively for hard architecture, stalled cross-component problems and consequential independent review. Extra High/Max only for demonstrated need and supported settings, not routine use. Model choice alone does not require separate approval inside authorized scope.
-- Standard speed policy, task-driven selection, no global pin. CLI 0.166.0 and #645 explicit effort dispatch active Dec 4; use the normal wrapper with supported -Model and -Effort. See admin hub for live evidence and remaining verification limits. #131 remains primary.
+- **GPT-6.3 Astra (Medium / High):** preferred in supported native Work/Codex for hard architecture, stalled cross-component problems and consequential review. Verified 6.2 Astra/Sol fallback. Extra High/Max only for demonstrated need and supported settings. Model choice alone does not require separate approval inside authorized scope.
+- Standard speed, task-driven selection, no global pin. Native Cloud #664 verified Sol6.2 Medium; confirm Astra6.3 native selection on suitable work. Windows fallback CLI 0.166.0 and #645 explicit effort remain active; 0.177.3 correction held. See admin hub for exact capability evidence. Persistent is separately bounded; no routine additional agents.
 
 ## Update discipline
 

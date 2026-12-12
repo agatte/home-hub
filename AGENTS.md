@@ -20,7 +20,15 @@ their subject is actually involved.
   tracked/untracked work; avoid broad resets, cleanup, rewrites, or reformatting.
 - Canonical host repo: `C:\Users\Anthony\Documents\home-hub-project\main`; worktrees:
   `C:\Users\Anthony\Documents\home-hub-project\worktrees`. Through RDC/Windows Sandbox the same host repo is mapped at `C:\Work\home-hub-project\main`; that path difference does not mean host recovery is broken. Preserve root file `=` if it exists.
-- Protected Windows Sandbox is the normal Windows development environment. The active protected `.wsb` mappings are the filesystem security boundary; do not infer access beyond explicitly mapped folders, and do not treat stale workspace copies of a `.wsb` as authority.
+- Prefer native Codex Cloud in the qualified `homehub-source-trial` environment
+  for ordinary source-only development, coordinated by the assigned owner (see
+  the [admin hub](docs/PROJECT_ADMIN_HUB.md#direct-dot-coordination)). Use a
+  separate task checkout, approved repository scope and existing restricted
+  network/credential policy; no private media, production connections or
+  unapproved plugins. Reuse verified unchanged configuration and check material
+  changes, not a fresh exhaustive audit for every feature. #664 qualifies one
+  bounded source milestone; no universal isolation or release claim.
+- Protected Windows Sandbox remains the approved Windows-specific development environment and local fallback. The active protected `.wsb` mappings are the filesystem security boundary; do not infer access beyond explicitly mapped folders, and do not treat stale workspace copies of a `.wsb` as authority.
 - The finalized protected mapping makes the full Home Hub project root (`C:\Work\home-hub-project`) and OSRS project root (`C:\Work\osrs-flip-assistant-project`) normal writable development workspaces inside Sandbox; PC Recovery & Performance Audit remains writable. D:/E: forensic mappings and Git/Python/Java tool mappings remain read-only. Host Bridge Requests are writable and Responses are read-only. There is no whole-host `C:` mapping. The corrected protected WSB SHA-256 is `1C3843E3A522E9E7DBF8A797921032EF7DF79008386012C436C0D1154D862980`.
 - Generic RDC filesystem/shell access is allowed only inside the protected Sandbox boundary. Unrestricted RDC to the real host `C:` is prohibited. Real-host administration must use only the bounded Host Bridge allowlist; do not add arbitrary shell, path, registry, service/task, delete, disk, driver, credential, or other generic host-admin escape hatches.
 - Normal issue-driven work may edit project files and create branches/worktrees as appropriate within the writable Home Hub and OSRS mappings, run tests, and use Codex there. Writable mapping does not waive project rules around unrelated work, secrets, Git/worktrees, consequential actions, production authority, or deployment. Codex inherits those same restrictions; delegation is not a bypass.
@@ -38,8 +46,10 @@ their subject is actually involved.
 The owner may assign a bounded milestone directly to the Dot as execution
 coordinator and technical lead; ChatGPT Project conversations remain useful for
 product planning, design and independent reassessment. Work is optional, not
-a mandatory intermediary. Follow the same canonical rules, guarded Sandbox
-Codex routing, verification and approval gates regardless of coordinator.
+a mandatory intermediary. Follow the same canonical rules and verification/approval gates regardless of
+coordinator. Native Cloud is preferred for qualified source-only work; use the
+guarded Sandbox route for local Windows needs. Use native task identity and
+result callbacks where supported, not mandatory owner-carried handoffs.
 Before executing, recover the owning issue's current scope and ownership;
 never compete with an active coordinator or unresolved worker on the same
 milestone. Execution exclusivity is not project-wide inactivity: continue
@@ -87,32 +97,41 @@ local LLM experiments do not gain device, lifecycle or host authority.
 - Sol Medium is the normal engineering target; High for difficult concurrency,
   lifecycle, ownership, performance, security/data-integrity or deep verification.
   Extra High only for demonstrated complexity or failed simpler attempts.
-- GPT-6.2 Astra is a selective escalation for hard architecture, unresolved
-  cross-service defects or consequential independent review where its strengths
-  justify the cost; consider Medium before Extra High. Max is exceptional and
-  evidence-driven. No separate approval merely to select a model within the
-  authorized task. Legacy models remain fallbacks.
-- The Dec 4 owner-approved CLI upgrade and #645 effort launcher are active.
-  Request the model and explicit supported effort through the normal wrapper
-  (e.g. -Model gpt-6.2-sol -Effort medium). Genuine 6.2 Sol/Astra tasks
-  completed; explicit Astra High native arguments and metadata were witnessed.
-  Retain 6.1 Sol as a fallback; no silent substitution, no assumption of all
-  model/effort combinations or server-resolved identity. Standard speed policy;
-  no quota-burning or routine Fast/Ultrafast. See the admin hub live checkpoint.
+- GPT-6.3 Astra Medium/High is preferred for hard architecture, unresolved
+  cross-service defects and consequential review when the native Work/Codex
+  interface actually supports it. GPT-6.2 Astra and verified Sol remain
+  fallbacks. Extra High/Max only for demonstrated need; Ultra/Persistent are
+  optional separately bounded work, not routine dispatch. Model choice within
+  authorized scope does not itself need another approval.
+- Select the available model and explicit supported effort through native
+  task controls. Record requested/configured/resolved settings distinctly.
+  Native Cloud Sol 6.2 Medium is verified in #664; Astra 6.3 Work assessment
+  returned, but Dot-to-Cloud Astra 6.3 execution is not yet witnessed. No
+  special model-only trial is necessary. Use it on the next suitable task.
+- For Windows-specific guarded Sandbox tasks, the active pinned CLI remains
+  0.166.0 with #645 explicit -Model/-Effort (low/medium/high/xhigh/max or CLI
+  default); verified 6.2 Sol/Astra are available. Staged 0.177.3 and the
+  corrected result-publication candidate remain held under #504; no launcher
+  activation, review bypass, silent model substitution or shared config change.
+  Use Standard speed and task-driven selection, not a global model pin.
 - **Default dispatch:** answer narrow Git/CI/status questions, one-line docs and
   deterministic checks with direct tools. Delegate substantial multi-file
   implementation, unfamiliar cross-component bugs, extensive tests or difficult
   reasoning to **one scoped Codex worker**; do not launch one merely to look busy.
-- **Before a new Codex task:** inspect the existing registry/worktree and reuse
-  completed evidence, or resume an unresolved exact thread per LOCAL_WORKSPACE.
-  Avoid repeated Read scouts for the same question; after one bounded scout,
-  either implement, use direct tools or document a genuine blocker.
+- **Before a new Codex task:** inspect the owning issue, live Git/PR and actual
+  native task identity/status, or the Sandbox registry/worktree for a local
+  task. Recover exact unresolved work before creating another task. Avoid
+  repeated scouts/preflights; refresh only changed or essential facts.
 - **Token and review discipline:** specify intended model/effort and why in the
   task brief, use explicit supported dispatch settings when available, and distinguish
   prompt-only effort from configured/resolved effort. Reserve higher effort for
-  evidenced complexity. Review proportionately; never multiply reviewers without
-  a new risk or failure. Use read-only
-  `scripts/report_codex_usage.py` to view aggregate registry token telemetry;
+  evidenced complexity. Direct coordinator review and relevant tests/CI are
+  sufficient for genuinely low-risk changes; no mandatory separate model
+  reviewer. Consequential security, lifecycle, data integrity, shared
+  infrastructure, ownership or hardware changes still need proportional
+  independent review. Never repeat/bypass a denied review or invalidate
+  existing findings by changing routes. Use native task usage when exposed;
+  for Sandbox only, `scripts/report_codex_usage.py` provides registry telemetry;
   cached input is part of input, not an extra cost, and launcher defaults do not
   identify the resolved model or account billing.
 - Keep Codex model choice task-driven rather than pinning a repo/global default.
