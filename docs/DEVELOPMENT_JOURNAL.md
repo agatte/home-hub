@@ -12,6 +12,21 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-12 — Settings connection freshness Cloud trial (#504)
+
+After the owner narrowed the GitHub installation to four selected repositories,
+the approved successor used the sole HomeHub checkout on the pinned source base.
+Settings → Overview now offers a read-only **Refresh connections** button on
+the existing bounded `/health` check. It shows the browser-local time of the
+last valid response. A pending, failed or invalidated check leaves only a
+historical timestamp and clears the HTTP-derived status. Live updates still
+report the browser's own WebSocket independently.
+
+Mounted tests use mocked health responses, visibility and time to cover
+overlapping triggers, timeout, invalidation and recovery. The next gate is
+coordinator review and exact-head Required CI. Production use and the original
+#504 acceptance remain open. [Approved scope](https://github.com/agatte/home-hub/issues/504#issuecomment-7653675412) · [Successor dispatch](https://github.com/agatte/home-hub/issues/504#issuecomment-7654477431).
+
 ### 2026-12-11 — Journal calendar rollover Cloud trial (#14, #504)
 
 The approved source-only trial reproduced a stale TODAY label across Indianapolis

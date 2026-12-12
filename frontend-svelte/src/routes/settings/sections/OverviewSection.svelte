@@ -11,6 +11,10 @@
   /** @type {any} */
   let health = null
   let healthPhase = 'checking'
+  /** @type {Date | null} */
+  let lastSuccessfulCheck = null
+  /** @type {(() => Promise<void>) | undefined} */
+  let refreshConnections
   /** @type {string | null} */
   let saving = null
   /** @type {string | null} */
@@ -32,13 +36,15 @@
       activeTimeout = null
       previous?.abort()
       health = null
-      healthPhase = 'checking'
+      healthPhase = 'unavailable'
     }
 
     async function refresh() {
       if (disposed || active || document.visibilityState === 'hidden') return
       const request = new AbortController()
       active = request
+      health = null
+      healthPhase = 'checking'
       const timer = setTimeout(() => {
         if (active !== request) return
         active = null
@@ -59,6 +65,7 @@
         if (!['healthy', 'degraded'].includes(snapshot?.status)) throw new Error('Invalid health snapshot')
         if (!disposed && active === request) {
           health = snapshot
+          lastSuccessfulCheck = new Date()
           healthPhase = 'ready'
         }
       } catch {
@@ -81,9 +88,10 @@
       if (document.visibilityState !== 'hidden') void refresh()
     }
 
+    refreshConnections = refresh
     const interval = setInterval(refresh, 30000)
     document.addEventListener('visibilitychange', onVisibilityChange)
-    void refresh()
+    onVisibilityChange()
     return () => {
       disposed = true
       clearInterval(interval)
@@ -133,6 +141,26 @@
   icon={Activity}
 >
   <SettingGroup title="Connections">
+    <div class="connection-refresh">
+      <p role="status">
+        {#if healthPhase === 'checking'}
+          <span>Checking connections…</span>
+        {:else if healthPhase === 'unavailable'}
+          <span>Connection check unverified.</span>
+        {/if}
+        {#if lastSuccessfulCheck}
+          <span>
+            {healthPhase === 'ready' ? 'Last successful check' : 'Previous successful check'}:
+            <time datetime={lastSuccessfulCheck.toISOString()}>
+              {lastSuccessfulCheck.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' })}
+            </time>
+          </span>
+        {/if}
+      </p>
+      <button type="button" aria-disabled={healthPhase === 'checking'} on:click={refreshConnections}>
+        Refresh connections
+      </button>
+    </div>
     <SettingRow label="Server" hint="Backend health (HTTP)">
       <span class="status-pill" class:ok={health?.status === 'healthy'} class:warn={health?.status === 'degraded'}>
         {healthPhase === 'checking' ? 'Checking' : healthPhase === 'unavailable' ? 'Unverified' : health?.status === 'degraded' ? 'Degraded' : 'Reachable'}
@@ -184,6 +212,42 @@
 </SettingsSection>
 
 <style>
+  .connection-refresh {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    padding: 8px 4px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .connection-refresh p {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  .connection-refresh button {
+    min-height: 44px;
+    max-width: 100%;
+    padding: 8px 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm, 10px);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 14px;
+    cursor: pointer;
+  }
+
+  .connection-refresh button[aria-disabled='true'] { opacity: 0.55; cursor: wait; }
+  .connection-refresh button:focus-visible { outline: 3px solid var(--hh-focus, #d5e7bd); outline-offset: 2px; }
+
   .diagnostics{margin-top:12px;border-top:1px solid var(--border);padding-top:10px;}
   .diagnostics summary{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:52px;padding:8px 4px;cursor:pointer;list-style:none;color:var(--text-primary);}
   .diagnostics summary::-webkit-details-marker{display:none;}
