@@ -12,7 +12,7 @@
 
 ## Recent meaningful sessions
 
-### 2026-12-12 — Website and kiosk copy, Personalization and diagnostic weather polling (#666)
+### 2026-12-12 — Website and kiosk maintenance (#666)
 
 [PR #667](https://github.com/agatte/home-hub/pull/667) merged at `5b3ffb4e`.
 Home labels its display previews as examples, kiosk navigation distinguishes
@@ -30,16 +30,22 @@ from 1/2/3/4 to 1/1/1/1. Mounted checks cover normal polling and teardown.
 [Batch 2 scope](https://github.com/agatte/home-hub/issues/666#issuecomment-7658197786).
 [Master CI passed all five checks](https://github.com/agatte/home-hub/actions/runs/49016407025).
 
-The [diagnostic weather candidate](https://github.com/agatte/home-hub/issues/666#issuecomment-7658430120)
-moves the five-minute poll from general startup to the connected Insights
-board. Timing indicators stay subscribed after close, so the board owns
-cleanup and reads the current weather sector directly on rapid reopen.
-With intercepted requests on phone and kiosk layouts, cold Home weather
-GETs fell from two to one. Each board opening now requests a report.
-Home report validation and backend weather policy remain unchanged.
+The five-minute diagnostic weather poll now belongs to the connected Insights
+board. The board owns cleanup and requests a report at each opening. In phone
+and kiosk mocks, cold Home weather GETs fell from two to one.
+[PR #669 and master CI](https://github.com/agatte/home-hub/issues/666#issuecomment-7658733595).
 
-**Next:** Review the exact patch and verify CI. Deployment and actual
-phone and kiosk acceptance remain separate for all three batches.
+Batch 4 repaired stale frontend fixtures and navigation smoke checks on master
+`83286cb1`. [PR #670 and master CI](https://github.com/agatte/home-hub/issues/666#issuecomment-7659051729).
+
+The batch 5 candidate loads the read-only Bandit snapshot when both Music
+tools and Listening insights are open. Both Music routes recorded one fewer
+cold GET in phone and kiosk mocks. First reveal and explicit refresh each
+read once. Reopening keeps the snapshot until the route exits.
+[Batch 5 scope](https://github.com/agatte/home-hub/issues/666#issuecomment-7659051729).
+
+Batch 5 awaits direct review and exact-head CI. Deployment and physical
+phone and kiosk acceptance remain separate.
 
 ### 2026-12-12 — Settings connection freshness Cloud trial (#504)
 
