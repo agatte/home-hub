@@ -13,6 +13,8 @@ function setup() {
   const initial = deferred(), initialSonos = deferred(), posts = [], gets = [], sends = [], pendingReads = []
   const sonosLiveReport = store(null)
   const modeSuggestion = store(null), brightnessSuggestion = store(null)
+  const brightnessSuggestionResolution = store(null)
+  const musicSuggestion = store(null), musicAutoPlayed = store(null)
   let ws, sendOK = true
   class HubSocket { constructor(onMessage, onConnection) { ws = { onMessage, onConnection } } connect() {} close() {} send(type, data) { sends.push({ type, data }); return sendOK } }
   const noop = () => {}, dummy = store({})
@@ -23,11 +25,15 @@ function setup() {
     mergeAutomationUpdate: (prev, data) => ({ ...prev, ...data }),
     lightCommandTracker: { reset: noop, disconnect: noop, setCapability: noop, receive: noop },
     deviceStatus: dummy, connected: dummy, ambient: dummy, camera: dummy, pipeline: dummy,
-    receiveAmbientContext: noop, resetAmbientContext: noop, modeSuggestion, brightnessSuggestion, showModeSuggestion: v => modeSuggestion.set(v), showBrightnessSuggestion: v => brightnessSuggestion.set(v), dismissModeSuggestion: () => modeSuggestion.set(null), dismissBrightnessSuggestion: () => brightnessSuggestion.set(null), dismissMusicSuggestion: noop, musicAutoPlayed: {set: noop}, setLightsFromList: noop, applyLightUpdate: noop,
-    startWeatherPolling: noop, stopWeatherPolling: noop }
+    receiveAmbientContext: noop, resetAmbientContext: noop,
+    modeSuggestion, brightnessSuggestion, brightnessSuggestionResolution,
+    showModeSuggestion: v => modeSuggestion.set(v), showBrightnessSuggestion: v => brightnessSuggestion.set(v),
+    dismissModeSuggestion: () => modeSuggestion.set(null), dismissBrightnessSuggestion: () => brightnessSuggestion.set(null),
+    musicAutoPlayed, showMusicSuggestion: v => musicSuggestion.set(v), showMusicAutoPlayed: v => musicAutoPlayed.set(v),
+    dismissMusicSuggestion: () => musicSuggestion.set(null), setLightsFromList: noop, applyLightUpdate: noop }
   const api = runInNewContext(`${source}\n;({initStores, setManualMode, sonosCommand})`, ctx)
   const destroy=api.initStores()
-  return { ...api,destroy,pendingReads, automation, sonos, sonosLiveReport, modeSuggestion, brightnessSuggestion, initialSonos, initial, posts, gets, sends, ws, setSendOK: v => { sendOK = v } }
+  return { ...api,destroy,pendingReads, automation, sonos, sonosLiveReport, modeSuggestion, brightnessSuggestion, brightnessSuggestionResolution, initialSonos, initial, posts, gets, sends, ws, setSendOK: v => { sendOK = v } }
 }
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
@@ -109,8 +115,10 @@ test('ID-specific dismissals preserve newer suggestions and reconnect invalidate
 test('older brightness resolution cannot clear a newer suggestion', () => {
   const h=setup();h.ws.onConnection(true);live(h)
   h.ws.onMessage({type:'brightness_suggestion',data:brightnessEvent(18)})
+  assert.equal(h.brightnessSuggestionResolution.value,null)
   h.ws.onMessage({type:'brightness_suggestion_dismissed',data:{id:17}})
   assert.equal(h.brightnessSuggestion.value.id,18)
+  assert.equal(h.brightnessSuggestionResolution.value.id,17)
   h.ws.onMessage({type:'brightness_suggestion_dismissed',data:{id:18}})
   assert.equal(h.brightnessSuggestion.value,null)
 })
