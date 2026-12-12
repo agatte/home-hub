@@ -1,9 +1,9 @@
 <script>
-  import { onDestroy, onMount } from 'svelte'
+  import { onMount } from 'svelte'
   import { apiGet, apiPost } from '$lib/api.js'
 
   // Live mood vector + preview HSV. Polled every 5s while the page is
-  // visible — short enough to feel live, long enough that the underlying
+  // mounted — short enough to feel live, long enough that the underlying
   // 2s camera cadence has time to refresh between polls.
   /** @type {{ vector: any, enabled: boolean, reason?: string, preview_hsv?: {hue: number, sat: number, bri: number} } | null} */
   let current = null
@@ -23,9 +23,6 @@
   let selfF = 0.5
   let submitting = false
   let submitMsg = ''
-
-  /** @type {ReturnType<typeof setInterval> | null} */
-  let pollTimer = null
 
   async function loadCurrent() {
     try {
@@ -50,13 +47,19 @@
     } catch {}
   }
 
-  onMount(async () => {
-    await Promise.all([loadCurrent(), loadSettings(), loadHistory()])
-    pollTimer = setInterval(loadCurrent, 5000)
-  })
+  onMount(() => {
+    let disposed = false
+    /** @type {ReturnType<typeof setInterval> | undefined} */
+    let pollTimer
 
-  onDestroy(() => {
-    if (pollTimer) clearInterval(pollTimer)
+    void Promise.all([loadCurrent(), loadSettings(), loadHistory()]).then(() => {
+      if (!disposed) pollTimer = setInterval(loadCurrent, 5000)
+    })
+
+    return () => {
+      disposed = true
+      clearInterval(pollTimer)
+    }
   })
 
   async function toggleSetting(/** @type {string} */ key, /** @type {boolean} */ value) {
