@@ -1,0 +1,144 @@
+from contextlib import contextmanager
+from datetime import date, datetime, time, timedelta, timezone
+
+import pytest
+from sqlalchemy import event, select
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from backend.models import ActivityEvent, LightAdjustment, SceneActivation, SonosPlaybackEvent
+from backend.services import journal_service as journal
+
+
+@contextmanager
+def observe_reads(engine):
+    statements = []
+    loads = []
+
+    def record_sql(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append((statement, parameters))
+
+    def record_load(instance, context):
+        loads.append(instance.id)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", record_sql)
+    event.listen(LightAdjustment, "load", record_load)
+    try:
+        yield statements, loads
+    finally:
+        event.remove(LightAdjustment, "load", record_load)
+        event.remove(engine.sync_engine, "before_cursor_execute", record_sql)
+
+
+@pytest.fixture
+def journal_session(db_engine, monkeypatch):
+    session = async_sessionmaker(db_engine)
+    monkeypatch.setattr(journal, "async_session", session)
+    return session
+
+
+def day_bounds(day):
+    local_start = datetime.combine(day, time.min, tzinfo=journal.TZ)
+    return (
+        local_start.astimezone(timezone.utc),
+        (local_start + timedelta(days=1)).astimezone(timezone.utc),
+    )
+
+
+async def seed_day(engine, start, end, first_name):
+    last = end - timedelta(microseconds=1)
+    lights = [
+        (1, last, "A", "Later name", "scene"),
+        (2, last, "B", "Later name", "automation"),
+        (3, start - timedelta(microseconds=1), "B", "Outside", "ws"),
+        (4, end, "B", "Outside", "rest"),
+        (5, start + timedelta(minutes=90), "C", None, "all_lights"),
+        (6, start + timedelta(minutes=150), "D", "", ""),
+        (7, start + timedelta(hours=8), "A", "Later name", None),
+        (8, start + timedelta(hours=8), "B", "Later name", "custom"),
+        (80, start, "A", first_name, "ws"),
+        (90, start, "B", "Étage", "rest"),
+    ]
+    async with engine.begin() as conn:
+        await conn.execute(LightAdjustment.__table__.insert(), [
+            dict(id=key, timestamp=ts, light_id=light, light_name=name, trigger=trigger)
+            for key, ts, light, name, trigger in lights
+        ])
+        await conn.execute(ActivityEvent.__table__.insert(), dict(
+            timestamp=start, mode="working", source="manual", duration_seconds=3600,
+        ))
+        await conn.execute(SonosPlaybackEvent.__table__.insert(), dict(
+            timestamp=start, event_type="play", favorite_title="Café",
+        ))
+        await conn.execute(SceneActivation.__table__.insert(), dict(
+            timestamp=last, scene_id="dusk", scene_name="Crépuscule", source="preset",
+        ))
+
+
+def orm_light_query(start, end):
+    return (
+        select(LightAdjustment)
+        .where(LightAdjustment.timestamp >= start)
+        .where(LightAdjustment.timestamp < end)
+    )
+
+
+@pytest.mark.parametrize(("day", "hours", "first_name"), [
+    (date(2026, 3, 8), 23, None),
+    (date(2026, 11, 1), 25, "Éclairage 💡"),
+    (date(2026, 12, 12), 24, ""),
+])
+async def test_lighting_read_preserves_journal(db_engine, journal_session, day, hours, first_name):
+    start, end = day_bounds(day)
+    assert end - start == timedelta(hours=hours)
+    await seed_day(db_engine, start, end, first_name)
+    service = journal.JournalService.__new__(journal.JournalService)
+
+    with observe_reads(db_engine) as (statements, loads):
+        sections = await service._collect_sections(start, end, day)
+    assert loads == []
+    assert len(statements) == 4
+
+    with observe_reads(db_engine) as (orm_statements, orm_loads):
+        async with journal_session() as session:
+            orm_rows = (await session.execute(orm_light_query(start, end))).scalars().all()
+    assert [key for key in orm_loads if key in (80, 90)] == [80, 90]
+    assert len(orm_loads) == 8
+    assert statements[1:2] == orm_statements
+    assert statements[1][1] == tuple(ts.strftime("%Y-%m-%d %H:%M:%S.%f") for ts in (start, end))
+
+    expected = {
+        "total": 8,
+        "top_light": {"name": first_name or "A", "count": 3},
+        "manual_count": 2,
+        "automation_count": 1,
+        "scene_count": 1,
+    }
+    assert sections["lights"] == service._summarize_lights(orm_rows) == expected
+    markdown = service._compose_markdown(day, sections)
+    assert f"8 adjustments today — **{first_name or 'A'}** was the busiest (3)." in markdown
+    assert "Mix: 2 manual, 1 automated, 1 from scenes." in markdown
+    assert "**Worked** — 1h (around 12:00am)." in markdown
+    assert "Most-played: **Café** (1×)." in markdown
+    assert "**Crépuscule** at 11:59pm" in markdown
+
+
+async def test_lighting_read_preserves_malformed_timestamp_error(db_engine, journal_session):
+    day = date(2026, 3, 8)
+    start, end = day_bounds(day)
+    async with db_engine.begin() as conn:
+        await conn.exec_driver_sql(
+            "INSERT INTO light_adjustments (timestamp, light_id) VALUES (?, ?)",
+            ("2026-03-08 12:invalid", "A"),
+        )
+    async with journal_session() as session:
+        with pytest.raises(ValueError, match="2026-03-08 12:invalid") as baseline:
+            (await session.execute(orm_light_query(start, end))).scalars().all()
+
+    service = journal.JournalService.__new__(journal.JournalService)
+    with observe_reads(db_engine) as (statements, loads):
+        with pytest.raises(type(baseline.value)) as actual:
+            await service._collect_sections(start, end, day)
+    assert actual.value.args == baseline.value.args
+    assert len(statements) == 2
+    assert loads == []
