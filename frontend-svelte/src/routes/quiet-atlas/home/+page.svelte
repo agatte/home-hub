@@ -74,27 +74,29 @@
 
   const examples = {
     unavailable: {
-      title: 'No live context connected',
-      description: 'House State and Activity have not been read by this design study.',
+      title: 'Status unavailable',
+      description: 'HomeHub hasn’t reported a house state or activity yet.',
       kind: 'Unavailable',
     },
     stale: {
-      title: 'Lighting reading unverified',
-      description: 'A stale light reading cannot establish current bulb state or change House State.',
-      kind: 'Stale example',
+      title: 'Last light reading is out of date',
+      description: 'The lights may have changed since the last report. This reading doesn’t change the house state.',
+      kind: 'Stale light reading',
     },
     empty: {
       title: 'Nothing to report yet',
-      description: 'A quiet, empty event rail should leave space for the apartment.',
-      kind: 'Empty example',
+      description: 'No activity was recorded in the last 24 hours.',
+      kind: 'Empty history',
     },
     attention: {
-      title: 'Manual lighting ownership',
-      description: 'An example reminder that manual controls take precedence over automatic suggestions.',
-      kind: 'Attention example',
+      title: 'You’re controlling the lights',
+      description: 'Your manual adjustments take priority over automatic suggestions.',
+      kind: 'Manual control',
     },
   }
 
+  const exampleOptions = Object.entries(examples)
+  $: exampleToggle = reviewExamples ? 'Return to HomeHub report' : 'View examples'
   $: example = examples[sampleState] ?? examples.unavailable
 
   onMount(() => {
@@ -474,8 +476,8 @@
   <details class="preview-options">
     <summary>Appearance &amp; details</summary>
   <div class="preview-ribbon">
-    <span class="brand">QUIET ATLAS <span class="multiply">×</span> DAYLIGHT</span>
-    <span class="disclaimer">HomeHub reports context; example states are illustrative and do not change devices.</span>
+    <span class="brand">DISPLAY PREVIEW</span>
+    <span class="disclaimer">Try day or night view. Example reports do not show current status or change your devices.</span>
     <button
       class="theme-toggle"
       type="button"
@@ -486,16 +488,15 @@
   </div>
     <aside class="context-rail" aria-label="Source-qualified HomeHub context">
       {#if reviewExamples}
-        <p class="rail-head">DESIGN EXAMPLES <span aria-hidden="true">—</span></p>
+        <p class="rail-head">EXAMPLE REPORT <span aria-hidden="true">—</span></p>
         <p class="rail-title">{example.title}</p>
         <p class="rail-description">{example.description}</p>
         <p class="rail-kind">{example.kind}</p>
         <label class="sample-label" for="sample-state">Illustrative context examples</label>
         <select id="sample-state" bind:value={sampleState}>
-          <option value="unavailable">Unavailable</option>
-          <option value="stale">Stale light reading</option>
-          <option value="empty">Empty history</option>
-          <option value="attention">Manual ownership</option>
+          {#each exampleOptions as [value, item]}
+            <option {value}>{item.kind}</option>
+          {/each}
         </select>
       {:else}
         <p class="rail-head">STATUS DETAILS <span aria-hidden="true">—</span></p>
@@ -511,31 +512,30 @@
         <p class="rail-provenance">HomeHub status is a report, not a live room sensor reading.</p>
       {/if}
       <button class="review-toggle" type="button" aria-pressed={reviewExamples} on:click={() => (reviewExamples = !reviewExamples)}>
-        {reviewExamples ? 'Return to HomeHub report' : 'Review illustrative states'}
+        {exampleToggle}
       </button>
       <a class="rail-footer" href="/quiet-atlas/insights">View Insights <span aria-hidden="true">↗</span></a>
     </aside>
   <section class="mobile-context" aria-label="HomeHub context and review">
     {#if reviewExamples}
-      <span class="mobile-context-kind">DESIGN EXAMPLE · {example.kind}</span>
+      <span class="mobile-context-kind">EXAMPLE · {example.kind}</span>
       <p><strong>{example.title}</strong> — {example.description}</p>
       <label for="mobile-review-state">Review example state</label>
       <select id="mobile-review-state" bind:value={sampleState}>
-        <option value="unavailable">Unavailable</option>
-        <option value="stale">Stale light reading</option>
-        <option value="empty">Empty history</option>
-        <option value="attention">Manual ownership</option>
+        {#each exampleOptions as [value, item]}
+          <option {value}>{item.kind}</option>
+        {/each}
       </select>
     {:else}
       <span class="mobile-context-kind">HOMEHUB CONTEXT</span>
       {#if contextDisplay.status === 'recent'}
-        <p><strong>{contextDisplay.house}</strong> · Reported Activity: {contextDisplay.activity}. {contextDisplay.note}.</p>
+        <p><strong>{contextDisplay.house}</strong> · Activity: {contextDisplay.activity}. {contextDisplay.note}.</p>
       {:else}
         <p><strong>Context not verified.</strong> {contextDisplay.note}.</p>
       {/if}
     {/if}
     <button class="review-toggle" type="button" aria-pressed={reviewExamples} on:click={() => (reviewExamples = !reviewExamples)}>
-      {reviewExamples ? 'Return to HomeHub report' : 'Review illustrative states'}
+      {exampleToggle}
     </button>
     <a href="/quiet-atlas/insights">Open Insights ↗</a>
   </section>
@@ -573,7 +573,6 @@
   a:focus-visible,button:focus-visible,select:focus-visible { outline:3px solid var(--gold);outline-offset:3px; }
   .preview-ribbon { display:flex;align-items:center;gap:14px;flex-wrap:wrap;min-height:28px;color:var(--muted);font-size:14px; }
   .brand {font-size:14px;font-weight:800;letter-spacing:.13em;color:var(--gold);}
-  .multiply {color:var(--muted);margin:0 5px;}
   .disclaimer {flex:1;min-width:190px;}
   .theme-toggle {background:transparent;border:1px solid var(--line);border-radius:99px;color:var(--ink);padding:7px 14px;cursor:pointer;}
   .foreword {display:flex;align-items:end;justify-content:space-between;gap:16px;margin:24px 0 23px;}

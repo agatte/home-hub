@@ -149,7 +149,7 @@
       <span class:online={$connected} class="qa-connection-dot" aria-hidden="true"></span>
       <span class="qa-sidebar-status">
         <strong>{$connected ? 'Connected' : 'Waiting for connection'}</strong>
-        <small>{readOnlyPreview ? 'Read-only design preview' : 'Existing HomeHub tools · changes possible'}</small>
+        <small>{readOnlyPreview ? 'Read-only preview' : 'Controls can affect your devices.'}</small>
       </span>
     </div>
   </aside>

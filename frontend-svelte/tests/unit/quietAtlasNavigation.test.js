@@ -47,7 +47,7 @@ describe('Quiet Atlas shared shell navigation', () => {
       expect(shouldShowGlobalErrorToast(route, new URLSearchParams('shell=quiet-atlas'))).toBe(true)
     }
     expect(shellSource).toContain('readOnlyPreview = isQuietAtlasReadOnlyPreview($page.url.pathname)')
-    expect(shellSource).toContain("'Read-only design preview' : 'Existing HomeHub tools · changes possible'")
+    expect(shellSource).toContain("'Read-only preview' : 'Controls can affect your devices.'")
     expect(shellSource).toContain("'Read-only preview' : 'HomeHub controls'")
   })
 

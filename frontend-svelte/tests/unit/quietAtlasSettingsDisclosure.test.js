@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
+import { get } from 'svelte/store'
+import AudioSection from '../../src/routes/settings/sections/AudioSection.svelte'
+import { ambient } from '../../src/lib/stores/ambient.js'
 import SettingsRail from '../../src/lib/components/settings/SettingsRail.svelte'
 import OverviewSection from '../../src/routes/settings/sections/OverviewSection.svelte'
 import { connected, deviceStatus } from '../../src/lib/stores/connection.js'
@@ -62,6 +65,28 @@ it('keeps diagnostic actions behind a disclosure and never sends merely by openi
   expect(apiPost).not.toHaveBeenCalled()
   await fireEvent.click(screen.getByRole('button', { name: 'Test TTS' }))
   expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/sonos/tts', { text: 'Home Hub is connected and working.', volume: 10 })
+})
+
+it('describes Sonos playback and keeps the General preference on its existing key', async () => {
+  const initial = get(ambient)
+  try {
+    const sound = { filename: 'rain.mp3', label: 'Rain' }
+    ambient.set({ ...initial, available_sounds: [sound], sound: sound.filename, playing: true })
+    render(AudioSection)
+    expect(screen.getByText(/ambient sounds and volume levels for Sonos/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Pause ambient sound' })).toBeInTheDocument()
+    expect(screen.getByText(/playback unconfirmed/)).toBeInTheDocument()
+    expect(screen.queryByText(/Browser ambient|both surfaces|Now playing|\bIdle\b/i)).not.toBeInTheDocument()
+    ambient.update(state => ({ ...state, sonos_ambient_active: true }))
+    expect(await screen.findByText(/Now playing on Sonos/)).toBeInTheDocument()
+    expect(apiPost).not.toHaveBeenCalled()
+    const row = screen.getByText('General').closest('.ambient-mode-row')
+    if (!(row instanceof HTMLElement)) throw new Error('Missing General audio preference')
+    await fireEvent.click(within(row).getByRole('checkbox', { name: 'Auto' }))
+    expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/ambient/config', { mode_auto_play: { idle: true } })
+  } finally {
+    ambient.set(initial)
+  }
 })
 
 function connectionRow(label) {

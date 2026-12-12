@@ -8,7 +8,7 @@
     gaming: 'Gaming',
     relax: 'Relax',
     cooking: 'Cooking',
-    idle: 'Idle',
+    idle: 'General',
     social: 'Social',
   }
 
@@ -106,7 +106,7 @@
   $: sonosStatusLabel = (() => {
     if (!$ambient.sonos_enabled) return 'Sonos disabled'
     if ($ambient.sonos_ambient_active) return 'Now playing on Sonos'
-    if ($ambient.playing) return 'Sonos eligible, idle'
+    if ($ambient.playing) return 'Sonos enabled · playback unconfirmed'
     return 'Ready'
   })()
 </script>
@@ -135,7 +135,7 @@
         <div class="setting-row ambient-transport">
           <div class="setting-info">
             <span class="setting-label">
-              {$ambient.playing ? 'Now playing' : 'Paused'}
+              {$ambient.playing ? 'Selected sound' : 'Paused'}
               {#if $ambient.source && $ambient.source !== 'manual'}
                 <span class="ambient-source-tag">via {$ambient.source}</span>
               {/if}
@@ -227,7 +227,7 @@
     <p class="widget-hint">
       Pick a sound + auto-play for each mode and (optionally) override the Sonos volume.
       Weather always wins when active; the mode sound fills in during clear weather.
-      Suppressed modes ({suppressed.join(', ')}) are silent on both surfaces — not shown.
+      Ambient sound is off for these modes ({suppressed.join(', ')}), so they aren’t listed here.
     </p>
 
     <div class="settings-card">
