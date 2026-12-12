@@ -161,10 +161,10 @@ class JournalService:
             )).scalars().all()
 
             lights = (await session.execute(
-                select(LightAdjustment)
+                select(LightAdjustment.__table__)
                 .where(LightAdjustment.timestamp >= start_utc)
                 .where(LightAdjustment.timestamp < end_utc)
-            )).scalars().all()
+            )).all()
 
             sonos = (await session.execute(
                 select(SonosPlaybackEvent)
