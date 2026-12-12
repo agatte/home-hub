@@ -59,11 +59,19 @@ test('actual drag handlers preview motion and cancel without sending', () => {
   assert.equal(result.optimisticBri, null)
 })
 
-test('actual grouped fanout addresses each fixture and blocks while either is pending', () => {
+test('actual grouped fanout requires write permission and blocks while either fixture is pending', () => {
   const body = fn(card, '  function fanout(id, state)', '\n  const COLOR_PRESETS')
   const calls = []
-  const context = { linkedIds: ['4'], commandPending: false, controlUnavailable: false, setLight: (id, state) => calls.push(id) }
+  let allowWrite = false
+  const context = {
+    linkedIds: ['4'], commandPending: false, controlUnavailable: false,
+    writeAllowed: () => allowWrite, setLight: (id) => calls.push(id),
+  }
   const invoke = runInNewContext(`(${body.trim()})`, context)
+  invoke('3', { on: true })
+  assert.deepEqual(calls, [])
+
+  allowWrite = true
   invoke('3', { on: true })
   assert.deepEqual(calls, ['3', '4'])
   context.commandPending = true
