@@ -342,7 +342,7 @@ class EventQueryService:
         since = _since(days)
 
         async with async_session() as session:
-            query = select(LightAdjustment).where(LightAdjustment.timestamp >= since)
+            query = select(LightAdjustment.__table__).where(LightAdjustment.timestamp >= since)
             if light_id:
                 query = query.where(LightAdjustment.light_id == light_id)
             if trigger:
@@ -352,7 +352,7 @@ class EventQueryService:
             total = (await session.execute(count_query)).scalar() or 0
 
             query = query.order_by(LightAdjustment.timestamp.desc()).limit(limit).offset(offset)
-            rows = (await session.execute(query)).scalars().all()
+            rows = (await session.execute(query)).all()
 
         return {
             "total": total,

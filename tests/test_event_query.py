@@ -7,6 +7,7 @@ Uses in-memory SQLite with seeded event data. Does not test via HTTP
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from backend.models import ActivityEvent, Base, LightAdjustment, SceneActivation, SonosPlaybackEvent
@@ -247,6 +248,91 @@ class TestLightEvents:
     async def test_filter_by_light_id(self, seeded_db, service):
         result = await service.get_light_events(days=7, light_id="2")
         assert all(e["light_id"] == "2" for e in result["events"])
+
+    async def test_filtered_pages_match_orm_sql_and_order_without_entity_loads(
+        self, seeded_db, service, monkeypatch
+    ):
+        since = _since(7)
+        monkeypatch.setattr("backend.services.event_query_service._since", lambda days: since)
+        async with seeded_db.begin() as conn:
+            await conn.exec_driver_sql(
+                "UPDATE light_adjustments "
+                "SET timestamp = (SELECT timestamp FROM light_adjustments WHERE id = 2), "
+                "light_name = ? WHERE id = 3",
+                ("灯り",),
+            )
+
+        statements = []
+        loaded_ids = []
+
+        def capture_statement(conn, cursor, statement, params, context, executemany):
+            statements.append((statement, params))
+
+        def record_load(instance, context):
+            loaded_ids.append(instance.id)
+
+        query = select(LightAdjustment).where(
+            LightAdjustment.timestamp >= since,
+            LightAdjustment.light_id == "1",
+            LightAdjustment.trigger == "ws",
+        )
+        count = select(func.count()).select_from(query.subquery())
+        session_factory = async_sessionmaker(seeded_db)
+        pages = []
+        event.listen(seeded_db.sync_engine, "before_cursor_execute", capture_statement)
+        event.listen(LightAdjustment, "load", record_load)
+        try:
+            for offset in (0, 1, 3):
+                statements.clear()
+                loaded_ids.clear()
+                async with session_factory() as session:
+                    total = (await session.execute(count)).scalar()
+                    page_query = (
+                        query.order_by(LightAdjustment.timestamp.desc()).limit(2).offset(offset)
+                    )
+                    rows = (await session.execute(page_query)).scalars().all()
+                expected_ids = [row.id for row in rows]
+                assert loaded_ids == expected_ids
+                assert len(statements) == 2
+                orm_statements = statements.copy()
+
+                statements.clear()
+                loaded_ids.clear()
+                page = await service.get_light_events(
+                    light_id="1", trigger="ws", limit=2, offset=offset
+                )
+                assert statements == orm_statements
+                assert loaded_ids == []
+                assert (page["total"], page["limit"], page["offset"]) == (total, 2, offset)
+                assert [item["id"] for item in page["events"]] == expected_ids
+                pages.append(page)
+        finally:
+            event.remove(LightAdjustment, "load", record_load)
+            event.remove(seeded_db.sync_engine, "before_cursor_execute", capture_statement)
+
+        first, second, beyond_end = pages
+        assert first["events"][-1] == second["events"][0]
+        assert second["events"][0]["timestamp"] == second["events"][1]["timestamp"]
+        tied = next(item for item in second["events"] if item["id"] == 3)
+        assert tied["light_name"] == "灯り"
+        assert tied["ct_after"] is None
+        assert beyond_end == {"total": 3, "limit": 2, "offset": 3, "events": []}
+
+    async def test_malformed_timestamp_raises_same_error_as_orm(self, seeded_db, service):
+        async with seeded_db.begin() as conn:
+            await conn.exec_driver_sql(
+                "INSERT INTO light_adjustments (timestamp, light_id) VALUES (?, ?)",
+                ("2999-02-30 12:00:00.000000", "invalid"),
+            )
+        session_factory = async_sessionmaker(seeded_db)
+        async with session_factory() as session:
+            with pytest.raises(ValueError) as orm_error:
+                await session.execute(
+                    select(LightAdjustment).where(LightAdjustment.light_id == "invalid")
+                )
+        with pytest.raises(type(orm_error.value)) as row_error:
+            await service.get_light_events(light_id="invalid")
+        assert row_error.value.args == orm_error.value.args
 
 
 class TestSonosEvents:
