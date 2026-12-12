@@ -22,6 +22,9 @@ from typing import Callable, Protocol
 
 PROCESS_TERMINATE = 0x0001
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+SYNCHRONIZE = 0x00100000
+WAIT_OBJECT_0 = 0x00000000
+WAIT_TIMEOUT = 0x00000102
 CREATE_NO_WINDOW = 0x08000000
 ERROR_INVALID_PARAMETER = 87
 MAX_BREADCRUMB_BYTES = 64 * 1024
@@ -45,6 +48,8 @@ class ProcessIdentity:
 
 
 class IdentityInspection(Enum):
+    """EXACT means the matching process is still live; exited is absent."""
+
     EXACT = auto()
     ABSENT_OR_DIFFERENT = auto()
     INDETERMINATE = auto()
@@ -124,6 +129,8 @@ class WindowsRecoveryOperations:
         kernel32.GetProcessTimes.restype = ctypes.c_int
         kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
         kernel32.TerminateProcess.restype = ctypes.c_int
+        kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.WaitForSingleObject.restype = ctypes.c_uint32
         kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
         kernel32.CloseHandle.restype = ctypes.c_int
         return kernel32
@@ -166,7 +173,7 @@ class WindowsRecoveryOperations:
         ctypes.set_last_error(0)
         kernel32 = self._kernel32()
         handle = kernel32.OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION, False, identity.pid,
+            PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, False, identity.pid,
         )
         if not handle:
             return (
@@ -178,9 +185,18 @@ class WindowsRecoveryOperations:
             created = self._creation_filetime(handle)
             if created is None:
                 return IdentityInspection.INDETERMINATE
-            if created == identity.creation_filetime:
+            if created != identity.creation_filetime:
+                return IdentityInspection.ABSENT_OR_DIFFERENT
+            # A terminated process object may retain its creation time while
+            # another handle remains open. Query the signaled state on this
+            # same identity-checked handle; never infer exit from a timeout
+            # or an unsuccessful wait.
+            wait = kernel32.WaitForSingleObject(handle, 0)
+            if wait == WAIT_OBJECT_0:
+                return IdentityInspection.ABSENT_OR_DIFFERENT
+            if wait == WAIT_TIMEOUT:
                 return IdentityInspection.EXACT
-            return IdentityInspection.ABSENT_OR_DIFFERENT
+            return IdentityInspection.INDETERMINATE
         finally:
             kernel32.CloseHandle(handle)
 
