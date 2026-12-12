@@ -12,6 +12,24 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-12 — Website and kiosk copy, Personalization polling (#666)
+
+[PR #667](https://github.com/agatte/home-hub/pull/667) merged at `5b3ffb4e`.
+Home labels its display previews as examples, kiosk navigation distinguishes
+controls from read-only previews, and status copy distinguishes a selected
+Sonos target from confirmed playback and report age from sensor time.
+[Master CI passed all five checks](https://github.com/agatte/home-hub/actions/runs/49014604426).
+
+The [maintenance audit](https://github.com/agatte/home-hub/issues/666#issuecomment-7658014434)
+found that leaving Personalization during initialization could leave a mood
+poll running. The source candidate ties the five-second interval to the
+mounted page, including the Quiet Atlas route. With delayed mocked responses,
+the cumulative mood requests at 0, 5, 10 and 15 seconds after release fell
+from 1/2/3/4 to 1/1/1/1. Mounted checks cover normal polling and teardown.
+Polling awaits direct review and exact-head CI. Release and actual phone and
+kiosk acceptance are separate gates for both batches.
+[Batch 2 scope](https://github.com/agatte/home-hub/issues/666#issuecomment-7658197786).
+
 ### 2026-12-12 — Settings connection freshness Cloud trial (#504)
 
 After the owner narrowed the GitHub installation to four selected repositories,
