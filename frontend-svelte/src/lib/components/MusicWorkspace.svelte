@@ -12,6 +12,10 @@
   let selectedAppleTrack = null
   let advancedOpen = false
   let toolsOpen = false
+  let listeningInsightsOpen = false
+  let showBanditDiagnostics = false
+
+  $: if (toolsOpen && listeningInsightsOpen) showBanditDiagnostics = true
 
   /** @param {string} providerId */
   function reviewAppleTrack(providerId) {
@@ -70,9 +74,11 @@
     </div>
   </details>
 
-  <details class="music-manage">
+  <details class="music-manage" bind:open={listeningInsightsOpen}>
     <summary><span><strong>Listening insights</strong><small>Learning and recommendation diagnostics</small></span><span class="manage-action">Open</span></summary>
-    <MusicBanditDiagnostics />
+    {#if showBanditDiagnostics}
+      <MusicBanditDiagnostics />
+    {/if}
   </details>
   <details class="music-preview">
     <summary>Experimental design studies</summary>
