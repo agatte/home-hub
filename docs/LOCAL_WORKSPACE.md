@@ -1,8 +1,11 @@
 # Home Hub Local Workspace
 
 This document describes the Windows development-machine layout and ChatGPT
-snapshot workflow. It is operational guidance, not product behavior; the
-cross-system product contract remains `docs/PROJECT_SPEC.md`.
+snapshot workflow. For ordinary source-only development, prefer native Cloud
+under [the admin hub workflow](PROJECT_ADMIN_HUB.md#preferred-source-workflow--december-12-2026-504).
+These Windows instructions apply when local execution is actually necessary.
+They are operational guidance, not product authority; the cross-system product
+contract remains `docs/PROJECT_SPEC.md`.
 
 ## Canonical workspace
 
@@ -23,7 +26,7 @@ Remote Desktop Commander runs inside Windows Sandbox. The authoritative host rep
 
 ### Protected Windows Sandbox / host boundary
 
-Protected Windows Sandbox is the normal environment for Windows-side Home Hub development, repo inspection, Codex work, and RDC shell/filesystem operations. The protected host-owned `.wsb` is the authority for what host filesystem state exists inside that environment; `-C`, an RDC allowed-directory setting, or a stale workspace copy of the `.wsb` is not a security boundary.
+Protected Windows Sandbox remains the approved environment for Windows-specific Home Hub development, local Codex execution and RDC shell/filesystem operations. Ordinary Cloud source work does not require it. The protected host-owned `.wsb` is the authority for what host filesystem state exists inside that environment; `-C`, an RDC allowed-directory setting, or a stale workspace copy of the `.wsb` is not a security boundary.
 
 The finalized protected mapping treats the Sandbox itself as the filesystem/blast-radius boundary. Host `C:\Users\Anthony\Documents\home-hub-project` maps to `C:\Work\home-hub-project` **writable**, and host `C:\Users\Anthony\Documents\osrs-flip-assistant-project` maps to `C:\Work\osrs-flip-assistant-project` **writable**. `C:\Work\PC-Performance-Audit` remains writable. D:/E: forensic sources and Git/Python/Java toolchains remain read-only. Host Bridge exposes `Exchange\Requests` as writable and `Exchange\Responses` as read-only. There is no whole-host `C:` mapping. Read-only mappings stay read-only unless the protected `.wsb` boundary is deliberately changed after review. The corrected protected WSB SHA-256 is `1C3843E3A522E9E7DBF8A797921032EF7DF79008386012C436C0D1154D862980`.
 
@@ -33,7 +36,48 @@ Unrestricted RDC to real host `C:` is prohibited. The real-host endpoint is the 
 
 Codex may run inside the protected Sandbox and work normally within the writable Home Hub or OSRS project roots, using the documented externally-sandboxed invocation. It gains no extra host authority by delegation and must preserve unrelated work, avoid secret-bearing files, and leave commit/push/merge/deploy/restart and other consequential actions behind their normal authorization gates.
 
+### Native Windows alternative — research only, December 12, 2026
+
+The historical [Windows recovery checklist](WINDOWS11_RECOVERY_STATUS.md)
+records the failed Windows 10 SSD/rebuild and the September 23/24 second
+wipe/rebuild. The later recovery handoff attributes the second incident to
+malformed assistant cleanup; the complete original commands and first
+incident mechanism have not been established from surviving evidence. Do
+not assume a single Codex bug or an upstream patch explains both incidents.
+Recovery remains closed; no new forensic access or restoration is needed.
+
+[Current native Codex Windows isolation](https://learn.chatgpt.com/docs/windows/windows-sandbox)
+documents Microsoft Execution Containers (MXC), introduced in Windows 11
+24H2 build 26100.9278 / 25H2 build 26200.9278. The app can prefer MXC without
+a separate disposable Windows Sandbox or administrator-approved setup on
+compatible devices, but it may fall back to legacy isolation. Native
+[permission profiles](https://learn.chatgpt.com/docs/permissions) are beta;
+their filesystem/network enforcement applies to sandboxed commands, not
+all MCP, plugins, browser or computer-control authority. MXC permits host
+loopback with managed networking; deny-read globs are process-start
+snapshots. Effective mode, roots and network policy matter.
+
+This is the leading prospective simpler local option, not approved local
+host execution or proof of compatibility on Anthony's current machine.
+If a genuine Windows-specific milestone needs it, propose a separately
+approved small evaluation: confirm exact host build/native app/version and
+effective MXC (not assumed fallback); use an independent disposable fixture
+checkout with dummy outside-workspace sentinels, no production, private
+network, credentials or broad filesystem access. Verify intended writes,
+denied outside writes/reads using harmless fixtures and independent
+restore/recovery evidence; never reproduce destructive commands against
+real files. Verify the native coordinator's actual task lifecycle. Retain
+current protected Sandbox and rollback until the owner accepts the
+measured alternative. No unrestricted host RDC, weakened permissions,
+admin/installation changes or retirement implied. Ordinary Cloud work can
+continue without this evaluation.
+
 ### Durable Sandbox Codex task recovery (Project Admin, 2026-10-06)
+
+The active guarded CLI remains 0.166.0. The staged 0.177.3 correction and
+independent-review admission remain [held under #504](https://github.com/agatte/home-hub/issues/504#issuecomment-7645156352).
+Do not activate or route around the hold; native Cloud tasks do not need this
+launcher or its local registry.
 
 The established Sandbox launcher is
 C:\Work\PC-Performance-Audit\.rdc-sandbox-state\Invoke-CodexProjectTask.ps1.
