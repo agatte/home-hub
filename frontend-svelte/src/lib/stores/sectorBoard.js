@@ -6,6 +6,7 @@
 // for time/weather/sonos are derived locally from existing Svelte stores.
 // Light sub-bubbles come from the lights store.
 
+import { derived } from 'svelte/store'
 import { pipeline } from './pipeline.js'
 import { automation } from './automation.js'
 import { sonos as sonosStore } from './sonos.js'
@@ -156,6 +157,10 @@ function weatherSector(weather) {
   }
 }
 
+// Pulse links keep the debounced board alive between mounts. Render this
+// sector directly so a quick reopen can't show the previous mount's report.
+export const displayedWeather = derived(weatherStore, weatherSector)
+
 function sonosSector(sonos) {
   const factors = []
   const state = sonos?.state || 'STOPPED'
@@ -246,7 +251,7 @@ function lightsSector(lights) {
  * of slider events into one rebuild.
  */
 export const sectorBoard = debounced(
-  [pipeline, automation, sonosStore, weatherStore, lightsStore],
+  [pipeline, automation, sonosStore, displayedWeather, lightsStore],
   ([$pipeline, $automation, $sonos, $weather, $lights]) => {
     const fusion = $pipeline?.current?.fusion || null
     const output = $pipeline?.current?.output || null
@@ -280,7 +285,7 @@ export const sectorBoard = debounced(
         audio: voterSector('audio', fusion),
         rules: voterSector('rules', fusion),
         time: timeSector(fusion),
-        weather: weatherSector($weather),
+        weather: $weather,
         sonos: sonosSector($sonos),
         lights: lightsSector($lights),
       },

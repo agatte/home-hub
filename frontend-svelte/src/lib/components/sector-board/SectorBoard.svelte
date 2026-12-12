@@ -1,6 +1,7 @@
 <script>
   import { onMount, onDestroy } from 'svelte'
-  import { sectorBoard } from '$lib/stores/sectorBoard.js'
+  import { sectorBoard, displayedWeather } from '$lib/stores/sectorBoard.js'
+  import { startWeatherPolling, stopWeatherPolling } from '$lib/stores/weather.js'
   import { pulseLinks, initPulseLinks } from '$lib/stores/pulseLinks.js'
   import { narratorHighlights, loadNarratorHighlights } from '$lib/stores/narratorHighlights.js'
   import { SECTORS, SECTOR_INDEX, sectorBounds, inputBubblePosition, subBubblePositions, sectorPath, sectorMidAngle } from './sectors.js'
@@ -43,7 +44,10 @@
     initPulseLinks()
     // Fetch the narrator's highlights JSON so wedges can decorate.
     loadNarratorHighlights()
+    // Pulse links stay subscribed after close, so the mounted board owns polling.
+    startWeatherPolling()
     return () => {
+      stopWeatherPolling()
       mobileMedia?.removeEventListener('change', mqHandler)
     }
   })
@@ -129,7 +133,7 @@
         {:else}
           <InputWedge
             sectorMeta={sp.meta}
-            sectorData={$sectorBoard.sectors[sp.meta.id]}
+            sectorData={sp.meta.id === 'weather' ? $displayedWeather : $sectorBoard.sectors[sp.meta.id]}
             index={sp.index}
             fusedMode={$sectorBoard.mode.current}
             {cx}

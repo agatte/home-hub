@@ -18,7 +18,6 @@ import { brightnessSuggestion, brightnessSuggestionResolution, showBrightnessSug
 import { ambient } from './ambient.js'
 import { camera } from './camera.js'
 import { pipeline } from './pipeline.js'
-import { startWeatherPolling, stopWeatherPolling } from './weather.js'
 
 /** @type {HubSocket | null} */
 let socket = null
@@ -154,9 +153,6 @@ export function initStores() {
     })
     .catch(() => {})
 
-  // Weather polls every 5 min — matches the backend NWS cache.
-  startWeatherPolling()
-
   // WebSocket dispatch — parity with HubContext.handleMessage in the React app.
   socket = new HubSocket(
     (msg) => {
@@ -274,7 +270,6 @@ export function initStores() {
     lightCommandTracker.reset()
     socket?.close()
     socket = null
-    stopWeatherPolling()
   }
 }
 
