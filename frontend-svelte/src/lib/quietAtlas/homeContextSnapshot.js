@@ -99,14 +99,14 @@ export function homeContextPresentation(state, nowMs) {
     return {
       status, house: state.reported?.houseState ?? 'Unavailable',
       activity: state.reported?.activity ?? 'Not reported',
-      note: `HomeHub REST response received ${age}s ago · not a sensor timestamp`,
+      note: `HomeHub report received ${age}s ago · not a sensor timestamp`,
     }
   }
   const labels = {
     disconnected: ['Disconnected', 'Disconnected', 'HomeHub connection unavailable'],
     loading: ['Checking…', 'Checking…', 'Reading HomeHub context'],
-    unverified: ['Unverified', 'Unverified', 'No confirmed REST status yet'],
-    stale: ['Unverified', 'Unverified', 'Previous REST report is no longer current'],
+    unverified: ['Unverified', 'Unverified', 'No confirmed HomeHub status yet'],
+    stale: ['Unverified', 'Unverified', 'The last HomeHub report is out of date'],
     unavailable: ['Unavailable', 'Unavailable', 'HomeHub context request failed'],
   }
   const [house, activity, note] = labels[status]

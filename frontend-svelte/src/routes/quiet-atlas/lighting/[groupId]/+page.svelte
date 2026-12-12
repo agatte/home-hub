@@ -122,7 +122,7 @@
 </script>
 
 <svelte:head>
-  <title>Lighting detail · Quiet Atlas | HomeHub</title>
+  <title>Lighting detail | HomeHub</title>
   <meta name="description" content="Individual lighting controls with reported fixture status." />
 </svelte:head>
 
@@ -139,7 +139,7 @@
     <section class="unknown-room">
       <p class="eyebrow">LIGHTING / NOT FOUND</p>
       <h1>Room unavailable</h1>
-      <p>This lighting group is not part of the verified HomeHub design inventory.</p>
+      <p>HomeHub doesn’t recognize this lighting group.</p>
       <a href={returnHref}>Return to {originLabel}</a>
     </section>
   {:else if !room}

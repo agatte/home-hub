@@ -3,14 +3,16 @@ import homeRoute from '../../src/routes/quiet-atlas/home/+page.svelte?raw'
 import insightsRoute from '../../src/routes/quiet-atlas/insights/+page.svelte?raw'
 import reveal from '../../src/lib/components/QuietAtlasHomeLightingReveal.svelte?raw'
 
-describe('Quiet Atlas opt-in Home composition contract', () => {
+describe('HomeHub Home composition contract', () => {
   it('separates qualified live REST context from illustrative design examples', () => {
-    expect(homeRoute).toContain('HomeHub reports context; example states are illustrative and do not change devices.')
+    expect(homeRoute).not.toMatch(/QUIET ATLAS|design study|event rail/i)
+    expect(homeRoute).toContain('Example reports do not show current status or change your devices.')
     expect(homeRoute).toContain('HOUSE STATE')
     expect(homeRoute).toContain('ACTIVITY')
     expect(homeRoute).toContain('{contextDisplay.house}')
     expect(homeRoute).toContain('{contextDisplay.activity}')
-    expect(homeRoute).toContain('DESIGN EXAMPLES')
+    expect(homeRoute).toContain('EXAMPLE REPORT')
+    expect(homeRoute).toContain('EXAMPLE · {example.kind}')
     expect(homeRoute).toContain('HOMEHUB CONTEXT')
     expect(homeRoute).toContain('let reviewExamples = false')
     expect(homeRoute).toContain("{#if contextDisplay.status === 'recent'}")
@@ -63,7 +65,9 @@ describe('Quiet Atlas opt-in Home composition contract', () => {
     for (const state of ['unavailable', 'stale', 'empty', 'attention']) {
       expect(homeRoute).toContain(state + ': {')
     }
-    expect(homeRoute).toContain("{reviewExamples ? 'Return to HomeHub report' : 'Review illustrative states'}")
+    expect(homeRoute).toContain("reviewExamples ? 'Return to HomeHub report' : 'View examples'")
+    expect(homeRoute.match(/\{exampleToggle\}/g)).toHaveLength(2)
+    expect(homeRoute.match(/#each exampleOptions as/g)).toHaveLength(2)
     expect(homeRoute).toContain('min-height:44px')
     expect(homeRoute).toContain('prefers-reduced-motion:reduce')
     expect(homeRoute).toContain(':focus-visible')

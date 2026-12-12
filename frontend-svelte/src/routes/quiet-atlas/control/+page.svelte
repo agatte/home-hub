@@ -6,7 +6,7 @@
 </script>
 
 <svelte:head>
-  <title>Control · Quiet Atlas · HomeHub</title>
+  <title>Control | HomeHub</title>
   <meta name="description" content="Adjust your lights and apply HomeHub scenes." />
 </svelte:head>
 

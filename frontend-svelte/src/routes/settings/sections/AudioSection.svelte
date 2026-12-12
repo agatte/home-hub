@@ -6,7 +6,7 @@
 
 <SettingsSection
   title="Audio"
-  description="Browser ambient sound + Sonos mirroring. Per-mode sound selection with day/evening/night volume curves."
+  description="Choose ambient sounds and volume levels for Sonos."
   icon={Volume2}
   flush
 >
