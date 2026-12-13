@@ -87,13 +87,15 @@ class LightOverrideManager:
 
     # ── Manual stamps ───────────────────────────────────────────────────
 
-    def mark_manual(self, light_id: str, target: Optional[dict] = None) -> None:
+    def mark_manual(
+        self, light_id: str, target: Optional[dict] = None, *, acknowledged_owner_manual: bool = False,
+    ) -> None:
         """Mark a light as manually adjusted — protects it from automation.
 
         Per-light overrides are cleared on the next explicit mode change
         (manual override set/cleared) so automation resumes naturally.
         """
-        self._notify_authority([light_id])
+        self._notify_authority([light_id], acknowledged_owner_manual=acknowledged_owner_manual)
         self._st.manual_light_overrides[light_id] = self._clock.utc_now().astimezone(TZ)
         if target is not None:
             normalized = {
@@ -162,9 +164,11 @@ class LightOverrideManager:
         """
         self._st.last_applied_per_light.pop(light_id, None)
 
-    def _notify_authority(self, light_ids) -> None:
+    def _notify_authority(self, light_ids, *, acknowledged_owner_manual: bool = False) -> None:
         if self._transition_boundary is not None:
-            self._transition_boundary.authority.invalidate(light_ids)
+            self._transition_boundary.authority.invalidate(
+                light_ids, acknowledged_owner_manual=acknowledged_owner_manual,
+            )
 
     # ── Transit / desk-exit / corridor lifecycle ────────────────────────
 

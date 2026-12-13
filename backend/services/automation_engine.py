@@ -13,7 +13,7 @@ others off; fire-and-ice party: warm/cool split across rooms).
 import asyncio
 import logging
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -424,6 +424,23 @@ class DeskAuthorityDecision:
     next_deadline: Optional[datetime]
 
 
+@dataclass(frozen=True)
+class _PendingExternalOffRead:
+    power_generation: int
+    completed_ns: int
+
+
+@dataclass(frozen=True)
+class ExternalOffLitSnapshot:
+    hue: object
+    bridge: object
+    light_ids: frozenset[str]
+    lit_ids: frozenset[str]
+    power_generation: int
+    needs_recheck: bool = False
+    pending_dark: _PendingExternalOffRead | None = None
+
+
 class AutomationEngine:
     """
     Combines time-of-day rules and activity reports to control lights.
@@ -461,9 +478,15 @@ class AutomationEngine:
     _manual_override = LightingSemanticField(mode_transition=True)
     _override_mode = LightingSemanticField(mode_transition=True)
     _override_source = LightingSemanticField(mode_transition=True)
-    _external_off_detected = LightingSemanticField(mode_transition=True)
-    _away_hold = LightingSemanticField(mode_transition=True)
-    _host_return_hold = LightingSemanticField(mode_transition=True)
+    _external_off_detected = LightingSemanticField(
+        mode_transition=True, reset_on_change="_external_off_lit_snapshot",
+    )
+    _away_hold = LightingSemanticField(
+        mode_transition=True, reset_on_change="_external_off_lit_snapshot",
+    )
+    _host_return_hold = LightingSemanticField(
+        mode_transition=True, reset_on_change="_external_off_lit_snapshot",
+    )
     _enabled = LightingSemanticField(mode_transition=True)
     _active_scene_override_key = LightingSemanticField()
     _gaming_scene_override = LightingSemanticField()
@@ -677,6 +700,8 @@ class AutomationEngine:
 
         # Track if lights were turned off externally (Alexa geofence)
         self._external_off_detected: bool = False
+        self._external_off_poll = None
+        self._external_off_lit_snapshot = None
         # Hard hold on the suppression above — armed ONLY by a geofence
         # LEAVE (AwayManager). While held, residual PC process reports
         # (the foreground process lingers up to ~10 min after walking
@@ -2263,14 +2288,19 @@ class AutomationEngine:
         """Shared serialization boundary for autonomous Hue writers."""
         return self._transition_boundary
 
-    def supersede_screen_sync_lights(self, light_ids: set[str]) -> None:
+    def supersede_screen_sync_lights(
+        self, light_ids: set[str], *, acknowledged_owner_manual: bool = False,
+    ) -> None:
         """Relinquish stale ScreenSync ownership after another writer succeeds."""
         sync = self._screen_sync
         supersede = getattr(sync, "supersede_light", None)
         if not callable(supersede):
             return
         for light_id in light_ids:
-            supersede(str(light_id))
+            if acknowledged_owner_manual:
+                supersede(str(light_id), acknowledged_owner_manual=True)
+            else:
+                supersede(str(light_id))
 
     async def reapply_current_mode(self, *, force_resend: bool = True) -> None:
         """Re-apply the current effective mode's lighting on demand.
@@ -5312,14 +5342,14 @@ class AutomationEngine:
     # (TransitLightingService, DeskExitKitchenService, WS handler, tests).
 
     def mark_light_manual(
-        self, light_id: str, target: Optional[dict] = None,
+        self, light_id: str, target: Optional[dict] = None, *, acknowledged_owner_manual: bool = False,
     ) -> None:
         """Mark a light as manually adjusted — protects it from automation.
 
         Per-light overrides are cleared on the next explicit mode change
         (manual override set/cleared) so automation resumes naturally.
         """
-        self._overrides.mark_manual(light_id, target)
+        self._overrides.mark_manual(light_id, target, acknowledged_owner_manual=acknowledged_owner_manual)
 
     def _clear_per_light_overrides(self) -> None:
         """Clear all per-light manual overrides."""
@@ -6731,6 +6761,7 @@ class AutomationEngine:
         screen_sync_kind: str | None = None,
         scene_ack: bool = False,
         manual_screen_sync_takeover: bool = False,
+        owner_manual_external_off_target: str | None = None,
     ) -> bool:
         """Shared final-boundary currency and stronger-owner validator.
 
@@ -6758,7 +6789,19 @@ class AutomationEngine:
             return denied("external_owner_missing_authority_notifier")
         if not self._enabled and not scene_ack:
             return denied("automation_disabled")
-        if self._external_off_detected:
+        # The authenticated manual dispatcher may address exactly one fixture
+        # while the soft latch continues to suppress automatic output.
+        if self._external_off_detected and not (
+            allow_manual and manual_screen_sync_takeover
+            and not (allow_screen_sync or allow_scene or scene_ack)
+            and owner_manual_external_off_target in ALL_LIGHT_IDS
+            and lease.producer in {"websocket_manual", "websocket_manual_ack"}
+            and lease.whole_generation is None
+            and len(lease.light_generations) == 1
+            and lease.light_generations[0][0] == owner_manual_external_off_target
+            and self.house_state in {"home", "winding_down"}
+            and not self.is_dnd_active()
+        ):
             return denied("external_off")
         if self._away_hold:
             return denied("away_hold")
@@ -6840,6 +6883,7 @@ class AutomationEngine:
 
     def record_leased_light_write(
         self, light_id: str, state: dict, *, supersede_screen_sync: bool = True,
+        acknowledged_owner_manual: bool = False,
     ) -> None:
         """Fence an acknowledged transient write; normal dedup becomes unknown.
 
@@ -6848,14 +6892,16 @@ class AutomationEngine:
         """
         if not self._transition_boundary.held_by_current_task:
             raise RuntimeError("Leased light acknowledgement requires the final boundary")
-        self._transition_boundary.authority.invalidate([light_id], intent=False)
+        self._transition_boundary.authority.invalidate(
+            [light_id], intent=False, acknowledged_owner_manual=acknowledged_owner_manual,
+        )
         self._last_applied_per_light.pop(light_id, None)
         if not supersede_screen_sync:
             invalidate = getattr(self._screen_sync, "invalidate_sent_state", None)
             if callable(invalidate):
                 invalidate([light_id])
         else:
-            self.supersede_screen_sync_lights({light_id})
+            self.supersede_screen_sync_lights({light_id}, acknowledged_owner_manual=acknowledged_owner_manual)
 
     def forget_ambiguous_light_write(self, light_ids, *, preserve_screen_sync=False) -> None:
         """A cancelled acknowledgement cannot prove physical cache/ownership."""
@@ -7308,12 +7354,13 @@ class AutomationEngine:
                 else:
                     logger.warning("Unknown rule shape in time-based rules: %r", rule)
                     return
+                overnight_off = hour < schedule.wake_hour and state == {"on": False}
                 state = self._weather_adjust(state)
-                await self._apply_legacy_time_based_state(state)
+                await self._apply_legacy_time_based_state(state, overnight_off=overnight_off)
                 return
 
     async def _apply_legacy_time_based_state(
-        self, state: dict[str, Any],
+        self, state: dict[str, Any], *, overnight_off: bool = False,
     ) -> LightApplyResult:
         """Apply legacy idle scheduling without enrolling Plant Wash in it."""
         targets = {
@@ -7328,6 +7375,14 @@ class AutomationEngine:
         targets = _enforce_fixture_comfort_invariants(
             targets, "general", period, comfort_zone,
         )
+        if overnight_off and self._current_mode == "idle" and self._idle_entered_at is not None:
+            # The original Desk receipt can withhold the shaded lamp's Off
+            # command. Omission preserves its physical state either way and
+            # needs no assumptions about bridge state or the cleared dedup cache.
+            physical = mode_physical_validator.get()
+            receipt = getattr(physical, "acceptance_guard", None)
+            if receipt is not None and physical() and receipt.current():
+                targets.pop("2", None)
         return await self._apply_state(targets)
 
     # ------------------------------------------------------------------
@@ -8219,6 +8274,98 @@ class AutomationEngine:
                 applied=True,
             )
 
+    async def _poll_soft_external_off(self, hue) -> None:
+        observe_power = getattr(hue, "observe_power", None)
+        if not callable(observe_power):
+            return  # Normalized inventory alone cannot qualify a power edge.
+        poll = self._external_off_poll = asyncio.Event()
+        authority = self._transition_boundary.authority
+        # Lifecycle and global owner changes still supersede the read. Native
+        # Hue power currency is independent of fixture stamps and color ACKs.
+        lifecycle = authority.issue("external_off_poll", [])
+        try:
+            lights, observation = await observe_power()
+            if observation is None:
+                return
+            ids = frozenset(light.get("light_id") for light in lights)
+            complete = (
+                set(ALL_LIGHT_IDS) <= ids and len(ids) == len(lights)
+                and all(light.get("reachable") is True and type(light.get("on")) is bool
+                        for light in lights)
+            )
+            lit_ids = frozenset(light["light_id"] for light in lights if light.get("on") is True)
+            with authority.publication_gate():
+                if (
+                    self._external_off_poll is not poll or self._hue is not hue
+                    or not hue.connected or not authority._valid_raw(lifecycle)
+                ):
+                    return
+                previous = self._external_off_lit_snapshot
+                same_source = (
+                    previous is not None and previous.hue is hue and previous.bridge is observation.bridge
+                )
+                complete = complete and hue.known_light_ids <= ids
+                if observation.generation is None or not hue.power_observation_current(observation):
+                    if same_source:
+                        pending_dark = previous.pending_dark
+                        if (
+                            pending_dark is None and observation.generation is not None
+                            and complete and previous.light_ids == ids and not lit_ids
+                        ):
+                            # This inventory was dark before a later power
+                            # write, but still needs a current confirmation.
+                            pending_dark = _PendingExternalOffRead(
+                                observation.generation, observation.read_completed_ns,
+                            )
+                        self._external_off_lit_snapshot = replace(
+                            previous, needs_recheck=True, pending_dark=pending_dark,
+                        )
+                    return
+                if not complete:
+                    if previous is not None and not previous.needs_recheck:
+                        self._external_off_lit_snapshot = None
+                    return
+                if lit_ids:
+                    self._external_off_lit_snapshot = ExternalOffLitSnapshot(
+                        hue, observation.bridge, ids, lit_ids, observation.generation,
+                    )
+                else:
+                    self._external_off_lit_snapshot = None
+                    if same_source and previous.light_ids == ids:
+                        latest_receipt_generation = observation.generation
+                        dark_completed_ns = observation.read_completed_ns
+                        if previous.pending_dark is not None:
+                            latest_receipt_generation = previous.pending_dark.power_generation
+                            dark_completed_ns = previous.pending_dark.completed_ns
+                        authored_offs = {
+                            light_id for light_id, generation in observation.off_ack_generations
+                            if previous.power_generation < generation <= latest_receipt_generation
+                        }
+                        if previous.lit_ids - authored_offs:
+                            authority._record_manual_dark_edge(dark_completed_ns)
+        finally:
+            poll.set()
+
+    def manual_relight_power_known(self) -> bool:
+        previous = self._external_off_lit_snapshot
+        poll = self._external_off_poll
+        return previous is None or (
+            not previous.needs_recheck and (poll is None or poll.is_set())
+        )
+
+    async def recheck_manual_relight_power(self) -> bool:
+        # Resolve any already-started observation before releasing a queued On
+        # to Hue. A read overlapping a power write needs a new inventory after
+        # that write has left the serial boundary. Partial reads cannot resolve it.
+        while (poll := self._external_off_poll) is not None and not poll.is_set():
+            await poll.wait()
+        if not self.manual_relight_power_known():
+            hue = self._hue
+            if hue is None or not hue.connected:
+                return False
+            await self._poll_soft_external_off(hue)
+        return self.manual_relight_power_known()
+
     async def _check_external_off(self) -> bool:
         """
         Check if all lights were turned off externally (e.g., Alexa geofence).
@@ -8226,10 +8373,19 @@ class AutomationEngine:
         If detected, suppress automation to avoid fighting with Alexa.
         Returns True if we should skip this cycle.
         """
-        if not self._hue or not self._hue.connected:
+        hue = self._hue
+        if not hue or not hue.connected:
+            self._external_off_poll = None
+            self._external_off_lit_snapshot = None
             return self._external_off_detected
 
-        lights = await self._hue.get_all_lights()
+        if self._external_off_detected and not (self._away_hold or self._host_return_hold):
+            await self._poll_soft_external_off(hue)
+            return self._external_off_detected
+
+        self._external_off_poll = None
+        self._external_off_lit_snapshot = None
+        lights = await hue.get_all_lights()
         # HueService returns [] when a bridge read is unavailable (including
         # while its circuit breaker is open). An empty snapshot is therefore
         # unknown state, not evidence that every light was externally turned

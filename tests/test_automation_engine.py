@@ -6917,10 +6917,13 @@ class TestDeskFixtureComfortIntegration:
         presence.on_observation(unknown)
         with patch(
             "backend.services.automation_engine.FIXTURE_COMFORT_DESK_STICKY_SECONDS",
-            0.01,
-        ):
+            10.0,
+        ), patch.object(presence, "seconds_since_at_desk", return_value=10.0) as desk_age:
             await engine.notify_presence_observation(unknown)
-            await asyncio.sleep(0.04)
+            expiry_task = engine._fixture_comfort_expiry_task
+            assert expiry_task is not None
+            desk_age.return_value = 11.0
+            await asyncio.wait_for(expiry_task, timeout=3)
 
         assert engine._fixture_comfort_expiry_task is None
         assert sync._accepted_gaming_targets["5"]["bri"] > 90

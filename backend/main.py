@@ -24,6 +24,7 @@ from pydantic import TypeAdapter, ValidationError
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
+from backend.api.auth import TUNNEL_ORIGIN_HEADER, TUNNEL_ORIGIN_VALUE
 from backend.api.routes.automation import router as automation_router
 from backend.api.routes.health import router as health_router
 from backend.api.routes.sleep_evidence import router as sleep_evidence_router
@@ -612,6 +613,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 status = await _handle_light_command(
                     websocket.app, command.data, ws_manager,
                     context_valid=lambda: valid_session(websocket),
+                    direct_owner_valid=lambda: _direct_ws_owner_valid(websocket),
                 )
                 # Only the originating client receives its correlated receipt.
                 # A bridge acknowledgement is not proof of physical completion.
@@ -636,9 +638,16 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         request_id_var.reset(rid_token)
 
 
+def _direct_ws_owner_valid(websocket: WebSocket) -> bool:
+    return (
+        websocket.headers.get(TUNNEL_ORIGIN_HEADER, "").strip().lower() != TUNNEL_ORIGIN_VALUE
+        and valid_session(websocket)
+    )
+
+
 async def _handle_light_command(
     app, data: LightCommandData, ws_manager: WebSocketManager, *,
-    context_valid=None,
+    context_valid=None, direct_owner_valid=None,
 ) -> str:
     """Process a validated light control command from a WebSocket client."""
     # The WebSocket client provides a target, never an authority claim.
@@ -646,10 +655,15 @@ async def _handle_light_command(
     hue: HueService = app.state.hue
     automation = getattr(app.state, "automation", None)
     light_id = data.light_id
-    state = data.model_dump(exclude={"light_id", "command_id"}, exclude_none=True)
+    state = data.model_dump(exclude={"light_id", "command_id", "intent"}, exclude_none=True)
+    individual_owner = (
+        data.intent == "individual_fixture" and direct_owner_valid is not None
+        and direct_owner_valid() is True
+    )
     result = await dispatch_manual_light(
         automation, hue, light_id, state, owner_takeover=True,
-        context_valid=context_valid,
+        context_valid=direct_owner_valid if individual_owner else context_valid,
+        allow_owner_manual_external_off=individual_owner,
     )
     if result.status != "acknowledged":
         app_logger.info("WebSocket manual light write not acknowledged: %s", result.status)

@@ -38,7 +38,7 @@
           nameOverride="Kitchen"
         />
       {:else}
-        <LightCard {light} />
+        <LightCard {light} individualFixture />
       {/if}
     {/each}
   </div>

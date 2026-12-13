@@ -3,7 +3,8 @@ Philips Hue bridge service — wraps phue2 for light control.
 """
 import asyncio
 from concurrent.futures import Future
-from threading import Event
+from dataclasses import dataclass
+from threading import Event, Lock
 import logging
 import time
 from typing import Any, Optional
@@ -24,6 +25,21 @@ INFLIGHT_BUFFER_SECONDS = 0.5
 # Fallback assumed transition when the caller doesn't supply one. Matches
 # phue2's default (4 deciseconds = 0.4s).
 DEFAULT_TRANSITION_SECONDS = 0.4
+
+
+@dataclass(frozen=True)
+class HuePowerObservation:
+    bridge: object
+    generation: int | None
+    read_completed_ns: int
+    off_ack_generations: tuple[tuple[str, int], ...]
+
+
+@dataclass
+class _TrackedOffWrite:
+    bridge: object
+    generation: int
+    acknowledged: bool = False
 
 
 def _single_light_acknowledged(result: Any, light_id: int, command: dict) -> bool:
@@ -78,6 +94,10 @@ class HueService:
         self._bridge = None
         self._connected = False
         self._ack_observer = None  # Explicit injection only; never enabled at startup.
+        self._power_lock = Lock()
+        self._power_generation = 0
+        self._power_writes = 0
+        self._tracked_off_writes: dict[int, _TrackedOffWrite] = {}
         self.known_light_ids: set[str] = set()
         self._last_states: dict[str, dict] = {}
         # light_id -> monotonic deadline. While now() < deadline, the polling
@@ -278,22 +298,97 @@ class HueService:
             logger.error("Hue bridge connection failed")
             self._connected = False
 
-    async def get_all_lights(self) -> list[dict]:
+    async def get_all_lights(self, *, require_explicit_power: bool = False) -> list[dict]:
         """
         Get the state of all lights.
 
         Returns:
             List of light state dicts with id, name, on, bri, hue, sat.
         """
-        if not self._connected or not self._bridge:
-            return []
+        lights, _ = await self._get_light_inventory(require_explicit_power=require_explicit_power)
+        return lights
 
+    async def observe_power(self) -> tuple[list[dict], HuePowerObservation | None]:
+        """Read explicit power with provenance from the native v1 bridge call."""
+        return await self._get_light_inventory(require_explicit_power=True, observe_power=True)
+
+    def _read_power(self, bridge):
+        with self._power_lock:
+            generation = self._power_generation if not self._power_writes else None
+            off_acks = tuple(
+                (str(lid), write.generation) for lid, write in self._tracked_off_writes.items()
+                if write.bridge is bridge and write.acknowledged
+            )
+        api_data = bridge.get_api()
+        with self._power_lock:
+            completed_ns = time.monotonic_ns()
+            if generation != self._power_generation:
+                generation = None
+        return api_data, HuePowerObservation(bridge, generation, completed_ns, off_acks)
+
+    def power_observation_current(self, observation: HuePowerObservation) -> bool:
+        # A power command entering during the read or before delivery changes
+        # the generation even when the native call ultimately fails.
+        with self._power_lock:
+            return (
+                observation.bridge is self._bridge
+                and not self._power_writes
+                and observation.generation == self._power_generation
+            )
+
+    def _write_power(self, bridge, light_id, command, *, track_off_ack):
+        with self._power_lock:
+            self._power_generation += 1
+            self._power_writes += 1
+            previous_off = self._tracked_off_writes.pop(light_id, None)
+            tracked_off = None
+            if command["on"] is False:
+                if track_off_ack:
+                    tracked_off = _TrackedOffWrite(bridge, self._power_generation)
+                elif previous_off is not None and previous_off.bridge is bridge and previous_off.acknowledged:
+                    # An exact repeat can preserve the original cause of
+                    # darkness, but supplies no new lit-to-dark evidence.
+                    tracked_off = _TrackedOffWrite(bridge, previous_off.generation)
+                if tracked_off is not None:
+                    self._tracked_off_writes[light_id] = tracked_off
+        acknowledged = False
         try:
-            api_data = await self._safe_call(self._bridge.get_api)
+            result = bridge.set_light(light_id, command)
+            if tracked_off is not None:
+                acknowledged = _single_light_acknowledged(result, light_id, command)
+            return result
+        finally:
+            with self._power_lock:
+                # Publish the receipt before a native read can see this
+                # write as finished, regardless of event-loop delivery order.
+                if tracked_off is not None:
+                    tracked_off.acknowledged = acknowledged
+                self._power_writes -= 1
+
+    async def _get_light_inventory(
+        self, *, require_explicit_power: bool, observe_power: bool = False,
+    ) -> tuple[list[dict], HuePowerObservation | None]:
+        bridge = self._bridge
+        if not self._connected or not bridge:
+            return [], None
+
+        observation = None
+        try:
+            if observe_power:
+                api_data, observation = await self._safe_call(self._read_power, bridge)
+                if bridge is not self._bridge:
+                    return [], None
+            else:
+                api_data = await self._safe_call(bridge.get_api)
             lights = []
 
             for light_id, light_data in api_data.get("lights", {}).items():
                 state = light_data.get("state", {})
+                if require_explicit_power and (
+                    type(light_id) is not str or not light_id.isdecimal()
+                    or type(state.get("on")) is not bool
+                ):
+                    return [], observation
                 lights.append({
                     "light_id": light_id,
                     "name": light_data.get("name", f"Light {light_id}"),
@@ -306,17 +401,20 @@ class HueService:
                     "reachable": state.get("reachable", False),
                 })
 
-            self.known_light_ids.update(light["light_id"] for light in lights)
-            return lights
+            observed_ids = {light["light_id"] for light in lights}
+            if require_explicit_power and not self.known_light_ids <= observed_ids:
+                return [], observation
+            self.known_light_ids.update(observed_ids)
+            return lights, observation
         except CircuitBreakerOpen:
             # Breaker is fast-failing while the bridge is unreachable. It
             # self-narrates open/close transitions at WARNING; downstream
             # poll-loop callers don't add information by re-logging here,
             # and at 0.5s cadence the ERROR-level repeat floods Sentry.
-            return []
+            return [], observation
         except Exception:
             logger.error("Hue light inventory request failed")
-            return []
+            return [], observation
 
     async def get_light(self, light_id: str) -> Optional[dict]:
         """Get the state of a single light."""
@@ -326,13 +424,16 @@ class HueService:
                 return light
         return None
 
-    async def set_light(self, light_id: str, state: dict[str, Any]) -> bool:
+    async def set_light(
+        self, light_id: str, state: dict[str, Any], *, ct_only: bool = False, track_off_ack: bool = False,
+    ) -> bool:
         """
         Set the state of a single light.
 
         Args:
             light_id: The Hue bridge light ID.
             state: Dict with any of: on, bri, hue, sat, transitiontime.
+            track_off_ack: Capture an owner Off receipt after a preflight lit reading.
 
         Returns:
             True only for a complete bridge acknowledgement, not observed state.
@@ -344,7 +445,7 @@ class HueService:
             and not self._transition_boundary.held_by_current_task
         ):
             async with self._transition_boundary.serialized():
-                return await self.set_light(light_id, state)
+                return await self.set_light(light_id, state, ct_only=ct_only, track_off_ack=track_off_ack)
 
         if not self._connected or not self._bridge:
             return False
@@ -353,12 +454,9 @@ class HueService:
             # phue2 expects int light IDs
             lid = int(light_id)
 
-            # Build command dict — only include valid Hue API keys. KEY ORDER
-            # MATTERS: the Hue bridge processes JSON keys in order and is
-            # sensitive to HSB keys that follow `ct`. Empirically verified:
-            # sending `{ct: 400, sat: 0}` leaves the bulb with residual sat
-            # (greenish-white), but `{sat: 0, ct: 400}` produces clean white.
-            # So: always emit sat BEFORE ct, and drop any hue when ct is set.
+            # Legacy callers retain the bridge's ordered desaturation shim.
+            # sat=0 must precede CT on that path to avoid residual tint.
+            # An explicit individual fixture CT command sends only CT color.
             wants_ct = "ct" in state
             command: dict[str, Any] = {}
             if "on" in state:
@@ -366,13 +464,8 @@ class HueService:
             if "bri" in state:
                 command["bri"] = max(1, min(254, int(state["bri"])))
             if wants_ct:
-                # CT is exclusive of HSB. Force sat=0 (desaturate) and drop
-                # hue so the bulb cleanly adopts the target color temperature.
-                # Without this, residual hue/sat (either cached on the bridge
-                # from a prior HSB mode, or re-introduced by the
-                # LightingPreferenceLearner overlay) tints the "white,"
-                # producing the greenish-bedroom bug.
-                command["sat"] = 0
+                if not ct_only:
+                    command["sat"] = 0
                 command["ct"] = max(153, min(500, int(state["ct"])))
             else:
                 if "hue" in state:
@@ -385,9 +478,13 @@ class HueService:
             if not command:
                 return False
 
-            result = await self._safe_call(
-                self._bridge.set_light, lid, command, settle_mutation=True,
-            )
+            bridge = self._bridge
+            if "on" in command:
+                result = await self._safe_call(
+                    self._write_power, bridge, lid, command, track_off_ack=track_off_ack, settle_mutation=True,
+                )
+            else:
+                result = await self._safe_call(bridge.set_light, lid, command, settle_mutation=True)
             if result is _WRITE_REVOKED:
                 return False
             observer = getattr(self, "_ack_observer", None)

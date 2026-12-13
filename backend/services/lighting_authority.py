@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass
 from typing import Iterable
-from time import monotonic as _native_monotonic
+from time import monotonic as _native_monotonic, monotonic_ns
 
 
 @dataclass(frozen=True)
@@ -132,6 +132,9 @@ class ManualQueueCheckpoint:
     global_generation: int
     light_id: str
     light_generation: int
+    power: bool | None = None
+    off_generation: int = 0
+    admitted_ns: int = 0
 
 
 class LightingAuthority:
@@ -153,6 +156,8 @@ class LightingAuthority:
         # semantic owner. Existing raw and intent-only leases are unchanged.
         self._manual_queue_global = 0
         self._manual_queue_lights: dict[str, int] = {}
+        self._manual_off_generations: dict[str, int] = {}
+        self._manual_dark_cutoff_ns = 0
         # Same-Activity Gaming plans supersede only their own command leases.
         # Do not revoke manual, transit, ScreenSync or other producers here.
         self._gaming_generation = 0
@@ -196,6 +201,7 @@ class LightingAuthority:
         light_ids: Iterable[str] | None = None,
         *,
         intent: bool = True,
+        acknowledged_owner_manual: bool = False,
     ) -> None:
         """Publish newer intent or an acknowledged physical mutation.
 
@@ -207,7 +213,9 @@ class LightingAuthority:
         normalized = None if light_ids is None else set(map(str, light_ids))
         intent = bool(intent)
         with self.publication_gate():
-            self._invalidate_normalized(normalized, intent=intent)
+            self._invalidate_normalized(
+                normalized, intent=intent, acknowledged_owner_manual=acknowledged_owner_manual,
+            )
 
     def record_screen_sync_continuation(self, light_id: str) -> None:
         """Publish an already-qualified same-source ordinary frame/hold refresh.
@@ -220,13 +228,32 @@ class LightingAuthority:
             self._invalidate_normalized({str(light_id)}, intent=True,
                                         revoke_manual_queue=False)
 
-    def capture_manual_queue(self, light_id: str) -> ManualQueueCheckpoint:
+    def capture_manual_queue(
+        self, light_id: str, *, power: bool | None = None,
+    ) -> ManualQueueCheckpoint:
+        """Capture queue evidence and publish an explicit soft-latch Off, if supplied."""
         light_id = str(light_id)
         with self.publication_gate():
+            off_generation = self._manual_off_generations.get(light_id, 0)
+            if power is False:
+                off_generation += 1
+                self._manual_off_generations[light_id] = off_generation
             return ManualQueueCheckpoint(
                 self._instance, self._manual_queue_global, light_id,
-                self._manual_queue_lights.get(light_id, 0),
+                self._manual_queue_lights.get(light_id, 0), power, off_generation,
+                monotonic_ns() if power is True else 0,
             )
+
+    def _record_manual_dark_edge(self, read_completed_ns: int) -> None:
+        """Fence pending On at a qualified native read, under the publication gate."""
+        self._manual_dark_cutoff_ns = max(self._manual_dark_cutoff_ns, read_completed_ns)
+
+    def _manual_power_current(self, checkpoint: ManualQueueCheckpoint) -> bool:
+        """Check ordered On/Off under the publication gate."""
+        return (
+            checkpoint.off_generation == self._manual_off_generations.get(checkpoint.light_id, 0)
+            and (checkpoint.power is False or checkpoint.admitted_ns > self._manual_dark_cutoff_ns)
+        )
 
     def promote_manual_queue(self, checkpoint: ManualQueueCheckpoint) -> LightingLease | None:
         """After entering the serial boundary, exchange current setup for a raw lease.
@@ -242,15 +269,21 @@ class LightingAuthority:
                 self._closed or not isinstance(checkpoint, ManualQueueCheckpoint)
                 or checkpoint.instance is not self._instance
                 or checkpoint.global_generation != self._manual_queue_global
-                or checkpoint.light_generation != self._manual_queue_lights.get(checkpoint.light_id, 0)
             ):
+                return None
+            if checkpoint.power is not None:
+                if not self._manual_power_current(checkpoint):
+                    return None
+            elif checkpoint.light_generation != self._manual_queue_lights.get(checkpoint.light_id, 0):
                 return None
             return LightingLease(
                 self._instance, "websocket_manual", self._global,
                 ((checkpoint.light_id, self._lights.get(checkpoint.light_id, 0)),),
             )
 
-    def _invalidate_normalized(self, normalized, *, intent, revoke_manual_queue=True):
+    def _invalidate_normalized(
+        self, normalized, *, intent, revoke_manual_queue=True, acknowledged_owner_manual=False,
+    ):
         """Primitive generation mutation; caller holds publication gate."""
         if normalized is None:
             self._global += 1
@@ -276,6 +309,12 @@ class LightingAuthority:
                         self._manual_queue_lights[light_id] = (
                             self._manual_queue_lights.get(light_id, 0) + 1
                         )
+                        # Keep newer ordered power intent current across the
+                        # accepted owner's own ACK bookkeeping.
+                        if not acknowledged_owner_manual:
+                            self._manual_off_generations[light_id] = (
+                                self._manual_off_generations.get(light_id, 0) + 1
+                            )
 
     def issue(
         self,
@@ -373,12 +412,14 @@ class LightingSemanticField:
 
     def __init__(
         self, *, mode_transition: bool = False, underlying_mode: bool = False,
+        reset_on_change: str | None = None,
     ) -> None:
         # Mode fan-out needs its own epoch: scene/effect bookkeeping performed
         # by an apply legitimately invalidates Hue leases, but is not a new
         # Activity owner. Do not use those write generations as callback tokens.
         self._mode_transition = mode_transition
         self._underlying_mode = underlying_mode
+        self._reset_on_change = reset_on_change
 
     def __set_name__(self, owner, name) -> None:
         self._name = name
@@ -405,6 +446,8 @@ class LightingSemanticField:
                 ):
                     continue
                 state[self._name] = value
+                if changed and self._reset_on_change is not None:
+                    state[self._reset_on_change] = None
                 if (
                     changed and self._mode_transition
                     and not overridden

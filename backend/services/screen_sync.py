@@ -1031,7 +1031,7 @@ class ScreenSyncService:
             if key[1] == light_id:
                 self._hold_refreshed_at.pop(key, None)
 
-    def supersede_light(self, light_id: str) -> None:
+    def supersede_light(self, light_id: str, *, acknowledged_owner_manual: bool = False) -> None:
         """Forget every physical-authority claim after another writer succeeds.
 
         Unlike ``invalidate_sent_state``, this is an explicit authority transfer:
@@ -1044,7 +1044,9 @@ class ScreenSyncService:
             return
         had_owner = light_id in self.fresh_owned_light_ids()
         if had_owner:
-            self._transition_boundary.authority.invalidate([light_id])
+            self._transition_boundary.authority.invalidate(
+                [light_id], acknowledged_owner_manual=acknowledged_owner_manual,
+            )
         self._drop_physical_claim(light_id)
 
     def synchronize_physical_state(
