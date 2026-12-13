@@ -227,11 +227,11 @@ Keep this path inactive pending independent exact-tree review and CI, and
 separate owner approvals for installation, reader policy and qualification.
 [Owner handoff](https://github.com/agatte/home-hub/issues/97#issuecomment-7668058878) · [Dot checkpoint](https://github.com/agatte/home-hub/issues/97#issuecomment-7668155815)
 
-The enrolled PC SSH identity is passphrase-protected. This draft cannot load
-it and stops before connecting when identity import fails. Encrypted
-OpenSSH key support would also require a separate dependency review for
-`bcrypt`, which is absent from this lock. Keep the draft unmerged and
-Windows recovery held pending the owner decision and exact final review.
+The enrolled PC SSH identity is passphrase-protected. The owner selected
+development and review of a local hidden prompt. The format of the actual
+owner identity and its compatibility with the locked Windows runtime are
+unverified. Keep Windows recovery held pending exact final review, CI and
+separately authorized owner-local qualification.
 [Independent review checkpoint](https://github.com/agatte/home-hub/issues/97#issuecomment-7668495905)
 
 #### Approve independent receipt custody
@@ -293,19 +293,21 @@ requires weaker algorithms or a wider policy. [Wheezy sshd test modes and key op
 #### Qualify the Windows runtime and destination
 
 The [recovery-only wheel lock](../scripts/requirements-wd-recovery-win-amd64.lock)
-targets x64 standard-GIL Windows CPython 3.13.15. Each of five non-yanked
+targets x64 standard-GIL Windows CPython 3.13.15. Each of six non-yanked
 wheels was checked against the official PyPI release JSON, artifact SHA-256,
 and embedded METADATA/WHEEL. AsyncSSH requires `cryptography` and
 `typing_extensions`. On this target `cryptography` requires `cffi`,
-and `cffi` requires `pycparser`. No extras are selected. The
-`cp311-abi3-win_amd64` wheel supports standard CPython 3.13, CFFI uses
+and `cffi` requires `pycparser`. AsyncSSH's `bcrypt` extra supplies
+`bcrypt.kdf` for encrypted OpenSSH identities. Its `cp39-abi3-win_amd64`
+wheel supports this interpreter and contributes no runtime dependencies.
+Cryptography uses `cp311-abi3-win_amd64`, CFFI uses
 `cp313-cp313-win_amd64`, and three wheels are `py3-none-any`.
 The official Python page lists later maintenance releases. Confirm the
 actual installed interpreter matches the reviewed target before the owner
 authorizes a dedicated venv. Use only the verified wheels with a
 binary-only, offline hash-enforced install and verify dependency closure.
 Reassess changed interpreter, architecture or pins.
-[CPython 3.13.15](https://www.python.org/downloads/release/python-31315/) · [AsyncSSH 2.24.2](https://pypi.org/project/asyncssh/2.24.2/)
+[CPython 3.13.15](https://www.python.org/downloads/release/python-31315/) · [AsyncSSH 2.24.2](https://pypi.org/project/asyncssh/2.24.2/) · [bcrypt 5.1.0](https://pypi.org/project/bcrypt/5.1.0/)
 
 The tool checks drive-absolute fixed-drive inputs, rejects unsafe Windows
 path components and reparse points before traversing each component, holds
@@ -332,9 +334,9 @@ drives or unexpected synchronization. Verify the existing GPG binary and
 its trusted library search path. The existing approved offline keyring
 and its PC-local agent session must already be available to GPG in batch
 mode. GPG uses explicit absolute paths with pinentry, agent autostart and
-key retrieval disabled. The helper takes no passphrase. If that GPG mode
-is unavailable, keep recovery held. The helper accepts only the recorded
-`ecdsa-sha2-nistp256` peer pin and compares the exact canonical type and
+key retrieval disabled. GPG passphrase input is outside this helper. If
+that GPG mode is unavailable, keep recovery held. The helper accepts only
+the recorded `ecdsa-sha2-nistp256` peer pin and compares the exact canonical type and
 blob. The pin is one local line with the IPv4 address, that key type and
 the base64 SSH public-key blob separated by single spaces. Verify the
 installed WD build and the existing approved PC identity against the
@@ -342,6 +344,23 @@ reviewed negotiation policy. A stock 6.0p1 build predates Ed25519 and RSA
 SHA-2 signatures. ECDSA, ECDH, AES-CTR and a SHA-2 MAC are a possible
 intersection. Actual authentication and negotiation remain unqualified.
 [OpenSSH 6.5 release](https://www.openssh.com/txt/release-6.5) · [OpenSSH 7.2 release](https://www.openssh.com/txt/release-7.2) · [GnuPG configuration options](https://gnupg.org/documentation/manuals/gnupg/GPG-Configuration-Options.html)
+
+For the protected identity, `--prompt-for-ssh-passphrase` requests one
+hidden unlock attempt for the exact `--identity` before any connection.
+Use a trusted foreground Windows console with its native input and error
+output attached, and type only after the prompt appears. The helper reads
+native key events without echo or the line editor. Escape cancels. It
+stops on redirected or unavailable console input, virtual-terminal input
+mode, empty or invalid input, timeout or key import failure. A console
+must be exclusively available to the foreground restore command. The
+helper discards queued console input before and after this prompt.
+The passphrase is read into process memory for local key import. The helper
+writes no cleartext identity file and passes no passphrase through arguments,
+environment, logs, SSH authentication or another process. Python and
+cryptographic objects do not guarantee memory zeroization. Running without
+this flag preserves the noninteractive path for an explicitly selected
+unencrypted identity. Neither path uses an SSH agent or a password fallback.
+[Windows input records](https://learn.microsoft.com/en-us/windows/console/readconsoleinput) · [Windows console modes](https://learn.microsoft.com/en-us/windows/console/getconsolemode) · [AsyncSSH private key import](https://asyncssh.readthedocs.io/en/latest/api.html#asyncssh.import_private_key)
 
 After the applicable approvals, use owner-local variables and the reviewed
 Windows entrypoint.
@@ -354,7 +373,7 @@ Windows entrypoint.
   --host $WdIPv4 --bind-address $ApprovedPcIPv4 --user $ReaderAccount `
   --host-pin $EnrolledHostPinFile --identity $ApprovedPcIdentity `
   --gpg $ApprovedGpgExe --gpg-home $OfflineRecoveryKeyring `
-  --owner-preflight-complete
+  --owner-preflight-complete --prompt-for-ssh-passphrase
 ```
 
 The independently retained receipt supplies both exact sizes and digests.
@@ -371,12 +390,14 @@ before a local write. The one-byte EOF probe performs no write. GPG receives
 the verified ciphertext on stdin and its stdout flows through the same
 plain-byte cap and overflow probe. Publication requires GPG success,
 exact local size and SHA-256 for both files, a standalone database header,
-and read-only immutable SQLite `quick_check(1)`. Network and GPG have
-90-second sub-budgets within the four-minute application deadline. The
-deadline covers cooperative network waits, pipe polling, and a bounded wait
-for the direct GPG child. Cleanup can add up to two seconds per child or
-connection wait. Synchronous process creation, filesystem calls and kernel
-I/O can outlive these timers. Child cleanup targets the direct GPG process.
+and read-only immutable SQLite `quick_check(1)`. The console unlock shares
+the SSH phase's 90-second sub-budget. GPG has a separate 90-second budget.
+Both are inside the four-minute application deadline. Console polling,
+cooperative network waits, pipe polling and the direct GPG wait check
+their deadlines. Cleanup can add up to two seconds per child or connection
+wait. Synchronous key import, process creation, filesystem calls and kernel
+I/O can outlive these timers. The helper checks the remaining budget after
+key import and before connecting. Child cleanup targets the direct GPG process.
 An error after successful publication can indicate incomplete staging
 cleanup. Check the destination locally before retrying.
 [AsyncSSH single-request SFTP reads](https://asyncssh.readthedocs.io/en/latest/api.html#asyncssh.SFTPClient.open) · [Windows pipe availability check](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-peeknamedpipe)
@@ -392,7 +413,14 @@ cleanup. Check the destination locally before retrying.
    reparse, ACL, caller-space, pipe/deadline and no-clobber cases to pass.
    The suite uses fake SSH and an inert local child in place of GPG.
    Qualification of the WD, pinned dependencies, approved identity and real
-   GPG remains separate. Linux runs the portable cases only.
+   GPG remains separate. Linux runs the portable cases only. After approval
+   for a Windows synthetic harness with the exact locked wheels, use a
+   disposable protected P-256 identity and the native console with an inert
+   connection boundary. Confirm typed input stays hidden, a correct entry
+   loads the selected fixture key, and wrong input, Escape/Ctrl-C, timeout
+   and redirection stop before connection. Record outcomes without key or
+   passphrase material. Confirm the actual approved identity format and
+   compatibility only under a later exact owner-local authorization.
 2. For separately approved WD qualification, use a disposable fixture
    view with no real replica access. For the historical 208-byte and
    8,370-byte fixtures, use the 208-byte trusted cap and witness exact-size

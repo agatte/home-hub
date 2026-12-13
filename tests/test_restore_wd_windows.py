@@ -1,9 +1,11 @@
 """Disposable recovery regressions. No SSH connections or encryption keys."""
 
 import base64
+from collections import deque
 from contextlib import ExitStack, closing
 import hashlib
 import importlib.util
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -13,7 +15,7 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SPEC = importlib.util.spec_from_file_location(
     "restore_wd_windows", Path(__file__).resolve().parents[1] / "scripts/restore-wd-windows.py",
@@ -27,6 +29,7 @@ CIPHER = bytes(range(208))
 OVERSIZE = CIPHER + b"z" * (8370 - len(CIPHER))
 PIN = b"synthetic host pin bytes"
 IDENTITY = b"inert identity bytes"
+INERT_UNLOCK = "synthetic-SSH-unlock-fixture"
 GPG_STUB = """
 from pathlib import Path
 import sys
@@ -93,6 +96,7 @@ class FakeSSH:
         self.requests = []
         self.peer = FakeKey("ecdsa-sha2-nistp256", PIN)
         self.identity = FakeKey("ecdsa-sha2-nistp256", b"inert")
+        self.unlock_value = None
         self.version = 3
         self.options = None
         self.force_response = False
@@ -108,8 +112,12 @@ class FakeSSH:
         assert value == b"ecdsa-sha2-nistp256 " + base64.b64encode(PIN)
         return FakeKey("ecdsa-sha2-nistp256", PIN)
 
-    def import_private_key(self, value):
+    def import_private_key(self, value, *, passphrase=None):
         assert value == IDENTITY
+        if self.unlock_value is not None and passphrase is None:
+            raise self.KeyImportError("synthetic protected key")
+        if passphrase != self.unlock_value:
+            raise self.KeyEncryptionError("synthetic private diagnostic")
         return self.identity
 
     async def connect(self, host, **options):
@@ -234,7 +242,8 @@ class RestoreTests(unittest.TestCase):
         return json.dumps(ledger, sort_keys=True, separators=(",", ":")).encode()
 
     def run_restore(self, raw=None, *, expected_hash=None, seconds=10, paths=None, artifact=None,
-                    preflight=True, profile=PROFILE, offset="+00:00:00", before_gpg=None):
+                    preflight=True, profile=PROFILE, offset="+00:00:00", before_gpg=None,
+                    unlock=False, prompt=None):
         self.ledger.write_bytes(self.encode(self.contents()) if raw is None else raw)
         args = [
             "--ledger", str(self.ledger), "--ledger-sha256",
@@ -246,6 +255,8 @@ class RestoreTests(unittest.TestCase):
         ]
         if preflight:
             args.append("--owner-preflight-complete")
+        if unlock:
+            args.append("--prompt-for-ssh-passphrase")
 
         def popen(command, **options):
             assert command[0] == str(self.gpg)
@@ -262,6 +273,8 @@ class RestoreTests(unittest.TestCase):
             return self.process
 
         def remote(*args):
+            if prompt is not None:
+                return restore.open_remote(*args, ssh=self.client, prompt=prompt)
             return restore.open_remote(*args, ssh=self.client)
 
         write = os.write
@@ -345,11 +358,63 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual(self.run_restore(), 1)
         load.assert_called_once_with(IDENTITY)
         outcome = self.stderr.read_text()
-        self.assertIn("Protected identities remain held", outcome)
+        self.assertIn("Protected identities need the local prompt", outcome)
         self.assertNotIn("inert detail", outcome)
         self.assertIsNone(self.client.options)
         self.assertIsNone(self.process)
         self.assertEqual(self.writes, [])
+
+    def test_explicit_prompt_unlocks_only_the_selected_identity_before_connecting(self):
+        self.client.unlock_value = INERT_UNLOCK
+
+        def enter_synthetic_input(deadline):
+            self.assertGreater(deadline, time.monotonic())
+            self.assertIsNone(self.client.options)
+            self.assertEqual(self.writes, [])
+            return INERT_UNLOCK
+
+        prompt = Mock(side_effect=enter_synthetic_input)
+        with patch.object(
+            self.client, "import_private_key", wraps=self.client.import_private_key,
+        ) as load:
+            self.assertEqual(self.run_restore(unlock=True, prompt=prompt), 0)
+        prompt.assert_called_once()
+        self.assertEqual(len(load.call_args_list), 2)
+        self.assertEqual(load.call_args_list[0].args, (IDENTITY,))
+        self.assertEqual(load.call_args_list[0].kwargs, {})
+        self.assertEqual(load.call_args_list[1].args, (IDENTITY,))
+        self.assertEqual(load.call_args_list[1].kwargs, {"passphrase": INERT_UNLOCK})
+        self.assertNotIn(INERT_UNLOCK, repr(self.client.options))
+        self.assertNotIn(INERT_UNLOCK, self.stdout.read_text() + self.stderr.read_text())
+        self.assertEqual((self.root / "restored.db").read_bytes(), self.cleartext)
+
+    def test_explicit_prompt_fails_closed_on_wrong_input_or_cancellation(self):
+        self.client.unlock_value = INERT_UNLOCK
+        cases = (
+            (Mock(return_value="different fixture input"), "SSH identity unlock failed"),
+            (Mock(return_value=""), "requires nonempty console input"),
+            (Mock(side_effect=restore.RecoveryError("SSH unlock cancelled")), "unlock cancelled"),
+            (Mock(side_effect=restore.RecoveryError("SSH unlock console is unavailable")),
+             "console is unavailable"),
+            (Mock(side_effect=TimeoutError), "Deadline exceeded"),
+        )
+        for prompt, reason in cases:
+            with self.subTest(reason=reason):
+                self.assertEqual(self.run_restore(unlock=True, prompt=prompt), 1)
+                prompt.assert_called_once()
+                self.assertIn(reason, self.stderr.read_text())
+                self.assertNotIn("synthetic private diagnostic", self.stderr.read_text())
+                self.assertIsNone(self.client.options)
+                self.assertIsNone(self.process)
+                self.assertEqual(self.writes, [])
+
+    def test_plain_identity_stays_noninteractive(self):
+        prompt = Mock(side_effect=AssertionError("unexpected prompt"))
+        self.assertEqual(self.run_restore(unlock=True, prompt=prompt), 1)
+        self.assertIn("loads without a passphrase", self.stderr.read_text())
+        self.assertIsNone(self.client.options)
+        self.assertEqual(self.run_restore(prompt=prompt), 0)
+        prompt.assert_not_called()
 
     def test_wrong_sftp_version_closes_session_without_opening_file(self):
         for version in (2, 4, 6):
@@ -559,6 +624,124 @@ class WindowsPathSyntaxTests(unittest.TestCase):
         with (patch.dict(os.environ, {"HOMEHUB_WD_TEST_TEMP_ROOT": ""}),
               self.assertRaises(unittest.SkipTest)):
             WindowsNativeTests("test_exact_fit").fixture_temp_parent()
+
+
+class FakeConsole:
+    """Simulate Win32 input records while retaining real event parsing."""
+
+    def __init__(self, events=(), *, input_mode=7, output_ok=True):
+        self.events = deque(events)
+        self.input_mode = input_mode
+        self.output_ok = output_ok
+        self.reads = 0
+        self.flushes = 0
+
+    def GetConsoleMode(self, handle, mode):
+        if handle == 101 and self.input_mode is not None:
+            mode._obj.value = self.input_mode
+            return True
+        return handle == 102 and self.output_ok
+
+    def FlushConsoleInputBuffer(self, handle):
+        assert handle == 101
+        self.flushes += 1
+        return True
+
+    def WaitForSingleObject(self, handle, timeout):
+        assert handle == 101 and 0 < timeout <= 100
+        return 0
+
+    def ReadConsoleInputW(self, handle, event, length, count):
+        assert handle == 101 and length == 1
+        self.reads += 1
+        if not self.events:
+            count._obj.value = 0
+            return True
+        kind, down, unit, repeat = self.events.popleft()
+        event._obj.kind = kind
+        event._obj.key.down = down
+        event._obj.key.character = unit
+        event._obj.key.repeat = repeat
+        count._obj.value = 1
+        return True
+
+
+class WindowsConsoleContractTests(unittest.TestCase):
+    def run_console(self, console, deadline=None, *, task=None):
+        self.output = StringIO()
+        with patch.object(restore, "win_call", side_effect=lambda dll, name, *_: getattr(dll, name)):
+            return restore.read_hidden_console(
+                console, 101, 102, self.output,
+                time.monotonic() + 3 if deadline is None else deadline,
+                task=task,
+            )
+
+    def test_native_records_use_fixed_windows_widths_and_hidden_output(self):
+        self.assertEqual(restore.ctypes.sizeof(restore.ConsoleKeyEvent), 16)
+        self.assertEqual(restore.ctypes.sizeof(restore.ConsoleInputRecord), 20)
+        console = FakeConsole([
+            (2, 1, ord("m"), 1), (1, 0, ord("u"), 1),
+            (1, 1, ord("x"), 2), (1, 1, 8, 2),
+            (1, 1, 0xD83D, 1), (1, 1, 0xDE42, 1), (1, 1, 8, 1),
+            (1, 1, ord("à"), 1), (1, 1, ord("T"), 1), (1, 1, 13, 1),
+        ])
+        self.assertEqual(self.run_console(console), "àT")
+        self.assertEqual(console.flushes, 2)
+        self.assertEqual(self.output.getvalue(), "SSH identity passphrase (hidden, Esc cancels): \n")
+
+    def test_nonconsole_or_virtual_console_rejected_before_read_or_prompt(self):
+        for console in (FakeConsole(input_mode=None), FakeConsole(input_mode=0x200),
+                        FakeConsole(output_ok=False)):
+            with self.subTest(console=console), self.assertRaises(restore.RecoveryError):
+                self.run_console(console)
+            self.assertEqual(self.output.getvalue(), "")
+            self.assertEqual(console.reads, 0)
+            self.assertEqual(console.flushes, 0)
+
+    def test_unavailable_input_and_cancel_flush_without_echo(self):
+        sequences = (
+            [], [(1, 1, 3, 1)], [(1, 1, 26, 1)], [(1, 1, 27, 1)], [(1, 1, 13, 1)],
+            [(1, 1, ord("x"), 1025)], [(1, 1, 0xD800, 1), (1, 1, 13, 1)],
+        )
+        for events in sequences:
+            console = FakeConsole(events)
+            with self.subTest(events=events), self.assertRaises(restore.RecoveryError):
+                self.run_console(console)
+            self.assertEqual(console.flushes, 2)
+            self.assertEqual(
+                self.output.getvalue(), "SSH identity passphrase (hidden, Esc cancels): \n",
+            )
+
+    def test_expired_console_wait_does_not_read(self):
+        console = FakeConsole()
+        with self.assertRaises(TimeoutError):
+            self.run_console(console, deadline=time.monotonic() - 1)
+        self.assertEqual(console.reads, 0)
+        self.assertEqual(console.flushes, 2)
+
+    def test_event_loop_cancellation_stops_console_polling(self):
+        console = FakeConsole([(1, 1, ord("x"), 1)])
+        task = Mock()
+        task.cancelling.side_effect = [0, 1]
+        with self.assertRaisesRegex(restore.RecoveryError, "unlock cancelled"):
+            self.run_console(console, task=task)
+        self.assertEqual(console.reads, 1)
+        self.assertEqual(console.flushes, 2)
+
+    def test_prompt_requires_original_windows_console_streams(self):
+        with (patch.object(restore.os, "name", "nt"), patch.object(sys, "stdin", StringIO("piped")),
+              self.assertRaisesRegex(restore.RecoveryError, "direct Windows console")):
+            restore.prompt_ssh_passphrase(time.monotonic() + 3)
+
+    def test_command_line_never_accepts_or_echoes_passphrase_data(self):
+        marker = "rejected-argument-fixture"
+        command = subprocess.run(
+            [sys.executable, "-I", "-B", SPEC.origin, f"--ssh-passphrase={marker}"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=5, check=False,
+        )
+        self.assertEqual(command.returncode, 2)
+        self.assertNotIn(marker.encode(), command.stdout + command.stderr)
 
 
 class WindowsNativeTests(RestoreTests):

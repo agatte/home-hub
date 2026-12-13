@@ -340,8 +340,140 @@ def matching_host_key(key, algorithm, blob):
     )
 
 
+class ConsoleKeyEvent(ctypes.Structure):
+    # KEY_EVENT_RECORD uses fixed Win32 field widths, including WCHAR.
+    _fields_ = [
+        ("down", ctypes.c_int32), ("repeat", ctypes.c_uint16),
+        ("virtual_key", ctypes.c_uint16), ("scan_code", ctypes.c_uint16),
+        ("character", ctypes.c_uint16), ("modifiers", ctypes.c_uint32),
+    ]
+
+
+class ConsoleInputRecord(ctypes.Structure):
+    # INPUT_RECORD's union also holds non-key records of at most this size.
+    _fields_ = [("kind", ctypes.c_uint16), ("key", ConsoleKeyEvent)]
+
+
+def read_hidden_console(kernel, input_handle, output_handle, output, deadline, *, task=None):
+    get_mode = win_call(
+        kernel, "GetConsoleMode", wintypes.BOOL, wintypes.HANDLE,
+        ctypes.POINTER(wintypes.DWORD),
+    )
+    flush_input = win_call(kernel, "FlushConsoleInputBuffer", wintypes.BOOL, wintypes.HANDLE)
+    wait = win_call(
+        kernel, "WaitForSingleObject", wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD,
+    )
+    read = win_call(
+        kernel, "ReadConsoleInputW", wintypes.BOOL, wintypes.HANDLE,
+        ctypes.POINTER(ConsoleInputRecord), wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+    )
+    mode = wintypes.DWORD()
+    if not get_mode(input_handle, ctypes.byref(mode)) or mode.value & 0x0200:
+        raise RecoveryError("SSH unlock requires native Windows console input")
+    if not get_mode(output_handle, ctypes.byref(mode)):
+        raise RecoveryError("SSH unlock requires native Windows console output")
+    if not flush_input(input_handle):
+        raise RecoveryError("SSH unlock could not prepare console input")
+
+    # Low-level input events bypass the console's echo and line editor.
+    # Keep UTF-16 code units bounded, including pasted or repeated keys.
+    units = bytearray()
+    event, count = ConsoleInputRecord(), wintypes.DWORD()
+    try:
+        print("SSH identity passphrase (hidden, Esc cancels): ", end="", file=output, flush=True)
+        while True:
+            check_deadline(deadline)
+            state = wait(input_handle, 100)
+            # asyncio.run handles Ctrl-C by requesting main-task cancellation.
+            # Check explicitly while this synchronous console read owns the loop.
+            if task is not None and task.cancelling():
+                raise RecoveryError("SSH unlock cancelled")
+            if state == 258:  # WAIT_TIMEOUT
+                continue
+            if state != 0 or not read(input_handle, ctypes.byref(event), 1, ctypes.byref(count)):
+                raise RecoveryError("SSH unlock console input failed")
+            if count.value != 1:
+                raise RecoveryError("SSH unlock console input ended")
+            key = event.key
+            unit = key.character
+            if event.kind != 1 or not key.down:
+                continue
+            if key.virtual_key == 27 or unit in (3, 4, 26, 27):  # Escape or Ctrl-C/D/Z
+                raise RecoveryError("SSH unlock cancelled")
+            if not unit:
+                continue
+            if unit in (10, 13):
+                check_deadline(deadline)
+                if not units:
+                    raise RecoveryError("SSH unlock requires nonempty input")
+                try:
+                    return units.decode("utf-16-le")
+                except UnicodeError:
+                    raise RecoveryError("SSH unlock received invalid console text") from None
+            if unit == 8:  # Backspace, including a complete surrogate pair.
+                for _ in range(min(key.repeat, len(units) // 2)):
+                    low = len(units) >= 2 and 0xDC <= units[-1] <= 0xDF
+                    del units[-2:]
+                    if low and len(units) >= 2 and 0xD8 <= units[-1] <= 0xDB:
+                        del units[-2:]
+                continue
+            if unit < 32 or unit == 127 or not 0 < key.repeat <= 1024 - len(units) // 2:
+                raise RecoveryError("SSH unlock received invalid or overlong console input")
+            units.extend(unit.to_bytes(2, "little") * key.repeat)
+    finally:
+        # Discard queued input before handing the console back to the shell.
+        if not flush_input(input_handle):
+            raise RecoveryError("SSH unlock could not clear queued console input")
+        print(file=output, flush=True)
+
+
+def prompt_ssh_passphrase(deadline):
+    if (os.name != "nt" or sys.stdin is None or sys.stdin is not sys.__stdin__
+            or sys.stderr is None or sys.stderr is not sys.__stderr__):
+        raise RecoveryError("SSH unlock requires a direct Windows console")
+    import msvcrt
+
+    try:
+        return read_hidden_console(
+            ctypes.WinDLL("kernel32", use_last_error=True),
+            msvcrt.get_osfhandle(sys.stdin.fileno()), msvcrt.get_osfhandle(sys.stderr.fileno()),
+            sys.stderr, deadline, task=asyncio.current_task(),
+        )
+    except KeyboardInterrupt:
+        raise RecoveryError("SSH unlock cancelled") from None
+    except (OSError, ValueError):
+        raise RecoveryError("SSH unlock console is unavailable") from None
+
+
+def load_ssh_identity(ssh, identity, *, unlock, deadline, prompt):
+    key_errors = (ssh.KeyImportError, ssh.KeyEncryptionError)
+    try:
+        key = ssh.import_private_key(identity)
+    except key_errors:
+        if not unlock:
+            raise RecoveryError(
+                "Explicit PC identity could not be loaded. Protected identities need the local prompt",
+            ) from None
+    else:
+        if unlock:
+            raise RecoveryError("Selected identity loads without a passphrase. SSH unlock stopped")
+        return key
+
+    check_deadline(deadline)
+    passphrase = prompt(deadline)
+    try:
+        check_deadline(deadline)
+        if not isinstance(passphrase, str) or not passphrase:
+            raise RecoveryError("SSH unlock requires nonempty console input")
+        return ssh.import_private_key(identity, passphrase=passphrase)
+    except key_errors:
+        raise RecoveryError("SSH identity unlock failed") from None
+    finally:
+        del passphrase
+
+
 @contextlib.asynccontextmanager
-async def open_remote(args, pin, identity, deadline, *, ssh=None):
+async def open_remote(args, pin, identity, deadline, *, ssh=None, prompt=prompt_ssh_passphrase):
     algorithm, blob = pin
     if algorithm != HOST_KEY_ALGORITHM:
         raise RecoveryError("Expected the independently enrolled ECDSA P-256 host pin")
@@ -359,12 +491,9 @@ async def open_remote(args, pin, identity, deadline, *, ssh=None):
         expected_key = ssh.import_public_key(encoded_pin)
         if not matching_host_key(expected_key, *pin):
             raise RecoveryError("Invalid enrolled host key")
-        try:
-            key = ssh.import_private_key(identity)
-        except (ssh.KeyImportError, ssh.KeyEncryptionError):
-            raise RecoveryError(
-                "Explicit PC identity could not be loaded. Protected identities remain held",
-            ) from None
+        key = load_ssh_identity(
+            ssh, identity, unlock=args.prompt_for_ssh_passphrase, deadline=deadline, prompt=prompt,
+        )
         if key.get_algorithm() not in CLIENT_KEY_ALGORITHMS:
             raise RecoveryError("Unsupported explicit SSH identity")
 
@@ -377,6 +506,9 @@ async def open_remote(args, pin, identity, deadline, *, ssh=None):
                 self.offered = True
                 return [key]
 
+        check_deadline(deadline)
+        # Deliver a pending Ctrl-C from synchronous key import before starting SSH.
+        await asyncio.sleep(0)
         async with asyncio.timeout_at(deadline):
             connection = await ssh.connect(
                 args.host, port=22, family=socket.AF_INET, username=args.user,
@@ -690,6 +822,10 @@ def main(argv=None, *, paths=None, remote=open_remote, popen=subprocess.Popen, s
                   "gpg", "gpg-home"):
         parser.add_argument("--" + field, required=True)
     parser.add_argument("--owner-preflight-complete", action="store_true")
+    parser.add_argument(
+        "--prompt-for-ssh-passphrase", action="store_true",
+        help="unlock the selected SSH identity using the hidden local Windows console",
+    )
     args = parser.parse_args(argv)
 
     try:
