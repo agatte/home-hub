@@ -16,7 +16,10 @@ Two surfaces:
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Request
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
+
+from backend.backup_replica_status import backup_replica_status
 
 router = APIRouter()
 
@@ -323,6 +326,7 @@ async def health_check(request: Request) -> dict:
         "weather": weather_block,
         "living_room_decision_gate": living_room_gate_summary,
         "gameday_provider": gameday_provider,
+        "backup_replica": await run_in_threadpool(backup_replica_status),
         "sources": sources,
         "sources_untrusted": sources_untrusted,
         "details": details,

@@ -108,7 +108,8 @@ def health_client(monkeypatch, app=None):
     router = __import__("fastapi", fromlist=["APIRouter"]).APIRouter()
     source_functions("backend/api/routes/health.py", ["health_check", "ping"], {
         "router": router, "Request": Request, "datetime": datetime, "timezone": timezone,
-        "_ML_PREDICTORS": (),
+        "_ML_PREDICTORS": (), "run_in_threadpool": AsyncMock(side_effect=lambda fn: fn()),
+        "backup_replica_status": lambda: {"status": "not_configured"},
     })
     app.include_router(router)
     return TestClient(app)
