@@ -278,6 +278,14 @@ def journal(lane):
     return json.loads((lane.state / "receipts.json").read_text())
 
 
+def abandoned_stage(lane):
+    attempt = lane.state / "scratch" / ("attempt-" + "1" * 32)
+    attempt.mkdir(parents=True, mode=0o700)
+    plain = snapshot(lane, path=attempt / "snapshot.db")
+    plain.chmod(0o400)
+    return attempt
+
+
 def test_publish_and_confirm_existing_bytes_idempotently(lane):
     local = snapshot(lane)
     run(lane)
@@ -536,6 +544,9 @@ def test_sigkill_owner_stops_group_and_uses_fresh_scratch(lane):
         assert grandchild.exists()
         abandoned = Path((lane.home / "child-cwd").read_text())
         pids = [int((lane.home / name).read_text()) for name in ("child-pid", "grandchild-pid")]
+        deferred_plaintext = abandoned_stage(lane)
+        run(lane, result="replica_busy")
+        assert (deferred_plaintext / "snapshot.db").is_file()
     finally:
         process.kill()
         process.wait(timeout=5)
@@ -558,7 +569,7 @@ def test_sigkill_owner_stops_group_and_uses_fresh_scratch(lane):
     set_mode(lane, "timeout")
     run(lane, result="timeout", scenario="short")
     assert Path((lane.home / "child-cwd").read_text()) != abandoned
-    assert not abandoned.exists()
+    assert not abandoned.exists() and not deferred_plaintext.exists()
     set_mode(lane, "")
     run(lane)
 
@@ -673,6 +684,96 @@ def test_scratch_failure_publishes_attempt_and_preserves_receipt(lane):
     assert foreign.read_text() == "fixture foreign" and len(trace(lane)) == before
 
 
+@pytest.mark.parametrize("case,result", [
+    ("travel-mode", "paused"),
+    ("returning-home", "paused"),
+    ("invalid-ledger", "state_invalid"),
+    ("absent-ledger", "state_invalid"),
+    ("invalid-profile", "configuration_invalid"),
+    ("absent-profile", "configuration_invalid"),
+    ("invalid-status", "state_invalid"),
+    ("absent-status", "snapshot_missing"),
+    ("unwritable-status", "status_write_failed"),
+])
+def test_abandoned_plaintext_is_cleaned_even_when_admission_fails(lane, case, result):
+    source = snapshot(lane)
+    run(lane)
+    attempt = abandoned_stage(lane)
+    ledger, status = (lane.state / name for name in ("receipts.json", "status.json"))
+    profile = lane.config / "config.json"
+    if case in ("travel-mode", "returning-home"):
+        (lane.state.parent / case).touch()
+    elif case == "invalid-ledger":
+        private_write(ledger, "broken fixture ledger")
+    elif case == "absent-ledger":
+        ledger.unlink()
+    elif case == "invalid-profile":
+        private_write(profile, "broken fixture profile")
+    elif case == "absent-profile":
+        profile.unlink()
+    elif case == "invalid-status":
+        private_write(status, "broken fixture status")
+    elif case == "absent-status":
+        status.unlink()
+        source.unlink()
+    elif case == "unwritable-status":
+        (lane.state / "status.new").mkdir()
+    retained = {path: path.read_bytes() for path in (ledger, profile) if path.exists()}
+    before = len(trace(lane))
+    report = run(lane, now=NOW + 60, result=result)
+    assert not attempt.exists() and len(trace(lane)) == before
+    assert all(path.read_bytes() == evidence for path, evidence in retained.items())
+    if case in ("invalid-status", "unwritable-status"):
+        assert report == {"result": result, "status_published": False}
+    else:
+        health = backup_replica_status(lane.state, now=NOW + 60)
+        assert health["last_result"] == result
+        assert health["last_verified_at"] == "2026-12-01T04:48:00+00:00"
+    if case == "invalid-status":
+        assert status.read_text() == "broken fixture status"
+
+
+def test_abandoned_cleanup_waits_for_idle_replica_lock(lane):
+    snapshot(lane)
+    attempt = abandoned_stage(lane)
+    marker = lane.state.parent / "travel-mode"
+    marker.touch()
+    lock_path = lane.state / "replica.lock"
+    lock_path.touch(mode=0o600)
+    with lock_path.open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run(lane, result="replica_busy")
+        assert (attempt / "snapshot.db").is_file()
+    run(lane, result="paused")
+    assert not attempt.exists() and trace(lane) == []
+
+
+def test_abandoned_cleanup_preserves_foreign_artifacts_and_links(lane):
+    snapshot(lane)
+    run(lane)
+    root = lane.state / "scratch"
+    foreign = root / "foreign"
+    foreign.write_text("foreign fixture")
+    external = lane.home / "outside-scratch"
+    external.mkdir()
+    external_file = external / "snapshot.db"
+    external_file.write_text("outside fixture")
+    linked_dir = root / ("attempt-" + "2" * 32)
+    linked_dir.symlink_to(external, target_is_directory=True)
+    contaminated = root / ("attempt-" + "3" * 32)
+    contaminated.mkdir(mode=0o700)
+    (contaminated / "ciphertext.gpg").symlink_to(external_file)
+    os.link(external_file, contaminated / "snapshot.db")
+    attempt = abandoned_stage(lane)
+    before = len(trace(lane))
+    run(lane, now=NOW + 60, result="state_invalid")
+    assert not attempt.exists() and len(trace(lane)) == before
+    assert foreign.read_text() == "foreign fixture" and linked_dir.is_symlink()
+    assert (contaminated / "ciphertext.gpg").is_symlink()
+    assert (contaminated / "snapshot.db").samefile(external_file)
+    assert external_file.read_text() == "outside fixture"
+
+
 def test_known_failure_survives_status_write_failure_on_cli(lane):
     snapshot(lane)
     run(lane)
@@ -681,7 +782,7 @@ def test_known_failure_survives_status_write_failure_on_cli(lane):
     report = run(lane, now=NOW + 60, result="state_invalid", scenario="failed-status-write")
     assert report == {"result": "state_invalid", "status_published": False}
     status = backup_replica_status(lane.state, now=NOW + 60)
-    assert status["last_result"] == "running"
+    assert status["last_result"] == "verified"
     assert status["last_verified_at"] == "2026-12-01T04:48:00+00:00"
     assert foreign.is_dir()
 

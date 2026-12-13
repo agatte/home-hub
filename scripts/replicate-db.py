@@ -153,19 +153,31 @@ def clear_scratch(path):
 
 
 def discard_abandoned_attempts(root):
+    try:
+        private_dir(root)
+    except FileNotFoundError:
+        return
+    uncertain = False
     with os.scandir(root) as entries:
         for number, entry in enumerate(entries):
-            if number >= 8 or not re.fullmatch(r"attempt-[0-9a-f]{32}", entry.name):
+            if number >= 8:
                 raise Failure("state_invalid")
+            if not re.fullmatch(r"attempt-[0-9a-f]{32}", entry.name):
+                uncertain = True
+                continue
             directory = Path(entry.path)
-            private_dir(directory)
-            clear_scratch(directory)
+            try:
+                private_dir(directory)
+                clear_scratch(directory)
+            except (Failure, ValueError):
+                uncertain = True
+    if uncertain:
+        raise Failure("state_invalid")
 
 
 @contextlib.contextmanager
 def attempt_scratch(path):
     private_dir(path.parent, create=True)
-    discard_abandoned_attempts(path.parent)
     path.mkdir(mode=0o700)
     try:
         yield
@@ -797,13 +809,23 @@ def write_status(directory, result, attempt, receipt):
 
 def replicate(directory, scratch, config, deadline):
     attempt = int(time.time())
+    cleanup_failure = None
+    try:
+        # The idle lock includes the guardian. Clean owned plaintext even if
+        # Travel or damaged status, profile, or receipts block a new attempt.
+        discard_abandoned_attempts(scratch.parent)
+    except (Failure, OSError, ValueError) as error:
+        cleanup_failure = str(error) if isinstance(error, Failure) else "local_io_failed"
     try:
         previous = decode_status(read_private_bytes(directory / "status.json", STATUS_LIMIT), attempt)
     except FileNotFoundError:
         previous = None
     except (OSError, ValueError, RecursionError):
         # Repairing an invalid file here could erase the last-verification floor.
-        raise UnpublishedFailure("state_invalid") from None
+        raise UnpublishedFailure(cleanup_failure or "state_invalid") from None
+    if cleanup_failure:
+        write_status(directory, cleanup_failure, attempt, previous)
+        raise Failure(cleanup_failure)
     durable = previous
     trusted = False
     write_status(directory, "running", attempt, previous)
@@ -854,6 +876,7 @@ def dispatch(retention):
         with lock(directory / "replica.lock"):
             scratch = directory / "scratch" / ("attempt-" + uuid.uuid4().hex)
             if retention:
+                discard_abandoned_attempts(scratch.parent)
                 with attempt_scratch(scratch):
                     lifecycle_home()
                     return Replica(config, directory, scratch, deadline).retention_plan(directory)
