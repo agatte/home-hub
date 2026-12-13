@@ -74,8 +74,7 @@ if sys.argv[3] == 'rename-travel':
 sys.argv = sys.argv[1:2] + sys.argv[4:]
 sys.exit(module.main())
 """
-FAKE = r"""#!/usr/bin/python3
-import fcntl
+FAKE = r"""import fcntl
 import json
 import os
 import resource
@@ -88,6 +87,13 @@ home = Path.home()
 mode = (home / 'mode').read_text()
 args = sys.argv[1:]
 kind = Path(sys.argv[0]).name
+
+def copy_fixture(source, destination):
+    # Stream the fake transfer without a kernel fast-copy EOF probe at RLIMIT_FSIZE.
+    with Path(source).open('rb') as source_file, Path(destination).open('xb') as destination_file:
+        shutil.copyfileobj(source_file, destination_file)
+
+
 if kind == 'gpg':
     # The backup writer must be able to lock its own inode during GPG.
     with (home / 'home-hub/data/backups/.backup.lock').open('rb') as lock:
@@ -166,7 +172,7 @@ for line in sys.stdin:
                 if mode == 'short-put':
                     sys.exit(1)
             else:
-                shutil.copyfile(operands[0], item)
+                copy_fixture(operands[0], item)
         elif verb == 'get':
             src = remote(operands[0])
             if mode == 'oversized-final' and src.name != 'payload.gpg':
@@ -183,7 +189,7 @@ for line in sys.stdin:
             if mode == 'short-final-get' and not src.name == 'payload.gpg':
                 Path(operands[1]).write_bytes(src.read_bytes()[:12])
             else:
-                shutil.copyfile(src, operands[1])
+                copy_fixture(src, operands[1])
             if mode == 'travel-after-final' and src.name != 'payload.gpg':
                 (home / '.local/state/home-hub/travel-mode').touch()
         elif verb == 'ln':
@@ -196,6 +202,10 @@ for line in sys.stdin:
             assert False, line
     except (FileExistsError, FileNotFoundError):
         sys.exit(1)
+    except OSError as error:
+        with (home / 'fixture-errors').open('a') as log:
+            print(f'{verb}: {type(error).__name__} errno={error.errno}', file=log)
+        raise
 """
 
 
@@ -207,11 +217,13 @@ def private_write(path, content):
 @pytest.fixture
 def lane(tmp_path):
     home = tmp_path / "home"
+    home.mkdir(mode=0o700)
     source = home / "home-hub/data/backups"
-    source.mkdir(parents=True)
-    (source / ".backup.lock").touch()
+    source.mkdir(parents=True, mode=0o700)
+    (source / ".backup.lock").touch(mode=0o600)
     state = home / ".local/state/home-hub/backup-replica"
-    state.mkdir(parents=True, mode=0o700)
+    state.parent.mkdir(parents=True, mode=0o700)
+    state.mkdir(mode=0o700)
     config = home / ".config/home-hub/backup-replica"
     config.mkdir(parents=True, mode=0o700)
     (config / "gpg").mkdir(mode=0o700)
@@ -233,7 +245,7 @@ def lane(tmp_path):
     bin_dir.mkdir()
     for name in ("sftp", "gpg"):
         executable = bin_dir / name
-        executable.write_text(FAKE)
+        executable.write_text(f"#!{sys.executable}\n{FAKE}")
         executable.chmod(0o700)
     env = {**os.environ, "HOME": str(home), "TZ": "UTC", "PATH": f"{bin_dir}:/usr/bin:/bin",
            "SSH_AUTH_SOCK": "/fake/agent", "GPG_AGENT_INFO": "/fake/agent"}
@@ -259,10 +271,15 @@ def run(lane, *args, result="verified", now=NOW, scenario="normal"):
     process = subprocess.run(
         [*command, *args], env=lane.env, capture_output=True, text=True, timeout=15, check=False,
     )
+
+    def diagnostic():
+        errors = lane.home / "fixture-errors"
+        return process.stdout + (errors.read_text() if errors.exists() else "")
+
     assert process.stderr == ""
-    assert process.returncode == (0 if result in ("verified", "dry_run") else 1), process.stdout
+    assert process.returncode == (0 if result in ("verified", "dry_run") else 1), diagnostic()
     output = json.loads(process.stdout)
-    assert output.get("result", output.get("mode")) == result
+    assert output.get("result", output.get("mode")) == result, diagnostic()
     return output
 
 
@@ -279,8 +296,10 @@ def journal(lane):
 
 
 def abandoned_stage(lane):
-    attempt = lane.state / "scratch" / ("attempt-" + "1" * 32)
-    attempt.mkdir(parents=True, mode=0o700)
+    scratch = lane.state / "scratch"
+    scratch.mkdir(mode=0o700, exist_ok=True)
+    attempt = scratch / ("attempt-" + "1" * 32)
+    attempt.mkdir(mode=0o700)
     plain = snapshot(lane, path=attempt / "snapshot.db")
     plain.chmod(0o400)
     return attempt
