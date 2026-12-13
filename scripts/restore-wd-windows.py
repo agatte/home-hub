@@ -32,14 +32,14 @@ MAX_LEDGER = 128 * 1024
 CHUNK = 16 * 1024
 NAMESPACE = "/files/homehub-replica-v1"
 SNAPSHOT = re.compile(r"home_hub_[0-9]{8}_[0-9]{6}\.db")
-HOST_ALGORITHMS = {
-    "ssh-ed25519": ["ssh-ed25519"],
-    "ecdsa-sha2-nistp256": ["ecdsa-sha2-nistp256"],
-    "ecdsa-sha2-nistp384": ["ecdsa-sha2-nistp384"],
-    "ecdsa-sha2-nistp521": ["ecdsa-sha2-nistp521"],
-    "ssh-rsa": ["rsa-sha2-512", "rsa-sha2-256"],
-}
-SIGNATURES = [algorithm for algorithms in HOST_ALGORITHMS.values() for algorithm in algorithms]
+SNAPSHOT_FORMAT = "home_hub_%Y%m%d_%H%M%S.db"
+HOST_KEY_ALGORITHM = "ecdsa-sha2-nistp256"
+CLIENT_KEY_ALGORITHMS = (
+    "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521", "ssh-rsa",
+)
+SIGNATURES = [algorithm for algorithm in CLIENT_KEY_ALGORITHMS if algorithm != "ssh-rsa"]
+SIGNATURES += ["rsa-sha2-512", "rsa-sha2-256"]
 REPARSE_POINT = 0x400
 
 
@@ -254,7 +254,15 @@ def reject_number(_):
     raise RecoveryError("Non-integer ledger number")
 
 
-def select_receipt(raw, trusted_hash, artifact, now):
+def source_offset(value):
+    match = re.fullmatch(r"([+-])([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])", value)
+    if match is None or value == "-00:00:00":
+        raise RecoveryError("Expected a source UTC offset in signed HH:MM:SS form")
+    offset = datetime.timedelta(hours=int(match[2]), minutes=int(match[3]), seconds=int(match[4]))
+    return -offset if match[1] == "-" else offset
+
+
+def select_receipt(raw, trusted_hash, writer_profile, offset, artifact, now):
     if not hex_string(trusted_hash, 64) or not hmac.compare_digest(
         hashlib.sha256(raw).hexdigest(), trusted_hash,
     ):
@@ -270,6 +278,10 @@ def select_receipt(raw, trusted_hash, artifact, now):
             or not hex_string(ledger["profile"], 64) or ledger["pending"] is not None
             or not isinstance(ledger["receipts"], dict) or not 0 < len(ledger["receipts"]) <= 128):
         raise RecoveryError("Invalid or unreconciled ledger")
+    if not hex_string(writer_profile, 64) or not hmac.compare_digest(
+        ledger["profile"], writer_profile,
+    ):
+        raise RecoveryError("Independent writer profile mismatch")
     if not artifact.endswith(".gpg") or not SNAPSHOT.fullmatch(artifact[:-4]):
         raise RecoveryError("Invalid ciphertext basename")
 
@@ -277,7 +289,7 @@ def select_receipt(raw, trusted_hash, artifact, now):
     for name, item in ledger["receipts"].items():
         if not SNAPSHOT.fullmatch(name):
             raise RecoveryError("Invalid snapshot basename")
-        recorded = datetime.datetime.strptime(name, "home_hub_%Y%m%d_%H%M%S.db")
+        recorded = datetime.datetime.strptime(name, SNAPSHOT_FORMAT)
         if not datetime.time(4, 30) <= recorded.time() < datetime.time(4, 50):
             raise RecoveryError("Snapshot outside backup window")
         if (not isinstance(item, dict) or set(item) != {
@@ -298,6 +310,14 @@ def select_receipt(raw, trusted_hash, artifact, now):
     receipt = ledger["receipts"].get(artifact[:-4])
     if receipt is None:
         raise RecoveryError("Missing independent verification receipt")
+    # The writer uses its local clock. Use the independently retained offset
+    # for this receipt's epoch, since receipts can span different offsets.
+    recorded = datetime.datetime.strptime(receipt["name"], SNAPSHOT_FORMAT)
+    source_local = datetime.datetime(1970, 1, 1) + datetime.timedelta(
+        seconds=receipt["snapshot_at"],
+    ) + offset
+    if source_local != recorded:
+        raise RecoveryError("Independent source time does not match snapshot name")
     return receipt
 
 
@@ -305,8 +325,8 @@ def read_pin(raw, host):
     line = raw.decode("ascii")
     line = line[:-2] if line.endswith("\r\n") else line.removesuffix("\n")
     fields = line.split(" ")
-    if len(fields) != 3 or fields[0] != host or fields[1] not in HOST_ALGORITHMS:
-        raise RecoveryError("Invalid enrolled host pin")
+    if len(fields) != 3 or fields[0] != host or fields[1] != HOST_KEY_ALGORITHM:
+        raise RecoveryError("Expected the independently enrolled ECDSA P-256 host pin")
     algorithm, encoded = fields[1:]
     blob = base64.b64decode(encoded, validate=True)
     if not blob or base64.b64encode(blob).decode("ascii") != encoded:
@@ -322,13 +342,16 @@ def matching_host_key(key, algorithm, blob):
 
 @contextlib.asynccontextmanager
 async def open_remote(args, pin, identity, deadline, *, ssh=None):
+    algorithm, blob = pin
+    if algorithm != HOST_KEY_ALGORITHM:
+        raise RecoveryError("Expected the independently enrolled ECDSA P-256 host pin")
+
     if ssh is None:
         import asyncssh as ssh
 
         if ssh.__version__ != "2.24.2":
             raise RecoveryError("Expected the reviewed AsyncSSH version")
 
-    algorithm, blob = pin
     encoded_pin = algorithm.encode() + b" " + base64.b64encode(blob)
     namespace = f"{NAMESPACE}/{args.artifact}"
     connection = None
@@ -336,8 +359,13 @@ async def open_remote(args, pin, identity, deadline, *, ssh=None):
         expected_key = ssh.import_public_key(encoded_pin)
         if not matching_host_key(expected_key, *pin):
             raise RecoveryError("Invalid enrolled host key")
-        key = ssh.import_private_key(identity)
-        if key.get_algorithm() not in HOST_ALGORITHMS:
+        try:
+            key = ssh.import_private_key(identity)
+        except (ssh.KeyImportError, ssh.KeyEncryptionError):
+            raise RecoveryError(
+                "Explicit PC identity could not be loaded. Protected identities remain held",
+            ) from None
+        if key.get_algorithm() not in CLIENT_KEY_ALGORITHMS:
             raise RecoveryError("Unsupported explicit SSH identity")
 
         class ExplicitClient(ssh.SSHClient):
@@ -355,7 +383,7 @@ async def open_remote(args, pin, identity, deadline, *, ssh=None):
                 local_addr=(args.bind_address, 0), config=None, tunnel=None,
                 proxy_command=None, canonicalize_hostname=False,
                 known_hosts=([expected_key], [], []), x509_trusted_certs=None,
-                x509_trusted_cert_paths=None, server_host_key_algs=HOST_ALGORITHMS[algorithm],
+                x509_trusted_cert_paths=None, server_host_key_algs=[HOST_KEY_ALGORITHM],
                 # AsyncSSH treats an empty agent path as a potential Windows
                 # agent. client_keys=None disables agent/default key loading.
                 client_factory=ExplicitClient, client_keys=None, client_certs=[],
@@ -379,6 +407,9 @@ async def open_remote(args, pin, identity, deadline, *, ssh=None):
             if not matching_host_key(connection.get_server_host_key(), *pin):
                 raise RecoveryError("Peer host key mismatch")
             sftp = await connection.start_sftp_client(env={}, send_env=[], sftp_version=3)
+            if sftp.version != 3:
+                sftp.exit()
+                raise RecoveryError("Expected negotiated SFTP version 3")
             remote = await sftp.open(namespace, "rb", block_size=None)
             # On failure the connection is aborted rather than waiting for a
             # peer to acknowledge CLOSE after the deadline.
@@ -594,10 +625,24 @@ class Staging:
         self.path.rmdir()
 
 
+def check_destination(destination, deadline):
+    check_deadline(deadline)
+    # Also resolve the exact Windows path in case it is an alternate name.
+    if os.path.lexists(destination):
+        raise RecoveryError("Restore destination or related file already exists")
+    name = destination.name.casefold()
+    prefixes = (name + "-", name + ".")
+    with os.scandir(destination.parent) as entries:
+        for entry in entries:
+            check_deadline(deadline)
+            candidate = entry.name.casefold()
+            if candidate == name or candidate.startswith(prefixes):
+                raise RecoveryError("Restore destination or related file already exists")
+
+
 async def recover(args, root, receipt, pin, identity, remote, popen, paths, deadline):
     destination = root / "restored.db"
-    if os.path.lexists(destination):
-        raise RecoveryError("Restore destination already exists")
+    check_destination(destination, deadline)
     require_space(root, receipt["cipher_size"] + receipt["plain_size"])
     stage = Staging(root)
     try:
@@ -621,8 +666,9 @@ async def recover(args, root, receipt, pin, identity, remote, popen, paths, dead
             quick_check(plain, plain_fd, min(deadline, time.monotonic() + 30))
         stage.remove(stage.path / "cipher.gpg")
         stage.check(plain, stage.files[plain])
-        check_deadline(deadline)
         require_space(root, 0)
+        check_destination(destination, deadline)
+        check_deadline(deadline)
         paths.publish(plain, destination)
         del stage.files[plain]
     finally:
@@ -639,8 +685,9 @@ class RecoveryParser(argparse.ArgumentParser):
 
 def main(argv=None, *, paths=None, remote=open_remote, popen=subprocess.Popen, seconds=240):
     parser = RecoveryParser(description=__doc__, allow_abbrev=False)
-    for field in ("ledger", "ledger-sha256", "artifact", "restore-root", "host", "bind-address",
-                  "user", "host-pin", "identity", "gpg", "gpg-home"):
+    for field in ("ledger", "ledger-sha256", "writer-profile", "source-utc-offset", "artifact",
+                  "restore-root", "host", "bind-address", "user", "host-pin", "identity",
+                  "gpg", "gpg-home"):
         parser.add_argument("--" + field, required=True)
     parser.add_argument("--owner-preflight-complete", action="store_true")
     args = parser.parse_args(argv)
@@ -666,7 +713,8 @@ def main(argv=None, *, paths=None, remote=open_remote, popen=subprocess.Popen, s
             root = paths.guard(guards, args.restore_root, directory=True, private=True)
             ledger = paths.guard(guards, args.ledger)
             receipt = select_receipt(
-                read_local(ledger, MAX_LEDGER), args.ledger_sha256, args.artifact, int(time.time()),
+                read_local(ledger, MAX_LEDGER), args.ledger_sha256, args.writer_profile,
+                source_offset(args.source_utc_offset), args.artifact, int(time.time()),
             )
             pin = read_pin(read_local(paths.guard(guards, args.host_pin), 4096), args.host)
             identity = read_local(paths.guard(guards, args.identity), 64 * 1024)

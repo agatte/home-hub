@@ -227,6 +227,13 @@ Keep this path inactive pending independent exact-tree review and CI, and
 separate owner approvals for installation, reader policy and qualification.
 [Owner handoff](https://github.com/agatte/home-hub/issues/97#issuecomment-7668058878) · [Dot checkpoint](https://github.com/agatte/home-hub/issues/97#issuecomment-7668155815)
 
+The enrolled PC SSH identity is passphrase-protected. This draft cannot load
+it and stops before connecting when identity import fails. Encrypted
+OpenSSH key support would also require a separate dependency review for
+`bcrypt`, which is absent from this lock. Keep the draft unmerged and
+Windows recovery held pending the owner decision and exact final review.
+[Independent review checkpoint](https://github.com/agatte/home-hub/issues/97#issuecomment-7668495905)
+
 #### Approve independent receipt custody
 
 Review the existing offsite arrangement with the owner before proposing a
@@ -236,8 +243,12 @@ replica, capture the exact canonical `receipts.json` bytes under the replica
 lock through the separately approved source procedure. Require a completed
 v2 receipt for the expected snapshot and no pending operation. Preserve a
 byte-for-byte copy and its SHA-256 at the approved destination independent
-of Latitude and the WD writer. Preserve prior copies. Check the source
-profile and historical timezone mapping against the enrollment record.
+of Latitude and the WD writer. Preserve prior copies. Record the expected
+writer profile from the independent enrollment record. From the documented
+historical Latitude timezone, record the UTC offset in effect at the selected
+snapshot epoch in signed `HH:MM:SS` form. Keep both under the approved
+independent custody. The ledger under check and the current Windows clock
+do not establish these values.
 Review the first retained copy through the recovery access path, and
 reconcile missed copies before counting those snapshots as recoverable.
 The approved route carries receipts only. Keep keys and credentials in
@@ -305,9 +316,13 @@ LocalSystem. Staging inherits these permissions. The tool creates files
 exclusively and publishes a verified database by same-volume no-replace
 rename. Cleanup only removes identified staging files. Compare caller
 space against the independent 128 MiB reserve plus outstanding ciphertext
-and plaintext before transfer and writes. These checks do not reserve
-disk blocks from other processes. Inspect the private staging locally if
-the process is interrupted or cleanup reports an identity failure.
+and plaintext before transfer and writes. The helper refuses an existing
+`restored.db` or any case-insensitive `restored.db-*` or `restored.db.*`
+companion before transfer and immediately before publication. This includes
+rollback journals, WAL, SHM and super-journals. It preserves those entries
+and unrelated files. Keep the directory quiescent through publication.
+Space checks do not reserve blocks from other processes. Inspect the private
+staging locally if interrupted or if cleanup reports an identity failure.
 [Win32 file opens](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew) · [Caller-available space](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw)
 
 Before using `--owner-preflight-complete`, verify encryption, ordinary
@@ -318,16 +333,14 @@ its trusted library search path. The existing approved offline keyring
 and its PC-local agent session must already be available to GPG in batch
 mode. GPG uses explicit absolute paths with pinentry, agent autostart and
 key retrieval disabled. The helper takes no passphrase. If that GPG mode
-or the approved SSH identity requires an unavailable provider or
-interactive unlock, keep recovery held. Check the existing approved PC
-identity and the independently enrolled peer key against the reviewed
-algorithms. A stock 6.0p1 build predates Ed25519 and RSA SHA-2 signatures.
-An existing ECDSA host pin and ECDSA PC identity, ECDH, AES-CTR and a SHA-2
-MAC are a possible intersection, subject to the actual WD build and policy.
-An RSA-only pin or identity on stock 6.0p1 is a hold. The helper compares
-the exact canonical public-key type and blob. The pin is one local line
-containing the IPv4 address, key type and base64 SSH public-key blob,
-separated by single spaces.
+is unavailable, keep recovery held. The helper accepts only the recorded
+`ecdsa-sha2-nistp256` peer pin and compares the exact canonical type and
+blob. The pin is one local line with the IPv4 address, that key type and
+the base64 SSH public-key blob separated by single spaces. Verify the
+installed WD build and the existing approved PC identity against the
+reviewed negotiation policy. A stock 6.0p1 build predates Ed25519 and RSA
+SHA-2 signatures. ECDSA, ECDH, AES-CTR and a SHA-2 MAC are a possible
+intersection. Actual authentication and negotiation remain unqualified.
 [OpenSSH 6.5 release](https://www.openssh.com/txt/release-6.5) · [OpenSSH 7.2 release](https://www.openssh.com/txt/release-7.2) · [GnuPG configuration options](https://gnupg.org/documentation/manuals/gnupg/GPG-Configuration-Options.html)
 
 After the applicable approvals, use owner-local variables and the reviewed
@@ -336,6 +349,7 @@ Windows entrypoint.
 ```powershell
 & $RecoveryPython -I -B .\scripts\restore-wd-windows.py `
   --ledger $IndependentLedger --ledger-sha256 $IndependentLedgerSha256 `
+  --writer-profile $EnrolledWriterProfile "--source-utc-offset=$HistoricalSourceOffset" `
   --artifact $CiphertextBasename --restore-root $PrivateEncryptedRoot `
   --host $WdIPv4 --bind-address $ApprovedPcIPv4 --user $ReaderAccount `
   --host-pin $EnrolledHostPinFile --identity $ApprovedPcIdentity `
@@ -344,29 +358,41 @@ Windows entrypoint.
 ```
 
 The independently retained receipt supplies both exact sizes and digests.
-The helper requires the writer's canonical v2 bytes, validates all entries
-and rejects duplicate fields, stages or snapshot timestamps. It requests
-one SFTP v3 read at a time, up to 16 KiB and the remaining ciphertext
-bytes. SSH/SFTP framing still uses library buffers. The pinned SFTP
+The helper requires the writer's canonical v2 bytes and expected profile,
+validates all entries, and rejects duplicate fields, stages or snapshot
+timestamps. For the selected receipt it converts the epoch using the trusted
+offset and requires an exact date, hour, minute and second match with the
+artifact name. Other receipts can represent different historical offsets.
+The helper requires negotiated SFTP version 3 before opening the file and
+requests one read at a time, up to 16 KiB and the remaining ciphertext bytes.
+SSH/SFTP framing still uses library buffers. The pinned SFTP
 frame ceiling is 4 MiB + 1 KiB. Any overlong payload response fails
 before a local write. The one-byte EOF probe performs no write. GPG receives
 the verified ciphertext on stdin and its stdout flows through the same
 plain-byte cap and overflow probe. Publication requires GPG success,
 exact local size and SHA-256 for both files, a standalone database header,
 and read-only immutable SQLite `quick_check(1)`. Network and GPG have
-90-second sub-budgets within four minutes overall, with finite cleanup
-waits. Kernel I/O may outlive a userspace deadline. An error after a
-successful publish can indicate incomplete staging cleanup. Check the
-destination locally before any retry.
+90-second sub-budgets within the four-minute application deadline. The
+deadline covers cooperative network waits, pipe polling, and a bounded wait
+for the direct GPG child. Cleanup can add up to two seconds per child or
+connection wait. Synchronous process creation, filesystem calls and kernel
+I/O can outlive these timers. Child cleanup targets the direct GPG process.
+An error after successful publication can indicate incomplete staging
+cleanup. Check the destination locally before retrying.
 [AsyncSSH single-request SFTP reads](https://asyncssh.readthedocs.io/en/latest/api.html#asyncssh.SFTPClient.open) · [Windows pipe availability check](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-peeknamedpipe)
 
 #### Record synthetic acceptance before rollout
 
-1. In the approved disposable encrypted NTFS location, run
-   `& $RecoveryPython -I -B .\tests\test_restore_wd_windows.py`. This uses
-   the entrypoint with fake SSH and an inert local child substituting for
-   GPG. Require the Windows-native tests to pass for reparse, ACL, caller
-   space, pipe/deadline and no-clobber cases. Linux runs the portable cases.
+1. Set `HOMEHUB_WD_TEST_TEMP_ROOT` to the owner-approved encrypted NTFS
+   test root with the private DACL described above. Run
+   `& $RecoveryPython -I -B .\tests\test_restore_wd_windows.py`. The suite
+   creates disposable children only under that root on Windows and skips
+   native cases if the root was not explicitly provided. The tool checks NTFS
+   and ACLs. The owner verifies that storage is encrypted. Require the native
+   reparse, ACL, caller-space, pipe/deadline and no-clobber cases to pass.
+   The suite uses fake SSH and an inert local child in place of GPG.
+   Qualification of the WD, pinned dependencies, approved identity and real
+   GPG remains separate. Linux runs the portable cases only.
 2. For separately approved WD qualification, use a disposable fixture
    view with no real replica access. For the historical 208-byte and
    8,370-byte fixtures, use the 208-byte trusted cap and witness exact-size

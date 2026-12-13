@@ -22,6 +22,7 @@ restore = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(restore)
 
 SNAPSHOT = "home_hub_20261212_043000.db"
+PROFILE = "a" * 64
 CIPHER = bytes(range(208))
 OVERSIZE = CIPHER + b"z" * (8370 - len(CIPHER))
 PIN = b"synthetic host pin bytes"
@@ -81,11 +82,18 @@ class FakeSSH:
 
     SSHClient = object
 
+    class KeyImportError(Exception):
+        pass
+
+    class KeyEncryptionError(Exception):
+        pass
+
     def __init__(self, payload):
         self.payload = payload
         self.requests = []
         self.peer = FakeKey("ecdsa-sha2-nistp256", PIN)
         self.identity = FakeKey("ecdsa-sha2-nistp256", b"inert")
+        self.version = 3
         self.options = None
         self.force_response = False
         self.hang = False
@@ -177,8 +185,11 @@ class RemoteFile:
 
 @unittest.skipIf(os.name == "nt", "use the native-path fixture class on Windows")
 class RestoreTests(unittest.TestCase):
+    def fixture_temp_parent(self):
+        return None
+
     def setUp(self):
-        private = self.enterContext(TemporaryDirectory())
+        private = self.enterContext(TemporaryDirectory(dir=self.fixture_temp_parent()))
         self.base = Path(private).resolve()
         self.root = self.base / "restore"
         self.root.mkdir(mode=0o700)
@@ -210,7 +221,7 @@ class RestoreTests(unittest.TestCase):
 
     def contents(self):
         return {
-            "version": 2, "profile": "a" * 64, "pending": None,
+            "version": 2, "profile": PROFILE, "pending": None,
             "receipts": {SNAPSHOT: {
                 "name": SNAPSHOT, "snapshot_at": 1797049800, "verified_at": 1797051600,
                 "stage": "b" * 32, "cipher_size": len(CIPHER), "cipher_sha256": sha(CIPHER),
@@ -223,11 +234,12 @@ class RestoreTests(unittest.TestCase):
         return json.dumps(ledger, sort_keys=True, separators=(",", ":")).encode()
 
     def run_restore(self, raw=None, *, expected_hash=None, seconds=10, paths=None, artifact=None,
-                    preflight=True):
+                    preflight=True, profile=PROFILE, offset="+00:00:00", before_gpg=None):
         self.ledger.write_bytes(self.encode(self.contents()) if raw is None else raw)
         args = [
             "--ledger", str(self.ledger), "--ledger-sha256",
             expected_hash or sha(self.ledger.read_bytes()), "--artifact", artifact or SNAPSHOT + ".gpg",
+            "--writer-profile", profile, f"--source-utc-offset={offset}",
             "--restore-root", str(self.root), "--host", "192.0.2.10",
             "--bind-address", "192.0.2.20", "--user", "fixture", "--host-pin", str(self.pin),
             "--identity", str(self.identity), "--gpg", str(self.gpg), "--gpg-home", str(self.gpg_home),
@@ -241,6 +253,8 @@ class RestoreTests(unittest.TestCase):
             assert command[-4:] == ["--output", "-", "--decrypt", "-"]
             assert "--pinentry-mode" in command and "--no-autostart" in command
             assert options["stderr"] == subprocess.DEVNULL and options["bufsize"] == 0
+            if before_gpg is not None:
+                before_gpg()
             self.process = subprocess.Popen(
                 [sys.executable, "-I", "-B", "-c", GPG_STUB, str(self.db_output), self.gpg_mode],
                 **options,
@@ -315,6 +329,40 @@ class RestoreTests(unittest.TestCase):
                 self.assertFalse(self.client.opened)
                 self.assertTrue(self.client.aborted)
 
+    def test_non_p256_pin_is_rejected_before_network(self):
+        for algorithm in (b"ssh-rsa", b"rsa-sha2-256", b"ssh-ed25519", b"ecdsa-sha2-nistp384"):
+            with self.subTest(algorithm=algorithm):
+                self.pin.write_bytes(b"192.0.2.10 " + algorithm + b" " + base64.b64encode(PIN))
+                self.assertEqual(self.run_restore(), 1)
+                self.assertIn("ECDSA P-256", self.stderr.read_text())
+                self.assertIsNone(self.client.options)
+                self.assertEqual(self.writes, [])
+
+    def test_protected_identity_import_fails_closed_before_network(self):
+        with patch.object(
+            self.client, "import_private_key", side_effect=FakeSSH.KeyImportError("inert detail"),
+        ) as load:
+            self.assertEqual(self.run_restore(), 1)
+        load.assert_called_once_with(IDENTITY)
+        outcome = self.stderr.read_text()
+        self.assertIn("Protected identities remain held", outcome)
+        self.assertNotIn("inert detail", outcome)
+        self.assertIsNone(self.client.options)
+        self.assertIsNone(self.process)
+        self.assertEqual(self.writes, [])
+
+    def test_wrong_sftp_version_closes_session_without_opening_file(self):
+        for version in (2, 4, 6):
+            with self.subTest(version=version):
+                self.client = FakeSSH(CIPHER)
+                self.client.version = version
+                self.assertEqual(self.run_restore(), 1)
+                self.assertIn("negotiated SFTP version 3", self.stderr.read_text())
+                self.assertTrue(self.client.sftp_closed and self.client.aborted)
+                self.assertFalse(self.client.opened)
+                self.assertEqual(self.client.requests, [])
+                self.assertEqual(self.writes, [])
+
     def test_io_deadline_and_abort(self):
         for delay in ("hang", "hang_close"):
             with self.subTest(delay=delay):
@@ -378,6 +426,35 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual(self.run_restore(self.encode(ledger)), 1)
         self.assertIsNone(self.client.options)
 
+    def test_matching_ledger_hash_does_not_override_profile_or_source_time(self):
+        self.assertEqual(self.run_restore(profile="c" * 64), 1)
+        self.assertIn("writer profile mismatch", self.stderr.read_text())
+        for shift in (1, -86400):
+            with self.subTest(shift=shift):
+                ledger = self.contents()
+                ledger["receipts"][SNAPSHOT]["snapshot_at"] += shift
+                self.assertEqual(self.run_restore(self.encode(ledger)), 1)
+                self.assertIn("source time", self.stderr.read_text())
+        for offset in ("+01:00:00", "-00:00:00", "+24:00:00", "+00:00"):
+            with self.subTest(offset=offset):
+                self.assertEqual(self.run_restore(offset=offset), 1)
+        self.assertIsNone(self.client.options)
+        self.assertEqual(self.writes, [])
+
+    def test_selected_source_offset_is_exact_and_other_receipt_can_use_different_offset(self):
+        ledger = self.contents()
+        selected = ledger["receipts"][SNAPSHOT]
+        shift = 4 * 3600 + 30 * 60 + 20
+        selected["snapshot_at"] += shift
+        selected["verified_at"] += shift
+        other = "home_hub_20261211_043000.db"
+        ledger["receipts"][other] = {
+            **self.contents()["receipts"][SNAPSHOT], "name": other,
+            "stage": "e" * 32, "snapshot_at": 1797049800 - 86400,
+        }
+        self.assertEqual(self.run_restore(self.encode(ledger), offset="-04:30:20"), 0)
+        self.assertEqual((self.root / "restored.db").read_bytes(), self.cleartext)
+
     def test_rejects_untrusted_artifact_and_missing_owner_preflight(self):
         for artifact in ("../" + SNAPSHOT + ".gpg", SNAPSHOT + ".gpg:stream",
                          "home_hub_20261212_043100.db.gpg"):
@@ -435,6 +512,25 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual(self.run_restore(paths=paths), 1)
         self.assertEqual(destination.read_bytes(), b"competing result")
 
+    def test_existing_sqlite_sidecars_block_before_network_and_are_preserved(self):
+        for name in ("restored.db-journal", "RESTORED.DB-WAL", "restored.db-shm",
+                     "restored.db-mj0000", "restored.db.bak"):
+            with self.subTest(name=name):
+                sidecar = self.root / name
+                sidecar.write_bytes(b"existing related file")
+                self.assertEqual(self.run_restore(), 1)
+                self.assertEqual(sidecar.read_bytes(), b"existing related file")
+                sidecar.unlink()
+        self.assertIsNone(self.client.options)
+        self.assertEqual(self.writes, [])
+
+    def test_sidecar_appearing_during_recovery_blocks_publication(self):
+        sidecar = self.root / "restored.db-wal"
+        self.assertEqual(self.run_restore(before_gpg=lambda: sidecar.write_bytes(b"late WAL")), 1)
+        self.assertIn("Restore destination or related file", self.stderr.read_text())
+        self.assertEqual(sidecar.read_bytes(), b"late WAL")
+        self.assertFalse((self.root / "restored.db").exists())
+
     @unittest.skipIf(os.name == "nt", "POSIX path adapter coverage")
     def test_unsafe_destination_and_ancestor(self):
         self.root.chmod(0o755)
@@ -459,6 +555,11 @@ class WindowsPathSyntaxTests(unittest.TestCase):
                 restore.windows_path(path)
         self.assertEqual(str(restore.windows_path(r"C:\Owner Space\new")), r"C:\Owner Space\new")
 
+    def test_windows_fixture_refuses_to_fall_back_to_system_temp(self):
+        with (patch.dict(os.environ, {"HOMEHUB_WD_TEST_TEMP_ROOT": ""}),
+              self.assertRaises(unittest.SkipTest)):
+            WindowsNativeTests("test_exact_fit").fixture_temp_parent()
+
 
 class WindowsNativeTests(RestoreTests):
     """Run the native cases in an approved disposable encrypted NTFS directory."""
@@ -466,9 +567,15 @@ class WindowsNativeTests(RestoreTests):
     __unittest_skip__ = os.name != "nt"
     __unittest_skip_why__ = "requires Windows NTFS and OS handle/ACL semantics"
 
+    def fixture_temp_parent(self):
+        root = os.environ.get("HOMEHUB_WD_TEST_TEMP_ROOT")
+        if not root:
+            self.skipTest("Set HOMEHUB_WD_TEST_TEMP_ROOT to the approved encrypted NTFS test root")
+        self.paths = restore.WindowsPaths()
+        return self.paths.guard(self.enterContext(ExitStack()), root, directory=True, private=True)
+
     def setUp(self):
         super().setUp()
-        self.paths = restore.WindowsPaths()
         self.set_acl()
 
     def set_acl(self, *, broad=False, inherited=False):
