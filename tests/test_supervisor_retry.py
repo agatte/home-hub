@@ -151,6 +151,29 @@ def test_two_failed_agents_retry_independently_on_due_and_late_ticks(monkeypatch
     assert first._retry_at is second._retry_at is None
 
 
+def test_slow_scan_preserves_later_agents_full_backoff(monkeypatch):
+    loop = _Loop(monkeypatch, until=451.0)
+    first = loop.agent("first", exits=1)
+    second = loop.agent("second", backoff=sup.MAX_BACKOFF)
+    real_start = loop.supervisor._start_agent
+    died_at = []
+
+    def slow_retry_start(state):
+        real_start(state)
+        if state is first and state.restarts == 1:
+            loop.now += 40.0
+            loop.threads["second"].alive = False
+            died_at.append(loop.now)
+
+    monkeypatch.setattr(loop.supervisor, "_start_agent", slow_retry_start)
+    loop.supervisor.run()
+
+    assert died_at == [146.0]
+    second_starts = [at for name, at in loop.starts if name == "second"]
+    assert second_starts == [100.5, died_at[0] + sup.MAX_BACKOFF]
+    assert second.restarts == 1
+
+
 def test_retry_deadline_and_heartbeat_grace_use_active_time_after_resume(monkeypatch):
     loop = _Loop(monkeypatch, until=116.0)
     loop.agent("failed", exits=1, backoff=10.0)

@@ -529,7 +529,8 @@ class AgentSupervisor:
         # Count attempts when scheduled, as before, even if shutdown cancels one.
         state.restarts += 1
         delay = state.backoff
-        state._retry_at = now + delay
+        # A prior agent may have taken time during this monitor scan.
+        state._retry_at = self._active_now() + delay
         state.backoff = min(state.backoff * 2, MAX_BACKOFF)
 
         logger.warning(
