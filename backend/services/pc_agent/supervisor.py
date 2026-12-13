@@ -31,6 +31,7 @@ import signal
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -112,6 +113,16 @@ RESPAWN_TASK_NAME = "Home Hub Agent Supervisor"
 RESUME_DETECTION_GAP = 30.0
 RESUME_HEARTBEAT_GRACE = 15.0
 RECOVERY_BREADCRUMB_FILE = LOG_DIR / "supervisor-recovery.log"
+
+
+@contextmanager
+def _startup_stage(stage: str):
+    logger.info("Supervisor startup %s begin", stage)
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        logger.info("Supervisor startup %s end elapsed=%.3fs", stage, time.monotonic() - started)
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +246,7 @@ class AgentState:
     heartbeat_timeout: Optional[float] = None
     last_progress_at: float = 0.0
     heartbeat_wired: bool = False
+    _retry_at: float | None = None  # Active-runtime deadline for a dead worker.
 
 
 def _accepts_kwarg(func: Callable, name: str) -> bool:
@@ -297,26 +309,33 @@ class AgentSupervisor:
         recovery_launcher: Callable[[ProcessIdentity, Path], None] = launch_detached_recovery,
         exit_fn: Callable[[int], None] = os._exit,
     ) -> None:
-        from backend.services.pc_agent.content_brightness_shadow import ContentSignal
-        self._content_signal = ContentSignal()
-        self._server_url = server_url
-        self._stop = threading.Event()
-        self._agents: dict[str, AgentState] = {}
-        self._clock = runtime_clock or SuspendAwareRuntimeClock()
-        self._start_time, _ = self._clock.sample()
-        self._resume_grace_until = 0.0
-        self._resume_detection_armed = True
-        self._process_identity = current_process_identity()
-        self._recovery_launcher = recovery_launcher
-        self._exit_fn = exit_fn
-        self._recovery_started = False
-        self._classifier_gate = ClassifierGate(classifier)
-        self._register_activity_detector()
-        self._register_ambient_monitor(classifier, shadow)
-        self._register_screen_sync()
-        self._register_sleep_watcher()
-        self._register_emotion_capture()
-        self._register_monitor_brightness()
+        with _startup_stage("initialize"):
+            from backend.services.pc_agent.content_brightness_shadow import ContentSignal
+            self._content_signal = ContentSignal()
+            self._server_url = server_url
+            self._stop = threading.Event()
+            self._agents: dict[str, AgentState] = {}
+            self._clock = runtime_clock or SuspendAwareRuntimeClock()
+            self._start_time, _ = self._clock.sample()
+            self._resume_grace_until = 0.0
+            self._resume_detection_armed = True
+            self._process_identity = current_process_identity()
+            self._recovery_launcher = recovery_launcher
+            self._exit_fn = exit_fn
+            self._recovery_started = False
+            self._classifier_gate = ClassifierGate(classifier)
+        with _startup_stage("register_activity_detector"):
+            self._register_activity_detector()
+        with _startup_stage("register_ambient_monitor"):
+            self._register_ambient_monitor(classifier, shadow)
+        with _startup_stage("register_screen_sync"):
+            self._register_screen_sync()
+        with _startup_stage("register_sleep_watcher"):
+            self._register_sleep_watcher()
+        with _startup_stage("register_emotion_capture"):
+            self._register_emotion_capture()
+        with _startup_stage("register_monitor_brightness"):
+            self._register_monitor_brightness()
 
     # ── Agent registration ────────────────────────────────────────────
 
@@ -462,13 +481,11 @@ class AgentSupervisor:
         # Inject a heartbeat callback for agents whose run-loop accepts one, so a
         # hung-but-alive thread can be told apart from a healthy one. Gated on
         # the signature so unwired agents are untouched (is_alive-only).
-        if _accepts_kwarg(state.target, "heartbeat"):
+        heartbeat_wired = _accepts_kwarg(state.target, "heartbeat")
+        if heartbeat_wired:
             def _beat(_s: AgentState = state) -> None:
                 _s.last_progress_at = self._active_now()
             call_kwargs["heartbeat"] = _beat
-            state.heartbeat_wired = True
-        else:
-            state.heartbeat_wired = False
 
         def _wrapper() -> None:
             try:
@@ -479,34 +496,47 @@ class AgentSupervisor:
                     "Agent %s crashed: %s", state.name, e, exc_info=True,
                 )
 
-        state.thread = threading.Thread(
+        thread = threading.Thread(
             target=_wrapper, name=f"agent-{state.name}", daemon=True,
         )
-        state.last_start = self._active_now()
+        started_at = self._active_now()
+        if self._stop.is_set() or not state.enabled:
+            return
+        state.thread = thread
+        state.heartbeat_wired = heartbeat_wired
+        state.last_start = started_at
         # Seed the heartbeat at start so a slow first-tick init (FaceLandmarker /
         # PoseLandmarker / webcam open) doesn't read as an immediate hang; the
         # agent's own beats take over from the first loop iteration.
-        state.last_progress_at = state.last_start
-        state.thread.start()
+        state.last_progress_at = started_at
+        thread.start()
         logger.info(
-            "Started agent: %s (thread=%s)", state.name, state.thread.name,
+            "Started agent: %s (thread=%s)", state.name, thread.name,
         )
 
-    def _restart_agent(self, state: AgentState) -> None:
-        """Restart a crashed agent after its current backoff delay."""
+    def _restart_agent(self, state: AgentState, now: float) -> None:
+        """Schedule a dead worker or start its pending retry on this monitor tick."""
+        if self._stop.is_set() or not state.enabled:
+            state._retry_at = None
+            return
+
+        if state._retry_at is not None:
+            if now >= state._retry_at:
+                state._retry_at = None
+                self._start_agent(state)
+            return
+
+        # Count attempts when scheduled, as before, even if shutdown cancels one.
         state.restarts += 1
         delay = state.backoff
+        # A prior agent may have taken time during this monitor scan.
+        state._retry_at = self._active_now() + delay
         state.backoff = min(state.backoff * 2, MAX_BACKOFF)
 
         logger.warning(
             "Restarting %s in %.0fs (attempt #%d, last_error: %s)",
             state.name, delay, state.restarts, state.last_error,
         )
-
-        if self._stop.wait(delay):
-            return  # Supervisor is shutting down
-
-        self._start_agent(state)
 
     def _active_now(self) -> float:
         """Return active runtime and arm a short post-resume heartbeat grace."""
@@ -600,14 +630,15 @@ class AgentSupervisor:
             os.getpid(), len(self._agents), self._server_url,
             self._classifier_gate.snapshot()["configured"],
         )
-        self._prime_classifier_gate_from_backend()
+        with _startup_stage("classifier_authority"):
+            self._prime_classifier_gate_from_backend()
 
-        # Start all registered agents
-        for state in self._agents.values():
-            if state.enabled:
-                self._start_agent(state)
-                # Stagger starts slightly so agents don't race for resources
-                time.sleep(0.5)
+        with _startup_stage("launch_agents"):
+            for state in self._agents.values():
+                if state.enabled:
+                    self._start_agent(state)
+                    # Stagger starts slightly so agents don't race for resources
+                    time.sleep(0.5)
 
         last_health: float = 0.0
 
@@ -617,9 +648,11 @@ class AgentSupervisor:
 
                 for state in self._agents.values():
                     if not state.enabled:
+                        state._retry_at = None
                         continue
 
                     if state.thread and state.thread.is_alive():
+                        state._retry_at = None
                         if now >= self._resume_grace_until and _agent_hung(state, now):
                             # Alive but blocked in a native call — is_alive()
                             # can't see this. The thread can't be killed, so
@@ -638,11 +671,15 @@ class AgentSupervisor:
                                 state.backoff = INITIAL_BACKOFF
                     else:
                         # Dead — restart with backoff
-                        self._restart_agent(state)
+                        self._restart_agent(state, now)
 
                 # Health heartbeat
                 if now - last_health >= HEALTH_INTERVAL:
-                    self._report_health()
+                    if last_health == 0.0:
+                        with _startup_stage("first_health_report_attempt"):
+                            self._report_health()
+                    else:
+                        self._report_health()
                     last_health = now
 
                 self._stop.wait(MONITOR_INTERVAL)
@@ -655,6 +692,7 @@ class AgentSupervisor:
 
             # Give threads a moment to notice the stop event and exit cleanly
             for state in self._agents.values():
+                state._retry_at = None
                 if state.thread and state.thread.is_alive():
                     state.thread.join(timeout=5)
                     if state.thread.is_alive():

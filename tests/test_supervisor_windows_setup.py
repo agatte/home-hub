@@ -87,9 +87,12 @@ def test_supervisor_initializes_without_numpy_and_registers_independent_agents()
 import builtins
 import sys
 import types
+now = 100.0
 original = builtins.__import__
 def blocked(name, *args, **kwargs):
+    global now
     if name == "numpy" or name.startswith("numpy."):
+        now += 13.0
         raise ImportError("synthetic missing numpy")
     return original(name, *args, **kwargs)
 builtins.__import__ = blocked
@@ -102,8 +105,11 @@ for name, entry in [("activity_detector", "run_agent"),
     module = types.ModuleType("backend.services.pc_agent." + name)
     setattr(module, entry, lambda **kwargs: None)
     sys.modules[module.__name__] = module
-from backend.services.pc_agent.supervisor import AgentSupervisor
-supervisor = AgentSupervisor("http://unused.invalid")
+from backend.services.pc_agent import supervisor as sup
+sup.current_process_identity = lambda: None
+sup.time = types.SimpleNamespace(monotonic=lambda: now)
+clock = sup.SuspendAwareRuntimeClock(lambda: now, lambda: now)
+supervisor = sup.AgentSupervisor("http://unused.invalid", runtime_clock=clock)
 assert supervisor._content_signal.snapshot(10, 110) is None
 assert "screen_sync" not in supervisor._agents
 assert {"activity_detector", "ambient_monitor", "emotion_capture"} <= supervisor._agents.keys()
@@ -111,3 +117,15 @@ assert {"activity_detector", "ambient_monitor", "emotion_capture"} <= supervisor
     result = subprocess.run([sys.executable, "-B", "-c", script], cwd=ROOT,
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
+    startup_stages = [line.split("Supervisor startup ")[1] for line in result.stderr.splitlines()
+                      if "Supervisor startup " in line]
+    assert startup_stages[::2] == [
+        "initialize begin",
+        "register_activity_detector begin",
+        "register_ambient_monitor begin",
+        "register_screen_sync begin",
+        "register_sleep_watcher begin",
+        "register_emotion_capture begin",
+        "register_monitor_brightness begin",
+    ]
+    assert startup_stages[7] == "register_screen_sync end elapsed=13.000s"
