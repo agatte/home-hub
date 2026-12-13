@@ -36,6 +36,13 @@ now = int(sys.argv[2])
 module.time.time = lambda: now
 if sys.argv[3] == 'short':
     module.OP_SECONDS = 0.6
+if sys.argv[3] == 'failed-status-write':
+    write = module.atomic_json
+    def refuse_final_status(path, value):
+        if path.name == 'status.json' and value['result'] != 'running':
+            raise OSError('fixture status write failure')
+        write(path, value)
+    module.atomic_json = refuse_final_status
 if sys.argv[3] == 'full_disk':
     module.os.statvfs = lambda _: SimpleNamespace(f_bavail=0, f_frsize=4096)
 if sys.argv[3] == 'low-before-get':
@@ -607,6 +614,88 @@ def test_receipt_tampering_or_removal_stops_an_existing_run(lane):
     assert len(trace(lane)) == start
 
 
+@pytest.mark.parametrize("kind", ["previous-day", "older-time", "different-stage"])
+def test_verified_status_prevents_ledger_rollback_or_substitution(lane, kind):
+    local = snapshot(lane)
+    run(lane)
+    earlier = journal(lane)
+    later = NOW + 86400
+    new = snapshot(lane, later - 60)
+    run(lane, now=later)
+    value = journal(lane)
+    if kind == "previous-day":
+        value = earlier
+    elif kind == "older-time":
+        value["receipts"][new.name]["verified_at"] -= 1
+    else:
+        value["receipts"][new.name]["stage"] = "f" * 32
+    private_write(lane.state / "receipts.json", value)
+    position = len(trace(lane))
+    run(lane, "--retention-plan", now=later, result="state_invalid")
+    for offset in (1, 2):
+        run(lane, now=later + offset, result="state_invalid")
+        status = backup_replica_status(lane.state, now=later + offset)
+        assert status["last_result"] == "state_invalid"
+        assert status["last_verified_snapshot_at"] == "2026-12-02T04:47:00+00:00"
+        assert status["last_verified_at"] == "2026-12-02T04:48:00+00:00"
+    assert len(trace(lane)) == position and local.exists()
+
+
+@pytest.mark.parametrize("next_day", [False, True])
+def test_durable_ledger_can_advance_a_matching_status_after_crash(lane, next_day):
+    snapshot(lane)
+    run(lane)
+    status = lane.state / "status.json"
+    saved = status.read_text()
+    later = NOW + (86400 if next_day else 1)
+    if next_day:
+        snapshot(lane, later - 60)
+    run(lane, now=later)
+    private_write(status, saved)
+    position = len(trace(lane))
+    run(lane, now=later + 1)
+    assert [row[0] for row in trace(lane)[position:]] == ["get"]
+    assert json.loads(status.read_text())["verified_at"] == later + 1
+
+
+def test_scratch_failure_publishes_attempt_and_preserves_receipt(lane):
+    snapshot(lane)
+    run(lane)
+    prior = backup_replica_status(lane.state, now=NOW)
+    before = len(trace(lane))
+    foreign = lane.state / "scratch" / "foreign"
+    foreign.write_text("fixture foreign")
+    run(lane, now=NOW + 60, result="state_invalid")
+    health = backup_replica_status(lane.state, now=NOW + 60)
+    assert health["status"] == "failed" and health["last_result"] == "state_invalid"
+    assert health["last_attempt_at"] != prior["last_attempt_at"]
+    assert health["last_verified_at"] == prior["last_verified_at"]
+    assert foreign.read_text() == "fixture foreign" and len(trace(lane)) == before
+
+
+def test_known_failure_survives_status_write_failure_on_cli(lane):
+    snapshot(lane)
+    run(lane)
+    foreign = lane.state / "scratch" / "foreign"
+    foreign.mkdir()
+    report = run(lane, now=NOW + 60, result="state_invalid", scenario="failed-status-write")
+    assert report == {"result": "state_invalid", "status_published": False}
+    status = backup_replica_status(lane.state, now=NOW + 60)
+    assert status["last_result"] == "running"
+    assert status["last_verified_at"] == "2026-12-01T04:48:00+00:00"
+    assert foreign.is_dir()
+
+
+def test_invalid_existing_status_is_left_for_reconciliation(lane):
+    snapshot(lane)
+    status = lane.state / "status.json"
+    status.mkdir(mode=0o700)
+    assert run(lane, result="state_invalid") == {
+        "result": "state_invalid", "status_published": False,
+    }
+    assert trace(lane) == [] and status.is_dir()
+
+
 def test_retention_boundaries_and_foreign_objects(lane):
     snapshot(lane)
     run(lane)
@@ -694,3 +783,10 @@ async def test_optional_replica_summary_only_on_internal_health(lane, monkeypatc
     assert internal["status"] == "healthy"
     assert await health.ping() == {"ok": True}
     assert (await health.readiness(request)).body == b'{"ready":true}'
+    path = lane.state / "status.json"
+    path.unlink()
+    path.mkdir(mode=0o700)
+    fd_count = len(os.listdir("/proc/self/fd"))
+    for _ in range(40):
+        assert (await health.health_check(request))["backup_replica"]["status"] == "invalid"
+    assert len(os.listdir("/proc/self/fd")) == fd_count

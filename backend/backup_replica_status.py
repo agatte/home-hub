@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import stat
 import time
 from datetime import datetime, timezone
@@ -23,24 +24,35 @@ def replica_state_dir() -> Path:
 
 def read_private_bytes(path: Path, limit: int) -> bytes:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
+    try:
+        info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                 or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > limit):
             raise ValueError("unsafe local record")
-        data = stream.read(limit + 1)
+        data = bytearray()
+        while len(data) <= limit:
+            chunk = os.read(fd, limit + 1 - len(data))
+            if not chunk:
+                break
+            data.extend(chunk)
         if len(data) > limit:
             raise ValueError("oversized local record")
-        return data
+        return bytes(data)
+    finally:
+        os.close(fd)
 
 
 def decode_status(data: bytes, now: int) -> dict:
     record = decode_private_json(data)
-    if not isinstance(record, dict) or set(record) != {
+    fields = {
         "version", "result", "attempt_at", "snapshot_at", "verified_at",
-    }:
+    }
+    if not isinstance(record, dict) or type(record.get("version")) is not int:
         raise ValueError("invalid status shape")
-    if (type(record["version"]) is not int or record["version"] != 1
+    version = record["version"]
+    if version == 2:
+        fields.add("receipt_digest")
+    if (version not in (1, 2) or set(record) != fields
             or not isinstance(record["result"], str) or record["result"] not in RESULTS):
         raise ValueError("invalid status version or result")
     attempt, snapshot, verified = (record[key] for key in (
@@ -48,13 +60,16 @@ def decode_status(data: bytes, now: int) -> dict:
     ))
     if type(attempt) is not int or not 0 < attempt <= now:
         raise ValueError("invalid attempt time")
-    if snapshot is None and verified is None and record["result"] != "verified":
+    digest = record.get("receipt_digest")
+    if snapshot is None and verified is None and digest is None and record["result"] != "verified":
         return record
     if (type(snapshot) is not int or type(verified) is not int
             or not 0 < snapshot <= verified <= now):
         raise ValueError("invalid verification times")
     if record["result"] == "verified" and verified < attempt:
         raise ValueError("verification preceded attempt")
+    if version == 2 and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        raise ValueError("invalid status receipt identity")
     return record
 
 

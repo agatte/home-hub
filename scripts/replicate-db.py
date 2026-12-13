@@ -53,6 +53,10 @@ class Failure(Exception):
     """Only fixed result codes reach stdout or the health file."""
 
 
+class UnpublishedFailure(Failure):
+    """The CLI must report a failure the status file could not record."""
+
+
 def snapshot_datetime(name):
     match = SNAPSHOT.fullmatch(name)
     if not match:
@@ -116,7 +120,14 @@ def lock(path, *, shared=False):
 
 def atomic_json(path, value):
     temporary = path.with_suffix(".new")
-    temporary.unlink(missing_ok=True)
+    try:
+        existing = temporary.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not regular(existing) or existing.st_mode & 0o077:
+            raise ValueError("unsafe temporary record")
+        temporary.unlink()
     with temporary.open("xb") as stream:
         stream.write(json.dumps(value, sort_keys=True, separators=(",", ":")).encode())
         stream.flush()
@@ -149,6 +160,17 @@ def discard_abandoned_attempts(root):
             directory = Path(entry.path)
             private_dir(directory)
             clear_scratch(directory)
+
+
+@contextlib.contextmanager
+def attempt_scratch(path):
+    private_dir(path.parent, create=True)
+    discard_abandoned_attempts(path.parent)
+    path.mkdir(mode=0o700)
+    try:
+        yield
+    finally:
+        clear_scratch(path)
 
 
 def stage_snapshot(source, staged, deadline):
@@ -581,6 +603,32 @@ class Replica:
     def latest(self):
         return max(self.receipts.values(), key=lambda receipt: receipt["snapshot_at"], default=None)
 
+    def status_receipt(self, record):
+        # Re-verifying the same immutable object can advance its verification time.
+        identity = {key: value for key, value in record.items() if key != "verified_at"}
+        identity["profile"] = self.journal["profile"]
+        digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+        return {"receipt_digest": digest, "snapshot_at": record["snapshot_at"],
+                "verified_at": record["verified_at"]}
+
+    def check_verification_floor(self, status):
+        if not status or status["verified_at"] is None:
+            return
+        known = next((record for record in self.receipts.values()
+                      if record["snapshot_at"] == status["snapshot_at"]), None)
+        if (known is None or known["verified_at"] < status["verified_at"]
+                or self.status_receipt(known)["receipt_digest"] != status.get("receipt_digest")
+                or self.latest["verified_at"] < status["verified_at"]):
+            raise Failure("state_invalid")
+
+    def verification_time(self, record):
+        check_active(self.deadline)
+        now = int(time.time())
+        latest = self.latest
+        if now < record["snapshot_at"] or (latest is not None and now < latest["verified_at"]):
+            raise Failure("state_invalid")
+        return now
+
     def matches_download(self, path, record):
         downloaded = self.scratch / "downloaded.gpg"
         size = record["cipher_size"]
@@ -638,8 +686,7 @@ class Replica:
                 self.sftp(f"ln {payload} {final}")
                 if self.matches_download(final, record) is not True:
                     raise Failure("publication_uncertain")
-            check_active(self.deadline)
-            record["verified_at"] = int(time.time())
+            record["verified_at"] = self.verification_time(record)
             self.receipts[record["name"]] = record
             # The receipt accounts for the retained staging link. No SFTP
             # operation in this job can unlink, remove or rename an object.
@@ -660,8 +707,7 @@ class Replica:
             (self.scratch / "snapshot.db").unlink()
             if self.matches_download(self.remote_object(receipt), receipt) is not True:
                 raise Failure("publication_uncertain")
-            check_active(self.deadline)
-            receipt["verified_at"] = int(time.time())
+            receipt["verified_at"] = self.verification_time(receipt)
             self.save()
             return receipt
         if len(self.receipts) >= MAX_RECEIPTS:
@@ -688,6 +734,7 @@ class Replica:
             status = decode_status(read_private_bytes(state_dir / "status.json", STATUS_LIMIT), now)
         except (OSError, ValueError, RecursionError):
             raise Failure("state_invalid") from None
+        self.check_verification_floor(status)
         if (self.journal["pending"] is not None or latest is None
                 or status["result"] != "verified" or status["snapshot_at"] != latest["snapshot_at"]
                 or status["verified_at"] != latest["verified_at"]
@@ -732,47 +779,68 @@ def encryption_subkey_matches(lines, fingerprint):
 
 
 def write_status(directory, result, attempt, receipt):
-    atomic_json(directory / "status.json", {
-        "version": 1, "result": result, "attempt_at": attempt,
-        "snapshot_at": receipt["snapshot_at"] if receipt else None,
-        "verified_at": receipt["verified_at"] if receipt else None,
-    })
+    evidence = {key: receipt.get(key) if receipt else None
+                for key in ("snapshot_at", "verified_at", "receipt_digest")}
+    version = 2
+    if evidence["snapshot_at"] is not None and evidence["receipt_digest"] is None:
+        # Preserve legacy evidence on failure. The old record cannot bind a receipt.
+        version = 1
+        del evidence["receipt_digest"]
+    try:
+        atomic_json(directory / "status.json", {
+            "version": version, "result": result, "attempt_at": attempt, **evidence,
+        })
+    except (OSError, ValueError):
+        failure = "status_write_failed" if result in ("running", "verified") else result
+        raise UnpublishedFailure(failure) from None
 
 
 def replicate(directory, scratch, config, deadline):
     attempt = int(time.time())
     try:
         previous = decode_status(read_private_bytes(directory / "status.json", STATUS_LIMIT), attempt)
-    except (OSError, ValueError, RecursionError):
+    except FileNotFoundError:
         previous = None
-    replica = None
+    except (OSError, ValueError, RecursionError):
+        # Repairing an invalid file here could erase the last-verification floor.
+        raise UnpublishedFailure("state_invalid") from None
+    durable = previous
+    trusted = False
     write_status(directory, "running", attempt, previous)
     try:
         lifecycle_home()
         replica = Replica(config, directory, scratch, deadline)
-        if previous and previous["snapshot_at"] is not None and replica.latest is None:
+        replica.check_verification_floor(previous)
+        trusted = True
+        if replica.latest is not None:
+            durable = replica.status_receipt(replica.latest)
+        with attempt_scratch(scratch):
+            source = Path.home() / "home-hub/data/backups"
+            staged = scratch / "snapshot.db"
+            name, snapshot_at = stage_snapshot(source, staged, deadline)
+            quick_check(staged, deadline)
+            check_active(deadline)
+            receipt = replica.replicate(name, snapshot_at)
+            if not fresh(snapshot_at, int(time.time())):
+                raise Failure("snapshot_stale")
+        check_active(deadline)
+        if receipt["verified_at"] < attempt:
             raise Failure("state_invalid")
-        source = Path.home() / "home-hub/data/backups"
-        staged = scratch / "snapshot.db"
-        name, snapshot_at = stage_snapshot(source, staged, deadline)
-        quick_check(staged, deadline)
-        check_active(deadline)
-        receipt = replica.replicate(name, snapshot_at)
-        if not fresh(snapshot_at, int(time.time())):
-            raise Failure("snapshot_stale")
-        check_active(deadline)
-        write_status(directory, "verified", attempt, receipt)
+        write_status(directory, "verified", attempt, replica.status_receipt(receipt))
+    except UnpublishedFailure:
+        raise
     except (Failure, OSError, ValueError) as error:
         result = str(error) if isinstance(error, Failure) else "local_io_failed"
-        latest = previous
-        if replica is not None:
+        if trusted:
             try:
-                durable = load_journal(replica.receipt_path, replica.journal["profile"])
-                latest = max(durable["receipts"].values(),
-                             key=lambda item: item["snapshot_at"], default=previous)
-            except (OSError, ValueError, RecursionError, OverflowError):
+                # A receipt can have been committed just before the attempt failed.
+                replica.journal = load_journal(replica.receipt_path, replica.journal["profile"])
+                replica.check_verification_floor(durable)
+                if replica.latest is not None:
+                    durable = replica.status_receipt(replica.latest)
+            except (Failure, OSError, ValueError, RecursionError, OverflowError):
                 pass
-        write_status(directory, result, attempt, latest)
+        write_status(directory, result, attempt, durable)
         raise Failure(result) from None
     return {"result": "verified"}
 
@@ -784,18 +852,12 @@ def dispatch(retention):
     config = Path.home() / ".config/home-hub/backup-replica"
     try:
         with lock(directory / "replica.lock"):
-            scratch_root = directory / "scratch"
-            private_dir(scratch_root, create=True)
-            discard_abandoned_attempts(scratch_root)
-            scratch = scratch_root / ("attempt-" + uuid.uuid4().hex)
-            scratch.mkdir(mode=0o700)
-            try:
-                if retention:
+            scratch = directory / "scratch" / ("attempt-" + uuid.uuid4().hex)
+            if retention:
+                with attempt_scratch(scratch):
                     lifecycle_home()
                     return Replica(config, directory, scratch, deadline).retention_plan(directory)
-                return replicate(directory, scratch, config, deadline)
-            finally:
-                clear_scratch(scratch)
+            return replicate(directory, scratch, config, deadline)
     except BlockingIOError:
         raise Failure("replica_busy") from None
 
@@ -815,7 +877,10 @@ def main():
         print(json.dumps(dispatch(args.retention_plan), sort_keys=True))
     except (Failure, OSError, ValueError) as error:
         result = str(error) if isinstance(error, Failure) else "local_io_failed"
-        print(json.dumps({"result": result}))
+        report = {"result": result}
+        if isinstance(error, UnpublishedFailure):
+            report["status_published"] = False
+        print(json.dumps(report))
         return 1
     return 0
 

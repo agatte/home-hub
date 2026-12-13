@@ -156,7 +156,7 @@ child blocked in kernel I/O, leave the run blocked until the OS releases it.
    minutes if the first attempt exits nonzero.
 
    ```cron
-   50 4 * * * { /usr/bin/env -i HOME=/home/anthony PATH=/usr/bin:/bin /usr/bin/python3 /home/anthony/home-hub/scripts/replicate-db.py || { /usr/bin/sleep 180; /usr/bin/env -i HOME=/home/anthony PATH=/usr/bin:/bin /usr/bin/python3 /home/anthony/home-hub/scripts/replicate-db.py; }; } >/dev/null 2>&1
+   50 4 * * * /bin/bash -o pipefail -c '{ /usr/bin/env -i HOME=/home/anthony PATH=/usr/bin:/bin /usr/bin/python3 /home/anthony/home-hub/scripts/replicate-db.py || { /usr/bin/sleep 180; /usr/bin/env -i HOME=/home/anthony PATH=/usr/bin:/bin /usr/bin/python3 /home/anthony/home-hub/scripts/replicate-db.py; }; } | /usr/bin/logger -t homehub-backup-replica'
    ```
 
    Verify a natural scheduled run, receipt preservation, and the existing
@@ -171,6 +171,14 @@ child blocked in kernel I/O, leave the run blocked until the OS releases it.
    calls for operator review. A successful snapshot ages to stale at
    30 hours. Travel reports `paused` when the scheduled job observes it.
    Verify failure reporting through an authorized bounded test window.
+   Inspect the existing host log for the `homehub-backup-replica` tag. It
+   receives the sanitized CLI result from each attempt, including the first
+   failure when a retry succeeds. A nonzero CLI exit with
+   `status_published: false` means health could retain an older or running
+   status. Check the host log even if health still shows a prior success.
+   Verify the existing scheduler captures failed job or log delivery before
+   enabling the schedule. Keep the schedule disabled if neither signal can be
+   monitored independently of the status file.
    Public ping, guest routes and core readiness do not depend on the WD.
 
 ## Publication, recovery and 30-day retention
@@ -185,6 +193,15 @@ binds the namespace profile, selected snapshot, stage, and ciphertext sizes
 and SHA-256 digests to the source verification time. A retry confirms the actual
 download bytes against journal evidence. Matching names alone establish
 neither ownership nor success.
+
+The private status record binds the last verified snapshot to that receipt's
+immutable identity. Before resuming, the replica checks that the ledger still
+contains the matching receipt at the same or a newer verification time. A
+valid ledger can advance beyond the status after a crash. If the known receipt
+is missing, older, or incompatible, keep the operator-visible last verification
+and require reconciliation of the trusted copies. Preserve malformed records
+for inspection. A legacy status with verification timestamps and no receipt
+binding also requires owner reconciliation before retrying.
 
 An ambiguous stage creation, unreadable or mismatched stage, unknown existing
 final, or stale unpublished intent can hold the job. Preserve `receipts.json`
@@ -212,60 +229,202 @@ encrypted message, but anyone holding the recipient public key can produce a
 different valid ciphertext. With missing, ambiguous or untrusted receipt
 evidence, treat the object as unverified and stop rather than restoring it.
 
-After obtaining the approved independent receipt and downloaded ciphertext,
-use a new private directory on encrypted PC storage, and the verified
-separate offline recovery keyring. The following example runs on that PC
-using a shell with Python and GnuPG. Set `RECEIPTS`, `CIPHER`,
-`RECOVERY_GPG_HOME` and `RESTORE_PARENT` to the exact owner-local paths first.
+Use a new private directory on encrypted PC storage and the verified separate
+offline recovery keyring. On the trusted Linux recovery environment, set
+`RECEIPTS` to the independently retained ledger, `ARTIFACT` to its exact
+selected ciphertext basename and `RESTORE_PARENT` to the approved private
+storage location. Run the plan **before downloading**.
 
 ```bash
 set -eu
 umask 077
-: "${RECEIPTS:?}" "${CIPHER:?}" "${RECOVERY_GPG_HOME:?}" "${RESTORE_PARENT:?}"
+: "${RECEIPTS:?}" "${ARTIFACT:?}" "${RESTORE_PARENT:?}"
 restore_dir="$(mktemp -d "$RESTORE_PARENT/homehub-restore.XXXXXXXX")"
-artifact="${CIPHER##*/}"
-install -m 0400 -- "$CIPHER" "$restore_dir/cipher.gpg"
-cat > "$restore_dir/verify.py" <<'PY'
+cat > "$restore_dir/verify.py" <<'PY_CHECK'
+import contextlib
+import datetime
 import hashlib
 import json
-import re
-import sqlite3
-import sys
+import os
 from pathlib import Path
+import re
+import resource
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
 
-ledger, artifact, filename, phase = sys.argv[1:]
-if not re.fullmatch(r"home_hub_[0-9]{8}_[0-9]{6}\.db\.gpg", artifact):
-    raise SystemExit("Unexpected artifact name")
-if Path(ledger).stat().st_size > 128 * 1024:
-    raise SystemExit("Unexpected receipt ledger size")
-receipt_file = json.loads(Path(ledger).read_bytes())
-receipt = receipt_file.get("receipts", {}).get(artifact.removesuffix(".gpg"))
-if (receipt_file.get("version") != 2 or not isinstance(receipt, dict)
-        or receipt.get("name") != artifact.removesuffix(".gpg")
-        or type(receipt.get("snapshot_at")) is not int
-        or type(receipt.get("verified_at")) is not int
-        or not 0 < receipt.get("snapshot_at", 0) <= receipt["verified_at"]):
-    raise SystemExit("Missing trusted verification receipt")
-file = Path(filename)
-size = receipt[phase + "_size"]
-digest = hashlib.sha256()
-with file.open("rb") as stream:
-    if file.stat().st_size != size:
-        raise SystemExit("Receipt size mismatch")
-    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+MIB = 1024 * 1024
+DB_LIMIT = 512 * MIB
+LEDGER_LIMIT = 128 * 1024
+RESERVE = 128 * MIB
+
+
+def unique_fields(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("Duplicate receipt field")
+    return value
+
+
+def reject_constant(_):
+    raise ValueError("Invalid JSON number")
+
+
+@contextlib.contextmanager
+def open_regular(path, maximum):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        data = os.fstat(fd)
+        if not stat.S_ISREG(data.st_mode) or not 0 < data.st_size <= maximum:
+            raise ValueError("Unsafe file type or size")
+        yield fd, data.st_size
+    finally:
+        os.close(fd)
+
+
+def select_receipt(ledger_path, artifact):
+    with open_regular(ledger_path, LEDGER_LIMIT) as (fd, expected):
+        raw = bytearray()
+        while len(raw) <= LEDGER_LIMIT:
+            chunk = os.read(fd, LEDGER_LIMIT + 1 - len(raw))
+            if not chunk:
+                break
+            raw.extend(chunk)
+        if len(raw) != expected:
+            raise ValueError("Receipt ledger changed during read")
+    ledger = json.loads(raw, object_pairs_hook=unique_fields, parse_constant=reject_constant)
+    if (not isinstance(ledger, dict) or set(ledger) != {"version", "profile", "receipts", "pending"}
+            or type(ledger["version"]) is not int or ledger["version"] != 2
+            or not hex_value(ledger["profile"], 64) or ledger["pending"] is not None
+            or not isinstance(ledger["receipts"], dict) or not 0 < len(ledger["receipts"]) <= 128):
+        raise ValueError("Unrecognized or unreconciled independent ledger")
+    if not re.fullmatch(r"home_hub_[0-9]{8}_[0-9]{6}\.db\.gpg", artifact):
+        raise ValueError("Unexpected ciphertext basename")
+    stages = set()
+    for name, item in ledger["receipts"].items():
+        check_receipt(name, item)
+        if item["stage"] in stages:
+            raise ValueError("Ambiguous verification stage")
+        stages.add(item["stage"])
+    result = ledger["receipts"].get(artifact.removesuffix(".gpg"))
+    if result is None:
+        raise ValueError("Missing trusted verification receipt")
+    return result
+
+
+def check_receipt(name, item):
+    if not re.fullmatch(r"home_hub_[0-9]{8}_[0-9]{6}\.db", name):
+        raise ValueError("Unexpected snapshot name")
+    recorded = datetime.datetime.strptime(name, "home_hub_%Y%m%d_%H%M%S.db")
+    if not datetime.time(4, 30) <= recorded.time() < datetime.time(4, 50):
+        raise ValueError("Unexpected snapshot window")
+    if (not isinstance(item, dict) or set(item) != {
+        "name", "snapshot_at", "verified_at", "stage", "cipher_size", "cipher_sha256",
+        "plain_size", "plain_sha256",
+    } or item["name"] != name or not hex_value(item["stage"], 32)):
+        raise ValueError("Missing unique trusted verification receipt")
+    if (any(type(item[key]) is not int for key in
+            ("snapshot_at", "verified_at", "plain_size", "cipher_size"))
+            or not 0 < item["snapshot_at"] <= item["verified_at"] <= int(time.time())
+            or not 0 < item["plain_size"] <= DB_LIMIT
+            or not 0 < item["cipher_size"] <= item["plain_size"] + 2 * MIB
+            or not all(hex_value(item[key], 64) for key in ("cipher_sha256", "plain_sha256"))):
+        raise ValueError("Invalid trusted verification receipt")
+
+
+def hex_value(value, length):
+    return isinstance(value, str) and len(value) == length and re.fullmatch(r"[0-9a-f]+", value)
+
+
+def reserve(directory, size):
+    fs = os.statvfs(directory)
+    if fs.f_bavail * fs.f_frsize < size + RESERVE:
+        raise ValueError("Insufficient private restore space")
+
+
+def verify(fd, size, expected_size, expected_digest):
+    if size != expected_size:
+        raise ValueError("Receipt size mismatch")
+    digest = hashlib.sha256()
+    remaining = size
+    while remaining:
+        chunk = os.read(fd, min(remaining, MIB))
+        if not chunk:
+            raise ValueError("Artifact shortened during verification")
+        remaining -= len(chunk)
         digest.update(chunk)
-if digest.hexdigest() != receipt[phase + "_sha256"]:
-    raise SystemExit("Receipt digest mismatch")
-if phase == "plain":
-    with sqlite3.connect(file.resolve().as_uri() + "?mode=ro&immutable=1", uri=True) as db:
+    if os.read(fd, 1) or digest.hexdigest() != expected_digest:
+        raise ValueError("Receipt digest mismatch")
+
+
+def limit_output(size):
+    current = resource.getrlimit(resource.RLIMIT_FSIZE)
+    cap = min(value for value in (*current, size) if value != resource.RLIM_INFINITY)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (cap, cap))
+
+
+def main():
+    command, ledger, artifact, directory = sys.argv[1:]
+    receipt = select_receipt(ledger, artifact)
+    cipher_size, plain_size = receipt["cipher_size"], receipt["plain_size"]
+    if command == "plan":
+        reserve(directory, cipher_size + plain_size)
+        print(f"Ciphertext bytes: {cipher_size}; plaintext bytes: {plain_size}")
+        return
+    if command != "recover":
+        raise ValueError("Unknown restore step")
+    root = Path(directory)
+    plain = root / "restored.db"
+    if os.path.lexists(plain):
+        raise ValueError("Restore output already exists")
+    reserve(root, plain_size)
+    with open_regular(root / "cipher.gpg", cipher_size) as (fd, size):
+        verify(fd, size, cipher_size, receipt["cipher_sha256"])
+        os.lseek(fd, 0, os.SEEK_SET)
+        subprocess.run(
+            ["gpg", "--no-options", "--homedir", os.environ["RECOVERY_GPG_HOME"],
+             "--no-auto-key-retrieve", "--output", str(plain), "--decrypt", "-"],
+            stdin=fd, check=True, preexec_fn=lambda: limit_output(plain_size),
+        )
+    with open_regular(plain, plain_size) as (fd, size):
+        verify(fd, size, plain_size, receipt["plain_sha256"])
+    with contextlib.closing(sqlite3.connect(plain.resolve().as_uri() + "?mode=ro&immutable=1",
+                                            uri=True)) as db:
         if db.execute("PRAGMA quick_check(1)").fetchall() != [("ok",)]:
-            raise SystemExit("SQLite quick_check failed")
-PY
-python3 "$restore_dir/verify.py" "$RECEIPTS" "$artifact" "$restore_dir/cipher.gpg" cipher
-gpg --no-options --homedir "$RECOVERY_GPG_HOME" --no-auto-key-retrieve \
-  --output "$restore_dir/restored.db" --decrypt "$restore_dir/cipher.gpg"
-python3 "$restore_dir/verify.py" "$RECEIPTS" "$artifact" "$restore_dir/restored.db" plain
+            raise ValueError("SQLite quick_check failed")
+
+
+main()
+PY_CHECK
+python3 "$restore_dir/verify.py" plan "$RECEIPTS" "$ARTIFACT" "$restore_dir"
 ```
+
+**Download approval gate.** Transfer the selected object directly to
+`$restore_dir/cipher.gpg` only through the approved reader after demonstrating
+with a synthetic oversized object that the reader enforces the plan's exact
+ciphertext byte count as a hard per-file limit before receiving bytes. The
+reader must use the checked filesystem, avoid an intermediate larger copy,
+and fail when the object exceeds the receipt size. Recheck the free-space
+plan immediately before transfer. A reported server size or a size check
+after download gives no storage protection. If the approved reader cannot
+show that bound and keep the 128 MiB reserve, leave the download blocked.
+The procedure requires a direct download into the private directory, so it
+has no copy step from an unbounded download.
+
+After the bounded download, set `RECOVERY_GPG_HOME` to the verified offline
+recovery keyring and run the following in the same owner-local shell. The
+helper verifies ciphertext from the opened file before invoking GPG, caps
+GPG's output at the trusted plaintext byte count, then verifies the plaintext
+hash and runs a read-only SQLite quick check.
+
+```bash
+: "${RECOVERY_GPG_HOME:?}"
+export RECOVERY_GPG_HOME
+python3 "$restore_dir/verify.py" recover "$RECEIPTS" "$ARTIFACT" "$restore_dir"
+```
+
 Treat partial decrypted output as sensitive and discard it through the PC's
 approved local procedure if decrypt or either check fails. On success record
 only sanitized evidence on #97, preserve the offline key custody, and clean
