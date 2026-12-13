@@ -1,10 +1,13 @@
 """Focused lifecycle and semantic-health regressions for desktop face capture."""
 from __future__ import annotations
 
+import builtins
+import logging
 import sys
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 
 class _Frame:
@@ -121,6 +124,119 @@ def _agent(monkeypatch):
     monkeypatch.setattr(ec, "_init_face_detector", lambda: None)
     agent.set_enabled(emotion=True)
     return agent
+
+
+@pytest.fixture
+def native_stage_clock(monkeypatch):
+    from backend.services.pc_agent import emotion_capture as ec
+
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(ec, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(ec, "_native_stage_last_begin", {})
+    return clock
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_face_landmarker_import_and_creation_timing(
+    monkeypatch, tmp_path, caplog, native_stage_clock, fails,
+):
+    from backend.services.pc_agent import emotion_capture as ec
+
+    clock = native_stage_clock
+    landmarker = object()
+    model_path = tmp_path / ec.FACE_LANDMARKER_MODEL_FILENAME
+    model_path.touch()
+    monkeypatch.setattr(ec, "MODEL_DIR", tmp_path)
+
+    def create(options):
+        assert caplog.messages[-1] == "FaceLandmarker create begin"
+        assert options.base_options.model_asset_path == str(model_path)
+        assert options.num_faces == 1
+        assert options.output_face_blendshapes is True
+        assert options.output_facial_transformation_matrixes is False
+        clock.now += 81.0
+        if fails:
+            raise RuntimeError(f"synthetic diagnostic containing {model_path}")
+        return landmarker
+
+    mp = SimpleNamespace(tasks=SimpleNamespace(
+        BaseOptions=SimpleNamespace,
+        vision=SimpleNamespace(
+            FaceLandmarkerOptions=SimpleNamespace,
+            FaceLandmarker=SimpleNamespace(create_from_options=create),
+        ),
+    ))
+    real_import = builtins.__import__
+
+    def import_module(name, *args, **kwargs):
+        if name == "mediapipe":
+            assert caplog.messages[-1] == "FaceLandmarker import begin"
+            clock.now += 2.0
+            return mp
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_module)
+    assert ec._init_face_landmarker() is (None if fails else landmarker)
+
+    expected_end = "failed" if fails else "completed"
+    assert caplog.messages[:4] == [
+        "FaceLandmarker import begin",
+        "FaceLandmarker import completed elapsed=2.000s",
+        "FaceLandmarker create begin",
+        f"FaceLandmarker create {expected_end} elapsed=81.000s",
+    ]
+    assert str(model_path) not in caplog.text
+
+
+def test_face_landmarker_missing_import_returns_none_and_limits_repeat_info(
+    monkeypatch, caplog, native_stage_clock,
+):
+    from backend.services.pc_agent import emotion_capture as ec
+
+    real_import = builtins.__import__
+
+    def import_module(name, *args, **kwargs):
+        if name == "mediapipe":
+            raise ImportError("synthetic missing mediapipe")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_module)
+    assert ec._init_face_landmarker() is None
+    native_stage_clock.now += 2.0
+    assert ec._init_face_landmarker() is None
+    assert [record.getMessage() for record in caplog.records if record.levelno == logging.INFO] == [
+        "FaceLandmarker import begin", "FaceLandmarker import failed elapsed=0.000s",
+    ]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_face_landmarker_close_timing_preserves_invalidation_order(
+    caplog, native_stage_clock, fails,
+):
+    from backend.services.pc_agent import emotion_capture as ec
+
+    agent = object.__new__(ec.EmotionCapture)
+    agent._face_semantic_dead_streak = 3
+    clock = native_stage_clock
+
+    def close():
+        assert agent._landmarker is None
+        assert agent._face_semantic_dead_streak == 0
+        assert caplog.messages[-1] == "FaceLandmarker close begin"
+        clock.now += 40.0
+        if fails:
+            raise RuntimeError("synthetic diagnostic containing private text")
+
+    agent._landmarker = SimpleNamespace(close=close)
+    assert agent._dispose_face_landmarker(reason="capture_inactive") is True
+    assert agent._dispose_face_landmarker(reason="capture_inactive") is False
+
+    expected_end = "failed" if fails else "completed"
+    assert [msg for msg in caplog.messages if msg.startswith("FaceLandmarker close")] == [
+        "FaceLandmarker close begin",
+        f"FaceLandmarker close {expected_end} elapsed=40.000s",
+    ]
+    assert "private text" not in caplog.text
 
 
 def test_segmenter_presence_requires_dwell_and_debounces_single_dip():

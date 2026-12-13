@@ -31,6 +31,7 @@ import signal
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -513,6 +514,33 @@ logger.addHandler(_file_handler)
 # FaceLandmarker bootstrap
 # ---------------------------------------------------------------------------
 
+_NATIVE_STAGE_LOG_INTERVAL_S = 30.0
+_NATIVE_STAGE_SLOW_S = 5.0
+_native_stage_last_begin: dict[str, float] = {}
+
+
+@contextmanager
+def _face_native_stage(stage: str):
+    now = time.monotonic()
+    last_begin = _native_stage_last_begin.get(stage)
+    # Persistent setup failures can retry on every tick. Keep those breadcrumbs
+    # at DEBUG between INFO samples, and always record a slow completion.
+    level = logging.DEBUG
+    if last_begin is None or now - last_begin >= _NATIVE_STAGE_LOG_INTERVAL_S:
+        _native_stage_last_begin[stage] = now
+        level = logging.INFO
+    logger.log(level, "FaceLandmarker %s begin", stage)
+    started = time.monotonic()
+    outcome = "failed"
+    try:
+        yield
+        outcome = "completed"
+    finally:
+        elapsed = time.monotonic() - started
+        if elapsed >= _NATIVE_STAGE_SLOW_S:
+            level = logging.INFO
+        logger.log(level, "FaceLandmarker %s %s elapsed=%.3fs", stage, outcome, elapsed)
+
 
 def _download_model(model_path: Path, url: str, label: str = "model") -> bool:
     """Fetch a MediaPipe .task file. Returns False on failure."""
@@ -596,7 +624,8 @@ def _init_person_segmenter() -> Optional[Any]:
 def _init_face_landmarker() -> Optional[Any]:
     """Lazy-create a FaceLandmarker instance. Returns None on failure."""
     try:
-        import mediapipe as mp
+        with _face_native_stage("import"):
+            import mediapipe as mp
     except ImportError:
         logger.warning(
             "mediapipe not installed on this host — emotion_capture disabled"
@@ -611,20 +640,21 @@ def _init_face_landmarker() -> Optional[Any]:
             return None
 
     try:
-        BaseOptions = mp.tasks.BaseOptions
-        FaceLandmarker = mp.tasks.vision.FaceLandmarker
-        FaceLandmarkerOptions = mp.tasks.vision.FaceLandmarkerOptions
-        options = FaceLandmarkerOptions(
-            base_options=BaseOptions(model_asset_path=str(model_path)),
-            num_faces=1,
-            output_face_blendshapes=True,
-            output_facial_transformation_matrixes=False,
-        )
-        landmarker = FaceLandmarker.create_from_options(options)
+        with _face_native_stage("create"):
+            BaseOptions = mp.tasks.BaseOptions
+            FaceLandmarker = mp.tasks.vision.FaceLandmarker
+            FaceLandmarkerOptions = mp.tasks.vision.FaceLandmarkerOptions
+            options = FaceLandmarkerOptions(
+                base_options=BaseOptions(model_asset_path=str(model_path)),
+                num_faces=1,
+                output_face_blendshapes=True,
+                output_facial_transformation_matrixes=False,
+            )
+            landmarker = FaceLandmarker.create_from_options(options)
         logger.info("FaceLandmarker initialized")
         return landmarker
-    except Exception as exc:
-        logger.warning("FaceLandmarker init failed: %s", exc)
+    except Exception:
+        logger.warning("FaceLandmarker init failed")
         return None
 
 
@@ -1000,9 +1030,10 @@ class EmotionCapture:
         if landmarker is None:
             return False
         try:
-            landmarker.close()
+            with _face_native_stage("close"):
+                landmarker.close()
         except Exception:
-            logger.debug("FaceLandmarker close failed (%s)", reason, exc_info=True)
+            logger.debug("FaceLandmarker close failed (%s)", reason)
         logger.info("FaceLandmarker disposed (%s); will recreate lazily", reason)
         return True
 

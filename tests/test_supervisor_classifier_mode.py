@@ -1,8 +1,21 @@
 """Authority-driven classifier gaming gate tests."""
 
+import pytest
+
+from backend.services.pc_agent import supervisor as sup
 from backend.services.pc_agent.ambient_monitor import AmbientMonitor
 from backend.services.pc_agent.classifier_gate import ClassifierGate
-from backend.services.pc_agent.supervisor import AgentSupervisor
+
+
+@pytest.fixture
+def supervisor(monkeypatch):
+    monkeypatch.setattr(sup, "current_process_identity", lambda: None)
+    return sup.AgentSupervisor(
+        server_url="http://unused.invalid",
+        classifier=True,
+        shadow=False,
+        runtime_clock=sup.SuspendAwareRuntimeClock(lambda: 100.0, lambda: 100.0),
+    )
 
 
 def test_local_gaming_candidate_cannot_disable_classifier_if_backend_rejects_it():
@@ -94,12 +107,7 @@ def test_ambient_reenables_without_supervisor_restart(monkeypatch):
     assert gate.snapshot()["actual_enabled"] is True
 
 
-def test_supervisor_passes_one_shared_gate_to_activity_and_ambient_agents():
-    supervisor = AgentSupervisor(
-        server_url="http://192.168.86.210:8000",
-        classifier=True,
-        shadow=False,
-    )
+def test_supervisor_passes_one_shared_gate_to_activity_and_ambient_agents(supervisor):
     activity = supervisor._agents["activity_detector"]
     ambient = supervisor._agents["ambient_monitor"]
 
@@ -108,14 +116,9 @@ def test_supervisor_passes_one_shared_gate_to_activity_and_ambient_agents():
     assert ambient.kwargs["classifier_enabled"] is True
 
 
-def test_health_report_exposes_classifier_desired_actual_and_reason(monkeypatch):
+def test_health_report_exposes_classifier_desired_actual_and_reason(monkeypatch, supervisor):
     import httpx
 
-    supervisor = AgentSupervisor(
-        server_url="http://192.168.86.210:8000",
-        classifier=True,
-        shadow=False,
-    )
     supervisor._classifier_gate.update_from_activity(
         "gaming",
         {
