@@ -15,6 +15,11 @@ from backend.api.auth import require_owner_or_explicit_key
 from backend.main import websocket_endpoint
 
 
+@pytest.fixture(autouse=True)
+def isolated_owner_session_store(tmp_path, monkeypatch):
+    monkeypatch.setattr(owner, "SESSION_DB_PATH", tmp_path / "fixture_sessions.sqlite3")
+
+
 @pytest.fixture
 def client(monkeypatch):
     salt = b"0123456789abcdef"
@@ -144,6 +149,109 @@ def test_real_login_socket_hue_and_revocation(client):
         assert len(hue.calls) == 1
 
 
+@pytest.mark.parametrize("transport", ["rest", "ws"])
+def test_owner_single_fixture_under_soft_external_off(client, monkeypatch, transport):
+    from backend.api.routes.automation import OVERRIDE_STATE_KEY
+    from backend.api.routes.lights import router as lights_router
+    from backend.services.automation_engine import AutomationEngine
+    from backend.services.hue_service import HueService
+
+    saved = AsyncMock()
+    monkeypatch.setattr("backend.api.routes.routines.save_setting", saved)
+    inventory = {str(i): {"state": {"on": False, "reachable": True}} for i in range(1, 7)}
+    calls = []
+
+    def set_light(lid, command):
+        calls.append((lid, command))
+        inventory[str(lid)]["state"].update(command)
+        return [[{"success": {f"/lights/{lid}/state/{key}": value}} for key, value in command.items()]]
+
+    hue = HueService("offline.invalid", "fake")
+    hue._connected = True
+    hue._bridge = SimpleNamespace(get_api=lambda: {"lights": inventory}, set_light=set_light)
+    engine = AutomationEngine(hue, None, None)
+    hue.set_transition_boundary(engine.lighting_transition_boundary)
+    engine._effect_manager._tracker_known = True
+    app = client.app
+    app.include_router(lights_router)
+    app.add_api_websocket_route("/ws", websocket_endpoint)
+    app.state.ws_manager = SimpleNamespace(connect=lambda ws: ws.accept(), disconnect=Mock())
+    app.state.hue = hue
+    app.state.sonos = SimpleNamespace(connected=False)
+    app.state.automation = engine
+    app.state.build_id = "fake"
+    headers = {"Origin": "https://hub.example"}
+    assert client.post("/api/owner/session", headers=headers, json={"password": "fake passphrase"}).status_code == 200
+    assert engine.house_state == "home" and engine.activity == "general"
+    assert engine._camera_service is None and engine._presence_fusion is None
+    assert asyncio.run(engine._check_external_off())
+
+    payloads = [{"on": True, "bri": 101}, {"ct": 315}, {"on": False}]
+    if transport == "rest":
+        with TestClient(app, base_url="https://hub.example") as guest:
+            response = guest.put("/api/lights/2?intent=individual_fixture", headers=headers, json={"on": True})
+            assert response.status_code == 401
+        for light_id in ("2", "5"):
+            # Classic preview sends scene state in the body, without the typed query opt-in.
+            response = client.put(f"/api/lights/{light_id}", headers=headers, json={
+                "on": True, "transitiontime": 4, "intent": "individual_fixture",
+            })
+            assert response.status_code == 409
+        for on in (True, False):
+            response = client.post("/api/lights/all", headers=headers, json={"on": on})
+            assert response.status_code == 200, response.text
+            assert response.json()["blocked"] == list(inventory)
+        for payload in payloads:
+            response = client.put("/api/lights/2?intent=individual_fixture", headers=headers, json=payload)
+            assert response.status_code == 200, response.text
+            assert response.json() == {"status": "ok", "light_id": "2"}
+            observed = client.get("/api/lights/2", headers=headers).json()
+            assert all(observed[key] == value for key, value in payload.items())
+            if payload.get("on"):
+                response = client.post("/api/lights/brightness/up", headers=headers)
+                assert response.status_code == 200, response.text
+                assert response.json()["blocked"] == ["2"]
+    else:
+        with client.websocket_connect("wss://hub.example/ws", headers={
+            **headers, "X-Tunnel-Origin": " Cloudflare ",
+        }) as ws:
+            ws.receive_json()
+            ws.receive_json()
+            ws.send_json({"type": "light_command", "data": {
+                "command_id": "fixture_tunneled", "light_id": "2", "on": True,
+                "intent": "individual_fixture",
+            }})
+            assert ws.receive_json()["data"]["status"] == "denied"
+        with client.websocket_connect("wss://hub.example/ws", headers=headers) as ws:
+            ws.receive_json()
+            ws.receive_json()
+            for light_id in ("3", "4"):
+                ws.send_json({"type": "light_command", "data": {
+                    "command_id": "kitchen_together", "light_id": light_id, "on": True,
+                }})
+                assert ws.receive_json()["data"]["status"] == "denied"
+            for payload in payloads:
+                ws.send_json({"type": "light_command", "data": {
+                    "command_id": "fixture_679", "light_id": "2", "intent": "individual_fixture", **payload,
+                }})
+                assert ws.receive_json() == {"type": "light_command_result", "data": {
+                    "command_id": "fixture_679", "light_id": "2", "status": "acknowledged",
+                }}
+                observed = client.get("/api/lights/2", headers=headers).json()
+                assert all(observed[key] == value for key, value in payload.items())
+
+    assert calls == [(2, payload) for payload in payloads]
+    assert engine._external_off_detected is True
+    assert all(not light["state"]["on"] for light in inventory.values())
+    assert engine.manual_light_overrides.keys() == {"2"}
+    assert set(hue._manual_readbacks) == {"2"}
+    assert saved.await_count == len(payloads)
+    for call in saved.await_args_list:
+        key, value = call.args
+        assert key == OVERRIDE_STATE_KEY
+        assert value["manual_light_stamps_utc"].keys() == {"2"}
+
+
 @pytest.mark.asyncio
 async def test_sonos_session_revalidated_and_authenticated_validation(monkeypatch):
     monkeypatch.setattr(owner.settings, 'HOME_HUB_OWNER_ALLOWED_ORIGINS', 'https://hub.example')
@@ -191,36 +299,52 @@ async def test_anonymous_and_expired_sonos_denied(monkeypatch, expiry):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("revocation_point", ["queued", "worker"])
-async def test_light_session_revoked_before_final_write(monkeypatch, revocation_point):
-    from backend.main import _handle_light_command
+@pytest.mark.parametrize("soft_latch", [False, True])
+@pytest.mark.parametrize("revocation_point", ["queued", "read", "worker", "ack", "persist"])
+@pytest.mark.parametrize("context_change", ["session", "tunnel"])
+async def test_light_session_revoked_during_command(monkeypatch, revocation_point, soft_latch, context_change):
+    from backend.main import _direct_ws_owner_valid, _handle_light_command
     from backend.schemas.ws import LightCommandData
     from tests.test_ws_manual_light_guard import Engine, Hue, Sync
 
     monkeypatch.setattr(owner.settings, "HOME_HUB_OWNER_ALLOWED_ORIGINS", "https://hub.example")
-    owner._sessions["fake-token"] = owner.time.monotonic() + 60
+    monkeypatch.setitem(owner._sessions, "fake-token", owner.time.monotonic() + 60)
     socket = SimpleNamespace(headers={"origin": "https://hub.example", "host": "hub.example"},
         scope={"scheme": "wss"}, cookies={owner.COOKIE: "fake-token"},
         client=SimpleNamespace(host="192.0.2.1"))
     engine = Engine()
+    engine._external_off_detected = soft_latch
     engine._screen_sync = Sync()
     hue = Hue(engine)
     app = SimpleNamespace(state=SimpleNamespace(hue=hue, automation=engine))
-    data = LightCommandData(light_id="2", bri=100)
+    data = LightCommandData(light_id="2", bri=100, intent="individual_fixture")
+    def direct_owner_valid():
+        return _direct_ws_owner_valid(socket)
     async def revoke():
-        owner._sessions["fake-token"] = 0
+        if context_change == "session":
+            owner._sessions["fake-token"] = 0
+        else:
+            socket.headers["X-Tunnel-Origin"] = "cloudflare"
     if revocation_point == "queued":
         async with engine.lighting_transition_boundary.serialized():
             task = asyncio.create_task(_handle_light_command(
-                app, data, None, context_valid=lambda: owner.valid_session(socket)))
+                app, data, None, context_valid=lambda: owner.valid_session(socket),
+                direct_owner_valid=direct_owner_valid))
             await asyncio.sleep(0)
             await revoke()
         status = await task
     else:
-        hue.send_hook = revoke
+        fixture, hook = {
+            "read": (hue, "get_hook"), "worker": (hue, "send_hook"),
+            "ack": (hue, "after_write_hook"), "persist": (engine, "persist_hook"),
+        }[revocation_point]
+        setattr(fixture, hook, revoke)
         status = await _handle_light_command(
-            app, data, None, context_valid=lambda: owner.valid_session(socket))
-    assert status in ("denied", "uncertain")
-    assert hue.calls == []
-    assert engine.stamps == []
-    assert engine._screen_sync.superseded == []
+            app, data, None, context_valid=lambda: owner.valid_session(socket),
+            direct_owner_valid=direct_owner_valid)
+    assert status == ("denied" if revocation_point in {"queued", "read"} else "uncertain")
+    expected_write = [("2", {"bri": 100})]
+    assert hue.calls == (expected_write if revocation_point in {"ack", "persist"} else [])
+    assert engine.stamps == (expected_write if revocation_point == "persist" else [])
+    assert engine._screen_sync.superseded == (["2"] if revocation_point == "persist" else [])
+    assert engine._external_off_detected is soft_latch

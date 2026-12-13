@@ -279,11 +279,14 @@ export function initStores() {
  * Send one guarded fixture command without predicting device state.
  * @param {string} lightId
  * @param {Record<string, unknown>} state
- * @param {{ optimistic?: boolean }} [options]
+ * @param {{ optimistic?: boolean, individualFixture?: boolean }} [options]
  */
 export function setLight(lightId, state, options = {}) {
   lightCommandTracker.submit(lightId, state, (data) =>
-    socket?.send('light_command', data) === true,
+    socket?.send('light_command', {
+      ...data,
+      intent: options.individualFixture === true ? 'individual_fixture' : undefined,
+    }) === true,
   )
 }
 

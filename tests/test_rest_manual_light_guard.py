@@ -39,6 +39,14 @@ def test_rest_brightness_uses_one_guarded_bulb_write_and_persists(simulated):
     assert simulated.engine.persists == 1
 
 
+def test_rest_key_and_unrecognized_intent_cannot_bypass_soft_latch(simulated):
+    simulated.engine._external_off_detected = True
+    for intent, status in (("individual_fixture", 409), ("group", 422)):
+        response = simulated.client.put(f"/api/lights/2?intent={intent}", json={"on": True})
+        assert response.status_code == status
+    assert simulated.hue.calls == []
+
+
 def test_rest_key_cannot_take_over_fresh_sync(simulated):
     simulated.engine._screen_sync = Sync()
     reply = simulated.client.put("/api/lights/2", json={"bri": 101})
@@ -53,21 +61,24 @@ def test_rest_session_can_take_over_fresh_sync(simulated, monkeypatch):
     owner._sessions["fake-token"] = owner.time.monotonic() + 60
     simulated.engine._screen_sync = Sync()
     with TestClient(simulated.app, base_url="https://hub.example", headers={"Origin": "https://hub.example"}, cookies={owner.COOKIE: "fake-token"}) as client:
-        reply = client.put("/api/lights/2", json={"bri": 101})
+        reply = client.put("/api/lights/2?intent=individual_fixture", json={"bri": 101})
     assert reply.status_code == 200, reply.text
     assert simulated.engine._screen_sync.superseded == ["2"]
     assert simulated.engine._screen_sync.owned == {"5"}
     owner._sessions.pop("fake-token", None)
 
 
-def test_rest_tunnel_key_with_session_cannot_take_over(simulated, monkeypatch):
+@pytest.mark.parametrize("soft_latch", [False, True])
+def test_rest_tunnel_key_with_session_cannot_take_over(simulated, monkeypatch, soft_latch):
     from backend.api import owner_session as owner
     monkeypatch.setattr(owner.settings, "HOME_HUB_OWNER_ALLOWED_ORIGINS", "https://hub.example")
     monkeypatch.setattr(settings, "HOME_HUB_SKILL_TOKEN", "fake-skill")
     owner._sessions["fake-token"] = owner.time.monotonic() + 60
-    simulated.engine._screen_sync = Sync()
+    simulated.engine._external_off_detected = soft_latch
+    if not soft_latch:
+        simulated.engine._screen_sync = Sync()
     with TestClient(simulated.app, base_url="https://hub.example", headers={"Origin": "https://hub.example", "X-Tunnel-Origin": "cloudflare", "X-API-Key": "fake-key", "X-Skill-Token": "fake-skill"}, cookies={owner.COOKIE: "fake-token"}) as client:
-        reply = client.put("/api/lights/2", json={"bri": 101})
+        reply = client.put("/api/lights/2?intent=individual_fixture", json={"bri": 101})
     assert reply.status_code == 409
     assert simulated.hue.calls == []
     owner._sessions.pop("fake-token", None)

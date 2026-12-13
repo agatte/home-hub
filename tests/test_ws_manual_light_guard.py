@@ -10,8 +10,12 @@ import ast
 import asyncio
 import logging
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 import unittest
+from unittest.mock import AsyncMock
+
+import pytest
 
 from backend.services.lighting_transition_boundary import (
     LightingTransitionBoundary, lighting_write_validator,
@@ -47,6 +51,7 @@ class Engine:
         self._external_off_detected = False
         self._away_hold = False
         self._host_return_hold = False
+        self._dnd_active = False
         self._gaming_scene_transition_pending = False
         self._active_scene_override_key = None
         self._gaming_scene_override = None
@@ -76,6 +81,9 @@ class Engine:
     def _active_external_light_owners(self):
         return self._legacy_owners
 
+    def is_dnd_active(self):
+        return self._dnd_active
+
     def _protected_light_ids(self, *, include_manual=True, include_screen_sync=True):
         return (
             self._custom_protected
@@ -85,19 +93,29 @@ class Engine:
             | (self._screen_sync.fresh_owned_light_ids() if include_screen_sync and self._screen_sync is not None else set())
         )
 
-    def mark_light_manual(self, lid, state):
+    def manual_relight_power_known(self):
+        return True
+
+    async def recheck_manual_relight_power(self):
+        return True
+
+    def mark_light_manual(self, lid, state, *, acknowledged_owner_manual=False):
         assert self._transition_boundary.held_by_current_task
         self.stamps.append((lid, dict(state)))
         self.manual_light_overrides.add(lid)
-        self._transition_boundary.authority.invalidate([lid])
+        self._transition_boundary.authority.invalidate([lid], acknowledged_owner_manual=acknowledged_owner_manual)
 
-    def record_leased_light_write(self, light_id, state, *, supersede_screen_sync=True):
+    def record_leased_light_write(
+        self, light_id, state, *, supersede_screen_sync=True, acknowledged_owner_manual=False,
+    ):
         assert self._transition_boundary.held_by_current_task
         if supersede_screen_sync and self._screen_sync is not None:
             self._screen_sync.supersede_light(light_id)
         self.leased_records.append((light_id, dict(state)))
         self._last_applied_per_light.pop(light_id, None)
-        self._transition_boundary.authority.invalidate([light_id])
+        self._transition_boundary.authority.invalidate(
+            [light_id], acknowledged_owner_manual=acknowledged_owner_manual,
+        )
 
     def forget_ambiguous_light_write(self, light_ids, *, preserve_screen_sync=False):
         assert self._transition_boundary.held_by_current_task
@@ -170,6 +188,105 @@ class Sync:
 
 
 class OwnerTakeoverTests(unittest.IsolatedAsyncioTestCase):
+    async def test_soft_external_off_keeps_stronger_holds(self):
+        sync = Sync()
+        sync.rust.add("2")
+        for key, value in [
+            ("_away_hold", True), ("_host_return_hold", True),
+            ("current_mode", "sleeping"), ("house_state", "unknown"),
+            ("_dnd_active", True), ("_enabled", False),
+            ("_active_scene_override_key", "scene"),
+            ("_gaming_scene_override", {"name": "scene"}),
+            ("_gaming_scene_transition_pending", True),
+            ("_active_effect_name", "effect"),
+            ("_effect_manager", SimpleNamespace(authority_known=False)),
+            ("_transit_light_overrides", {"2"}), ("_screen_sync", sync),
+            ("_custom_protected", {"2"}), ("_external", {"2"}),
+        ]:
+            with self.subTest(key=key):
+                engine = Engine()
+                hue = Hue(engine)
+                engine._external_off_detected = True
+                setattr(engine, key, value)
+                result = await dispatch_manual_light(
+                    engine, hue, "2", {"on": True}, owner_takeover=True,
+                    context_valid=lambda: True, allow_owner_manual_external_off=True,
+                )
+                self.assertEqual(result.status, "denied")
+                self.assertTrue(engine._external_off_detected)
+                self.assertEqual(hue.read_count, 0)
+                self.assertEqual(hue.calls, [])
+                self.assertEqual(engine.stamps, [])
+
+    async def test_soft_external_off_requires_explicit_policy_and_live_context(self):
+        engine = Engine()
+        engine._external_off_detected = True
+        engine.house_state = "winding_down"
+        engine._screen_sync = Sync()
+        hue = Hue(engine)
+        for policy in [
+            {"owner_takeover": True, "context_valid": lambda: True},
+            {"owner_takeover": True, "allow_owner_manual_external_off": True},
+            {"context_valid": lambda: True, "allow_owner_manual_external_off": True},
+            {"owner_takeover": True, "context_valid": lambda: False,
+             "allow_owner_manual_external_off": True},
+        ]:
+            result = await dispatch_manual_light(engine, hue, "2", {"bri": 100}, **policy)
+            self.assertEqual(result.status, "denied")
+        result = await dispatch_manual_light(
+            engine, hue, "2", {"bri": 100}, owner_takeover=True,
+            context_valid=lambda: True, allow_owner_manual_external_off=True,
+        )
+        self.assertEqual(result.status, "acknowledged")
+        self.assertEqual(hue.calls, [("2", {"bri": 100})])
+        self.assertEqual(engine._screen_sync.superseded, ["2"])
+        self.assertEqual(engine._screen_sync.owned, {"5"})
+        self.assertTrue(engine._external_off_detected)
+
+    async def test_soft_external_off_requires_exact_manual_lease(self):
+        engine = Engine()
+        engine._external_off_detected = True
+        boundary = engine.lighting_transition_boundary
+        async with boundary.serialized():
+            for producer, targets, intent_only in [
+                ("try_it", None, False), ("screen_sync", ["2"], False),
+                ("websocket_manual", None, False),
+                ("websocket_manual", ["2", "5"], False),
+                ("websocket_manual", ["5"], False),
+                ("websocket_manual", ["2"], True),
+                ("websocket_manual_ack", ["5"], False),
+            ]:
+                lease = boundary.authority.issue(producer, targets, intent_only=intent_only)
+                self.assertFalse(engine.validate_lighting_lease(
+                    lease, allow_manual=True, manual_screen_sync_takeover=True,
+                    owner_manual_external_off_target="2",
+                ))
+            manual = boundary.authority.issue("websocket_manual", ["2"])
+            self.assertFalse(engine.validate_lighting_lease(manual, allow_manual=True))
+            trial = boundary.authority.issue("try_it", None)
+            self.assertFalse(engine.validate_lighting_lease(trial, allow_manual=True, allow_scene=True))
+
+    async def test_soft_external_off_revalidates_lease_across_bridge_and_persistence(self):
+        for point in ("get_hook", "send_hook", "after_write_hook", "persist_hook"):
+            with self.subTest(point=point):
+                engine = Engine()
+                engine._external_off_detected = True
+                hue = Hue(engine)
+
+                async def supersede():
+                    engine.lighting_transition_boundary.authority.invalidate(["2"])
+
+                setattr(engine if point == "persist_hook" else hue, point, supersede)
+                result = await dispatch_manual_light(
+                    engine, hue, "2", {"on": True}, owner_takeover=True,
+                    context_valid=lambda: True, allow_owner_manual_external_off=True,
+                )
+                write = [("2", {"on": True})]
+                self.assertEqual(result.status, "denied" if point == "get_hook" else "uncertain")
+                self.assertEqual(hue.calls, write if point in {"after_write_hook", "persist_hook"} else [])
+                self.assertEqual(engine.stamps, write if point == "persist_hook" else [])
+                self.assertTrue(engine._external_off_detected)
+
     async def test_fresh_sync_per_fixture_and_overlap(self):
         for light_id in ("2", "5"):
             engine = Engine()
@@ -246,6 +363,7 @@ class RealHueWorkerSessionTests(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import AsyncMock
         from backend.services.hue_service import HueService
         engine = Engine()
+        engine._external_off_detected = True
         engine._screen_sync = Sync()
         boundary = engine.lighting_transition_boundary
         hue = HueService("offline.invalid", "offline")
@@ -268,7 +386,7 @@ class RealHueWorkerSessionTests(unittest.IsolatedAsyncioTestCase):
             return result
         boundary.validate_dispatch = validate
         result = await dispatch_manual_light(engine, hue, "2", {"bri": 100},
-            owner_takeover=True, context_valid=lambda: valid)
+            owner_takeover=True, context_valid=lambda: valid, allow_owner_manual_external_off=True)
         self.assertEqual(validations, 2)
         self.assertEqual(result.status, "uncertain")
         self.assertEqual(calls, [])
@@ -280,6 +398,7 @@ class RealHueWorkerSessionTests(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import AsyncMock
         from backend.services.hue_service import HueService
         engine = Engine()
+        engine._external_off_detected = True
         engine._screen_sync = Sync()
         boundary = engine.lighting_transition_boundary
         hue = HueService("offline.invalid", "offline")
@@ -298,7 +417,7 @@ class RealHueWorkerSessionTests(unittest.IsolatedAsyncioTestCase):
         hue._bridge = SimpleNamespace(set_light=bridge)
         valid = True
         task = asyncio.create_task(dispatch_manual_light(engine, hue, "2", {"bri": 100},
-            owner_takeover=True, context_valid=lambda: valid))
+            owner_takeover=True, context_valid=lambda: valid, allow_owner_manual_external_off=True))
         try:
             await asyncio.wait_for(entered.wait(), 2)
             valid = False
@@ -310,9 +429,529 @@ class RealHueWorkerSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(engine.stamps, [])
         self.assertEqual(engine._screen_sync.owned, {"2", "5"})
         again = await dispatch_manual_light(engine, hue, "2", {"bri": 101},
-            owner_takeover=True, context_valid=lambda: valid)
+            owner_takeover=True, context_valid=lambda: valid, allow_owner_manual_external_off=True)
         self.assertEqual(again.status, "denied")
         self.assertEqual(len(calls), 1)
+
+
+@pytest.fixture
+def soft_latched_bridge(monkeypatch):
+    from copy import deepcopy
+
+    from backend.services.automation_engine import AutomationEngine
+    from backend.services.hue_service import HueService
+
+    hue = HueService("offline.invalid", "offline")
+    hue._connected = True
+    engine = AutomationEngine(hue, None, None)
+    engine._effect_manager._tracker_known = True
+    engine._external_off_detected = True
+    hue.set_transition_boundary(engine.lighting_transition_boundary)
+    monkeypatch.setattr(engine, "persist_manual_light_ownership", AsyncMock())
+    inventory = {str(i): {"state": {"reachable": True, "on": False}} for i in range(1, 7)}
+    calls = []
+
+    def set_light(lid, command):
+        calls.append((lid, command))
+        inventory[str(lid)]["state"].update(command)
+        return [[{"success": {f"/lights/{lid}/state/{key}": value}} for key, value in command.items()]]
+
+    hue._bridge = SimpleNamespace(get_api=lambda: {"lights": deepcopy(inventory)}, set_light=set_light)
+    return engine, hue, inventory, calls
+
+
+async def send_owner_power(engine, hue, lid, on, context_valid=lambda: True):
+    return await dispatch_manual_light(
+        engine, hue, lid, {"on": on}, owner_takeover=True,
+        context_valid=context_valid, allow_owner_manual_external_off=True,
+    )
+
+
+def hold_native_ack(hue, match):
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), Event()
+    native = hue._bridge.set_light
+
+    def set_light(lid, command):
+        if match(command):
+            loop.call_soon_threadsafe(entered.set)
+            if not release.wait(3):
+                raise RuntimeError("fixture release timeout")
+        return native(lid, command)
+
+    hue._bridge.set_light = set_light
+    return entered, release
+
+
+def delay_next_inventory_delivery(hue, monkeypatch):
+    captured, deliver = asyncio.Event(), asyncio.Event()
+    safe_call = hue._safe_call
+
+    async def delay_once(fn, *args, **kwargs):
+        monkeypatch.setattr(hue, "_safe_call", safe_call)
+        result = await safe_call(fn, *args, **kwargs)
+        captured.set()
+        await deliver.wait()
+        return result
+
+    monkeypatch.setattr(hue, "_safe_call", delay_once)
+    return captured, deliver
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("valid_off", [True, False])
+async def test_queued_off_supersedes_only_the_earlier_same_fixture_on(soft_latched_bridge, valid_off):
+    engine, hue, inventory, calls = soft_latched_bridge
+    async with engine.lighting_transition_boundary.serialized():
+        earlier = asyncio.create_task(send_owner_power(engine, hue, "2", True))
+        other = asyncio.create_task(send_owner_power(engine, hue, "5", True))
+        await asyncio.sleep(0)
+        latest = asyncio.create_task(send_owner_power(engine, hue, "2", False, lambda: valid_off))
+        await asyncio.sleep(0)
+
+    assert (await earlier).status == ("denied" if valid_off else "acknowledged")
+    assert (await other).status == "acknowledged"
+    assert (await latest).status == ("acknowledged" if valid_off else "denied")
+    assert inventory["2"]["state"]["on"] is not valid_off
+    assert inventory["5"]["state"]["on"] is True
+    assert sorted(calls) == [(2, {"on": not valid_off}), (5, {"on": True})]
+    assert engine._external_off_detected
+
+
+@pytest.mark.asyncio
+async def test_off_revokes_on_at_native_worker_preflight(soft_latched_bridge, monkeypatch):
+    engine, hue, inventory, calls = soft_latched_bridge
+    boundary = engine.lighting_transition_boundary
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), Event()
+    preflight = boundary.dispatch_snapshot_valid
+
+    def check_snapshot(snapshot):
+        loop.call_soon_threadsafe(entered.set)
+        if not release.wait(3):
+            raise RuntimeError("fixture release timeout")
+        return preflight(snapshot)
+
+    monkeypatch.setattr(boundary, "dispatch_snapshot_valid", check_snapshot)
+    earlier = asyncio.create_task(send_owner_power(engine, hue, "2", True))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        latest = asyncio.create_task(send_owner_power(engine, hue, "2", False))
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+        earlier_result = await earlier
+
+    assert earlier_result.status == "uncertain"
+    assert (await latest).status == "acknowledged"
+    assert calls == [(2, {"on": False})]
+    assert inventory["2"]["state"]["on"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_command", [{"on": True}, {"ct": 315}])
+@pytest.mark.parametrize("interruption", [None, "revoked_off", "stronger_owner"])
+async def test_off_queued_during_native_ack_keeps_all_other_fences(
+    soft_latched_bridge, interruption, first_command,
+):
+    from backend.services.screen_sync import ScreenSyncService
+
+    engine, hue, inventory, calls = soft_latched_bridge
+    boundary = engine.lighting_transition_boundary
+    sync = engine._screen_sync = ScreenSyncService(hue, target_light_ids=["2", "5"], transition_boundary=boundary)
+    assert sync._record_source_write("desktop", "2")
+    assert sync._record_source_write("desktop", "5")
+    if "ct" in first_command:
+        inventory["2"]["state"]["on"] = True
+    entered, release = hold_native_ack(hue, lambda command: command == first_command)
+    valid = True
+    earlier = asyncio.create_task(dispatch_manual_light(
+        engine, hue, "2", first_command, owner_takeover=True,
+        context_valid=lambda: True, allow_owner_manual_external_off=True,
+    ))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        latest = asyncio.create_task(send_owner_power(engine, hue, "2", False, lambda: valid))
+        await asyncio.sleep(0)
+        if interruption == "revoked_off":
+            valid = False
+        elif interruption == "stronger_owner":
+            engine._away_hold = True
+    finally:
+        release.set()
+        earlier_result = await earlier
+
+    assert earlier_result.status == ("uncertain" if interruption == "stronger_owner" else "acknowledged")
+    assert (await latest).status == ("denied" if interruption else "acknowledged")
+    assert calls == ([(2, first_command)] if interruption else [(2, first_command), (2, {"on": False})])
+    assert inventory["2"]["state"]["on"] is bool(interruption)
+    expected_sync = {"2", "5"} if interruption == "stronger_owner" else {"5"}
+    assert sync.fresh_owned_light_ids() == expected_sync
+    if interruption is None:
+        assert engine._state.manual_light_targets["2"]["on"] is False
+        assert engine.persist_manual_light_ownership.await_count == 2
+    elif interruption == "revoked_off" and "on" in first_command:
+        assert engine._state.manual_light_targets["2"]["on"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_command", [{"ct": 315}, {"on": False}])
+@pytest.mark.parametrize("interruption", [None, "revoked_on", "stronger_owner"])
+async def test_on_queued_during_native_ack_keeps_all_other_fences(
+    soft_latched_bridge, interruption, first_command,
+):
+    from backend.services.screen_sync import ScreenSyncService
+
+    engine, hue, inventory, calls = soft_latched_bridge
+    boundary = engine.lighting_transition_boundary
+    sync = engine._screen_sync = ScreenSyncService(hue, target_light_ids=["2", "5"], transition_boundary=boundary)
+    assert sync._record_source_write("desktop", "2")
+    assert sync._record_source_write("desktop", "5")
+    inventory["2"]["state"]["on"] = True
+    entered, release = hold_native_ack(hue, lambda command: command == first_command)
+    earlier = asyncio.create_task(dispatch_manual_light(
+        engine, hue, "2", first_command, owner_takeover=True,
+        context_valid=lambda: True, allow_owner_manual_external_off=True,
+    ))
+    valid = True
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        latest = asyncio.create_task(send_owner_power(engine, hue, "2", True, lambda: valid))
+        await asyncio.sleep(0)
+        if interruption == "revoked_on":
+            valid = False
+        elif interruption == "stronger_owner":
+            engine._away_hold = True
+    finally:
+        release.set()
+        earlier_result = await earlier
+
+    assert earlier_result.status == ("uncertain" if interruption == "stronger_owner" else "acknowledged")
+    assert (await latest).status == ("denied" if interruption else "acknowledged")
+    assert calls == ([(2, first_command)] if interruption else [(2, first_command), (2, {"on": True})])
+    assert inventory["2"]["state"]["on"] is (not interruption or "ct" in first_command)
+    assert sync.fresh_owned_light_ids() == ({"2", "5"} if interruption == "stronger_owner" else {"5"})
+    if interruption is None:
+        assert engine._state.manual_light_targets["2"]["on"] is True
+        assert engine.persist_manual_light_ownership.await_count == 2
+    assert engine._external_off_detected
+
+
+@pytest.mark.asyncio
+async def test_dark_edge_survives_unrelated_ct_ack(soft_latched_bridge, monkeypatch):
+    engine, hue, inventory, calls = soft_latched_bridge
+    inventory["5"]["state"]["on"] = True
+    assert await engine._check_external_off()
+    entered, release = hold_native_ack(hue, lambda command: "ct" in command)
+    color = asyncio.create_task(dispatch_manual_light(
+        engine, hue, "2", {"ct": 315}, owner_takeover=True,
+        context_valid=lambda: True, allow_owner_manual_external_off=True,
+    ))
+    await asyncio.wait_for(entered.wait(), 2)
+    queued = asyncio.create_task(send_owner_power(engine, hue, "3", True))
+    await asyncio.sleep(0)
+    inventory["5"]["state"]["on"] = False
+    captured, deliver = delay_next_inventory_delivery(hue, monkeypatch)
+    dark = asyncio.create_task(engine._check_external_off())
+    try:
+        await asyncio.wait_for(captured.wait(), 2)
+        release.set()
+        assert (await color).status == "acknowledged"
+    finally:
+        release.set()
+        deliver.set()
+        await asyncio.gather(color, dark, queued)
+
+    assert (await queued).status == "denied"
+    assert calls == [(2, {"ct": 315})]
+    assert inventory["3"]["state"]["on"] is False
+    assert engine._external_off_detected
+
+
+@pytest.mark.asyncio
+async def test_dark_edge_cutoff_precedes_later_on_admission(soft_latched_bridge, monkeypatch):
+    engine, hue, inventory, calls = soft_latched_bridge
+    inventory["5"]["state"]["on"] = True
+    assert await engine._check_external_off()
+    async with engine.lighting_transition_boundary.serialized():
+        older = asyncio.create_task(send_owner_power(engine, hue, "3", True))
+        await asyncio.sleep(0)
+        inventory["5"]["state"]["on"] = False
+        captured, deliver = delay_next_inventory_delivery(hue, monkeypatch)
+        dark = asyncio.create_task(engine._check_external_off())
+        try:
+            await asyncio.wait_for(captured.wait(), 2)
+            newer = asyncio.create_task(send_owner_power(engine, hue, "2", True))
+            await asyncio.sleep(0)
+        finally:
+            deliver.set()
+            assert await dark
+
+    assert (await older).status == "denied"
+    assert (await newer).status == "acknowledged"
+    assert calls == [(2, {"on": True})]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recheck", [
+    "lit", "dark", "partial", "authored_dark", "mixed_dark", "unacknowledged_dark",
+    "dark_before_off",
+])
+async def test_power_read_overlapping_a_native_write_is_rechecked(soft_latched_bridge, recheck):
+    engine, hue, inventory, calls = soft_latched_bridge
+    inventory["2"]["state"]["on"] = recheck in {
+        "authored_dark", "mixed_dark", "unacknowledged_dark", "dark_before_off",
+    }
+    inventory["5"]["state"]["on"] = recheck in {"lit", "dark", "partial", "mixed_dark"}
+    assert await engine._check_external_off()
+    if recheck == "dark_before_off":
+        inventory["2"]["state"]["on"] = False
+    if recheck == "unacknowledged_dark":
+        native = hue._bridge.set_light
+
+        def partial_ack(lid, command):
+            native(lid, command)
+            return []
+
+        hue._bridge.set_light = partial_ack
+    first_on = recheck == "lit"
+    entered, release = hold_native_ack(hue, lambda command: command == {"on": first_on})
+    power = asyncio.create_task(send_owner_power(engine, hue, "2", first_on))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        queued = asyncio.create_task(send_owner_power(engine, hue, "3", True))
+        await asyncio.sleep(0)
+        inventory["5"]["state"]["on"] = False
+        assert await engine._check_external_off()
+        if recheck == "partial":
+            del inventory["4"]
+    finally:
+        release.set()
+        assert (await power).status == ("uncertain" if recheck == "unacknowledged_dark" else "acknowledged")
+
+    relight = recheck in {"lit", "authored_dark"}
+    assert (await queued).status == ("acknowledged" if relight else "denied")
+    assert calls == [(2, {"on": first_on})] + ([(3, {"on": True})] if relight else [])
+    assert engine._external_off_detected
+
+
+@pytest.mark.asyncio
+async def test_dark_observed_before_off_ack_delivery_is_already_attributed(soft_latched_bridge, monkeypatch):
+    engine, hue, inventory, calls = soft_latched_bridge
+    inventory["2"]["state"]["on"] = True
+    assert await engine._check_external_off()
+    ack_captured, deliver_ack = asyncio.Event(), asyncio.Event()
+    safe_call = hue._safe_call
+
+    async def hold_ack(fn, *args, **kwargs):
+        result = await safe_call(fn, *args, **kwargs)
+        if fn == hue._write_power:
+            ack_captured.set()
+            await deliver_ack.wait()
+        return result
+
+    monkeypatch.setattr(hue, "_safe_call", hold_ack)
+    off = asyncio.create_task(send_owner_power(engine, hue, "2", False))
+    try:
+        await asyncio.wait_for(ack_captured.wait(), 2)
+        queued = asyncio.create_task(send_owner_power(engine, hue, "3", True))
+        await asyncio.sleep(0)
+        assert await engine._check_external_off()
+    finally:
+        deliver_ack.set()
+        assert (await off).status == "acknowledged"
+
+    assert (await queued).status == "acknowledged"
+    assert calls == [(2, {"on": False}), (3, {"on": True})]
+    assert engine._external_off_detected
+
+
+@pytest.mark.asyncio
+async def test_off_ack_before_new_lit_baseline_does_not_explain_later_dark(soft_latched_bridge):
+    engine, hue, inventory, calls = soft_latched_bridge
+    inventory["2"]["state"]["on"] = True
+    assert (await send_owner_power(engine, hue, "2", False)).status == "acknowledged"
+    inventory["2"]["state"]["on"] = True
+    assert await engine._check_external_off()
+    async with engine.lighting_transition_boundary.serialized():
+        queued = asyncio.create_task(send_owner_power(engine, hue, "3", True))
+        await asyncio.sleep(0)
+        inventory["2"]["state"]["on"] = False
+        assert await engine._check_external_off()
+
+    assert (await queued).status == "denied"
+    assert calls == [(2, {"on": False})]
+    assert engine._external_off_detected
+
+
+@pytest.mark.asyncio
+async def test_later_off_ack_cannot_explain_dark_captured_before_native_write(soft_latched_bridge, monkeypatch):
+    engine, hue, inventory, calls = soft_latched_bridge
+    boundary = engine.lighting_transition_boundary
+    inventory["2"]["state"]["on"] = True
+    assert await engine._check_external_off()
+    loop = asyncio.get_running_loop()
+    preflight, release = asyncio.Event(), Event()
+    validate_snapshot = boundary.dispatch_snapshot_valid
+
+    def hold_worker(snapshot):
+        loop.call_soon_threadsafe(preflight.set)
+        if not release.wait(3):
+            raise RuntimeError("fixture release timeout")
+        return validate_snapshot(snapshot)
+
+    monkeypatch.setattr(boundary, "dispatch_snapshot_valid", hold_worker)
+    off = asyncio.create_task(send_owner_power(engine, hue, "2", False))
+    try:
+        await asyncio.wait_for(preflight.wait(), 2)
+        earlier = asyncio.create_task(send_owner_power(engine, hue, "3", True))
+        await asyncio.sleep(0)
+        inventory["2"]["state"]["on"] = False
+        captured, deliver = delay_next_inventory_delivery(hue, monkeypatch)
+        dark = asyncio.create_task(engine._check_external_off())
+        try:
+            await asyncio.wait_for(captured.wait(), 2)
+            assert calls == []
+            later = asyncio.create_task(send_owner_power(engine, hue, "4", True))
+            await asyncio.sleep(0)
+            release.set()
+            assert (await off).status == "acknowledged"
+        finally:
+            deliver.set()
+            assert await dark
+    finally:
+        release.set()
+        await off
+
+    assert (await earlier).status == "denied"
+    assert (await later).status == "acknowledged"
+    assert calls == [(2, {"on": False}), (4, {"on": True})]
+    assert engine._external_off_detected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repeat", ["exact_ack", "after_new_lit_baseline", "uncertain"])
+async def test_repeated_off_preserves_only_the_original_exact_receipt(soft_latched_bridge, repeat):
+    engine, hue, inventory, calls = soft_latched_bridge
+    inventory["2"]["state"]["on"] = True
+    assert await engine._check_external_off()
+    assert (await send_owner_power(engine, hue, "2", False)).status == "acknowledged"
+    if repeat == "after_new_lit_baseline":
+        inventory["2"]["state"]["on"] = True
+        assert await engine._check_external_off()
+        inventory["2"]["state"]["on"] = False
+    elif repeat == "uncertain":
+        native = hue._bridge.set_light
+
+        def partial_ack(lid, command):
+            native(lid, command)
+            return []
+
+        hue._bridge.set_light = partial_ack
+    assert (await send_owner_power(engine, hue, "2", False)).status == (
+        "uncertain" if repeat == "uncertain" else "acknowledged"
+    )
+    async with engine.lighting_transition_boundary.serialized():
+        queued = asyncio.create_task(send_owner_power(engine, hue, "3", True))
+        await asyncio.sleep(0)
+        assert await engine._check_external_off()
+
+    relight = repeat == "exact_ack"
+    assert (await queued).status == ("acknowledged" if relight else "denied")
+    assert calls == [(2, {"on": False}), (2, {"on": False})] + ([(3, {"on": True})] if relight else [])
+    assert engine._external_off_detected
+
+
+@pytest.mark.asyncio
+async def test_power_write_after_capture_requires_fresh_inventory(soft_latched_bridge, monkeypatch):
+    engine, hue, inventory, calls = soft_latched_bridge
+    inventory["5"]["state"]["on"] = True
+    assert await engine._check_external_off()
+    async with engine.lighting_transition_boundary.serialized():
+        off = asyncio.create_task(send_owner_power(engine, hue, "2", False))
+        relight = asyncio.create_task(send_owner_power(engine, hue, "3", True))
+        await asyncio.sleep(0)
+        inventory["5"]["state"]["on"] = False
+        captured, deliver = delay_next_inventory_delivery(hue, monkeypatch)
+        dark = asyncio.create_task(engine._check_external_off())
+        await asyncio.wait_for(captured.wait(), 2)
+        inventory["5"]["state"]["on"] = True
+    try:
+        assert (await off).status == "acknowledged"
+    finally:
+        deliver.set()
+        await asyncio.gather(dark, relight)
+
+    assert (await relight).status == "acknowledged"
+    assert calls == [(2, {"on": False}), (3, {"on": True})]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("snapshot", [
+    "edge", "edge_after_mode_change", "unchanged_dark", "empty", "partial",
+    "missing_known_extra", "unreachable", "missing_on", "old",
+])
+async def test_soft_latch_revokes_queued_on_only_for_current_complete_off_edge(
+    soft_latched_bridge, monkeypatch, snapshot,
+):
+    from copy import deepcopy
+
+    engine, hue, inventory, calls = soft_latched_bridge
+    if snapshot == "missing_known_extra":
+        inventory["7"] = {"state": {"reachable": True, "on": False}}
+    if snapshot != "unchanged_dark":
+        inventory["2"]["state"]["on"] = True
+    assert await engine._check_external_off()
+    if snapshot == "edge_after_mode_change":
+        engine._current_mode = "working"
+    edge = snapshot in {"edge", "edge_after_mode_change"}
+    dark = deepcopy(inventory)
+    dark["2"]["state"]["on"] = False
+    if snapshot == "empty":
+        dark.clear()
+    elif snapshot == "partial":
+        del dark["5"]
+    elif snapshot == "missing_known_extra":
+        del dark["7"]
+    elif snapshot == "unreachable":
+        dark["5"]["state"]["reachable"] = False
+    elif snapshot == "missing_on":
+        del dark["5"]["state"]["on"]
+
+    boundary = engine.lighting_transition_boundary
+    async with boundary.serialized():
+        queued = asyncio.create_task(send_owner_power(engine, hue, "2", True))
+        await asyncio.sleep(0)
+        if snapshot == "old":
+            current = hue._bridge.get_api
+            hue._bridge.get_api = lambda: {"lights": dark}
+            captured, deliver = delay_next_inventory_delivery(hue, monkeypatch)
+            old = asyncio.create_task(engine._check_external_off())
+            try:
+                await asyncio.wait_for(captured.wait(), 2)
+                hue._bridge.get_api = current
+                assert await engine._check_external_off()
+            finally:
+                deliver.set()
+                assert await old
+        else:
+            current = hue._bridge.get_api
+            hue._bridge.get_api = lambda: {"lights": dark}
+            assert await engine._check_external_off()
+            if edge:
+                inventory["2"]["state"]["on"] = False
+                # The same dark snapshot must leave a later attempt current.
+                newer = asyncio.create_task(send_owner_power(engine, hue, "2", True))
+                await asyncio.sleep(0)
+                assert await engine._check_external_off()
+            hue._bridge.get_api = current
+        assert calls == []
+
+    assert (await queued).status == ("denied" if edge else "acknowledged")
+    if edge:
+        assert (await newer).status == "acknowledged"
+    assert calls == [(2, {"on": True})]
+    assert engine._external_off_detected
 
 
 class GuardTests(unittest.IsolatedAsyncioTestCase):

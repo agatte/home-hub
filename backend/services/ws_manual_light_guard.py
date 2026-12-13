@@ -54,6 +54,7 @@ async def dispatch_manual_light(
     engine, hue, light_id: str, state: dict[str, Any], *,
     context_valid: Callable[[], bool] | None = None,
     owner_takeover: bool = False,
+    allow_owner_manual_external_off: bool = False,
 ) -> ManualLightDispatch:
     """Issue a scoped authority lease before queuing, then revalidate at Hue dispatch.
 
@@ -61,6 +62,7 @@ async def dispatch_manual_light(
     readings, or the lease itself. Stronger owners always win. Existing manual
     ownership may be adjusted again. Only trusted owner single-fixture routes
     request ordinary ScreenSync takeover; all stronger protections still apply.
+    Their explicit soft external-off policy also requires a live owner context.
 
     A shielded transaction keeps the boundary held through the bridge ACK and
     persistence even if the browser disconnects. Rejected/preflight requests
@@ -82,8 +84,24 @@ async def dispatch_manual_light(
     # Ordinary callers retain their original raw lease. An explicit owner may
     # wait across same-owner ScreenSync frame continuation, but only with a
     # dedicated, non-write checkpoint that competing intent still revokes.
-    queue = boundary.authority.capture_manual_queue(light_id) if owner_takeover else None
-    lease = None if owner_takeover else boundary.authority.issue("websocket_manual", [light_id])
+    authority = boundary.authority
+    external_off_target = (
+        light_id if allow_owner_manual_external_off and owner_takeover and context_valid is not None else None
+    )
+    ordered_owner = external_off_target is not None and engine._external_off_detected
+    ordered_power = state.get("on") if ordered_owner else None
+    if ordered_power is not None:
+        try:
+            if context_valid() is not True:
+                return ManualLightDispatch("denied")
+        except Exception:
+            return ManualLightDispatch("denied")
+    queue = None
+    if owner_takeover:
+        power_options = {"power": ordered_power} if ordered_power is not None else {}
+        queue = authority.capture_manual_queue(light_id, **power_options)
+    lease = None if owner_takeover else authority.issue("websocket_manual", [light_id])
+    accepted = False
 
     def permitted(candidate_lease) -> bool:
         try:
@@ -93,12 +111,13 @@ async def dispatch_manual_light(
             if engine.house_state not in _AWAKE_HOUSE_STATES:
                 logger.info("Manual light guard denied: fixture=%s reason=house_state_%s", light_id, engine.house_state)
                 return False
-            # Optional caller context can only restrict the existing authority.
+            # Recheck caller context at every boundary, including the ACK lease.
             if context_valid is not None and context_valid() is not True:
                 return False
             return bool(engine.validate_lighting_lease(
                 candidate_lease, allow_manual=True,
                 manual_screen_sync_takeover=owner_takeover,
+                owner_manual_external_off_target=external_off_target,
             ))
         except Exception as exc:
             # Missing/uncertain owner or lifecycle evidence must fail closed.
@@ -106,12 +125,17 @@ async def dispatch_manual_light(
             return False
 
     def allowed() -> bool:
+        if ordered_power is True and not accepted:
+            if not engine.manual_relight_power_known():
+                return False
+            with authority.publication_gate():
+                if not authority._manual_power_current(queue):
+                    return False
         return permitted(lease)
 
     # For the HueService loop/worker rendezvous, bind the original immutable
     # lease to the final raw-generation snapshot as well as the policy check.
     allowed.dispatch_lease = lease
-    accepted = False
 
     def accept_command():
         nonlocal accepted
@@ -123,8 +147,12 @@ async def dispatch_manual_light(
         # Do not call owner getters under the publication gate.
         if context_valid is not None and context_valid() is not True:
             return None
-        with boundary.authority.publication_gate():
-            if not boundary.authority._valid_raw(lease):
+        if ordered_power is True and not engine.manual_relight_power_known():
+            return None
+        with authority.publication_gate():
+            if not authority._valid_raw(lease) or (
+                ordered_power is True and not authority._manual_power_current(queue)
+            ):
                 return None
             accepted = True
             return object()
@@ -148,12 +176,12 @@ async def dispatch_manual_light(
         nonlocal lease
         async with boundary.serialized():
             if queue is not None:
-                lease = boundary.authority.promote_manual_queue(queue)
+                lease = authority.promote_manual_queue(queue)
                 if lease is None:
                     logger.info("Manual light guard denied: fixture=%s reason=queued_intent_superseded", light_id)
                     return ManualLightDispatch("denied")
                 allowed.dispatch_lease = lease
-            if not allowed():
+            if not permitted(lease):
                 return ManualLightDispatch("denied")
             try:
                 before = await hue.get_light(light_id)
@@ -165,11 +193,16 @@ async def dispatch_manual_light(
                 or before.get("reachable") is not True
             ):
                 return ManualLightDispatch("unavailable")
+            if ordered_power is True and not await engine.recheck_manual_relight_power():
+                return ManualLightDispatch("denied")
             if not allowed():
                 return ManualLightDispatch("denied")
             try:
+                hue_options = {"ct_only": True} if external_off_target and "ct" in state else {}
+                if ordered_power is False and before.get("on") is True:
+                    hue_options["track_off_ack"] = True
                 ack = await boundary.run_write(
-                    lambda: hue.set_light(light_id, state),
+                    lambda: hue.set_light(light_id, state, **hue_options),
                     validator=allowed,
                     light_ids=[light_id],
                 )
@@ -189,14 +222,15 @@ async def dispatch_manual_light(
             # stamp invalidates the original lease; issue a fresh evidence
             # checkpoint only AFTER the stamp to detect later owner takeover.
             try:
-                engine.mark_light_manual(light_id, state)
+                ack_options = {"acknowledged_owner_manual": True} if accepted and ordered_owner else {}
+                engine.mark_light_manual(light_id, state, **ack_options)
                 # Marking first retains the existing target base. The later
                 # canonical leased-write record evicts stale automation dedup
                 # so a mode reconciliation after manual expiry cannot skip.
                 engine.record_leased_light_write(
-                    light_id, state, supersede_screen_sync=owner_takeover,
+                    light_id, state, supersede_screen_sync=owner_takeover, **ack_options,
                 )
-                stamped_lease = boundary.authority.issue(
+                stamped_lease = authority.issue(
                     "websocket_manual_ack", [light_id],
                 )
                 await engine.persist_manual_light_ownership(raise_on_error=True)

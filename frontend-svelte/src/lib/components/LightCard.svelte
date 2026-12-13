@@ -26,6 +26,7 @@
    *  the primary plus every linked id. Empty by default. */
   /** @type {string[]} */
   export let linkedIds = []
+  export let individualFixture = false
 
   /** Optional display-name override. When the card represents a fused pair
    *  (e.g. Kitchen front + Kitchen back), the primary's "Kitchen front"
@@ -41,6 +42,10 @@
   /** @param {string} id @param {Record<string, unknown>} state */
   function fanout(id, state) {
     if (commandPending || controlUnavailable || !writeAllowed()) return
+    if (individualFixture && linkedIds.length === 0) {
+      setLight(id, state, { optimistic: false, individualFixture: true })
+      return
+    }
     setLight(id, state, { optimistic: false })
     for (const linked of linkedIds) setLight(linked, state, { optimistic: false })
   }

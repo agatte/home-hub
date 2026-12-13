@@ -2,6 +2,7 @@
 Hue light control endpoints.
 """
 import logging
+from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
@@ -95,7 +96,10 @@ async def _log_light_change(
 
 
 @router.put("/{light_id}", dependencies=[Depends(require_owner_or_explicit_key)])
-async def set_light(light_id: str, state: LightState, request: Request) -> dict:
+async def set_light(
+    light_id: str, state: LightState, request: Request,
+    intent: Literal["individual_fixture"] | None = None,
+) -> dict:
     """Adjust one bulb under the same final-write authority as WebSocket.
 
     A transport acknowledgement does not establish physical readback.
@@ -128,6 +132,7 @@ async def set_light(light_id: str, state: LightState, request: Request) -> dict:
     result = await dispatch_manual_light(
         automation, hue, light_id, state_dict, owner_takeover=owner_context,
         context_valid=owner_still_valid if owner_context else None,
+        allow_owner_manual_external_off=owner_context and intent == "individual_fixture",
     )
     if result.status == "denied":
         raise HTTPException(status_code=409, detail="Lighting owner or lifecycle conflict")

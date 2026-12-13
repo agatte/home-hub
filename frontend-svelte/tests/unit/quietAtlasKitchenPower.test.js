@@ -105,7 +105,9 @@ describe('Kitchen linked precision controls', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Individually' }))
     expect(setLight).not.toHaveBeenCalled()
     await fireEvent.keyDown(screen.getByRole('button', { name: /Fixture 4 \(/ }), { key: 'ArrowLeft' })
-    expect(vi.mocked(setLight).mock.calls).toEqual([['4', { bri: 147 }, { optimistic: false }]])
+    expect(vi.mocked(setLight).mock.calls).toEqual([
+      ['4', { bri: 147 }, { optimistic: false, individualFixture: true }],
+    ])
     vi.clearAllMocks()
     await fireEvent.click(screen.getByRole('button', { name: 'Together' }))
     expect(setLight).not.toHaveBeenCalled()

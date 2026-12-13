@@ -1,4 +1,4 @@
-﻿import { test } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
@@ -6,6 +6,9 @@ import { createLightCommandReceiptTracker } from '../../src/lib/quietAtlas/light
 
 const init = readFileSync(new URL('../../src/lib/stores/init.js', import.meta.url), 'utf8')
 const card = readFileSync(new URL('../../src/lib/components/LightCard.svelte', import.meta.url), 'utf8')
+const grid = readFileSync(new URL('../../src/lib/components/LightGrid.svelte', import.meta.url), 'utf8')
+const room = readFileSync(new URL('../../src/lib/components/QuietAtlasRoomControls.svelte', import.meta.url), 'utf8')
+const scenes = readFileSync(new URL('../../src/lib/components/CustomSceneEditor.svelte', import.meta.url), 'utf8')
 const fn = (text, start, end) => text.slice(text.indexOf(start), text.indexOf(end, text.indexOf(start)))
 
 test('actual setLight sends correlated commands without patching reported state', () => {
@@ -59,24 +62,62 @@ test('actual drag handlers preview motion and cancel without sending', () => {
   assert.equal(result.optimisticBri, null)
 })
 
-test('actual grouped fanout requires write permission and blocks while either fixture is pending', () => {
+test('only individual fixture cards opt in through the real fanout and WS helper', () => {
   const body = fn(card, '  function fanout(id, state)', '\n  const COLOR_PRESETS')
   const calls = []
-  let allowWrite = false
-  const context = {
-    linkedIds: ['4'], commandPending: false, controlUnavailable: false,
-    writeAllowed: () => allowWrite, setLight: (id) => calls.push(id),
-  }
+  let number = 0
+  const tracker = createLightCommandReceiptTracker({ onUpdate() {}, generateId: () => `command_${++number}` })
+  tracker.setCapability(true)
+  const setLight = runInNewContext(`(${fn(init, 'export function setLight(', '\n/**').replace('export ', '')})`, {
+    lightCommandTracker: tracker,
+    socket: { send: (type, data) => {
+      calls.push(JSON.parse(JSON.stringify({ type, data })))
+      return true
+    } },
+  })
+  assert.match(grid, /<LightCard \{light\} individualFixture \/>/)
+  assert.match(room, /<LightCard light=\{\$lights\[lightId\]\}[^>]* individualFixture \/>/)
+  assert.doesNotMatch(grid, /linkedIds=[^>]+individualFixture/)
+  assert.doesNotMatch(room, /linkedIds=[^>]+individualFixture/)
+  let allowWrite = true
+  const context = { linkedIds: [], individualFixture: true, commandPending: false,
+    controlUnavailable: false, writeAllowed: () => allowWrite, setLight }
   const invoke = runInNewContext(`(${body.trim()})`, context)
+  invoke('2', { on: true })
+  assert.deepEqual(calls[0], { type: 'light_command', data: {
+    light_id: '2', command_id: 'command_1', on: true, intent: 'individual_fixture',
+  } })
+  context.linkedIds = ['4']
+  allowWrite = false
   invoke('3', { on: true })
-  assert.deepEqual(calls, [])
-
+  assert.equal(calls.length, 1)
   allowWrite = true
   invoke('3', { on: true })
-  assert.deepEqual(calls, ['3', '4'])
+  assert.deepEqual(calls.slice(1).map(x => x.data.light_id), ['3', '4'])
+  assert.ok(calls.slice(1).every(x => !('intent' in x.data)))
   context.commandPending = true
   invoke('3', { on: false })
-  assert.deepEqual(calls, ['3', '4'])
+  assert.equal(calls.length, 3)
+  for (const { data } of calls) tracker.receive({ ...data, status: 'acknowledged' })
+  const kitchenPower = runInNewContext(`(${fn(room, '  function setKitchenPower(on)', '</script>').trim()})`, {
+    pairCanWrite: () => true, KITCHEN_IDS: ['3', '4'], setLight,
+  })
+  kitchenPower(false)
+  assert.deepEqual(calls.slice(3).map(x => [x.data.light_id, x.data.on, x.data.intent]),
+    [['3', false, undefined], ['4', false, undefined]])
+  setLight('5', { on: true, intent: 'individual_fixture' })
+  assert.equal(calls[5].data.intent, undefined)
+  tracker.disconnect()
+})
+
+test('actual Classic preview sends ordinary REST writes without fixture intent in the URL', async () => {
+  const calls = []
+  const preview = runInNewContext(`(${fn(scenes, '  async function preview()', '\n  async function save()').trim()})`, {
+    libraryOnly: false, available: true, saving: false,
+    lightStates: { '2': { on: true }, '5': { on: true } }, apiPut: (url) => calls.push(url),
+  })
+  await preview()
+  assert.deepEqual(calls, ['/api/lights/2', '/api/lights/5'])
 })
 
 test('replacement socket rejects old status and requires a new capability handshake', async () => {
