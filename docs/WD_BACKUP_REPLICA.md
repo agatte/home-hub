@@ -221,6 +221,229 @@ WD can lose or withhold
 objects at any time. The Latitude owner UID is trusted by the local ledger,
 and compromise of that UID defeats subsequent local receipt authenticity.
 
+### Windows-native recovery candidate
+
+Keep this path inactive pending independent exact-tree review and CI, and
+separate owner approvals for installation, reader policy and qualification.
+[Owner handoff](https://github.com/agatte/home-hub/issues/97#issuecomment-7668058878) · [Dot checkpoint](https://github.com/agatte/home-hub/issues/97#issuecomment-7668155815)
+
+The enrolled PC SSH identity is passphrase-protected. The owner selected
+development and review of a local hidden prompt. The format of the actual
+owner identity and its compatibility with the locked Windows runtime are
+unverified. Keep Windows recovery held pending exact final review, CI and
+separately authorized owner-local qualification.
+[Independent review checkpoint](https://github.com/agatte/home-hub/issues/97#issuecomment-7668495905)
+
+#### Approve independent receipt custody
+
+Review the existing offsite arrangement with the owner before proposing a
+receipt route. Agree on the exact destination, writer and recovery access,
+retention/versioning, and who verifies each copy. After each verified
+replica, capture the exact canonical `receipts.json` bytes under the replica
+lock through the separately approved source procedure. Require a completed
+v2 receipt for the expected snapshot and no pending operation. Preserve a
+byte-for-byte copy and its SHA-256 at the approved destination independent
+of Latitude and the WD writer. Preserve prior copies. Record the expected
+writer profile from the independent enrollment record. From the documented
+historical Latitude timezone, record the UTC offset in effect at the selected
+snapshot epoch in signed `HH:MM:SS` form. Keep both under the approved
+independent custody. The ledger under check and the current Windows clock
+do not establish these values.
+Review the first retained copy through the recovery access path, and
+reconcile missed copies before counting those snapshots as recoverable.
+The approved route carries receipts only. Keep keys and credentials in
+their existing custody. A hash copied from the same untrusted source as a
+ledger cannot authenticate that ledger.
+
+#### Assess separate read-only WD authorization
+
+Assess a first-applicable `Match User <replica-account> Address <approved-pc-ip>/32`
+with `ForceCommand internal-sftp -R` for the PC alone. Preserve the Latitude
+writer's effective policy, chroot and namespace and the administrator
+recovery path. Verify the PC's approved key is bound to its source and
+cannot reach a writer grant from another address or via another
+authentication method. Check that the PC can read only the intended
+namespace. The `-R` switch restricts mutations across the SFTP session.
+A shared account exposing unrelated data or a writer path is a hold.
+
+The Wheezy manuals describe Debian `1:6.0p1-4+deb7u4`. In upstream
+`V_6_0_P1`, the daemon passes the forced command's arguments to internal
+SFTP and rejects shell/exec. The SFTP server supports `-R` and denies
+mutations including extended hard link and POSIX rename. The Match pass
+overrides globals and takes the first active value for the relevant
+scalar options, including `ForceCommand`. A broad earlier match can
+shadow the narrow one. Daemon `ForceCommand` takes priority over per-key
+commands. Preserve any restrictions the existing command carried.
+[Wheezy sshd_config](https://manpages.debian.org/wheezy/openssh-server/sshd_config.5.en.html) · [Wheezy sftp-server](https://manpages.debian.org/wheezy/openssh-server/sftp-server.8.en.html) · [OpenSSH 6.0p1 Match parser](https://github.com/openssh/openssh-portable/blob/V_6_0_P1/servconf.c) · [Session code](https://github.com/openssh/openssh-portable/blob/V_6_0_P1/session.c) · [SFTP handler](https://github.com/openssh/openssh-portable/blob/V_6_0_P1/sftp-server.c)
+
+After separate owner approval for read-only verification, identify the
+actual installed package/build, invocation, ordered config and key
+restrictions. With that executable, check baseline and proposed config
+using `sshd -t -f <config>` and compare effective policy using
+`sshd -T -f <config> -C user=<user>,host=<client-host>,addr=<client-ip>`.
+Wheezy requires all three fields. Compare PC reader, Latitude writer,
+admin/recovery, wrong-source and wrong-user cases. Inspect key-level
+restrictions separately. Verify authentication, chroot, path permissions,
+shell/exec/PTY denial, and no TCP, agent, X11 or tunnel forwarding for the
+PC. Check the global subsystem and authentication and algorithm policy
+against baseline. Preserve independent admin access and a reviewed rollback
+path before any separately approved change. Stop if interoperability
+requires weaker algorithms or a wider policy. [Wheezy sshd test modes and key options](https://manpages.debian.org/wheezy/openssh-server/sshd.8.en.html)
+
+#### Qualify the Windows runtime and destination
+
+The [recovery-only wheel lock](../scripts/requirements-wd-recovery-win-amd64.lock)
+targets x64 standard-GIL Windows CPython 3.13.15. Each of six non-yanked
+wheels was checked against the official PyPI release JSON, artifact SHA-256,
+and embedded METADATA/WHEEL. AsyncSSH requires `cryptography` and
+`typing_extensions`. On this target `cryptography` requires `cffi`,
+and `cffi` requires `pycparser`. AsyncSSH's `bcrypt` extra supplies
+`bcrypt.kdf` for encrypted OpenSSH identities. Its `cp39-abi3-win_amd64`
+wheel supports this interpreter and contributes no runtime dependencies.
+Cryptography uses `cp311-abi3-win_amd64`, CFFI uses
+`cp313-cp313-win_amd64`, and three wheels are `py3-none-any`.
+The official Python page lists later maintenance releases. Confirm the
+actual installed interpreter matches the reviewed target before the owner
+authorizes a dedicated venv. Use only the verified wheels with a
+binary-only, offline hash-enforced install and verify dependency closure.
+Reassess changed interpreter, architecture or pins.
+[CPython 3.13.15](https://www.python.org/downloads/release/python-31315/) · [AsyncSSH 2.24.2](https://pypi.org/project/asyncssh/2.24.2/) · [bcrypt 5.1.0](https://pypi.org/project/bcrypt/5.1.0/)
+
+The tool checks drive-absolute fixed-drive inputs, rejects unsafe Windows
+path components and reparse points before traversing each component, holds
+no-delete-sharing handles and requires a fixed NTFS restore volume.
+The restore root must be owned by the current user, with a protected DACL
+granting inheritable Full Control only to that user and optionally
+LocalSystem. Staging inherits these permissions. The tool creates files
+exclusively and publishes a verified database by same-volume no-replace
+rename. Cleanup only removes identified staging files. Compare caller
+space against the independent 128 MiB reserve plus outstanding ciphertext
+and plaintext before transfer and writes. The helper refuses an existing
+`restored.db` or any case-insensitive `restored.db-*` or `restored.db.*`
+companion before transfer and immediately before publication. This includes
+rollback journals, WAL, SHM and super-journals. It preserves those entries
+and unrelated files. Keep the directory quiescent through publication.
+Space checks do not reserve blocks from other processes. Inspect the private
+staging locally if interrupted or if cleanup reports an identity failure.
+[Win32 file opens](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew) · [Caller-available space](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw)
+
+Before using `--owner-preflight-complete`, verify encryption, ordinary
+owner execution, effective ACLs and namespace control for all ancestors
+and inputs, and a stable, quiescent restore location with no substituted
+drives or unexpected synchronization. Verify the existing GPG binary and
+its trusted library search path. The existing approved offline keyring
+and its PC-local agent session must already be available to GPG in batch
+mode. GPG uses explicit absolute paths with pinentry, agent autostart and
+key retrieval disabled. GPG passphrase input is outside this helper. If
+that GPG mode is unavailable, keep recovery held. The helper accepts only
+the recorded `ecdsa-sha2-nistp256` peer pin and compares the exact canonical type and
+blob. The pin is one local line with the IPv4 address, that key type and
+the base64 SSH public-key blob separated by single spaces. Verify the
+installed WD build and the existing approved PC identity against the
+reviewed negotiation policy. A stock 6.0p1 build predates Ed25519 and RSA
+SHA-2 signatures. ECDSA, ECDH, AES-CTR and a SHA-2 MAC are a possible
+intersection. Actual authentication and negotiation remain unqualified.
+[OpenSSH 6.5 release](https://www.openssh.com/txt/release-6.5) · [OpenSSH 7.2 release](https://www.openssh.com/txt/release-7.2) · [GnuPG configuration options](https://gnupg.org/documentation/manuals/gnupg/GPG-Configuration-Options.html)
+
+For the protected identity, `--prompt-for-ssh-passphrase` requests one
+hidden unlock attempt for the exact `--identity` before any connection.
+Use a trusted foreground Windows console with its native input and error
+output attached, and type only after the prompt appears. The helper reads
+native key events without echo or the line editor. Escape cancels. It
+stops on redirected or unavailable console input, virtual-terminal input
+mode, empty or invalid input, timeout or key import failure. A console
+must be exclusively available to the foreground restore command. The
+helper discards queued console input before and after this prompt.
+The passphrase is read into process memory for local key import. The helper
+writes no cleartext identity file and passes no passphrase through arguments,
+environment, logs, SSH authentication or another process. Python and
+cryptographic objects do not guarantee memory zeroization. Running without
+this flag preserves the noninteractive path for an explicitly selected
+unencrypted identity. Neither path uses an SSH agent or a password fallback.
+[Windows input records](https://learn.microsoft.com/en-us/windows/console/readconsoleinput) · [Windows console modes](https://learn.microsoft.com/en-us/windows/console/getconsolemode) · [AsyncSSH private key import](https://asyncssh.readthedocs.io/en/latest/api.html#asyncssh.import_private_key)
+
+After the applicable approvals, use owner-local variables and the reviewed
+Windows entrypoint.
+
+```powershell
+& $RecoveryPython -I -B .\scripts\restore-wd-windows.py `
+  --ledger $IndependentLedger --ledger-sha256 $IndependentLedgerSha256 `
+  --writer-profile $EnrolledWriterProfile "--source-utc-offset=$HistoricalSourceOffset" `
+  --artifact $CiphertextBasename --restore-root $PrivateEncryptedRoot `
+  --host $WdIPv4 --bind-address $ApprovedPcIPv4 --user $ReaderAccount `
+  --host-pin $EnrolledHostPinFile --identity $ApprovedPcIdentity `
+  --gpg $ApprovedGpgExe --gpg-home $OfflineRecoveryKeyring `
+  --owner-preflight-complete --prompt-for-ssh-passphrase
+```
+
+The independently retained receipt supplies both exact sizes and digests.
+The helper requires the writer's canonical v2 bytes and expected profile,
+validates all entries, and rejects duplicate fields, stages or snapshot
+timestamps. For the selected receipt it converts the epoch using the trusted
+offset and requires an exact date, hour, minute and second match with the
+artifact name. Other receipts can represent different historical offsets.
+The helper requires negotiated SFTP version 3 before opening the file and
+requests one read at a time, up to 16 KiB and the remaining ciphertext bytes.
+SSH/SFTP framing still uses library buffers. The pinned SFTP
+frame ceiling is 4 MiB + 1 KiB. Any overlong payload response fails
+before a local write. The one-byte EOF probe performs no write. GPG receives
+the verified ciphertext on stdin and its stdout flows through the same
+plain-byte cap and overflow probe. Publication requires GPG success,
+exact local size and SHA-256 for both files, a standalone database header,
+and read-only immutable SQLite `quick_check(1)`. The console unlock shares
+the SSH phase's 90-second sub-budget. GPG has a separate 90-second budget.
+Both are inside the four-minute application deadline. Console polling,
+cooperative network waits, pipe polling and the direct GPG wait check
+their deadlines. Cleanup can add up to two seconds per child or connection
+wait. Synchronous key import, process creation, filesystem calls and kernel
+I/O can outlive these timers. The helper checks the remaining budget after
+key import and before connecting. Child cleanup targets the direct GPG process.
+An error after successful publication can indicate incomplete staging
+cleanup. Check the destination locally before retrying.
+[AsyncSSH single-request SFTP reads](https://asyncssh.readthedocs.io/en/latest/api.html#asyncssh.SFTPClient.open) · [Windows pipe availability check](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-peeknamedpipe)
+
+#### Record synthetic acceptance before rollout
+
+1. Set `HOMEHUB_WD_TEST_TEMP_ROOT` to the owner-approved encrypted NTFS
+   test root with the private DACL described above. Run
+   `& $RecoveryPython -I -B .\tests\test_restore_wd_windows.py`. The suite
+   creates disposable children only under that root on Windows and skips
+   native cases if the root was not explicitly provided. The tool checks NTFS
+   and ACLs. The owner verifies that storage is encrypted. Require the native
+   reparse, ACL, caller-space, pipe/deadline and no-clobber cases to pass.
+   The suite uses fake SSH and an inert local child in place of GPG.
+   Qualification of the WD, pinned dependencies, approved identity and real
+   GPG remains separate. Linux runs the portable cases only. After approval
+   for a Windows synthetic harness with the exact locked wheels, use a
+   disposable protected P-256 identity and the native console with an inert
+   connection boundary. Confirm typed input stays hidden, a correct entry
+   loads the selected fixture key, and wrong input, Escape/Ctrl-C, timeout
+   and redirection stop before connection. Record outcomes without key or
+   passphrase material. Confirm the actual approved identity format and
+   compatibility only under a later exact owner-local authorization.
+2. For separately approved WD qualification, use a disposable fixture
+   view with no real replica access. For the historical 208-byte and
+   8,370-byte fixtures, use the 208-byte trusted cap and witness exact-size
+   success and oversized rejection with at most 208 local ciphertext
+   bytes written, a one-byte no-write probe and no output on rejection.
+   If a fixture cannot be presented at a valid artifact name without
+   changing the live namespace, qualify the bounded transport separately
+   in a reviewed disposable harness. The historical 208-byte fixture
+   size does not establish SQLite content. Separately qualify end-to-end
+   decryption, digest, quick check and publication using an approved
+   synthetic SQLite ciphertext and independently captured receipt.
+3. In separately approved disposable WD paths, verify PC read success and
+   create, write, rename, hard-link, symlink and remove denial. Verify
+   shell/PTY/forwarding denial and wrong-source rejection. Confirm the
+   Latitude writer can still stage, upload, verify and hard-link without
+   replacing files, and that admin recovery still works. Record sanitized
+   evidence, exact versions and negotiated algorithms. Keep source
+   integration, owner qualification, production activation, deployment,
+   restart, scheduling, retention deletion and Travel changes separately
+   gated.
+
+### Linux recovery procedure
+
 On a trusted PC, select the exact timestamped ciphertext through the
 authorized reader path. Use an independently preserved copy of the trusted
 source ledger from before any incident. Source provenance comes from that
