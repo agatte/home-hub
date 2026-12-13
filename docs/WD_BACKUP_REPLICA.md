@@ -10,35 +10,49 @@ and the separately authorized owner-local rollout. [Approval](https://github.com
 The local 04:30 job keeps its existing seven-day snapshots and offsite
 arrangement. The replica shares its `.backup.lock` only while copying the
 newest regular `home_hub_YYYYMMDD_HHMMSS.db` from `~/home-hub/data/backups`.
-It requires a valid host-local date, today's snapshot, an age of at most
-12 hours and no sidecars. It checks a private read-only copy with
+It requires today's host-local filename time in the 04:30–04:49:59 start
+window, an age of at most 12 hours, and no partial or journal sidecars for
+that snapshot. A missed window stops the attempt, even if a later manual
+snapshot is present. The window indicates the expected time of the file,
+since the current backup leaves no trusted record identifying which run
+created it or whether backend restoration and postflight succeeded. A manual
+snapshot inside that window cannot establish that the scheduled job ran. It
+checks a private read-only copy with
 `PRAGMA quick_check(1)`. The existing job publishes a verified DB before
 its optional backend restoration and health check. A replica receipt proves
 the snapshot roundtrip. Use the existing backup job's reporting for the
 outcome of backend restoration and the rest of that job.
 
 The replica runs under an independent lock. It checks both `travel-mode` and
-`returning-home` before work and around child commands. It kills its own child
-group on an observed marker, timeout or interruption. A remote command
-already accepted when Travel starts can still complete. The lifecycle
-authority and service startup stay with the existing host controller.
+`returning-home` across a stable observation of their parent directory. It
+checks again after child commands and before publication and success. A local
+guardian holds the replica lock while the child process group can write, and
+cancels it on a marker, timeout or CLI death. Each attempt has a unique scratch
+directory. This observes Travel without an atomic admission fence with the
+host controller. A remote command admitted before a transition can still
+complete. If strict exclusion is required, leave the schedule disabled until a
+separately reviewed coordination change is approved. Lifecycle authority and
+service startup stay with the existing host controller.
 
 The source cap is 512 MiB. Check capacity for two artifacts, up to about
-1.01 GiB total scratch. Staging requires an additional 128 MiB of free space
-and a small ciphertext allowance. The stage copy is
+1.01 GiB total scratch. Staging and each tool launch require 128 MiB of reserve
+in addition to the planned local writes. The download process receives a hard
+file-size limit equal to the trusted ciphertext size in the intent or receipt.
+GPG listing and encryption have their own output ceilings. The stage copy is
 budgeted 20 seconds under the shared lock, SQLite checking 30 seconds,
 each child at most 90 seconds and the run eight minutes. An abrupt power
 loss or SIGKILL can leave a mode-0400 or mode-0600 scratch file in the private
-state directory. The next invocation removes only the job's known scratch
-files under the replica lock. Put private state on owner-controlled local
-storage and use the rollback cleanup if the job will stay disabled.
+state directory. Once the replica lock is free, the next invocation removes
+only the job's known files in its private attempt directories and starts in a
+new directory. Use owner-controlled local storage. If the OS cannot reap a
+child blocked in kernel I/O, leave the run blocked until the OS releases it.
 
 ## Owner-local preflight and installation
 
 1. Obtain independent security and data-integrity review of the exact tree
    and the applicable CI. Use the existing approved `scripts/deploy.sh`
-   route for any authorized source deployment. This runbook does not
-   authorize a deploy or backend restart. Confirm the Latitude checkout
+   route for any authorized source deployment. Obtain separate exact
+   approval for any deployment step that restarts the backend. Confirm the Latitude checkout
    matches the reviewed deployed revision and the host is HOME.
 2. Reuse the approved .210-only SFTP identity, restricted account and
    independently verified host key from the fixture. Confirm the source
@@ -55,13 +69,15 @@ storage and use the rollback cleanup if the job will stay disabled.
    `hardlink@openssh.com`, publish a completed file atomically, and fail
    without changing an existing destination. Acknowledge that a dropped
    connection may outlive the client. Confirm batch errors are nonzero for
-   `mkdir`, `put`, `get`, `ln` and `rmdir`, and that unlinking staging
-   leaves the final file readable with identical bytes. Verify the negotiated
+   `mkdir`, `put`, `get` and `ln`, and that the final file reads back with
+   identical bytes. Verify the negotiated
    host key and authentication policy, scratch capacity, DB format, throughput
    and clock against the actual client/server versions. The previously accepted
    fixture proves encryption and independent recovery. This acceptance step
    covers the new publication protocol with the older server. If compatibility
    fails, leave the replica disabled and return to #97 for a reviewed change.
+   Acceptance also requires a capacity and reconciliation plan for retained
+   staging links and any uncertain partial upload. The job cannot clear them.
 4. As the Latitude backup operator, prepare the three input files locally
    using the existing approved identity and exported public key. Set
    `OWNER_SFTP_PRIVATE` to the path of the existing dedicated private
@@ -89,7 +105,14 @@ storage and use the rollback cleanup if the job will stay disabled.
    Create `$cfg/config.json` with mode 0600 using the following shape.
    Replace every placeholder locally. Independently match the full encryption
    **subkey** fingerprint to the owner-held recovery public-key record. Use its
-   uppercase hex characters. Keep the isolated GPG keyring public-only and
+   uppercase hex characters. The public-only ring must contain one usable
+   certification primary with no encryption capability of its own, at least one
+   user ID, and exactly one usable encryption-only subkey matching the pin.
+   Extra primaries, extra subkeys and additional restricted decryption subkeys
+   (GnuPG capability `r`) fail closed, including when unusable subkeys are listed.
+   Verify the installed GnuPG produces one public-key recipient packet for the
+   pinned subkey and integrity-protected ciphertext in the synthetic acceptance
+   run. Allow only the reviewed layout and CLI version. Keep
    the SSH identity directory free of adjacent certificates and default
    identities. The client uses the explicitly named identity, the one host pin,
    and hard-fails if batch authentication or strict host verification fails.
@@ -140,7 +163,10 @@ storage and use the rollback cleanup if the job will stay disabled.
    internal monitoring signal before accepting operation. In the existing
    private Uptime Kuma monitoring workflow, inspect `GET /health` at
    `backup_replica`. Review `status`, `last_result`, `last_attempt_at`,
-   `last_verified_snapshot_at`, `last_verified_at` and `age_seconds`.
+   `last_verified_snapshot_at`, `last_verified_at`, `age_seconds`,
+   `attempt_age_seconds`, `attempt_stale` and `snapshot_stale`. The age flags
+   are independent of the reason, so an old paused or failed attempt remains
+   visibly paused or failed while also showing its age.
    A missing record is `not_configured`. A failed, stale or invalid record
    calls for operator review. A successful snapshot ages to stale at
    30 hours. Travel reports `paused` when the scheduled job observes it.
@@ -153,18 +179,24 @@ Only ciphertext goes over SFTP. The job durably journals an intent before
 requesting exclusive creation of a unique staging directory. It verifies a
 download of the completed upload against the local ciphertext, attempts a
 no-replace hard link, and verifies the final download before recording a
-receipt. It cleans only its exact authorized staging entry and rechecks the
-final bytes after staging is gone before reporting CLI success. The journal
-binds the namespace profile, selected snapshot and ciphertext sizes and
-SHA-256 digests to the source verification time. A retry confirms the actual
+receipt. The job retains the staging link and records its exact stage ID in
+the v2 journal. There are no remote remove or rename commands. The journal
+binds the namespace profile, selected snapshot, stage, and ciphertext sizes
+and SHA-256 digests to the source verification time. A retry confirms the actual
 download bytes against journal evidence. Matching names alone establish
 neither ownership nor success.
 
-An ambiguous stage creation, unknown existing final, stale unpublished
-intent, or unconfirmed staging cleanup can hold the job. Preserve
-`receipts.json` and the old files. Review the exact phase and owned namespace
-with the owner before reconciling that particular stage or duplicate. Avoid
-resetting the journal or overwriting a final to make an alert go green.
+An ambiguous stage creation, unreadable or mismatched stage, unknown existing
+final, or stale unpublished intent can hold the job. Preserve `receipts.json`
+and all remote objects. The ledger bounds tracked receipts and their stages
+to 128, plus an outstanding intent only while below that limit. Successful
+staging and final names are hard links to one payload on a compatible WD, so
+each stage retains a name and inode reference with storage consequences when
+either name is removed later. Before enabling any standing schedule, the owner
+must approve an exact reconciliation and storage plan. Verify the exact
+journal stage and both remote identities through the approved operator path.
+Any unlink requires its own review of ownership and the verification-to-unlink
+race, then explicit approval. Preserve old ledgers for restore provenance.
 A changed target host pin or recipient requires separate reviewed enrollment
 and retention handling for the prior receipts. A host timezone change also
 requires reviewing the snapshot-time and receipt mapping before retrying.
@@ -208,7 +240,7 @@ if Path(ledger).stat().st_size > 128 * 1024:
     raise SystemExit("Unexpected receipt ledger size")
 receipt_file = json.loads(Path(ledger).read_bytes())
 receipt = receipt_file.get("receipts", {}).get(artifact.removesuffix(".gpg"))
-if (receipt_file.get("version") != 1 or not isinstance(receipt, dict)
+if (receipt_file.get("version") != 2 or not isinstance(receipt, dict)
         or receipt.get("name") != artifact.removesuffix(".gpg")
         or type(receipt.get("snapshot_at")) is not int
         or type(receipt.get("verified_at")) is not int
@@ -234,7 +266,6 @@ gpg --no-options --homedir "$RECOVERY_GPG_HOME" --no-auto-key-retrieve \
   --output "$restore_dir/restored.db" --decrypt "$restore_dir/cipher.gpg"
 python3 "$restore_dir/verify.py" "$RECEIPTS" "$artifact" "$restore_dir/restored.db" plain
 ```
-
 Treat partial decrypted output as sensitive and discard it through the PC's
 approved local procedure if decrypt or either check fails. On success record
 only sanitized evidence on #97, preserve the offline key custody, and clean
@@ -266,8 +297,9 @@ invocation and its possible retry finish before withdrawing the configuration.
 The scheduled pair has a 19-minute run budget including the retry delay.
 Confirm the original 04:30 and offsite arrangements in the existing schedule.
 Preserve WD objects, trusted receipts and offline recovery custody. If this
-job has run, quiesce it and withdraw the status and known local scratch paths
-under its own lock. Leave unexpected entries for owner inspection.
+job has run, quiesce it and withdraw its status under the replica lock. Check
+for an abandoned private attempt and handle its plaintext with the approved
+owner-local cleanup. Keep the receipt ledger and any uncertain stage intact.
 
 ```bash
 umask 077
@@ -275,14 +307,16 @@ state="$HOME/.local/state/home-hub/backup-replica"
 if [ -f "$state/replica.lock" ]; then
   (
     /usr/bin/flock -n 9 || exit 1
-    /usr/bin/rm -f -- "$state/status.json" "$state/status.new" \
-      "$state/scratch/snapshot.db" "$state/scratch/ciphertext.gpg" \
-      "$state/scratch/downloaded.gpg" "$state/scratch/gpg-list"
+    /usr/bin/rm -f -- "$state/status.json" "$state/status.new"
+    if [ -d "$state/scratch" ] && [ ! -L "$state/scratch" ]; then
+      /usr/bin/find -P "$state/scratch" -maxdepth 2 -mindepth 1 -print
+    fi
   ) 9<"$state/replica.lock"
 fi
 ```
 
 A source rollback, if needed, uses the established approved deployment route.
+Obtain exact approval for any restart that rollback would cause.
 Host transition markers have their existing authority. Firmware, WD reboot
 and route persistence, obsolete OS and disk health remain outside this
 rollout. #97 closes after the original revised operational acceptance and

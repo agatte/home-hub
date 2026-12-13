@@ -12,7 +12,7 @@ STATUS_LIMIT = 1024
 RESULTS = frozenset({
     "running", "verified", "paused", "source_busy", "snapshot_missing", "snapshot_stale",
     "snapshot_invalid", "configuration_invalid", "state_invalid", "encryption_failed",
-    "transfer_failed", "publication_uncertain", "cleanup_uncertain", "timeout",
+    "transfer_failed", "publication_uncertain", "stage_uncertain", "cleanup_uncertain", "timeout",
     "interrupted", "local_io_failed",
 })
 
@@ -74,6 +74,7 @@ def backup_replica_status(directory: Path | None = None, *, now: int | None = No
     summary = {
         "status": "not_configured", "last_result": None, "last_attempt_at": None,
         "last_verified_snapshot_at": None, "last_verified_at": None, "age_seconds": None,
+        "attempt_age_seconds": None, "attempt_stale": None, "snapshot_stale": None,
     }
     if os.name != "posix":
         return summary
@@ -94,16 +95,21 @@ def backup_replica_status(directory: Path | None = None, *, now: int | None = No
     result = record["result"]
     snapshot = record["snapshot_at"]
     age = now - snapshot if snapshot else None
+    attempt_age = now - record["attempt_at"]
+    attempt_stale = attempt_age >= (10 * 60 if result == "running" else STATUS_STALE_AFTER)
+    snapshot_stale = age >= STATUS_STALE_AFTER if age is not None else None
     status = {
         "verified": "verified", "paused": "paused", "running": "running",
         "snapshot_stale": "stale", "snapshot_missing": "stale",
     }.get(result, "failed")
-    if status == "verified" and age >= STATUS_STALE_AFTER:
+    if status == "verified" and snapshot_stale:
         status = "stale"
-    if status == "running" and now - record["attempt_at"] >= 10 * 60:
+    if status == "running" and attempt_stale:
         status = "failed"
     return {
         "status": status, "last_result": result, "last_attempt_at": utc(record["attempt_at"]),
         "last_verified_snapshot_at": utc(snapshot), "last_verified_at": utc(record["verified_at"]),
         "age_seconds": age,
+        "attempt_age_seconds": attempt_age, "attempt_stale": attempt_stale,
+        "snapshot_stale": snapshot_stale,
     }

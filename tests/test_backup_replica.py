@@ -21,10 +21,13 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="Latitude POSIX backu
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/replicate-db.py"
 FINGERPRINT = "1" * 40
-NOW = 1796126400
+NOW = int(datetime(2026, 12, 1, 4, 48, tzinfo=timezone.utc).timestamp())
 RUN_CLI = """
 import importlib.util
+import os
+import shutil
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 spec = importlib.util.spec_from_file_location('replica', sys.argv[1])
 module = importlib.util.module_from_spec(spec)
@@ -35,6 +38,32 @@ if sys.argv[3] == 'short':
     module.OP_SECONDS = 0.6
 if sys.argv[3] == 'full_disk':
     module.os.statvfs = lambda _: SimpleNamespace(f_bavail=0, f_frsize=4096)
+if sys.argv[3] == 'low-before-get':
+    def disk(_):
+        trace = (Path.home() / 'trace').read_text()
+        available = 32769 if '"put"' in trace else 1000000
+        return SimpleNamespace(f_bavail=available, f_frsize=4096)
+    module.os.statvfs = disk
+if sys.argv[3].startswith('replace-'):
+    original = os.open
+    target = '.backup.lock' if sys.argv[3] == 'replace-lock' else '.db'
+    def replace_at_open(path, *args, **kwargs):
+        if str(path).endswith(target):
+            path = Path(path)
+            moved = path.with_name('prior-' + path.name)
+            if not moved.exists():
+                path.rename(moved)
+                shutil.copy2(moved, path)
+        return original(path, *args, **kwargs)
+    module.os.open = replace_at_open
+if sys.argv[3] == 'rename-travel':
+    original_lstat = Path.lstat
+    def lstat_with_rename(path, *args, **kwargs):
+        if path.name == 'travel-mode':
+            path.with_name('returning-home').rename(path)
+            raise FileNotFoundError()
+        return original_lstat(path, *args, **kwargs)
+    Path.lstat = lstat_with_rename
 sys.argv = sys.argv[1:2] + sys.argv[4:]
 sys.exit(module.main())
 """
@@ -42,6 +71,7 @@ FAKE = r"""#!/usr/bin/python3
 import fcntl
 import json
 import os
+import resource
 import shutil
 import sys
 import time
@@ -55,13 +85,25 @@ if kind == 'gpg':
     # The backup writer must be able to lock its own inode during GPG.
     with (home / 'home-hub/data/backups/.backup.lock').open('rb') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    assert {'--no-options', '--no-autostart', '--no-auto-key-retrieve', '--no-encrypt-to'} <= set(args)
+    assert {'--no-options', '--no-autostart', '--no-auto-key-retrieve', '--no-encrypt-to',
+            '--no-default-recipient'} <= set(args)
     with (home / 'trace').open('a') as log:
         print(json.dumps(['gpg', *args]), file=log)
     if '--list-keys' in args:
-        print('pub:u:2048:1:ID:0:0:::::scESC:')
+        assert 'show-unusable-uids,show-unusable-subkeys' in args
+        primary_capabilities = 'sceESC' if mode == 'primary-encrypt' else 'scESC'
+        print('pub:u:2048:1:ID:0:0:::::' + primary_capabilities + ':')
+        print('fpr:::::::::' + '3' * 40 + ':')
+        print('uid:u::::::::fixture:')
         print('sub:u:2048:1:ID:0:0:::::e:')
         print('fpr:::::::::' + ('2' if mode == 'wrong-key' else '1') * 40 + ':')
+        if mode in ('extra-encrypt', 'restricted-adsk', 'extra-primary', 'unexpected-layout'):
+            kind, capability = {
+                'extra-encrypt': ('sub', 'e'), 'restricted-adsk': ('sub', 'r'),
+                'extra-primary': ('pub', 'sc'), 'unexpected-layout': ('grp', ''),
+            }[mode]
+            print(kind + ':u:2048:1:ID:0:0:::::' + capability + ':')
+            print('fpr:::::::::' + '4' * 40 + ':')
         sys.exit(0)
     assert args[args.index('--recipient') + 1] == '1' * 40 + '!'
     assert '--force-mdc' in args and '--encrypt' in args
@@ -88,8 +130,15 @@ for line in sys.stdin:
     if mode == 'wrong-host':
         print('fixture-secret raw failure', file=sys.stderr)
         sys.exit(1)
-    if mode == 'timeout':
+    if mode in ('timeout', 'spawn-timeout'):
         (home / 'child-pid').write_text(str(os.getpid()))
+        (home / 'child-cwd').write_text(str(Path.cwd()))
+        if mode == 'spawn-timeout':
+            child = os.fork()
+            if child == 0:
+                time.sleep(100)
+                os._exit(0)
+            (home / 'grandchild-pid').write_text(str(child))
         time.sleep(100)
     verb, *operands = line.strip().split()
     for operand in operands:
@@ -113,22 +162,29 @@ for line in sys.stdin:
                 shutil.copyfile(operands[0], item)
         elif verb == 'get':
             src = remote(operands[0])
+            if mode == 'oversized-final' and src.name != 'payload.gpg':
+                wanted = src.stat().st_size
+                assert resource.getrlimit(resource.RLIMIT_FSIZE) == (wanted, wanted)
+                dest = Path(operands[1])
+                try:
+                    dest.write_bytes(src.read_bytes() + b'x' * 8192)
+                except OSError:
+                    assert dest.stat().st_size <= wanted
+                    (home / 'limit-proof').touch()
+                    sys.exit(1)
+                assert False, 'oversized download succeeded'
             if mode == 'short-final-get' and not src.name == 'payload.gpg':
                 Path(operands[1]).write_bytes(src.read_bytes()[:12])
             else:
                 shutil.copyfile(src, operands[1])
+            if mode == 'travel-after-final' and src.name != 'payload.gpg':
+                (home / '.local/state/home-hub/travel-mode').touch()
         elif verb == 'ln':
             if mode == 'link-fail':
                 sys.exit(1)
             os.link(*(remote(item) for item in operands))
             if mode == 'link-lost':
                 sys.exit(1)
-        elif verb == '-rm':
-            remote(operands[0]).unlink(missing_ok=True)
-        elif verb == 'rmdir':
-            if mode == 'cleanup-fail':
-                sys.exit(1)
-            remote(operands[0]).rmdir()
         else:
             assert False, line
     except (FileExistsError, FileNotFoundError):
@@ -191,10 +247,8 @@ def snapshot(lane, timestamp=NOW - 60, *, path=None):
     return path
 
 
-def run(lane, *args, result="verified", now=NOW, scenario="normal", direct=False):
-    command = [sys.executable, str(SCRIPT)] if direct else [
-        sys.executable, "-c", RUN_CLI, str(SCRIPT), str(now), scenario,
-    ]
+def run(lane, *args, result="verified", now=NOW, scenario="normal"):
+    command = [sys.executable, "-c", RUN_CLI, str(SCRIPT), str(now), scenario]
     process = subprocess.run(
         [*command, *args], env=lane.env, capture_output=True, text=True, timeout=15, check=False,
     )
@@ -218,18 +272,18 @@ def journal(lane):
 
 
 def test_publish_and_confirm_existing_bytes_idempotently(lane):
-    local = snapshot(lane, int(time.time()))
-    run(lane, direct=True)
+    local = snapshot(lane)
+    run(lane)
     remote = lane.remote / (local.name + ".gpg")
     receipt = journal(lane)["receipts"][local.name]
     assert receipt["cipher_sha256"] == hashlib.sha256(remote.read_bytes()).hexdigest()
     assert receipt["plain_sha256"] == hashlib.sha256(local.read_bytes()).hexdigest()
     assert journal(lane)["pending"] is None
     assert list(lane.state.joinpath("scratch").iterdir()) == []
-    assert {p.name for p in lane.remote.iterdir()} == {remote.name}
-    assert remote.stat().st_nlink == 1
+    stage = lane.remote / (".stage-" + receipt["stage"]) / "payload.gpg"
+    assert remote.samefile(stage) and remote.stat().st_nlink == 2
     before = len(trace(lane))
-    run(lane, direct=True)
+    run(lane)
     assert trace(lane)[before:] == [
         ["get", f"/files/homehub-replica-v1/{remote.name}", "downloaded.gpg"],
     ]
@@ -255,6 +309,7 @@ def test_locks_are_independent(lane, which, expected):
     ("stale", "snapshot_stale"),
     ("future", "snapshot_stale"),
     ("partial", "snapshot_missing"),
+    ("off-schedule", "snapshot_missing"),
     ("symlink", "snapshot_invalid"),
     ("hardlink", "snapshot_invalid"),
     ("sidecar", "snapshot_invalid"),
@@ -268,6 +323,8 @@ def test_rejects_an_ineligible_source(lane, kind, expected):
         snapshot(lane, NOW - 86400 if kind == "stale" else NOW + 60)
     elif kind == "partial":
         snapshot(lane, path=lane.source / (name_at(NOW - 60) + ".partial"))
+    elif kind == "off-schedule":
+        snapshot(lane, NOW - 3600)
     elif kind == "symlink":
         (lane.source / name_at(NOW - 60)).symlink_to(snapshot(lane, path=lane.home / "elsewhere"))
     elif kind == "hardlink":
@@ -293,12 +350,48 @@ def test_rejects_an_ineligible_source(lane, kind, expected):
     assert trace(lane) == []
 
 
+@pytest.mark.parametrize("scenario", ["replace-lock", "replace-snapshot"])
+def test_opened_inode_must_match_selection(lane, scenario):
+    snapshot(lane)
+    run(lane, scenario=scenario, result="snapshot_invalid")
+    assert trace(lane) == []
+
+
 @pytest.mark.parametrize("marker", ["travel-mode", "returning-home"])
 def test_travel_does_not_contact_transport(lane, marker):
     snapshot(lane)
     (lane.state.parent / marker).symlink_to(lane.home / "missing")
     run(lane, result="paused")
     assert trace(lane) == []
+
+
+def test_marker_rename_across_absent_observations_fails_closed(lane):
+    snapshot(lane)
+    (lane.state.parent / "returning-home").touch()
+    run(lane, scenario="rename-travel", result="paused")
+    assert (lane.state.parent / "travel-mode").exists()
+    assert trace(lane) == []
+
+
+def test_travel_after_download_prevents_verified_receipt(lane):
+    snapshot(lane)
+    set_mode(lane, "travel-after-final")
+    run(lane, result="paused")
+    assert not journal(lane)["receipts"]
+    assert journal(lane)["pending"]["phase"] == "ready"
+    assert backup_replica_status(lane.state, now=NOW)["status"] == "paused"
+    (lane.state.parent / "travel-mode").unlink()
+    set_mode(lane, "")
+    run(lane)
+
+
+@pytest.mark.parametrize("mode", ["primary-encrypt", "extra-encrypt", "restricted-adsk",
+                                "extra-primary", "unexpected-layout"])
+def test_gpg_rejects_any_unexpected_recipient_layout(lane, mode):
+    snapshot(lane)
+    set_mode(lane, mode)
+    run(lane, result="encryption_failed")
+    assert [row[0] for row in trace(lane)] == ["gpg"]
 
 
 def test_wrong_key_and_secret_material_fail_before_transfer(lane):
@@ -321,11 +414,19 @@ def test_insufficient_local_space_stops_before_staging(lane):
     assert hashlib.sha256(local.read_bytes()).hexdigest() == digest
 
 
+def test_receipt_size_reserve_is_checked_again_before_download(lane):
+    snapshot(lane)
+    run(lane, result="local_io_failed", scenario="low-before-get")
+    assert [row[0] for row in trace(lane)] == ["gpg", "gpg", "mkdir", "put"]
+    assert journal(lane)["pending"]["phase"] == "allocated"
+    run(lane)
+
+
 def test_wrong_host_reservation_retries_without_fallback(lane):
     snapshot(lane)
     set_mode(lane, "wrong-host")
-    run(lane, result="cleanup_uncertain")
-    reserved = journal(lane)["pending"]["stage"]
+    run(lane, result="stage_uncertain")
+    reserved = journal(lane)["pending"]["record"]["stage"]
     assert [row[0] for row in trace(lane)] == ["gpg", "gpg", "mkdir"]
     assert not list(lane.remote.iterdir())
     set_mode(lane, "")
@@ -336,25 +437,31 @@ def test_wrong_host_reservation_retries_without_fallback(lane):
 def test_unacknowledged_mkdir_is_never_treated_as_owned(lane):
     snapshot(lane)
     set_mode(lane, "lost-mkdir")
-    run(lane, result="cleanup_uncertain")
+    run(lane, result="stage_uncertain")
     preexisting = next(lane.remote.iterdir()) / "payload.gpg"
     preexisting.write_bytes(b"foreign")
     set_mode(lane, "")
-    run(lane, result="cleanup_uncertain")
+    run(lane, result="stage_uncertain")
     assert preexisting.read_bytes() == b"foreign"
     assert {row[0] for row in trace(lane)} == {"gpg", "mkdir"}
 
 
 @pytest.mark.parametrize("mode", ["bad-upload", "short-put"])
-def test_partial_upload_is_never_published_and_retry_uses_owned_scratch(lane, mode):
+def test_partial_upload_is_never_published_or_removed(lane, mode):
     local = snapshot(lane)
     set_mode(lane, mode)
-    run(lane, result="transfer_failed")
+    run(lane, result="transfer_failed" if mode == "short-put" else "stage_uncertain")
     assert not (lane.remote / (local.name + ".gpg")).exists()
     assert "ln" not in {row[0] for row in trace(lane)}
     assert not journal(lane)["receipts"]
-    set_mode(lane, "")
-    run(lane)
+    pending = journal(lane)["pending"]
+    path = lane.remote / (".stage-" + pending["record"]["stage"]) / "payload.gpg"
+    path.write_bytes(b"replaced")
+    run(lane, result="stage_uncertain")
+    path.unlink()
+    run(lane, result="stage_uncertain")
+    assert journal(lane)["pending"] == pending
+    assert {row[0] for row in trace(lane)} == {"gpg", "mkdir", "put", "get"}
     assert len(list(lane.remote.iterdir())) == 1
 
 
@@ -395,17 +502,58 @@ def test_truncated_final_readback_prevents_receipt_and_can_resume(lane):
     assert sum(row[0] == "ln" for row in trace(lane)) == 1
 
 
-def test_success_receipt_is_durable_before_cleanup_retry(lane):
-    local = snapshot(lane)
-    set_mode(lane, "cleanup-fail")
-    run(lane, result="cleanup_uncertain")
-    assert local.name in journal(lane)["receipts"]
-    assert journal(lane)["pending"]["phase"] == "cleanup"
-    assert backup_replica_status(lane.state, now=NOW)["status"] == "failed"
+def test_oversized_final_download_is_enforced_by_hard_file_limit(lane):
+    snapshot(lane)
+    set_mode(lane, "oversized-final")
+    run(lane, result="publication_uncertain")
+    assert (lane.home / "limit-proof").exists()
+    assert not journal(lane)["receipts"]
     run(lane, "--retention-plan", result="state_invalid")
     set_mode(lane, "")
     run(lane)
     assert sum(row[0] == "ln" for row in trace(lane)) == 1
+
+
+def test_sigkill_owner_stops_group_and_uses_fresh_scratch(lane):
+    snapshot(lane)
+    set_mode(lane, "spawn-timeout")
+    process = subprocess.Popen(
+        [sys.executable, "-c", RUN_CLI, str(SCRIPT), str(NOW), "normal"], env=lane.env,
+    )
+    try:
+        grandchild = lane.home / "grandchild-pid"
+        for _ in range(100):
+            if grandchild.exists() and grandchild.read_text():
+                break
+            time.sleep(0.02)
+        assert grandchild.exists()
+        abandoned = Path((lane.home / "child-cwd").read_text())
+        pids = [int((lane.home / name).read_text()) for name in ("child-pid", "grandchild-pid")]
+    finally:
+        process.kill()
+        process.wait(timeout=5)
+    with (lane.state / "replica.lock").open("rb") as lock:
+        for _ in range(100):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.02)
+        else:
+            pytest.fail("guardian did not release replica lock")
+    for pid in pids:
+        record = Path(f"/proc/{pid}/stat")
+        try:
+            assert record.read_text().split(") ", 1)[1][0] == "Z"
+        except FileNotFoundError:
+            pass
+    assert abandoned.is_dir()
+    set_mode(lane, "timeout")
+    run(lane, result="timeout", scenario="short")
+    assert Path((lane.home / "child-cwd").read_text()) != abandoned
+    assert not abandoned.exists()
+    set_mode(lane, "")
+    run(lane)
 
 
 def test_timeout_reaps_child_and_cleans_local_scratch(lane):
@@ -466,7 +614,8 @@ def test_retention_boundaries_and_foreign_objects(lane):
     latest = next(iter(value["receipts"].values()))
     latest_bytes = (lane.remote / (latest["name"] + ".gpg")).read_bytes()
     for age in (30 * 86400 - 1, 30 * 86400, 30 * 86400 + 1):
-        item = {**latest, "name": name_at(NOW - age), "snapshot_at": NOW - age}
+        item = {**latest, "name": name_at(NOW - age), "snapshot_at": NOW - age,
+                "stage": f"{age:032x}"}
         value["receipts"][item["name"]] = item
         (lane.remote / (item["name"] + ".gpg")).write_bytes(latest_bytes)
     private_write(lane.state / "receipts.json", value)
@@ -480,7 +629,7 @@ def test_retention_boundaries_and_foreign_objects(lane):
     }
     assert [row[0] for row in trace(lane)[before:]] == ["get", "get"]
     assert foreign.read_bytes() == b"foreign"
-    assert len(list(lane.remote.iterdir())) == 5
+    assert len(list(lane.remote.iterdir())) == 6
     (lane.remote / plan["candidates"][0]).write_bytes(b"corrupt")
     assert run(lane, "--retention-plan", result="publication_uncertain") == {
         "result": "publication_uncertain",
@@ -498,9 +647,10 @@ def test_status_is_bounded_and_sanitized(lane):
     health = backup_replica_status(lane.state, now=NOW)
     assert health == {
         "status": "verified", "last_result": "verified",
-        "last_attempt_at": "2026-12-01T12:00:00+00:00",
-        "last_verified_snapshot_at": "2026-12-01T11:59:00+00:00",
-        "last_verified_at": "2026-12-01T12:00:00+00:00", "age_seconds": 60,
+        "last_attempt_at": "2026-12-01T04:48:00+00:00",
+        "last_verified_snapshot_at": "2026-12-01T04:47:00+00:00",
+        "last_verified_at": "2026-12-01T04:48:00+00:00", "age_seconds": 60,
+        "attempt_age_seconds": 0, "attempt_stale": False, "snapshot_stale": False,
     }
     assert backup_replica_status(lane.state, now=NOW + 31 * 3600)["status"] == "stale"
     local.unlink()
@@ -508,6 +658,11 @@ def test_status_is_bounded_and_sanitized(lane):
     failed = backup_replica_status(lane.state, now=NOW)
     assert failed["status"] == "stale" and failed["age_seconds"] == 60
     assert failed["last_verified_at"] == health["last_verified_at"]
+    (lane.state.parent / "travel-mode").touch()
+    run(lane, result="paused")
+    paused = backup_replica_status(lane.state, now=NOW + 31 * 3600)
+    assert paused["status"] == paused["last_result"] == "paused"
+    assert paused["attempt_stale"] and paused["snapshot_stale"]
     for bad in ({"recipient": "sensitive"}, "x" * 1025):
         private_write(status, bad)
         assert backup_replica_status(lane.state, now=NOW)["status"] == "invalid"
@@ -533,7 +688,7 @@ async def test_optional_replica_summary_only_on_internal_health(lane, monkeypatc
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(bootstrap_ready=True)))
     snapshot(lane)
     set_mode(lane, "wrong-host")
-    run(lane, result="cleanup_uncertain")
+    run(lane, result="stage_uncertain")
     internal = await health.health_check(request)
     assert internal["backup_replica"]["status"] == "failed"
     assert internal["status"] == "healthy"

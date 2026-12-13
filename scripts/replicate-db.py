@@ -10,15 +10,17 @@ import json
 import os
 import re
 import resource
+import select
 import shutil
 import signal
 import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, time as wall_time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -34,12 +36,12 @@ NAMESPACE = "/files/homehub-replica-v1"
 SNAPSHOT = re.compile(r"home_hub_([0-9]{8}_[0-9]{6})\.db")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 MAX_DB = 512 * 1024**2
-MAX_CIPHER = MAX_DB + 2 * 1024**2
 DISK_RESERVE = 128 * 1024**2
 MAX_RECORD = 128 * 1024
 MAX_RECEIPTS = 128
 CHUNK = 1024**2
 MAX_AGE = 12 * 60 * 60
+SNAPSHOT_WINDOW = (wall_time(4, 30), wall_time(4, 50))
 RETENTION_AGE = 30 * 24 * 60 * 60
 PLAN_LIMIT = 8
 RUN_SECONDS = 8 * 60
@@ -59,10 +61,20 @@ def snapshot_datetime(name):
 
 
 def fresh(snapshot_at, now):
+    recorded = datetime.fromtimestamp(snapshot_at)
     return (
         0 <= now - snapshot_at <= MAX_AGE
-        and datetime.fromtimestamp(snapshot_at).date() == datetime.fromtimestamp(now).date()
+        and in_window(recorded)
+        and recorded.date() == datetime.fromtimestamp(now).date()
     )
+
+
+def in_window(recorded):
+    return SNAPSHOT_WINDOW[0] <= recorded.time() < SNAPSHOT_WINDOW[1]
+
+
+def same_inode(left, right):
+    return (left.st_dev, left.st_ino) == (right.st_dev, right.st_ino)
 
 
 def regular(info):
@@ -79,14 +91,25 @@ def private_dir(path, *, create=False):
 
 @contextlib.contextmanager
 def lock(path, *, shared=False):
+    try:
+        initial = path.lstat()
+    except FileNotFoundError:
+        if shared:
+            raise
+        initial = None
     flags = os.O_RDONLY if shared else os.O_RDWR | os.O_CREAT
     fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         info = os.fstat(fd)
-        if not regular(info) or info.st_mode & (0o022 if shared else 0o077):
+        if (not regular(info) or info.st_mode & (0o022 if shared else 0o077)
+                or initial is not None and not same_inode(initial, info)):
             raise ValueError("unsafe lock")
         fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        if not same_inode(path.lstat(), info):
+            raise ValueError("replaced lock")
         yield
+        if not same_inode(path.lstat(), info):
+            raise ValueError("replaced lock")
     finally:
         os.close(fd)
 
@@ -115,6 +138,17 @@ def clear_scratch(path):
             entries.add(entry.name)
     for name in entries:
         (path / name).unlink()
+    path.rmdir()
+
+
+def discard_abandoned_attempts(root):
+    with os.scandir(root) as entries:
+        for number, entry in enumerate(entries):
+            if number >= 8 or not re.fullmatch(r"attempt-[0-9a-f]{32}", entry.name):
+                raise Failure("state_invalid")
+            directory = Path(entry.path)
+            private_dir(directory)
+            clear_scratch(directory)
 
 
 def stage_snapshot(source, staged, deadline):
@@ -126,7 +160,11 @@ def stage_snapshot(source, staged, deadline):
                 or directory.st_mode & 0o022):
             raise ValueError("unsafe snapshot directory")
         with lock(source / ".backup.lock", shared=True):
+            if not same_inode(directory, source.lstat()):
+                raise ValueError("replaced backup directory")
             identity = copy_latest_snapshot(source, staged, min(deadline, time.monotonic() + 20))
+            if not same_inode(directory, source.lstat()):
+                raise ValueError("replaced backup directory")
     except BlockingIOError:
         raise Failure("source_busy") from None
     except FileNotFoundError:
@@ -146,7 +184,7 @@ def copy_latest_snapshot(source, staged, deadline):
             if not SNAPSHOT.fullmatch(entry.name):
                 continue
             recorded = snapshot_datetime(entry.name)
-            if candidate is None or recorded > candidate[0]:
+            if in_window(recorded) and (candidate is None or recorded > candidate[0]):
                 candidate = (recorded, entry.name)
     if candidate is None:
         raise Failure("snapshot_missing")
@@ -158,19 +196,22 @@ def copy_latest_snapshot(source, staged, deadline):
         raise Failure("snapshot_invalid")
     if not fresh(snapshot_at, int(now)):
         raise Failure("snapshot_stale")
-    if not regular((source / name).lstat()):
+    initial = (source / name).lstat()
+    if not regular(initial):
         raise Failure("snapshot_invalid")
+    sidecars = [source / (name + suffix) for suffix in (
+        "-wal", "-shm", "-journal", ".partial", ".partial-journal",
+    )]
+    fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
     fd = os.open(source / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as original:
         before = os.fstat(original.fileno())
         if (not regular(before) or not 0 < before.st_size <= MAX_DB
                 or before.st_mtime < snapshot_at - 2 or before.st_mtime > now + 2
-                or any(os.path.lexists(source / (name + suffix))
-                       for suffix in ("-wal", "-shm", "-journal"))):
+                or any(getattr(initial, field) != getattr(before, field) for field in fields)
+                or any(os.path.lexists(path) for path in sidecars)):
             raise Failure("snapshot_invalid")
-        disk = os.statvfs(staged.parent)
-        if disk.f_bavail * disk.f_frsize < 2 * before.st_size + DISK_RESERVE + 4 * CHUNK:
-            raise Failure("local_io_failed")
+        require_space(staged.parent, 2 * before.st_size + 4 * CHUNK)
         copied = 0
         with staged.open("xb") as target:
             while data := original.read(CHUNK):
@@ -182,11 +223,12 @@ def copy_latest_snapshot(source, staged, deadline):
                 target.write(data)
         after = os.fstat(original.fileno())
         current = (source / name).lstat()
-        fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
-        if copied != before.st_size or any(
-            getattr(before, field) != getattr(observed, field)
-            for observed in (after, current) for field in fields
-        ):
+        if time.monotonic() >= deadline:
+            raise Failure("timeout")
+        if (copied != before.st_size or any(os.path.lexists(path) for path in sidecars) or any(
+                    getattr(before, field) != getattr(observed, field)
+                    for observed in (after, current) for field in fields
+                )):
             raise Failure("snapshot_invalid")
         staged.chmod(0o400)
     return name, snapshot_at
@@ -237,7 +279,7 @@ def file_evidence(path, limit, deadline):
 def valid_receipt(record, now):
     if not isinstance(record, dict) or set(record) != {
         "name", "snapshot_at", "plain_size", "plain_sha256", "cipher_size", "cipher_sha256",
-        "verified_at",
+        "verified_at", "stage",
     }:
         return False
     integers = ("plain_size", "cipher_size", "snapshot_at")
@@ -251,9 +293,11 @@ def valid_receipt(record, now):
     return (
         0 < epoch <= now
         and datetime.fromtimestamp(epoch) == snapshot_datetime(name)
+        and in_window(datetime.fromtimestamp(epoch))
         and (verified is None or type(verified) is int and epoch <= verified <= now)
+        and isinstance(record["stage"], str) and re.fullmatch(r"[0-9a-f]{32}", record["stage"])
         and 0 < record["plain_size"] <= MAX_DB
-        and 0 < record["cipher_size"] <= MAX_CIPHER
+        and 0 < record["cipher_size"] <= record["plain_size"] + 2 * CHUNK
         and all(isinstance(record[k], str) and SHA256.fullmatch(record[k])
                 for k in ("plain_sha256", "cipher_sha256"))
     )
@@ -263,10 +307,10 @@ def load_journal(path, profile):
     try:
         value = decode_private_json(read_private_bytes(path, MAX_RECORD))
     except FileNotFoundError:
-        return {"version": 1, "profile": profile, "receipts": {}, "pending": None}
+        return {"version": 2, "profile": profile, "receipts": {}, "pending": None}
     now = int(time.time())
     if (not isinstance(value, dict) or set(value) != {"version", "profile", "receipts", "pending"}
-            or type(value["version"]) is not int or value["version"] != 1
+            or type(value["version"]) is not int or value["version"] != 2
             or value["profile"] != profile):
         raise ValueError("unknown receipt provenance")
     receipts = value["receipts"]
@@ -275,67 +319,144 @@ def load_journal(path, profile):
         for name, record in receipts.items()
     ):
         raise ValueError("invalid receipt")
+    stages = {record["stage"] for record in receipts.values()}
+    if len(stages) != len(receipts):
+        raise ValueError("duplicate stage receipt")
     pending = value["pending"]
     if pending is not None:
-        if (not isinstance(pending, dict) or set(pending) != {"stage", "phase", "record"}
-                or not isinstance(pending["stage"], str)
-                or not re.fullmatch(r"[0-9a-f]{32}", pending["stage"])
-                or pending["phase"] not in ("reserve", "allocated", "ready", "cleanup")
+        if (not isinstance(pending, dict) or set(pending) != {"phase", "record"}
+                or pending["phase"] not in ("reserve", "allocated", "ready")
                 or not valid_receipt(pending["record"], now)):
             raise ValueError("invalid publication intent")
         record = pending["record"]
-        stored = receipts.get(record["name"])
-        if record["verified_at"] is None:
-            if stored is not None or len(receipts) >= MAX_RECEIPTS:
-                raise ValueError("invalid receipt transition")
-        elif pending["phase"] != "cleanup" or stored != record:
+        if (record["verified_at"] is not None or record["name"] in receipts
+                or record["stage"] in stages or len(receipts) >= MAX_RECEIPTS):
             raise ValueError("invalid receipt transition")
     return value
 
 
 def lifecycle_home():
     lifecycle = Path.home() / ".local/state/home-hub"
-    # A symlink or inaccessible marker is also reason to stand down.
-    for name in ("travel-mode", "returning-home"):
-        try:
-            (lifecycle / name).lstat()
-        except FileNotFoundError:
-            continue
-        raise Failure("paused")
+    # A Travel-to-Returning rename could otherwise fall between two lstat calls.
+    # This observes a stable directory interval. It does not fence hostctl.
+    try:
+        before = lifecycle.lstat()
+        if (not stat.S_ISDIR(before.st_mode) or before.st_uid != os.getuid()
+                or before.st_mode & 0o022):
+            raise Failure("paused")
+        for name in ("travel-mode", "returning-home"):
+            try:
+                (lifecycle / name).lstat()
+            except FileNotFoundError:
+                continue
+            raise Failure("paused")
+        after = lifecycle.lstat()
+        if (not same_inode(before, after) or before.st_mtime_ns != after.st_mtime_ns
+                or before.st_ctime_ns != after.st_ctime_ns):
+            raise Failure("paused")
+    except OSError:
+        raise Failure("paused") from None
 
 
-def run_tool(args, directory, deadline, *, batch=None, output=None):
+def check_active(deadline):
     lifecycle_home()
-    ends_at = min(deadline, time.monotonic() + OP_SECONDS)
-    if time.monotonic() >= ends_at:
+    if time.monotonic() >= deadline:
         raise Failure("timeout")
+
+
+def require_space(directory, needed):
+    disk = os.statvfs(directory)
+    if disk.f_bavail * disk.f_frsize < needed + DISK_RESERVE:
+        raise Failure("local_io_failed")
+
+
+def limit_output(size):
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    ceiling = min(limit for limit in (soft, hard, size) if limit != resource.RLIM_INFINITY)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (ceiling, ceiling))
+
+
+def supervise_tool(args, directory, deadline, file_limit, input_file, output, cancellation):
+    environment = {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+    check_active(deadline)
+    if select.select([cancellation], [], [], 0)[0]:
+        raise Failure("interrupted")
+    process = subprocess.Popen(
+        args, stdin=input_file if input_file is not None else subprocess.DEVNULL,
+        stdout=output if output is not None else subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, env=environment, cwd=directory, start_new_session=True,
+        preexec_fn=lambda: limit_output(file_limit),
+    )
+    try:
+        while True:
+            check_active(deadline)
+            if os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                break
+            delay = max(0, min(0.1, deadline - time.monotonic()))
+            if select.select([cancellation], [], [], delay)[0]:
+                raise Failure("interrupted")
+    finally:
+        # Keep the unreaped group leader's PID reserved through the group kill.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+    return process.returncode == 0
+
+
+GUARD_FAILURES = ("timeout", "paused", "interrupted", "local_io_failed")
+
+
+def run_tool(args, directory, deadline, *, file_limit, batch=None, output=None):
+    ends_at = min(deadline, time.monotonic() + OP_SECONDS)
+    check_active(ends_at)
+    require_space(directory, file_limit + 4096)
     executable = shutil.which(args[0])
     if executable is None:
         raise Failure("configuration_invalid")
-    environment = {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
-    with subprocess.Popen(
-        [str(Path(executable).absolute()), *args[1:]],
-        stdin=subprocess.PIPE if batch else subprocess.DEVNULL,
-        stdout=output if output is not None else subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, env=environment, cwd=directory, start_new_session=True,
-    ) as process:
+    command = [str(Path(executable).absolute()), *args[1:]]
+    with tempfile.TemporaryFile(dir=directory) as input_file:
+        if batch is not None:
+            input_file.write(batch)
+            input_file.seek(0)
+        cancellation, owner = os.pipe()
         try:
-            while True:
-                lifecycle_home()
-                remaining = ends_at - time.monotonic()
-                if remaining <= 0:
-                    raise Failure("timeout")
-                try:
-                    process.communicate(input=batch, timeout=min(remaining, 0.25))
-                    return process.returncode == 0
-                except subprocess.TimeoutExpired:
-                    # communicate() has already buffered any supplied batch.
-                    batch = None
+            guardian = os.fork()
         except BaseException:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
+            os.close(cancellation)
+            os.close(owner)
             raise
+        if guardian == 0:
+            # Retain the inherited exclusive replica lock while the child group
+            # can write. The CLI's death closes the sole cancellation writer.
+            os.close(owner)
+            outcome = 2 + GUARD_FAILURES.index("local_io_failed")
+            try:
+                os.setsid()
+                outcome = int(not supervise_tool(
+                    command, directory, ends_at, file_limit,
+                    input_file if batch is not None else None, output, cancellation,
+                ))
+            except Failure as exc:
+                if str(exc) in GUARD_FAILURES:
+                    outcome = 2 + GUARD_FAILURES.index(str(exc))
+            finally:
+                os._exit(outcome)
+        os.close(cancellation)
+        try:
+            _, status = os.waitpid(guardian, 0)
+        except BaseException:
+            os.close(owner)
+            os.waitpid(guardian, 0)
+            raise
+        else:
+            os.close(owner)
+    check_active(ends_at)
+    outcome = os.waitstatus_to_exitcode(status)
+    if outcome in (0, 1):
+        return outcome == 0
+    if 2 <= outcome < 2 + len(GUARD_FAILURES):
+        raise Failure(GUARD_FAILURES[outcome - 2])
+    raise Failure("local_io_failed")
 
 
 def read_profile(config_dir):
@@ -386,7 +507,7 @@ class Replica:
         except (OSError, ValueError, RecursionError, OverflowError):
             raise Failure("state_invalid") from None
 
-    def sftp(self, *commands):
+    def sftp(self, command, *, file_limit=4096):
         options = {
             "AddressFamily": "inet",
             "BindAddress": self.settings["bind_address"],
@@ -411,25 +532,27 @@ class Replica:
         return run_tool(
             ["sftp", "-q", "-F", "/dev/null", "-b", "-", *flags,
              f'{self.settings["user"]}@{self.settings["host"]}'],
-            self.scratch, self.deadline, batch=("\n".join(commands) + "\n").encode(),
+            self.scratch, self.deadline, file_limit=file_limit, batch=(command + "\n").encode(),
         )
 
-    def gpg(self, *args, output=None):
+    def gpg(self, *args, file_limit, output=None):
         return run_tool(
             ["gpg", "--no-options", "--homedir", str(self.config_dir / "gpg"), "--batch",
              "--no-tty", "--no-autostart", "--no-auto-key-retrieve", "--no-encrypt-to",
+             "--no-default-recipient",
              *args],
-            self.scratch, self.deadline, output=output,
+            self.scratch, self.deadline, file_limit=file_limit, output=output,
         )
 
     def encrypt(self):
         listing = self.scratch / "gpg-list"
         with listing.open("xb") as output:
             if not self.gpg("--with-colons", "--with-fingerprint", "--with-subkey-fingerprint",
-                            "--list-keys", output=output):
+                            "--list-options", "show-unusable-uids,show-unusable-subkeys",
+                            "--list-keys", file_limit=64 * 1024, output=output):
                 raise Failure("encryption_failed")
         try:
-            lines = read_private_bytes(listing, 64 * 1024).decode("ascii").splitlines()
+            lines = read_private_bytes(listing, 64 * 1024).decode("utf-8").splitlines()
         except (OSError, ValueError):
             raise Failure("encryption_failed") from None
         finally:
@@ -437,11 +560,12 @@ class Replica:
         recipient = self.settings["recipient_subkey"]
         if not encryption_subkey_matches(lines, recipient):
             raise Failure("encryption_failed")
+        limit = (self.scratch / "snapshot.db").stat().st_size + 2 * CHUNK
         if not self.gpg("--trust-model", "always", "--force-mdc", "--compress-algo", "none",
                         "--recipient", recipient + "!", "--output", "ciphertext.gpg",
-                        "--encrypt", "snapshot.db"):
+                        "--encrypt", "snapshot.db", file_limit=limit):
             raise Failure("encryption_failed")
-        cipher = file_evidence(self.scratch / "ciphertext.gpg", MAX_CIPHER, self.deadline)
+        cipher = file_evidence(self.scratch / "ciphertext.gpg", limit, self.deadline)
         if cipher[0] == 0:
             raise Failure("encryption_failed")
         return cipher
@@ -459,14 +583,12 @@ class Replica:
 
     def matches_download(self, path, record):
         downloaded = self.scratch / "downloaded.gpg"
-        downloaded.unlink(missing_ok=True)
+        size = record["cipher_size"]
         try:
-            if not self.sftp(f"get {path} downloaded.gpg"):
+            if not self.sftp(f"get {path} downloaded.gpg", file_limit=size):
                 return None
             try:
-                return file_evidence(downloaded, MAX_CIPHER, self.deadline) == (
-                    record["cipher_size"], record["cipher_sha256"],
-                )
+                return file_evidence(downloaded, size, self.deadline) == (size, record["cipher_sha256"])
             except (OSError, ValueError):
                 return False
         finally:
@@ -476,21 +598,12 @@ class Replica:
     def remote_object(record):
         return f'{NAMESPACE}/{record["name"]}.gpg'
 
-    def cleanup(self, stage):
-        # Both operations are confined to the directory acquired by exclusive mkdir.
-        # A failed command can mean its acknowledgement was lost. Keep the journal
-        # and stop on ambiguous rmdir rather than starting another remote stage.
-        if not self.sftp(f"-rm {stage}/payload.gpg", f"rmdir {stage}"):
-            raise Failure("cleanup_uncertain")
-        self.journal["pending"] = None
-        self.save()
-
     def resume(self, *, upload=False):
         pending = self.journal["pending"]
         if pending is None:
             return
         record = pending["record"]
-        stage = f'{NAMESPACE}/.stage-{pending["stage"]}'
+        stage = f'{NAMESPACE}/.stage-{record["stage"]}'
         payload = f"{stage}/payload.gpg"
         if pending["phase"] == "reserve":
             if not upload:
@@ -498,21 +611,15 @@ class Replica:
             if not self.sftp(f"mkdir {stage}"):
                 # After a lost mkdir acknowledgement the remote name alone
                 # cannot establish that we were the writer that created it.
-                raise Failure("cleanup_uncertain")
+                raise Failure("stage_uncertain")
             pending["phase"] = "allocated"
             self.save()
-            if not self.sftp(f"put ciphertext.gpg {payload}"):
+            if not self.sftp(f"put ciphertext.gpg {payload}", file_limit=record["cipher_size"]):
                 raise Failure("transfer_failed")
 
         if pending["phase"] == "allocated":
-            verified_stage = self.matches_download(payload, record)
-            if verified_stage is not True:
-                pending["phase"] = "cleanup"
-                self.save()
-                self.cleanup(stage)
-                if upload:
-                    raise Failure("transfer_failed")
-                return
+            if self.matches_download(payload, record) is not True:
+                raise Failure("stage_uncertain")
             pending["phase"] = "ready"
             self.save()
 
@@ -531,11 +638,13 @@ class Replica:
                 self.sftp(f"ln {payload} {final}")
                 if self.matches_download(final, record) is not True:
                     raise Failure("publication_uncertain")
+            check_active(self.deadline)
             record["verified_at"] = int(time.time())
             self.receipts[record["name"]] = record
-            pending["phase"] = "cleanup"
+            # The receipt accounts for the retained staging link. No SFTP
+            # operation in this job can unlink, remove or rename an object.
+            self.journal["pending"] = None
             self.save()
-        self.cleanup(stage)
 
     def replicate(self, name, snapshot_at):
         self.resume()
@@ -551,6 +660,7 @@ class Replica:
             (self.scratch / "snapshot.db").unlink()
             if self.matches_download(self.remote_object(receipt), receipt) is not True:
                 raise Failure("publication_uncertain")
+            check_active(self.deadline)
             receipt["verified_at"] = int(time.time())
             self.save()
             return receipt
@@ -560,8 +670,8 @@ class Replica:
         (self.scratch / "snapshot.db").unlink()
         reserved = self.journal["pending"]
         self.journal["pending"] = {
-            "stage": reserved["stage"] if reserved else uuid.uuid4().hex,
             "phase": "reserve", "record": {
+                "stage": reserved["record"]["stage"] if reserved else uuid.uuid4().hex,
                 "name": name, "snapshot_at": snapshot_at, "plain_size": plain_size,
                 "plain_sha256": plain_sha, "cipher_size": cipher_size, "cipher_sha256": cipher_sha,
                 "verified_at": None,
@@ -569,13 +679,7 @@ class Replica:
         }
         self.save()
         self.resume(upload=True)
-        receipt = self.receipts[name]
-        # The final must still resolve to verified bytes after staging is gone.
-        if self.matches_download(self.remote_object(receipt), receipt) is not True:
-            raise Failure("publication_uncertain")
-        receipt["verified_at"] = int(time.time())
-        self.save()
-        return receipt
+        return self.receipts[name]
 
     def retention_plan(self, state_dir):
         latest = self.latest
@@ -598,6 +702,7 @@ class Replica:
         for receipt in [latest, *selected]:
             if self.matches_download(self.remote_object(receipt), receipt) is not True:
                 raise Failure("publication_uncertain")
+        check_active(self.deadline)
         return {
             "mode": "dry_run", "retain_days": 30, "preserve": latest["name"] + ".gpg",
             "candidates": [item["name"] + ".gpg" for item in selected],
@@ -607,17 +712,22 @@ class Replica:
 
 def encryption_subkey_matches(lines, fingerprint):
     rows = [line.split(":") for line in lines]
-    primaries = [row for row in rows if row[0] == "pub"]
-    if len(primaries) != 1:
+    if rows and rows[0][0] == "tru":
+        rows = rows[1:]
+    if (len(rows) < 5 or [r[0] for r in rows[:2]] != ["pub", "fpr"]
+            or [r[0] for r in rows[-2:]] != ["sub", "fpr"]
+            or any(row[0] != "uid" or len(row) < 10 for row in rows[2:-2])):
         return False
-    primary = primaries[0]
-    if len(primary) < 12 or primary[1] in {"r", "e", "d", "i"} or "D" in primary[11]:
+    primary, primary_fpr, sub, sub_fpr = rows[0], rows[1], rows[-2], rows[-1]
+    valid = {"-", "q", "n", "m", "f", "u", "w", "s", "o"}
+    if (any(len(row) < 12 or row[1] not in valid for row in (primary, sub))
+            or any(len(row) < 10 or not re.fullmatch(r"[A-F0-9]{40}|[A-F0-9]{64}", row[9])
+                   for row in (primary_fpr, sub_fpr))):
         return False
-    return any(
-        sub[0] == "sub" and len(sub) >= 12 and sub[1] not in {"r", "e", "d", "i"}
-        and "e" in sub[11] and "D" not in sub[11]
-        and len(fpr) >= 10 and fpr[0] == "fpr" and fpr[9] == fingerprint
-        for sub, fpr in zip(rows, rows[1:])
+    # Lowercase is this key's capability. Uppercase on pub is aggregate.
+    # Exactly one subkey rules out extra ordinary and restricted (ADS) decryption keys.
+    return (set(primary[11]) <= set("scaSCAE") and {"c", "E"} <= set(primary[11])
+            and sub[11] == "e" and sub_fpr[9] == fingerprint and primary_fpr[9] != fingerprint
     )
 
 
@@ -646,9 +756,11 @@ def replicate(directory, scratch, config, deadline):
         staged = scratch / "snapshot.db"
         name, snapshot_at = stage_snapshot(source, staged, deadline)
         quick_check(staged, deadline)
+        check_active(deadline)
         receipt = replica.replicate(name, snapshot_at)
         if not fresh(snapshot_at, int(time.time())):
             raise Failure("snapshot_stale")
+        check_active(deadline)
         write_status(directory, "verified", attempt, receipt)
     except (Failure, OSError, ValueError) as error:
         result = str(error) if isinstance(error, Failure) else "local_io_failed"
@@ -672,9 +784,11 @@ def dispatch(retention):
     config = Path.home() / ".config/home-hub/backup-replica"
     try:
         with lock(directory / "replica.lock"):
-            scratch = directory / "scratch"
-            private_dir(scratch, create=True)
-            clear_scratch(scratch)
+            scratch_root = directory / "scratch"
+            private_dir(scratch_root, create=True)
+            discard_abandoned_attempts(scratch_root)
+            scratch = scratch_root / ("attempt-" + uuid.uuid4().hex)
+            scratch.mkdir(mode=0o700)
             try:
                 if retention:
                     lifecycle_home()
@@ -695,9 +809,6 @@ def main():
     parser.add_argument("--retention-plan", action="store_true", help="read-only 30-day plan")
     args = parser.parse_args()
     os.umask(0o077)
-    soft_limit, hard_limit = resource.getrlimit(resource.RLIMIT_FSIZE)
-    if soft_limit == resource.RLIM_INFINITY or soft_limit > MAX_CIPHER:
-        resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_CIPHER, hard_limit))
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     try:
