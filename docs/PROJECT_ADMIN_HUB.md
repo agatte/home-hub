@@ -19,6 +19,8 @@ Start here for the conversation-level view, then follow the owning source for li
 
 This is the Vault-readable navigation layer for [#365](https://github.com/agatte/home-hub/issues/365), not a separate editable backlog or live runtime report. The journal uses reviewed dated summaries; detailed issue comments remain on GitHub. Existing scheduled Markdown delivery can carry these files without a host configuration change; current delivery must be verified separately.
 
+**Current owner-selected transition — Dec 14:** recover the [#504 phase order](https://github.com/agatte/home-hub/issues/504#issuecomment-7680708590) through the [Execution map](EXECUTION_MAP.md) and latest owning issues. Backup/recovery is the current actionable priority; the original Dec 12 audit is deliberately last. Use simple supported tools where possible, preserve existing coordinators and exact acceptance gates, and continue independent authorized work while an operational gate is held. [D-compatible Sandbox startup/reconnect](https://github.com/agatte/home-hub/issues/504#issuecomment-7689425314) is observed, not authority to retire the fallback. Current PC restore clearance, release access and Vault freshness remain separate evidence gates.
+
 ## Direct Dot coordination
 
 Discuss and design in the HomeHub Project or with Dot. Assign one direct
@@ -100,7 +102,7 @@ acceptance. No production or private-data authority follows from orchestration.
   planning and Work are optional, not compulsory extra hops. Direct tools
   suffice for small deterministic edits and checks.
 - **Choose the execution environment by need.** For ordinary source-only
-  implementation use native Dot-created Codex Cloud in the existing qualified
+  implementation use native Codex Cloud under the assigned coordinator in the qualified
   `homehub-source-trial` environment. Keep Windows-specific agents, GPU/private
   Canvas assets and native hardware validation in approved local execution.
   Do not routinely send one feature through both. No direct-CLI Cloud retry or
