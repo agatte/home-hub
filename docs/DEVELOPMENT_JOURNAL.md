@@ -12,6 +12,36 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-13–14 — Development setup, lighting and recoverable backups (#504, #679, #97)
+
+The owner moved the original Dec 12 audit to the final phase, after backup
+and recovery, workspace/Vault consolidation, supported bounded release
+qualification and development-workflow acceptance. [Controlling phase
+order](https://github.com/agatte/home-hub/issues/504#issuecomment-7680708590).
+The native Codex lighting coordinator carried the consequential #679 source
+batch through implementation and review. PR #681 merged at `bd9c5788`;
+[owner-reported Latitude postflight](https://github.com/agatte/home-hub/issues/679#issuecomment-7680438754)
+was healthy. Natural physical lighting acceptance remains open.
+
+The owner prefers established recovery tools over custom administrative
+engineering. #97's native Windows and console tests passed; the old WD
+writer's 512 MiB limit cannot accommodate the current 4.28 GiB snapshot.
+Historical B2 objects remain visible, but the old Restic password was not
+recovered. Preserve the repository; prioritize a new Restic/B2 trial before
+assessing WD compatibility. The replacement master was saved in an independent
+password manager according to the owner. The reviewed one-time trial is
+approved with its estimated cost ceiling; no transfer, real restore or
+automatic schedule is verified. [Current #97 checkpoint](https://github.com/agatte/home-hub/issues/97#issuecomment-7689793510).
+
+The D-compatible Sandbox startup and mapped roots were successfully observed
+after a restart. The separate PC stability incident is being investigated
+outside HomeHub; initial stability clearance is still needed for the large
+Windows restore. [Startup evidence](https://github.com/agatte/home-hub/issues/504#issuecomment-7689425314)
+· [Scope separation](https://github.com/agatte/home-hub/issues/504#issuecomment-7689629482).
+No change to protected launcher, production-access or destructive-operation
+authority. The original audit and #563 boot-identity blocker remain preserved
+for the final phase. Current issue records outrank this dated summary.
+
 ### 2026-12-12 — Website and kiosk maintenance (#666)
 
 [PR #667](https://github.com/agatte/home-hub/pull/667) merged at `5b3ffb4e`.
