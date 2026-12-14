@@ -19,7 +19,7 @@ Start here for the conversation-level view, then follow the owning source for li
 
 This is the Vault-readable navigation layer for [#365](https://github.com/agatte/home-hub/issues/365), not a separate editable backlog or live runtime report. The journal uses reviewed dated summaries; detailed issue comments remain on GitHub. Existing scheduled Markdown delivery can carry these files without a host configuration change; current delivery must be verified separately.
 
-**Current owner-selected transition — Dec 14:** [#504 Phase 2A](https://github.com/agatte/home-hub/issues/504#issuecomment-7715019923) is primary: qualify useful direct native local execution and simplify policy before resuming [#97 backup/recovery](https://github.com/agatte/home-hub/issues/97#issuecomment-7715020606). Follow the [Execution map](EXECUTION_MAP.md); the original Dec 12 audit is last. The D-compatible Sandbox restart is verified; no fallback retirement, wider access or host action is authorized.
+**Current owner-selected transition — Dec 14:** [#504 Phase 2A diagnostics](https://github.com/agatte/home-hub/issues/504#issuecomment-7716524179) are accepted; [#97 backup/recovery](https://github.com/agatte/home-hub/issues/97#issuecomment-7717887881) is primary and time-gated on the next eligible successful producer. HomeHub Operations is the sole execution owner. Follow the [Execution map](EXECUTION_MAP.md): finish recovery and other cleanup/workflow milestones, then the original Dec 12 audit; [Option B](https://github.com/agatte/home-hub/issues/504#issuecomment-7717434867) defers native Latitude access and access-dependent release qualification until after that program. While #97 is time-gated, compatible source/read-only work may continue without competing with it or moving/deleting protected assets. The D-compatible Sandbox restart is verified; no fallback retirement, wider access or host action is authorized.
 
 ## Direct Dot coordination
 
@@ -28,6 +28,15 @@ source work, and native desktop-local only when its specific permission
 scope has been qualified and authorized. ChatGPT Project handles planning,
 small direct checks and independent assessment. Dot and Work are optional.
 Keep the protected Sandbox fallback and existing host/production holds.
+
+The [Dec 14 native diagnostic witness](https://github.com/agatte/home-hub/issues/504#issuecomment-7716524179) is a useful
+case-specific result: four read-only categories, two native one-time approvals,
+zero manual PowerShell relays. The finite exception is spent. It does not
+change AGENTS.md, grant an OS-enforced resource boundary or authorize remote
+production access. Reuse this evidence instead of repeating qualification;
+when a real operation needs approval, use only its supported, explicitly
+authorized control. Keep necessary owner-only credential and remote actions
+coherent and limited, as in the approved #97 Option A first proof.
 
 Use standard tools, one coordinator, one meaningful approved batch and
 proportionate validation. Avoid owner command relays, unnecessary custom
