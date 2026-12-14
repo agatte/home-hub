@@ -19,25 +19,21 @@ Start here for the conversation-level view, then follow the owning source for li
 
 This is the Vault-readable navigation layer for [#365](https://github.com/agatte/home-hub/issues/365), not a separate editable backlog or live runtime report. The journal uses reviewed dated summaries; detailed issue comments remain on GitHub. Existing scheduled Markdown delivery can carry these files without a host configuration change; current delivery must be verified separately.
 
-**Current owner-selected transition — Dec 14:** recover the [#504 phase order](https://github.com/agatte/home-hub/issues/504#issuecomment-7680708590) through the [Execution map](EXECUTION_MAP.md) and latest owning issues. Backup/recovery is the current actionable priority; the original Dec 12 audit is deliberately last. Use simple supported tools where possible, preserve existing coordinators and exact acceptance gates, and continue independent authorized work while an operational gate is held. [D-compatible Sandbox startup/reconnect](https://github.com/agatte/home-hub/issues/504#issuecomment-7689425314) is observed, not authority to retire the fallback. Current PC restore clearance, release access and Vault freshness remain separate evidence gates.
+**Current owner-selected transition — Dec 14:** [#504 Phase 2A](https://github.com/agatte/home-hub/issues/504#issuecomment-7715019923) is primary: qualify useful direct native local execution and simplify policy before resuming [#97 backup/recovery](https://github.com/agatte/home-hub/issues/97#issuecomment-7715020606). Follow the [Execution map](EXECUTION_MAP.md); the original Dec 12 audit is last. The D-compatible Sandbox restart is verified; no fallback retirement, wider access or host action is authorized.
 
 ## Direct Dot coordination
 
-Discuss and design in the HomeHub Project or with Dot. Assign one direct
-execution owner and one bounded objective through the owning issue. That
-owner can coordinate from the assigned ChatGPT session or Dot. Prefer native
-Codex Cloud for eligible source-only work using the qualified configuration
-below. Retain the guarded Sandbox launcher for genuinely Windows-specific
-work, or as the established local fallback. Ship coherent batches with a meaningful outcome under existing scoped
-approvals. ChatGPT can also assist with architecture and reassessment. A manual
-ChatGPT-to-Dot transfer and native Work are optional. Follow the existing
-delivery loop and issue checkpoint. An occupied worker is
-an execution-admission constraint, not a reason to stop non-conflicting
-product research, planning, architecture, design or independent read-only
-verification. Preserve the selected primary engineering milestone; other
-bounded work needs compatible scope, ownership and worktrees. Do not
-silently reprioritize, create competing workers or assume permission for
-unrelated writes.
+Native Codex is the normal engineering route: direct Cloud for qualified
+source work, and native desktop-local only when its specific permission
+scope has been qualified and authorized. ChatGPT Project handles planning,
+small direct checks and independent assessment. Dot and Work are optional.
+Keep the protected Sandbox fallback and existing host/production holds.
+
+Use standard tools, one coordinator, one meaningful approved batch and
+proportionate validation. Avoid owner command relays, unnecessary custom
+wrappers and repeat qualifications. Diagnose real failure stages with
+sanitized, actionable results. Continue compatible work when another
+owner is busy; do not compete on that milestone.
 
 **Short handoff:** owning issue/PR; objective and acceptance test; scope and
 exclusions; applicable owner approval; execution owner; next exact gate.

@@ -41,29 +41,36 @@ their subject is actually involved.
 - **Sandbox-only worktree-retirement policy (#504; OWNER-ACTIVATED; EACH TARGET REQUIRES SEPARATE APPROVAL):** The reviewed policy wording merged in [PR #510](https://github.com/agatte/home-hub/pull/510), and the owner separately approved activation in [issue #504](https://github.com/agatte/home-hub/issues/504#issuecomment-6717817509) on 2026-11-08. This narrow exception applies **only** in the verified protected Windows Sandbox as `WDAGUtilityAccount`, to direct `C:\Work\home-hub-project\worktrees` children, via reviewed repo-local `scripts/safe_retire_worktree.py` with the effective cooperating Start/Resume/Worker lifecycle-lock launcher. Policy activation is **not** permission for any target removal, remote read/ref update or real-host administration. The first separately approved exact-target retirement completed on 2026-11-08 ([#504 acceptance](https://github.com/agatte/home-hub/issues/504#issuecomment-6725057403)); no other target is thereby approved. If protected environment or effective launcher identity is uncertain, stop. The real-host guard remains unchanged.
 - **Every future Sandbox worktree retirement still requires separate exact-target owner authorization:** verify target/HEAD/branch, clean tracked/submodule/index/untracked and ignored contents, ancestry and fresh remote `master`, task registry plus legacy aliases and operator/process/host quiescence, and permission for any needed fetch-only ref alignment, remote read, and `--apply --verify-remote`. Never automatically clean, force, prune, raw-delete, retry an uncertain partial removal or assume cooperative locks protect against direct Git/editors, old launchers, host writers or path races. Only the guard's native `git worktree remove <exact-target>` may retire that target. See `docs/LOCAL_WORKSPACE.md` and #504.
 
-## Execution ownership and Dot handoff
+## Practical execution and ownership
 
-The owner may assign a bounded milestone directly to the Dot as execution
-coordinator and technical lead; ChatGPT Project conversations remain useful for
-product planning, design and independent reassessment. Work is optional, not
-a mandatory intermediary. Follow the same canonical rules and verification/approval gates regardless of
-coordinator. Native Cloud is preferred for qualified source-only work; use the
-guarded Sandbox route for local Windows needs. Use native task identity and
-result callbacks where supported, not mandatory owner-carried handoffs.
-Before executing, recover the owning issue's current scope and ownership;
-never compete with an active coordinator or unresolved worker on the same
-milestone. Execution exclusivity is not project-wide inactivity: continue
-non-conflicting planning, design, research and read-only verification.
-For approved implementation intended for Dot, prepare a short issue-based
-handoff even when a worker is occupied; preserve the assignment and defer
-dispatch until current ownership, worktree and contention gates pass.
-At worker/CI/side-work closeout and before focus switches, reconcile the
-primary milestone with its next safe authorized action, exact in-flight
-follow-up or explicit blocker and reopening condition. Integration holds
-do not themselves forbid otherwise authorized source work; never route
-around a blocked review or other safety gate. Discussion alone is not
-authorization. See the [admin hub](docs/PROJECT_ADMIN_HUB.md#direct-dot-coordination)
-for the short handoff and continuation contract.
+- **Native Codex first for engineering.** The owner can work directly in native
+  Codex Cloud for eligible source work. ChatGPT Project is useful for planning,
+  direct small checks and independent assessment. Dot and Work are optional,
+  not mandatory intermediaries. Native desktop-local execution is the current
+  #504 qualification target, not yet authority to run on the real host.
+- **One owner, one useful outcome.** Recover the owning issue, current task
+  and approvals; finish the next meaningful batch. Use existing native task
+  recovery/callbacks. If Dot is specifically assigned, record the approved
+  handoff even while busy and verify admission before dispatch. No competing
+  workers, presumed delivery or mandatory owner relay. Unrelated read-only
+  checks and non-conflicting planning can continue.
+- **Prefer standard tools and minimal moving parts.** HomeHub is a personal
+  system. Do not build custom wrappers, extra services, test harnesses or
+  permission mechanisms just for hypothetical risks. Extend established tools
+  when a concrete unmet requirement warrants it. Keep safety measures tied to
+  the actual data, device, lifecycle or security risk.
+- **Do the work, not the ceremony.** Perform permitted routine diagnostics and
+  checks directly; reuse relevant evidence. Combine coherent authorized steps
+  rather than asking for repeated approvals or command relays. Prefer a useful
+  end-to-end result over repeated artificial trials. Report the failing stage
+  and actionable sanitized reason; never expose secrets. A successful test or
+  plan is not operational acceptance.
+- **Keep the actual boundaries.** The host, credentials, private data,
+  consequential integration, production, device and destructive-operation
+  rules in this guide remain in force. Do not route around a denied operation.
+  If genuinely blocked, record its impact, owner and reopening condition.
+  Otherwise continue through verification within the selected scope.
+  See the [admin hub](docs/PROJECT_ADMIN_HUB.md#direct-dot-coordination).
 
 ## Durable knowledge workflow
 
