@@ -8,7 +8,7 @@
 > **Active owner-selected priority — 2026-12-14: finish the development and recovery setup before the Dec 12 audit.** The [controlling #504 phase order](https://github.com/agatte/home-hub/issues/504#issuecomment-7680708590) and later owning-issue decisions supersede earlier audit-first sequencing. Read current issue checkpoints before action.
 >
 > 1. [#679](https://github.com/agatte/home-hub/issues/679): source integrated and owner-reported deployment successful; native coordinator retains natural physical acceptance. No repeat deploy or manufactured test.
-> 2. **Current actionable priority: [#97](https://github.com/agatte/home-hub/issues/97), Dot-owned backup and recovery.** Prefer established tools and a practical restore over custom recovery stacks. [Fresh Restic/B2 trial](https://github.com/agatte/home-hub/issues/97#issuecomment-7689793510): replacement master saved by owner; one-time trial approved, no real restore or schedule verified. Large Windows restore awaits initial PC stability clearance; continue compatible preparation without issuing the expiring writer prematurely. Preserve old repository, daily local backups and WD hold. Establish broader recovery coverage for unique work, Vault notes/settings, Canvas and essential Latitude configuration before consolidation.
+> 2. **Current priority — 2A: [#504](https://github.com/agatte/home-hub/issues/504), practical direct native execution and simpler policy.** Qualify the actual desktop-local session under supported scoped permissions; demonstrate useful Windows diagnostics without owner terminal relays. Direct native Codex is the engineering default, Dot optional. [Owner decision and exact gate](https://github.com/agatte/home-hub/issues/504#issuecomment-7715019923). No host permission expansion or fallback retirement implied. **2B: [#97](https://github.com/agatte/home-hub/issues/97)** resumes after that work, with a simpler supported backup design. [Paused backup checkpoint](https://github.com/agatte/home-hub/issues/97#issuecomment-7715020606): saved reader and new bucket, no real upload/restore, preserve original backups and applied changes; recover existing coordinator status before transfer. Establish recovery coverage for unique work, Vault notes/settings, Canvas and essential Latitude configuration before consolidation.
 > 3. #504/#489/#486/#365: protect/classify worktrees and local customizations, organize Vault/history, verify natural sync and reviewed retention. The [D-compatible Sandbox startup/reconnect](https://github.com/agatte/home-hub/issues/504#issuecomment-7689425314) has been observed; retain guarded fallback and separate exact-target retirement approvals.
 > 4. #504/#631: qualify a supported bounded Codex-managed release path after verified recovery. Existing assistant-access hold and disabled Phase2 remain; no alternate transport or permission expansion.
 > 5. #504/#344/#365: complete native task coordination, actionable Projects backlog, model routing, durable knowledge and cross-milestone continuation with meaningful owner acceptance.
@@ -27,9 +27,10 @@
 
 This file exists so a future ChatGPT/Codex session can answer **what should we do next, what is actually ready, and what model/depth is appropriate** without rediscovering the whole architecture.
 
-**Dec 12 execution routing:** [direct Dot coordination and native Cloud](PROJECT_ADMIN_HUB.md#direct-dot-coordination)
-is the preferred route for owner-selected, bounded ordinary source milestones,
-following the [#664 witness](https://github.com/agatte/home-hub/issues/504#issuecomment-7654929066).
+**Current execution routing:** [direct native Codex](PROJECT_ADMIN_HUB.md#direct-dot-coordination)
+is preferred for ordinary engineering; use qualified Cloud for source-only work.
+Dot is optional, not a required owner relay. Reuse the [#664 witness](https://github.com/agatte/home-hub/issues/504#issuecomment-7654929066)
+and #679 native delivery. Desktop-local qualification remains a separate gate.
 Keep one execution owner. Use native task identity/callback and the verified
 environment; keep guarded Sandbox for Windows-specific work and local fallback.
 Direct review and relevant tests/CI suffice for low-risk work; independent
