@@ -12,6 +12,27 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-14 — Native entry, recovery boundaries and independent progress
+
+[The owner corrected #504](https://github.com/agatte/home-hub/issues/504#issuecomment-7722544889)
+after backup timing repeatedly displaced independent engineering. The
+desktop listed HomeHub Operations and a separate project-only ChatGPT
+homehub Project. A local instruction pointer now routes short requests to
+the owning issue and repository. No private sources were transferred.
+The existing drift checker gained a local link and journal check.
+Fresh-session discovery and owner usability still need real-world evidence.
+
+[One retirement candidate](https://github.com/agatte/home-hub/issues/504#issuecomment-7722152007)
+contained an ignored database and log despite a clean ordinary status.
+[The D mapping](https://github.com/agatte/home-hub/issues/217#issuecomment-7722142905)
+changes how to interpret a missing historical C path. Keep the original
+unresolved. [WD local and encrypted B2 offsite](https://github.com/agatte/home-hub/issues/97#issuecomment-7721919626)
+are the intended destinations. Exclude F: and preserve the original audit.
+
+**Next:** Observe a genuine short request and [natural delivery](https://github.com/agatte/home-hub/issues/365).
+Keep the approved B2 proof first in recovery, then review WD isolation.
+Neither operation authorizes Vault movement or worktree retirement.
+
 ### 2026-12-14 — Actionable backlog and native Projects enrollment (#344, #504, #365)
 
 The owner installed the shortened native-Codex-first Project Instructions.
@@ -37,7 +58,7 @@ no artificial issue or additional automation. Continue compatible #504 work
 without making it wait for board fields or the time-gated #97 first proof.
 Actual Vault delivery and overall workflow acceptance remain separate.
 
-### 2026-12-13–14 — Development setup, lighting and recoverable backups (#504, #679, #97)
+### 2026-12-14 — December 13–14 · Development setup, lighting and recoverable backups (#504, #679, #97)
 
 The owner moved the Dec 12 audit after the setup and recovery milestones.
 [PR #681](https://github.com/agatte/home-hub/pull/681) merged at `bd9c5788`;
@@ -76,6 +97,8 @@ before Option B (native Latitude access and bounded release). Preserve
 Compatible source-only work can continue during the snapshot wait. Current
 issue records outrank this dated summary; source publication is not Vault delivery.
 
+**Next at this dated checkpoint:** Proceed with compatible work under #504 while retaining the scheduled #97 proof.
+
 ### 2026-12-12 — Website and kiosk maintenance (#666)
 
 [PR #667](https://github.com/agatte/home-hub/pull/667) merged at `5b3ffb4e`.
@@ -111,6 +134,8 @@ read once. Reopening keeps the snapshot until the route exits.
 Batch 5 awaits direct review and exact-head CI. Deployment and physical
 phone and kiosk acceptance remain separate.
 
+**Next at this dated checkpoint:** Review the Batch 5 head and CI before any separate device acceptance.
+
 ### 2026-12-12 — Settings connection freshness Cloud trial (#504)
 
 After the owner narrowed the GitHub installation to four selected repositories,
@@ -130,6 +155,8 @@ prompt/result relay or separate model reviewer during implementation.
 Production use and original #504 acceptance remain open. [Measured
 closeout](https://github.com/agatte/home-hub/issues/504#issuecomment-7654929066).
 
+**Next at this dated checkpoint:** Keep deployment and owner verification separate from the Cloud source result.
+
 ### 2026-12-12 — Workflow simplification and model routing (#504)
 
 Owner selected native Cloud as the preferred ordinary source route after
@@ -143,6 +170,8 @@ on the host. Historical wipe recovery remains closed. No service, MCP,
 credential, security, host or production changes. [Decision and evidence](https://github.com/agatte/home-hub/issues/504#issuecomment-7655469855)
 · [Workflow](PROJECT_ADMIN_HUB.md#direct-dot-coordination)
 · [Local boundary](LOCAL_WORKSPACE.md#protected-windows-sandbox--host-boundary).
+
+**Next at this dated checkpoint:** Apply the routing decision to the next real task and record actual effort evidence.
 
 ### 2026-12-11 — Journal calendar rollover Cloud trial (#14, #504)
 
@@ -160,7 +189,9 @@ strict current-base `Required CI` from GitHub Actions, and required review-threa
 resolution. Native auto-merge is disabled. Final-head review remains a separate
 integration gate. [Protection activation receipt](https://github.com/agatte/home-hub/issues/504#issuecomment-7607723250).
 
-### 2026-12-10 - Apartment Canvas D: artifact cutover (#217)
+**Next at this dated checkpoint:** Keep broader Replay and production validation open.
+
+### 2026-12-10 — Apartment Canvas D: artifact cutover (#217)
 
 The owner assigned this bounded storage milestone to ChatGPT. Future artifacts
 use host `D:\HomeHub-Data\artifacts\apartment-canvas`, exposed as
@@ -183,6 +214,7 @@ Protected WSB/host-task inspection, HD owner playback acceptance and retirement
 remain separate gates. Atmospheric work stays parked; the managed Vault was
 untouched and its delivery was not verified.
 
+**Next at this dated checkpoint:** Collect owner playback evidence independently of original-folder retirement.
 
 ### 2026-12-10 — Delivery audit and aggregate CI candidate (#504)
 
@@ -198,11 +230,15 @@ also records direct execution ownership, coherent batches, and a prospective
 source-only Codex Cloud trial. The managed Vault was untouched and delivery
 was unverified.
 
+**Next at this dated checkpoint:** Verify protection activation and the scoped Cloud trial before claiming improvement.
+
 ### 2026-12-10 — Normal Travel and app cycle acceptance (#149)
 
 The owner accepted the normal Travel and app cycle. Retry and recovery
 behavior remain outside that acceptance. The larger lifecycle candidate's
 held review remains blocked. [Owner acceptance](https://github.com/agatte/home-hub/issues/149#issuecomment-7606196090).
+
+**Next at this dated checkpoint:** Preserve the hold on retry and recovery behavior outside the normal cycle.
 
 ### 2026-12-08 — Milestone continuity and handoff correction (#504)
 
@@ -226,6 +262,7 @@ planning; reconcile the primary checkpoint at each closeout/focus switch.
 No new scheduler, runtime or permissions. Long-term prompt-free continuity
 and autonomous quota-reset recovery are still unproven; #504 remains open.
 
+**Next at this dated checkpoint:** Measure continuation prompts and handoff losses in ordinary work.
 
 ### 2026-12-06 — Bounded Journal incident inspection (#14 / #504)
 
@@ -250,6 +287,8 @@ real incident reconstruction or evidence of physical light changes. Broader
 and [delivery trial](https://github.com/agatte/home-hub/issues/504) for exact
 integration evidence.
 
+**Next at this dated checkpoint:** Track integration evidence on #14 without inferring live acceptance.
+
 ### 2026-12-06 — Direct Dot orchestration (#504)
 
 The owner selected direct Dot coordination after a native Work trial
@@ -269,6 +308,8 @@ the [direct coordination contract](PROJECT_ADMIN_HUB.md#direct-dot-coordination)
 for assigned milestones, with Work optional and no additional permissions.
 Original #504 acceptance, a second genuine trial, natural Vault delivery
 of this change and real Music capture acceptance remain separate gates.
+
+**Next at this dated checkpoint:** Observe the next genuine delivery and check natural Vault synchronization.
 
 ### 2026-12-06 — Native iPhone listening evidence qualification (#431)
 
@@ -329,6 +370,8 @@ live owner capture and a real weekly refresh. Individual native iPhone
 playback acceptance under #431/#254 remains open.
 [Operator validation](APPLE_REPLAY_SYNC_431.md)
 
+**Next at this dated checkpoint:** Keep [#431](https://github.com/agatte/home-hub/issues/431) open for native playback and weekly refresh evidence.
+
 ### 2026-12-05 — Owner terminal recommendation preview (#431)
 
 The owner selected a one-shot trial of the real recommendation pipeline.
@@ -352,13 +395,15 @@ approval. The later trial requires the owner, a consistent rollback-journal
 snapshot, a Last.fm key entered at the hidden prompt and explicit per-run
 consent. [Owner instructions](APPLE_MUSIC_LASTFM_NO_DEVELOPER_FEASIBILITY_431.md#owner-terminal-preview-2026-12-05) · [Conditional approval](https://github.com/agatte/home-hub/issues/431#issuecomment-7443803828).
 
-### 2026-12-05 - Confirmed preference activation candidate (#131)
+### 2026-12-05 — Confirmed preference activation candidate (#131)
 
 [Stage 1 #647](https://github.com/agatte/home-hub/pull/647) merged and deployed at `d618bc903b68c5dac5ea1a5f76a8fb53d9d6236b`. Exact master CI passed, Latitude backend and tunnel active, build `d618bc90` healthy, invocation journal errors zero. Before and after: legacy, persistence unblocked, 15 stored contexts and 20 fixture-context entries. [Deployment](https://github.com/agatte/home-hub/issues/131#issuecomment-7439256092) and [owner browser witness](https://github.com/agatte/home-hub/issues/131#issuecomment-7439309023) establish the hardened Stage 1 operational rollback baseline; counts do not prove identical values or a live rollback exercise.
 
 Stage 2 is the separately approved code-owned creation-gate change only. Genuine authorized acceptance may now create schema 2 and record exact confirmed targets; startup, recalculation, reset and legacy values do not invent confirmation. Tests exercise the enabled release default and explicitly disable the gate for the Stage 1 read/recalculate and reset contracts. No change to owner authority, lighting dispatch safeguards or correction/forget semantics. [Owner approval and scope](https://github.com/agatte/home-hub/issues/131#issuecomment-7439421940). Exact-head CI and review required before conditional integration; separate deployment approval, then real authorized acceptance and subsequent preference/provenance verification. No synthetic live acceptance or forced rollback. #131 remains open through its original per-action autonomy criteria.
 
-### 2026-12-04 - Hardened brightness preference compatibility candidate (#131)
+**Next at this dated checkpoint:** Require deployment authority and actual preference provenance before acceptance.
+
+### 2026-12-04 — Hardened brightness preference compatibility candidate (#131)
 
 Stage 1 keeps the code gate for creating schema 2 off. Authorized legacy acceptance saves ordinary brightness with unknown provenance. Existing v2 files keep explicit confirmations under owner or explicit-key acceptance and reset. Edit and forget use direct owner access in Settings → Learning, affect future preference only, and retain raw-value and revision fences. Malformed explicit slots block persistence and preserve the original bytes. [Review findings](https://github.com/agatte/home-hub/issues/131#issuecomment-7429979207) · [Rollout scope](https://github.com/agatte/home-hub/issues/131#issuecomment-7429988765).
 
@@ -370,7 +415,7 @@ Offline verification passed 327 pytest tests and 28 subtests, with three full-en
 
 **Next:** Independent delta review and hosted CI, then separate Stage 1 approval, deployment and verification with legacy storage. Verify actual desktop and iPhone notification behavior, direct LAN HTTPS trust, owner reload, kiosk loopback and receipt rendering. Stage 2 requires separate approval for the code-gate change. A later v2 rollback targets the verified hardened Stage 1 release. The earlier `6ab36119` witness covered file-format compatibility only. Power-loss durability, live behavior and owner acceptance remain pending. [Compatibility bridge #640](https://github.com/agatte/home-hub/pull/640).
 
-### 2026-12-04 - Lighting preference compatibility bridge (#640 / #131)
+### 2026-12-04 — Lighting preference compatibility bridge (#640 / #131)
 
 [Draft #640](https://github.com/agatte/home-hub/pull/640) is the bounded response to verified loss of accepted brightness on recalculation. Initial schema-2 candidate was rejected because pre-bridge rollback could not read its envelope. The revised bridge retains the existing plain-map format on legacy acceptance/recalculation/reset, and reads and preserves an already-existing schema-2 snapshot without migration. Legacy acceptance is still an ordinary learned value; do not invent explicit provenance or backfill historical suggestions. Inferred colors remain adaptable; existing slot specificity is unchanged. Separate approved activation is required only after a separately approved bridge deployment is verified as a usable rollback target. No automatic rollback changes.
 
@@ -380,8 +425,9 @@ One reset request owns reset through all storage and database work; overlapping 
 
 Evidence: local worktree `131-explicit-preference-review-20261204` at `79e162ad`; current parent `ec9644a7` with unrelated upstream changes preserved. [Bridge implementation](https://github.com/agatte/home-hub/pull/640#issuecomment-7416246123) 227 tests +28 subtests and 73 focused; [review remediation](https://github.com/agatte/home-hub/pull/640#issuecomment-7426124032) 305 tests +28 subtests and 3 Node parser tests. [Independent delta review](https://github.com/agatte/home-hub/pull/640#issuecomment-7426813858) independently ran 302 tests +28 subtests and 3 parser tests, excluding three main-import WS tests; request changes for overlapping reset ordering and empty fixture records. Direct final narrow fix: reject second reset before mutation, release failed request ownership without opening the fence, validate nonempty per-fixture fields. 102 focused tests passed including paused-reset concurrency, failed retry, and byte-preserving malformed legacy/schema-2 cases. Earlier broad results belong to the earlier candidate; final head requires hosted CI (Vitest unavailable locally), proportionate final review and specific data-integrity integration approval. No production changes, deployment, activation or owner acceptance.
 
+**Next at this dated checkpoint:** Review the exact #640 candidate and retain the [#131](https://github.com/agatte/home-hub/issues/131) data-integrity gate.
 
-### 2026-12-04 - Codex execution recovery and learning review (#504 / #131)
+### 2026-12-04 — Codex execution recovery and learning review (#504 / #131)
 
 The owner questioned low Codex utilization. Morning launches had been refused before registry admission by inherited Git configuration; direct tests were not model execution. Native CLI login status confirmed ChatGPT authentication. A previously reviewed process-local recovery enabled genuine #640 review `1a73c0acbf2d448fa8538babd2936ae2` (335,923 input / 291,072 cached / 3,380 output), which requested changes for rollback, partial persistence, reset interleaving and paired-target consistency. The seven-day registry report showed 96 completed tasks, 6 failed and one running at measurement; 93.35% cached input. [#504 audit](https://github.com/agatte/home-hub/issues/504#issuecomment-7413948230). Owner dashboard moved from 100% to 98% to 88% five-hour remaining during actual tasks; strong practical correlation, not exact account or charge attribution. [#641](https://github.com/agatte/home-hub/pull/641) established evidence-backed delegation reporting.
 
@@ -393,7 +439,7 @@ Owner-approved [#642](https://github.com/agatte/home-hub/pull/642) permanently h
 
 **Model/effort activation (later Dec 4):** Owner approved bounded upgrade. Pinned CLI 0.166.0 installed/verified, original 0.160.0 retained. Genuine 6.2 Sol implementation ea7bf00c (1,341,822 input / 1,302,400 cached / 9,331 output) and 6.2 Astra review e3ebd416 (181,932 / 146,304 / 1,665) completed. Astra reproduced PowerShell linguistic allowlist flaw; direct ordinal correction, Sol delta review 5dbb9cb2 (112,851 / 83,712 / 946), 27 independent Windows tests and pre/postmerge CI passed. [#645](https://github.com/agatte/home-hub/pull/645) merged abfdf3758; engine and wrapper installed with rollback copies, same-directory wrapper replacement resolved initial refusal. No production/credential/config or unrelated main changes. Live #131 review 0a31134abd5b46979d5e1831a46edc89 verified persisted and native gpt-6.2-astra/high arguments, turn running at witness; no server-resolved identity/effort claim, explicit live Resume unwitnessed. [#504 activation](https://github.com/agatte/home-hub/issues/504#issuecomment-7418386039), [dispatch](https://github.com/agatte/home-hub/issues/504#issuecomment-7418427629). #131 remains primary; bridge review is genuine product work, not a quota probe. See admin hub/LOCAL_WORKSPACE for current model and effort contract.
 
-### 2026-12-01 - Continuity and evening Desk lighting candidate (#370)
+### 2026-12-01 — Continuity and evening Desk lighting candidate (#370)
 
 Owner authorized offline implementation of [#370](https://github.com/agatte/home-hub/issues/370), with comfortable multitasking/sunset lighting as the acceptance criterion. Work remains uncommitted in `activity-continuity-370-20261201`, based on `206e8a8744fefb652b467680074ce4459494c3e1`; the four-file task03 candidate was preserved and extended. No network, production or host actions were authorized or performed.
 
@@ -405,7 +451,9 @@ Independent review task05 reproduced three additional blockers: retained Desk CT
 
 The reported sunset recurrences cannot be reconstructed as a specific writer/source/foreground incident from this offline evidence. **Remaining gates:** finish recorded validation, separately authorize integration/deployment, then validate natural multitasking and sunset comfort. Projector calibration remains unchanged: with confirmed Bed/projector context, are its deliberately dim L2/L5 levels comfortable during dark video in evening versus later night? Do not raise unknown/projector caps from software activity alone. GitHub checkpoint and reviewed journal/Vault reconciliation remain pending publication authorization; see [the product decision](PROJECT_SPEC.md#product-experience-contract).
 
-### 2026-11-29 - Batched low-risk maintenance (#504 / #14 / #253)
+**Next at this dated checkpoint:** Keep the #370 sunset evidence gap explicit through publication review.
+
+### 2026-11-29 — Batched low-risk maintenance (#504 / #14 / #253)
 
 Owner selected coherent low-risk maintenance batches, with Valheim explicitly shelved until requested again. Offline history parsing reproduced impossible date normalization and contradictory recent-activity counts. The candidate shares strict UTC/calendar validation between Journal and recent activity, rejects repeated event IDs and inconsistent totals, and adds regression assertions to the existing frontend unit suite. No stored event data, automation, or live devices are changed. See [#504](https://github.com/agatte/home-hub/issues/504) for exact test/release evidence and [#14](https://github.com/agatte/home-hub/issues/14) for remaining history provenance/coverage; neither is accepted merely by this correction. [#370](https://github.com/agatte/home-hub/issues/370) remains pending natural sunset acceptance.
 
@@ -445,7 +493,9 @@ Batch 17 [#627](https://github.com/agatte/home-hub/pull/627) merged at 05fd5532 
 
 Batch 18 [#628](https://github.com/agatte/home-hub/pull/628) merged at 1eaf717c and full master CI passed. Batch 19 clarifies the Household morning routine report: loading/failure/missing are distinct, schedule weekdays and time come from the report, offset-qualified next run is validated in Indianapolis time, and nonboolean enabled status is unknown. Empty scheduler responses cannot distinguish no task from scheduler unavailable. Existing toggle/test actions and scheduler are unchanged. See #504 for candidate verification.
 
-### 2026-11-27–28 — Unified redesigned HomeHub delivered (#461 / #157)
+**Next at this dated checkpoint:** Verify the candidate in #504 and retain the unknown scheduler state.
+
+### 2026-11-28 — November 27–28 · Unified redesigned HomeHub delivered (#461 / #157)
 
 **Owner intent:** finish the single redesigned experience rather than extend Music AI or unrelated infrastructure. The earlier Music correction and redesign checkpoint below is historical; the live [#461](https://github.com/agatte/home-hub/issues/461) and [#157](https://github.com/agatte/home-hub/issues/157) remain the acceptance authorities. Preserve previously accepted Home, Control, Settings and Music behavior.
 
@@ -464,6 +514,8 @@ Batch 18 [#628](https://github.com/agatte/home-hub/pull/628) merged at 1eaf717c 
 **Current witnessed release:** `a6673d31cc27b2f9c3d9e11ca69f6c48ac7f18c3`, exact deployed HEAD/marker, service active, health and both Personalization paths HTTP 200; main backend recovered in 12 seconds. [Master CI](https://github.com/agatte/home-hub/actions/runs/46196032663) all four green; #604 417 regular +59 mounted tests, Svelte 0 errors/warnings, all 20 compiled viewport/state combinations passed without overflow, browser errors, unknown requests or HTTP/WS writes. Initial accessibility warning fixed by wrapping history strip, not suppressing the check. Existing dependency build warnings nonfatal. [Deployment](https://github.com/agatte/home-hub/issues/461#issuecomment-7247602723). No new product or host changes in this journal reconciliation.
 
 **Closeout boundary:** all planned major visual redesign implementations live; final visual Personalization acceptance recorded. Reuse positive prior owner feedback (Home modes, linked kitchen, scene editor appearance, Guest owner return, audible Music start, recovered L2/L5 adjustments, Household). Do not claim every original actual-device check passed. Remaining #461 evidence: ordinary iPhone Safari/PWA portrait/landscape/accessibility, kiosk/desktop reconnect and Classic bookmark smoke where not already witnessed; sustained manual/Auto ownership, full L1–L6 coverage, saved scene Try It/cancel restoration and supported CRUD/effects, Music continuation/transport and overnight behavior as encountered. Preserve real invited-guest/broadcast-specific checks under their owners; Journal generation and Personalization writes not tested live. No artificial writes or overnight schedule manipulation. Broader #157 umbrella includes Apartment Canvas fidelity, semantic motion/reduced motion, ambient/idle, measured performance; assess existing evidence and owner scope before any umbrella closure, do not reopen speculative design work. Next: one concise consolidated actual-use acceptance reconciliation with owner, document residual gates under existing owners, then close only criteria supported by evidence. #590 consolidates the prior delayed journal update; scheduled Vault delivery still needs fresh witness, no manual refresh or host changes.
+
+**Next at this dated checkpoint:** Reconcile the remaining owner decisions and observe natural journal delivery.
 
 ### 2026-11-26 — Music physical playback corrections (#461)
 

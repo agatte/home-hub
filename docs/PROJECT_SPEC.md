@@ -1244,6 +1244,9 @@ production freshness requires live verification):
 - ~~No log rotation~~ — fixed: RotatingFileHandler (5MB per file, 3 backups, 20MB max)
 - ~~WebSocket crashes on malformed JSON~~ — fixed: try-catch guard around json.loads()
 - ~~No database backup automation~~ — fixed: daily verified SQLite backup cron on Latitude (4:30 AM, 7-day retention). Because the active DB uses DELETE journaling and continuous writes made online `.backup` thrash, the backup script briefly quiesces only `home-hub.service`, writes atomically to a partial file, requires `PRAGMA quick_check`, restarts the backend, and requires `/health` before reporting success.
+  This covers the local producer only. [Recovery acceptance](https://github.com/agatte/home-hub/issues/97)
+  requires independent restore evidence. The database excludes host configuration,
+  credentials, unpublished Windows work, Vault content and private Canvas assets.
 - ~~Systemd service files not version-controlled~~ — fixed: `deployment/` dir with service units + kiosk desktop entry
 - ~~Dead frontend code (Sidebar, Header, modeIcon)~~ — fixed: deleted
 - ~~Weather widget shows current temp as high/low~~ — fixed: fetches daily range from NWS 7-day forecast
@@ -2278,7 +2281,9 @@ Standalone systemd user service on the Latitude (`home-hub-latitude-streaming.se
 
 ## Developer Guide
 
-> **Audience:** This guide is primarily for Claude Code to follow when implementing new features. Patterns must be precise and consistent so automated code generation follows the established architecture.
+> **Audience:** HomeHub implementers, including native Codex. Start with
+> [AGENTS.md](../AGENTS.md) and [current execution guidance](EXECUTION_MAP.md).
+> This specification governs product behavior regardless of execution surface.
 
 ### Pattern 1: Adding a Mode-Change Listener
 

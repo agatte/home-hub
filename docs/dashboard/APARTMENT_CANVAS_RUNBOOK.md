@@ -11,8 +11,13 @@ parked atmospheric work or close the original visual/live-state acceptance.
 |---|---|
 | Windows artifact root | `D:\HomeHub-Data\artifacts\apartment-canvas` |
 | Protected Sandbox artifact alias | `C:\Work\ApartmentCanvasData` |
-| Owner-selected Sandbox configuration | `C:\Users\Anthony\Documents\ChatGPT\PC Recovery & Performance Audit\ApartmentCanvas-Cutover-Test.wsb` |
-| Retained original; not a job target | `C:\Users\Anthony\Documents\home-hub-project\apartment-canvas` |
+| Historical artifact cutover test configuration | `C:\Users\Anthony\Documents\ChatGPT\PC Recovery & Performance Audit\ApartmentCanvas-Cutover-Test.wsb` |
+| Last recorded original, location unconfirmed. Preserve if located | `C:\Users\Anthony\Documents\home-hub-project\apartment-canvas` |
+
+The [subsequent D workspace configuration](../LOCAL_WORKSPACE.md#canonical-workspace)
+maps the development project separately. Absence under the guest project
+does not establish loss of the old host folder. [Preserve the discrepancy](https://github.com/agatte/home-hub/issues/217#issuecomment-7722142905)
+until reconciled with authorized migration evidence.
 
 The Sandbox C: alias above is the D: mapping, not the old repository-relative
 artifact folder. All future artifact inputs, frames, encoder staging, media,

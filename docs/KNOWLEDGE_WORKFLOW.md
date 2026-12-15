@@ -23,6 +23,33 @@ The Windows `HomeHub Knowledge Vault` is a **read-oriented Obsidian snapshot** o
 
 Read a **specific** issue/spec or code surface rather than indexing the entire repo by default. At the start of substantive HomeHub work, retrieve current GitHub `AGENTS.md`, this workflow and `PROJECT_ADMIN_HUB.md`, then only task-relevant specs, owning issues/PRs and newest relevant comments. On a new chat, confirm GitHub `master`, issue/PR head, actual native task or applicable local branch/worktree, and current gates before resuming an old handoff. Resolve dated status conflicts using newer primary evidence; an open issue can mean residual acceptance after functional success. Do not ask the user to repeat retrievable history before attempting connected GitHub retrieval. If access fails, identify the failed read and uncertainty. For native Cloud, recover the exact native task identity/status and applicable environment through supported controls; for a new Sandbox worker, inspect its persistent registry per [LOCAL_WORKSPACE.md](LOCAL_WORKSPACE.md). Reuse unchanged verified policy and completed evidence; do not repeat broad checks or inspect a local registry for a Cloud-only task. At handoff, preserve decisions/evidence and next steps in the owning authority. Merely reading this guidance does not prove fresh-chat recovery or host acceptance.
 
+### Native project entry and closeout
+
+Follow the [project context contract](PROJECT_ADMIN_HUB.md#native-homehub-workflow).
+Use project instructions for stable preferences, repository guidance for
+engineering rules and the live issue for changing scope. A local folder can
+point to these sources without copying them. Never infer access to private
+Project uploads. Keep an asset-dependent decision open if the reference
+cannot be consulted in its approved context.
+
+On a substantive change, the executing agent updates the owning issue and
+the smallest changed canonical section in the same delivery loop. Capture
+the outcome, a rejected approach when consequential, acceptance evidence,
+remaining authority and a specific next action. Add a dated journal entry
+for a durable decision. Preserve superseded evidence as dated history.
+No transcript ingestion, additional scheduler or parallel ledger.
+
+Run `python -B scripts/check_project_admin_drift.py --local --strict` from
+a source checkout for a network-free check of living links and journal
+structure. This checks neither issue state nor physical Vault delivery.
+Use the existing issue-aware options below when current metadata is needed.
+The hourly/logon updater handles eligible Markdown after protected integration.
+For a separately authorized natural witness compare the managed source
+commit, generated provenance, exact membership and hashes against that
+reviewed revision. A Ready task or clean PR cannot establish delivery.
+Preserve [the previous witness and comparison method](https://github.com/agatte/home-hub/issues/365#issuecomment-7722157257).
+If newer reviewed changes landed, use their actual revision.
+
 ### Cross-agent handoff
 
 ChatGPT Project, Dot, Work and Codex share the existing canonical sources,

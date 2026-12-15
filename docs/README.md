@@ -1,6 +1,8 @@
 # Home Hub Documentation
 
-Use this page as the entry point for repository documentation.
+For a short engineering request, use the [native HomeHub workflow](PROJECT_ADMIN_HUB.md#native-homehub-workflow).
+For a resumed issue, check the latest decision and active task before acting.
+For product behavior use the owning specification below.
 
 **Looking for current work, decisions, or outstanding gates?** Start with the [Project Admin Hub](PROJECT_ADMIN_HUB.md), which routes to the authoritative specs, live GitHub issues/PRs, and operational evidence. It is a navigation guide, **not** another source of product or deployment truth. [Project Admin organization tracker: #339](https://github.com/agatte/home-hub/issues/339). For ChatGPT/Codex knowledge capture and handoffs use the [Agent Knowledge Workflow](KNOWLEDGE_WORKFLOW.md) ([#365](https://github.com/agatte/home-hub/issues/365)).
 

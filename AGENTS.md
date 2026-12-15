@@ -18,8 +18,10 @@ their subject is actually involved.
   change. Never expose or overwrite `.env` secrets.
 - Before editing, inspect relevant Git/worktree state and diffs. Preserve unrelated
   tracked/untracked work; avoid broad resets, cleanup, rewrites, or reformatting.
-- Canonical host repo: `C:\Users\Anthony\Documents\home-hub-project\main`; worktrees:
-  `C:\Users\Anthony\Documents\home-hub-project\worktrees`. Through RDC/Windows Sandbox the same host repo is mapped at `C:\Work\home-hub-project\main`; that path difference does not mean host recovery is broken. Preserve root file `=` if it exists.
+- In the [witnessed D workspace](docs/LOCAL_WORKSPACE.md#canonical-workspace),
+  host `D:\HomeHub-Data\workspace` maps to `C:\Work\home-hub-project`.
+  Verify the active mapping before path-sensitive work. Preserve main,
+  linked worktrees, historical roots and root file `=` if present.
 - Prefer native Codex Cloud in the qualified `homehub-source-trial` environment
   for ordinary source-only development, coordinated by the assigned owner (see
   the [admin hub](docs/PROJECT_ADMIN_HUB.md#direct-dot-coordination)). Use a
@@ -29,7 +31,7 @@ their subject is actually involved.
   changes, not a fresh exhaustive audit for every feature. #664 qualifies one
   bounded source milestone; no universal isolation or release claim.
 - Protected Windows Sandbox remains the approved Windows-specific development environment and local fallback. The active protected `.wsb` mappings are the filesystem security boundary; do not infer access beyond explicitly mapped folders, and do not treat stale workspace copies of a `.wsb` as authority.
-- The finalized protected mapping makes the full Home Hub project root (`C:\Work\home-hub-project`) and OSRS project root (`C:\Work\osrs-flip-assistant-project`) normal writable development workspaces inside Sandbox; PC Recovery & Performance Audit remains writable. D:/E: forensic mappings and Git/Python/Java tool mappings remain read-only. Host Bridge Requests are writable and Responses are read-only. There is no whole-host `C:` mapping. The corrected protected WSB SHA-256 is `1C3843E3A522E9E7DBF8A797921032EF7DF79008386012C436C0D1154D862980`.
+- The earlier protected mapping makes the full Home Hub project root (`C:\Work\home-hub-project`) and OSRS project root (`C:\Work\osrs-flip-assistant-project`) normal writable development workspaces inside Sandbox; PC Recovery & Performance Audit remains writable. D:/E: forensic mappings and Git/Python/Java tool mappings remain read-only. Host Bridge Requests are writable and Responses are read-only. There is no whole-host `C:` mapping. That historical WSB SHA-256 is `1C3843E3A522E9E7DBF8A797921032EF7DF79008386012C436C0D1154D862980`.
 - Generic RDC filesystem/shell access is allowed only inside the protected Sandbox boundary. Unrestricted RDC to the real host `C:` is prohibited. Real-host administration must use only the bounded Host Bridge allowlist; do not add arbitrary shell, path, registry, service/task, delete, disk, driver, credential, or other generic host-admin escape hatches.
 - Normal issue-driven work may edit project files and create branches/worktrees as appropriate within the writable Home Hub and OSRS mappings, run tests, and use Codex there. Writable mapping does not waive project rules around unrelated work, secrets, Git/worktrees, consequential actions, production authority, or deployment. Codex inherits those same restrictions; delegation is not a bypass.
 - Sandbox Codex tasks use the existing `.rdc-sandbox-state/Invoke-CodexProjectTask.ps1` entrypoint and repo-owned `scripts/CodexSandboxTask.ps1`. Before launching after an RDC timeout or fresh chat, inspect the persistent task registry and existing worker first. Exact recovery commands and stop gates: `docs/LOCAL_WORKSPACE.md` (Durable Sandbox Codex task recovery). Never use a stale RDC UUID, assume `codex` in PATH, or spawn a second worker on an unresolved Write task.
@@ -43,11 +45,19 @@ their subject is actually involved.
 
 ## Practical execution and ownership
 
+- **Short requests are enough.** For "Continue #N", open its latest decisions,
+  relevant spec and exact active task/PR. For a feature name, identify the owner
+  first. Check current source and conflicting work. Act on the next authorized
+  outcome, even while a separate physical or recovery milestone waits. Use the
+  [native workflow](docs/PROJECT_ADMIN_HUB.md#native-homehub-workflow) for
+  project context, missing assets, task recovery and closeout. Keep private
+  references in their approved location.
+
 - **Native Codex first for engineering.** The owner can work directly in native
   Codex Cloud for eligible source work. ChatGPT Project is useful for planning,
   direct small checks and independent assessment. Dot and Work are optional,
-  not mandatory intermediaries. Native desktop-local execution is the current
-  #504 qualification target, not yet authority to run on the real host.
+  not mandatory intermediaries. One desktop diagnostic batch passed.
+  Its exception expired. Preserve the host boundary.
 - **One owner, one useful outcome.** Recover the owning issue, current task
   and approvals; finish the next meaningful batch. Use existing native task
   recovery/callbacks. If Dot is specifically assigned, record the approved
@@ -122,9 +132,9 @@ local LLM experiments do not gain device, lifecycle or host authority.
   activation, review bypass, silent model substitution or shared config change.
   Use Standard speed and task-driven selection, not a global model pin.
 - **Default dispatch:** answer narrow Git/CI/status questions, one-line docs and
-  deterministic checks with direct tools. Delegate substantial multi-file
-  implementation, unfamiliar cross-component bugs, extensive tests or difficult
-  reasoning to **one scoped Codex worker**; do not launch one merely to look busy.
+  deterministic checks with direct tools. A native Codex owner can perform
+  substantial implementation and verification directly. If delegation is
+  explicitly selected, use one scoped worker and recover its result first.
 - **Before a new Codex task:** inspect the owning issue, live Git/PR and actual
   native task identity/status, or the Sandbox registry/worktree for a local
   task. Recover exact unresolved work before creating another task. Avoid
