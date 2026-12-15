@@ -312,7 +312,7 @@ def check_current_gate_rows(execution_map: str, issues: dict[int, dict]) -> list
 
 
 def check_development_journal(
-    markdown: str, issues: dict[int, dict], today: date, max_age_days: int = 30
+    markdown: str, issues: dict[int, dict] | None, today: date, max_age_days: int = 30
 ) -> tuple[list[str], list[str]]:
     """Advisory checks of recent summaries only, never historical lesson prose.
 
@@ -382,6 +382,8 @@ def check_development_journal(
                         continue
                     revisions[number] = stamp
         for number in owners:
+            if issues is None:
+                break
             issue = issues.get(number)
             if issue is None:
                 notices.append(f"{where}: linked issue #{number} absent from supplied metadata")
@@ -416,6 +418,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--snapshot", type=Path, help="Offline JSON issue metadata fixture")
+    source.add_argument(
+        "--local", action="store_true",
+        help="Check local navigation and journal structure only, without GitHub or a snapshot",
+    )
     source.add_argument("--live", action="store_true", help="Read GitHub issues (no writes)")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--as-of", type=date.fromisoformat, default=date.today())
@@ -443,28 +449,39 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.local and (args.check_current_gates or args.check_knowledge_status):
+        parser.error("Issue-state checks require --live or --snapshot")
     if args.max_age_days < 0:
         parser.error("--max-age-days cannot be negative")
     try:
-        hub = (args.root / "docs" / "PROJECT_ADMIN_HUB.md").read_text(encoding="utf-8")
-        execution_map = (args.root / "docs" / "EXECUTION_MAP.md").read_text(encoding="utf-8")
-        raw = json.loads(args.snapshot.read_text(encoding="utf-8")) if args.snapshot else None
-        issues = normalize_issues(raw) if args.snapshot else fetch_issues()
-        drift, notices = audit(hub, execution_map, issues, args.as_of, args.max_age_days)
-        if args.check_doc_links:
+        if args.local:
+            print("Local documentation only; issue state and Vault delivery unchecked.")
+            issues = None
+            drift, notices = [], []
+        else:
+            hub = (args.root / "docs" / "PROJECT_ADMIN_HUB.md").read_text(encoding="utf-8")
+            execution_map = (args.root / "docs" / "EXECUTION_MAP.md").read_text(encoding="utf-8")
+            raw = json.loads(args.snapshot.read_text(encoding="utf-8")) if args.snapshot else None
+            issues = normalize_issues(raw) if args.snapshot else fetch_issues()
+            drift, notices = audit(hub, execution_map, issues, args.as_of, args.max_age_days)
+        if args.local or args.check_doc_links:
             drift.extend(check_knowledge_links(args.root))
-        if args.check_current_gates:
-            drift.extend(check_current_gate_rows(execution_map, issues))
-        if args.check_knowledge_status:
-            drift.extend(check_knowledge_status_claims(args.root, issues))
-        if args.check_journal:
-            drift.extend(check_knowledge_links(args.root, ("docs/DEVELOPMENT_JOURNAL.md",)))
-            journal = (args.root / "docs" / "DEVELOPMENT_JOURNAL.md").read_text(encoding="utf-8")
+        if args.local or args.check_journal:
+            relative = "docs/DEVELOPMENT_JOURNAL.md"
+            journal_path = (args.root / relative).resolve()
+            if not journal_path.is_relative_to(args.root.resolve()):
+                raise ValueError("Journal outside repository")
+            drift.extend(check_knowledge_links(args.root, (relative,)))
+            journal = journal_path.read_text(encoding="utf-8")
             journal_drift, journal_notices = check_development_journal(
                 journal, issues, args.as_of, args.max_age_days
             )
             drift.extend(journal_drift)
             notices.extend(journal_notices)
+        if issues is not None and args.check_current_gates:
+            drift.extend(check_current_gate_rows(execution_map, issues))
+        if issues is not None and args.check_knowledge_status:
+            drift.extend(check_knowledge_status_claims(args.root, issues))
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2

@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts import check_project_admin_drift as drift
 
@@ -41,6 +42,40 @@ ISSUES = {
 
 
 class ProjectAdminDriftTests(unittest.TestCase):
+
+    def test_local_checks_navigation_and_recovery_without_issue_access(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            drift, "fetch_issues", side_effect=AssertionError("unexpected network")
+        ):
+            root = Path(tmp)
+            (root / "docs").mkdir()
+            for name in drift.KNOWLEDGE_DOCS:
+                (root / name).write_text("# Guide\n", encoding="utf-8")
+            journal = root / "docs" / "DEVELOPMENT_JOURNAL.md"
+            journal.write_text(
+                "## Recent meaningful sessions\n### 2026-12-14 — Recovery\n"
+                "[Owner](https://github.com/agatte/home-hub/issues/504)\n\n"
+                "**Next:** Verify delivery.\n",
+                encoding="utf-8",
+            )
+            args = ["--local", "--root", tmp, "--as-of", "2026-12-14"]
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(drift.main(args + ["--strict"]), 0)
+                self.assertNotIn("absent from supplied metadata", output.getvalue())
+                (root / "AGENTS.md").write_text("[Broken](missing.md)", encoding="utf-8")
+                journal.write_text("## No checkpoint\n", encoding="utf-8")
+                self.assertEqual(drift.main(args), 0)
+                self.assertEqual(drift.main(args + ["--strict"]), 1)
+            self.assertIn("missing.md", output.getvalue())
+            self.assertIn("Recent meaningful sessions", output.getvalue())
+
+    def test_local_rejects_issue_dependent_checks(self):
+        for option in ("--live", "--check-current-gates", "--check-knowledge-status"):
+            with self.subTest(option=option), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    drift.main(["--local", option])
+                self.assertEqual(error.exception.code, 2)
 
     def test_explicit_knowledge_status_matches_live_issue_metadata(self):
         issues = {

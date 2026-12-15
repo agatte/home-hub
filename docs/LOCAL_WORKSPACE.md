@@ -9,26 +9,42 @@ contract remains `docs/PROJECT_SPEC.md`.
 
 ## Canonical workspace
 
-The Windows 11 Home Hub workspace is:
+The [December D workspace mapping](https://github.com/agatte/home-hub/issues/504#issuecomment-7637872508)
+and [working directory evidence](https://github.com/agatte/home-hub/issues/674#issuecomment-7662609520)
+supersede the earlier Documents layout for that configuration. Verify the
+active mapping before any operation. Keep main, worktrees and their common
+Git state together. The separate HomeHub Operations local project is a
+coordination folder, not a source tree or a Sandbox mount.
 
-```text
-C:\Users\Anthony\Documents\home-hub-project\
-├── main\       # canonical Home Hub Git checkout
-├── worktrees\  # isolated Git worktrees for substantial changes
-└── snapshots\  # created on demand by the ChatGPT snapshot helper
-```
+| Host or proposal | Role |
+|---|---|
+| `D:\HomeHub-Data\workspace` | Witnessed as `C:\Work\home-hub-project` with main and worktrees. No second worktree move is indicated. |
+| `D:\HomeHub-Data\artifacts\apartment-canvas` | Separate `C:\Work\ApartmentCanvasData` mapping. [Retained C original unresolved](https://github.com/agatte/home-hub/issues/217#issuecomment-7722142905). No fallback or retirement. |
+| `Documents\HomeHub Knowledge Vault` | Live host-only Vault. Preserve settings, notes, managed source, every historical sibling and installed rollback. |
+| `Documents\HomeHub Vault Storage` | Prior [#489](https://github.com/agatte/home-hub/issues/489) organizational choice. Same-volume moves require verified identity and ACL preservation. No space savings or activation. |
+| Dedicated D Vault parent outside writable mappings | Alternative for owner review only. A cross-volume copy creates new identities. Existing same-volume checks cannot authorize it. Require a separately reviewed copy, verification, attended switch and rollback design retaining C originals. No junction into the project. |
 
-`main` is the canonical checkout. `snapshots\` is not required to exist until
-the helper creates it. Substantial implementation/review work should use sibling
-worktrees under `worktrees\` rather than scattered Desktop clones.
+Do not move linked checkouts as ordinary folders. Reconcile gitfiles, worktree
+administration backlinks, refs, indexes, detached and ignored state, external
+dependencies, task registry and all launcher paths before any change. Three
+[unmatched folders and registration exceptions](https://github.com/agatte/home-hub/issues/504#issuecomment-7722152007)
+are protected. The shortlisted CI checkout contains an ignored database and
+log outside guard allowances. No repair, fetch, prune or removal is authorized.
 
-Remote Desktop Commander runs inside Windows Sandbox. The authoritative host repo remains `C:\Users\Anthony\Documents\home-hub-project\main`; RDC sees that same mapped checkout at `C:\Work\home-hub-project\main`. Sandbox path differences are expected and do not indicate a broken host recovery.
+Both Vault options require two independently verified complete restores on
+WD local and encrypted B2 offsite, exact [transaction reconciliation](https://github.com/agatte/home-hub/issues/489#issuecomment-7722143857),
+fresh source/destination evidence, old and new pinned updater paths, task XML,
+principal and Start In, drained work, Obsidian registration, rollback and natural
+delivery checks. Obtain separate approvals before any host or task action.
+[WD qualification](https://github.com/agatte/home-hub/issues/97#issuecomment-7721919626)
+still needs writer isolation, mount persistence and independent recovery.
+F: is excluded. D working storage is not an independent backup.
 
 ### Protected Windows Sandbox / host boundary
 
 Protected Windows Sandbox remains the approved environment for Windows-specific Home Hub development, local Codex execution and RDC shell/filesystem operations. Ordinary Cloud source work does not require it. The protected host-owned `.wsb` is the authority for what host filesystem state exists inside that environment; `-C`, an RDC allowed-directory setting, or a stale workspace copy of the `.wsb` is not a security boundary.
 
-The finalized protected mapping treats the Sandbox itself as the filesystem/blast-radius boundary. Host `C:\Users\Anthony\Documents\home-hub-project` maps to `C:\Work\home-hub-project` **writable**, and host `C:\Users\Anthony\Documents\osrs-flip-assistant-project` maps to `C:\Work\osrs-flip-assistant-project` **writable**. `C:\Work\PC-Performance-Audit` remains writable. D:/E: forensic sources and Git/Python/Java toolchains remain read-only. Host Bridge exposes `Exchange\Requests` as writable and `Exchange\Responses` as read-only. There is no whole-host `C:` mapping. Read-only mappings stay read-only unless the protected `.wsb` boundary is deliberately changed after review. The corrected protected WSB SHA-256 is `1C3843E3A522E9E7DBF8A797921032EF7DF79008386012C436C0D1154D862980`.
+The historical C-based configuration below predates D cutover. Its pinned hash does not attest the current configuration. That mapping treats the Sandbox itself as the filesystem/blast-radius boundary. Host `C:\Users\Anthony\Documents\home-hub-project` maps to `C:\Work\home-hub-project` **writable**, and host `C:\Users\Anthony\Documents\osrs-flip-assistant-project` maps to `C:\Work\osrs-flip-assistant-project` **writable**. `C:\Work\PC-Performance-Audit` remains writable. D:/E: forensic sources and Git/Python/Java toolchains remain read-only. Host Bridge exposes `Exchange\Requests` as writable and `Exchange\Responses` as read-only. There is no whole-host `C:` mapping. Read-only mappings stay read-only unless the protected `.wsb` boundary is deliberately changed after review. The corrected protected WSB SHA-256 is `1C3843E3A522E9E7DBF8A797921032EF7DF79008386012C436C0D1154D862980`.
 
 Real write/read/cleanup probes passed after reopening the exact protected WSB for both Home Hub and OSRS, and automatic Sandbox RDC reconnect remained healthy. Within those writable project roots, normal issue-driven development may edit files, create branches/worktrees as appropriate, run tests, and use Codex. The mapping grants filesystem write capability only; it does not waive Home Hub rules protecting unrelated work and secrets or the separate authorization gates for commit, push, merge, deploy, restart, credentials, hardware/device writes, and other consequential actions.
 
@@ -37,6 +53,12 @@ Unrestricted RDC to real host `C:` is prohibited. The real-host endpoint is the 
 Codex may run inside the protected Sandbox and work normally within the writable Home Hub or OSRS project roots, using the documented externally-sandboxed invocation. It gains no extra host authority by delegation and must preserve unrelated work, avoid secret-bearing files, and leave commit/push/merge/deploy/restart and other consequential actions behind their normal authorization gates.
 
 ### Native Windows alternative — research only, December 12, 2026
+
+**December 14 update.** Reuse the [strict fixture result](https://github.com/agatte/home-hub/issues/504#issuecomment-7656760246)
+and [accepted diagnostic batch](https://github.com/agatte/home-hub/issues/504#issuecomment-7716524179).
+The evaluation proposal below is historical. The ordinary-account diagnostic
+exception expired. Neither result establishes the backend for another
+session, general host authority or permission to replace the Sandbox.
 
 The historical [Windows recovery checklist](WINDOWS11_RECOVERY_STATUS.md)
 records the failed Windows 10 SSD/rebuild and the September 23/24 second
@@ -309,10 +331,10 @@ C:\Windows\System32\wscript.exe
 "C:\Users\Anthony\AppData\Local\home-hub\start-supervisor-hidden.vbs"
 ```
 
-with working directory:
+with [witnessed working directory](https://github.com/agatte/home-hub/issues/674#issuecomment-7662609520):
 
 ```text
-C:\Users\Anthony\Documents\home-hub-project\main
+D:\HomeHub-Data\workspace\main
 ```
 
 The installed VBS calls
@@ -741,7 +763,7 @@ Canonical `main` itself was at local `dae3cd5a818ee03d8bc368f0b5cf04cbc4745774` 
 Create useful worktrees as siblings of `main`, for example:
 
 ```text
-C:\Users\Anthony\Documents\home-hub-project\worktrees\<worktree-name>
+D:\HomeHub-Data\workspace\worktrees\<worktree-name>
 ```
 
 Before creating one, inspect `git worktree list` and the intended branch.

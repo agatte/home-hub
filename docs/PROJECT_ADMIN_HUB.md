@@ -19,7 +19,46 @@ Start here for the conversation-level view, then follow the owning source for li
 
 This is the Vault-readable navigation layer for [#365](https://github.com/agatte/home-hub/issues/365), not a separate editable backlog or live runtime report. The journal uses reviewed dated summaries; detailed issue comments remain on GitHub. Existing scheduled Markdown delivery can carry these files without a host configuration change; current delivery must be verified separately.
 
-**Current owner-selected transition — Dec 14:** [#504 Phase 2A diagnostics](https://github.com/agatte/home-hub/issues/504#issuecomment-7716524179) are accepted; [#97 backup/recovery](https://github.com/agatte/home-hub/issues/97#issuecomment-7717887881) is primary and time-gated on the next eligible successful producer. HomeHub Operations is the sole execution owner. Follow the [Execution map](EXECUTION_MAP.md): finish recovery and other cleanup/workflow milestones, then the original Dec 12 audit; [Option B](https://github.com/agatte/home-hub/issues/504#issuecomment-7717434867) defers native Latitude access and access-dependent release qualification until after that program. While #97 is time-gated, compatible source/read-only work may continue without competing with it or moving/deleting protected assets. The D-compatible Sandbox restart is verified; no fallback retirement, wider access or host action is authorized.
+## Native HomeHub workflow
+
+**Start with the outcome.** The owner can say "Continue #504" in HomeHub Operations or describe a change in the repository. The executor finds the owning issue, reads its current anchor and newer decisions, verifies actual task and PR state, and finishes the next permitted result. The [owner correction](https://github.com/agatte/home-hub/issues/504#issuecomment-7722544889) keeps this work active alongside [recovery](EXECUTION_MAP.md). The target is less time and supervision from request through usable behavior.
+
+### Where context lives
+
+| Entry | Use and boundary |
+|---|---|
+| Local HomeHub Operations | The desktop listed a separate folder with local recovery sheets and no source checkout. A short local AGENTS.md routes future chats to agatte/home-hub. Keep it a pointer. Never publish that folder. |
+| Native Codex with the repository | Read current root AGENTS.md and applicable directory guidance, then the owning spec and issue. Use a verified source checkout or supported GitHub tools for a bounded change. Verify base and tests before publication. |
+| Existing ChatGPT homehub Project | Preserve project-only memory, owner-installed short instructions, chats and Sources. Use for planning, previous reasoning and approved private visual context. The owner reported installation, not a synchronized copy of policy. |
+| Knowledge and live state | GitHub owns decisions and review history. [Journal](DEVELOPMENT_JOURNAL.md) and [knowledge workflow](KNOWLEDGE_WORKFLOW.md) carry curated context. The read-only Vault is a delivery surface. Actual runtime or owner observation decides usability. |
+
+[Native projects](https://learn.chatgpt.com/docs/projects) distinguish folder access from project context. The primary local folder controls [instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md). A secondary folder, shared account, similarly named project or pasted link does not establish inherited instructions or file access. This Operations thread listed no attachments. That says nothing about what remains in the ChatGPT Project.
+
+When an existing design, photo or reference matters, identify the exact asset and intended comparison. Check supported in-place access in the authorized project first. If unavailable, keep unrelated work moving and request only the missing decision, an owner assessment there or explicit scope for one necessary reference. Never mirror chats, export the library, move the project or send private media to Cloud, a PR or a test fixture. Record just the permitted design consequence and unresolved acceptance.
+
+### Resume and delivery
+
+1. Recover the existing task by native identity, branch and result. Check its last operation and any unresolved write before resuming. For Windows workers use the [persistent registry](LOCAL_WORKSPACE.md) and existing recovery procedure. An issue comment cannot start a task. If uncertain, isolate that lane and continue independent work.
+2. Use the current assigned Codex session directly. Choose the smallest relevant repository skill. Use flag-queue for explicit follow-ups, homehub-diagnose for authorized runtime diagnosis, homehub-research for future capabilities, ui-audit for visual review and deploy-home only for authorized delivery. Ordinary engineering needs no dispatch loop.
+3. Verify changed behavior with proportionate tests, review the final diff and keep protected checks tied to that head. Use the existing GitHub notifications and follow work in the active session. Preserve the [low-risk integration boundary](../AGENTS.md#publishing-and-live-system-boundaries). No new approval for routine continuation. A denied action remains held.
+4. Carry decisions, changed assumptions and recovery evidence into the owning issue and reviewed docs as part of delivery. Continue the next compatible step. Distinguish implementation, tests, observed use and owner acceptance. Keep the private [Project settings and card evidence](https://github.com/agatte/home-hub/issues/344#issuecomment-7721183846) current only through an authorized surface.
+
+### Acceptance ledger for #504
+
+Preserve the [original eight areas and baselines](audits/PROJECT_ADMIN_504_ISSUE_SNAPSHOT_2026_12_10.md) and [current decisions](https://github.com/agatte/home-hub/issues/504). No single PR closes the workflow.
+
+| Area | Evidence and remaining test |
+|---|---|
+| CI | #516 speed work and the specific #494 duplicate-run improvement stand. [#661 protection](https://github.com/agatte/home-hub/issues/504#issuecomment-7607723250) is active. Measure wall time, runner time, reruns and corrections on ordinary changes. |
+| Workspace | One guarded retirement accepted. Preserve unresolved checkouts and ignored files. Require verified recovery, exact target authority, current guard, ancestry, remote and quiescence evidence for each retirement. |
+| Coordination | #663 and #664 proved bounded source delivery. Observe an interrupted task resumed once without duplicate writes. Keep [#14](https://github.com/agatte/home-hub/issues/14) product admission and [launcher review](https://github.com/agatte/home-hub/issues/504#issuecomment-7645156352) holds until supported resolution. |
+| Environment | Bounded Sandbox testing and natural D startup witnessed. Native Phase 2A accepted four diagnostics with two one-time prompts, zero terminal relays. No standing host right, strict-session MXC conclusion or fallback retirement. |
+| Approvals | Compare with #517's three authorization replies and two avoidable continuation replies. Require no repeated permission request for unchanged approved work. Count genuine decisions separately. |
+| Notifications | Existing GitHub route selected. Record actual receipt and manual polling avoided. Backup failure delivery is a separate operational test. |
+| Handoffs | Fresh short request must recover scope, prior decisions, exact task, source and hold without reconstruction by the owner. Confirm required reference access or record its precise gap. Verify natural Markdown delivery separately. |
+| Real use | Preserve Settings deployment/usability, #679 natural lighting and other physical gates with their owners. #681 review and reported deployment are distinct from physical acceptance. Require real verification on the intended surface. |
+
+For **two genuine owner-selected milestones**, capture request, approval, integration-ready and usable times, review cycles, environment repair, model execution, CI and owner-idle intervals where observable. Count prompts, handoffs, duplicate work, preserved edits and unresolved acceptance. Include initial setup. Mark unavailable data explicitly. Ask for the owner's overall judgment only when actual usage demonstrates reduced supervision. Preserve the original audit and deferred release requirements in the [execution map](EXECUTION_MAP.md).
 
 ## Direct Dot coordination
 
@@ -179,6 +218,8 @@ Use this **one-milestone loop** for normal HomeHub changes. It implements the ex
 
 ### December 10 delivery audit and proposed CI gate (#504)
 
+Historical rollout sequence below. [Activation was verified](https://github.com/agatte/home-hub/issues/504#issuecomment-7607723250). Do not repeat setup.
+
 The 60-run Actions sample showed median durations of 4m12.5s for successful
 PR runs and 4m26s for master runs. Documented handoff and continuation failures
 show avoidable delay outside CI; the run sample does not attribute the entire
@@ -224,7 +265,7 @@ enforcement, auto-merge and Cloud migration each require a separate decision.
 
 ### Codex delegation and usage check (#504)
 
-Route **small, deterministic changes and Git/CI/status lookups directly**. Use one scoped Codex Write task for substantive multi-file engineering, unfamiliar cross-component debugging or extensive tests. Use Read mode only when a targeted scout materially reduces uncertainty, and reuse the result instead of spawning overlapping scouts. Start with the cheapest credible model; explicitly name the intended model/effort and reason in the task prompt, while using the available native task control or verified local launcher settings. Use higher-effort Sol or a distinct independent review for evidenced lifecycle, concurrency, security, data, lighting/ownership and other high-risk cases. A hypothetical concern does not justify an expensive repeat review.
+Route **small, deterministic changes and Git/CI/status lookups directly**. The native owner can do substantive work directly. When delegation is explicitly selected, use one scoped Write task. Use Read mode only when a targeted scout materially reduces uncertainty, and reuse the result instead of spawning overlapping scouts. Start with the cheapest credible model; explicitly name the intended model/effort and reason in the task prompt, while using the available native task control or verified local launcher settings. Use higher-effort Sol or a distinct independent review for evidenced lifecycle, concurrency, security, data, lighting/ownership and other high-risk cases. A hypothetical concern does not justify an expensive repeat review.
 
 **Current model routing — 2026-12-12 (development agents only):** See [native models](https://learn.chatgpt.com/docs/models), [December 11 release notes](https://help.openai.com/en/articles/6825453-chatgpt-release-notes) and current interface availability. These preferences do not change the HomeHub runtime ML/provider, MCP tools, or Windows services.
 
@@ -238,6 +279,8 @@ Route **small, deterministic changes and Git/CI/status lookups directly**. Use o
 | Hard architecture, unresolved cross-service issue, consequential independent review | GPT-6.3 Astra Medium/High in supported native interfaces; verified 6.2 Astra/Sol fallback |
 | Truly exceptional unresolved reasoning | Astra Extra High/Max only with demonstrated benefit, available effort and bounded task |
 | Optional long-running design/engineering | 6.3 Astra Persistent only on a separately approved, bounded milestone with checkpoints, resource limits and stop criteria; Ultra is not a routine extra-agent requirement |
+
+The December 14 Operations thread reported configured gpt-6.3-astra and high reasoning effort for this reconciliation. This is desktop configuration evidence only. Resolved inference, usage and billing were unavailable.
 
 The names are preferred targets, not a global pin. Work/Codex 6.3 availability
 rolls out by account/interface; the Work architecture assessment has returned.
