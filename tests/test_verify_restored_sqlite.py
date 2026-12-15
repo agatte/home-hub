@@ -50,8 +50,25 @@ class RestoreVerificationTests(unittest.TestCase):
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
     def test_deadline_interrupts_real_query(self):
-        with patch.object(verify, "SQLITE_SECONDS", 0):
+        errors = []
+        connect = sqlite3.connect
+
+        class ObserveQuery(sqlite3.Connection):
+            def execute(self, *args, **kwargs):
+                try:
+                    return super().execute(*args, **kwargs)
+                except sqlite3.Error as error:
+                    errors.append(error.sqlite_errorcode)
+                    raise
+
+        def observed(*args, **kwargs):
+            return connect(*args, factory=ObserveQuery, **kwargs)
+
+        with patch.object(verify, "SQLITE_SECONDS", 0), patch.object(
+            verify.sqlite3, "connect", observed
+        ):
             self.hold("sqlite-timeout")
+        self.assertEqual(errors, [sqlite3.SQLITE_INTERRUPT])
 
     def test_deadline_without_progress_callback(self):
         with patch.object(verify.sqlite3, "connect") as connect:
