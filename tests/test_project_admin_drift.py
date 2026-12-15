@@ -51,6 +51,8 @@ class ProjectAdminDriftTests(unittest.TestCase):
             (root / "docs").mkdir()
             for name in drift.KNOWLEDGE_DOCS:
                 (root / name).write_text("# Guide\n", encoding="utf-8")
+            routing = root / "docs" / "EXECUTION_MAP.md"
+            routing.write_text(MAP, encoding="utf-8")
             journal = root / "docs" / "DEVELOPMENT_JOURNAL.md"
             journal.write_text(
                 "## Recent meaningful sessions\n### 2026-12-14 — Recovery\n"
@@ -63,6 +65,13 @@ class ProjectAdminDriftTests(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 self.assertEqual(drift.main(args + ["--strict"]), 0)
                 self.assertNotIn("absent from supplied metadata", output.getvalue())
+                routing.write_text(MAP.replace("Last reconciled:", "Last full review:"), encoding="utf-8")
+                self.assertEqual(drift.main(args + ["--strict"]), 1)
+                self.assertIn("missing Last reconciled", output.getvalue())
+                routing.write_text(MAP.replace("Physical test", ""), encoding="utf-8")
+                self.assertEqual(drift.main(args + ["--strict"]), 1)
+                self.assertIn("missing concrete current gate", output.getvalue())
+                routing.write_text(MAP, encoding="utf-8")
                 (root / "AGENTS.md").write_text("[Broken](missing.md)", encoding="utf-8")
                 journal.write_text("## No checkpoint\n", encoding="utf-8")
                 self.assertEqual(drift.main(args), 0)
