@@ -527,6 +527,39 @@ class AmbientMonitor:
         self._publish_audio_health("unavailable")
 
 
+class _ReportLog:
+    """Per-endpoint local diagnostics. Never gate a request on log state."""
+
+    def __init__(self, label: str, *, quiet: bool = False):
+        self.label = label
+        self.summary_level = logging.DEBUG if quiet else logging.INFO
+        self.succeeded = 0
+        self.failures = 0
+        self.summary_at = time.monotonic() + 60
+
+    def record(self, success: bool) -> None:
+        now = time.monotonic()
+        if success:
+            self.succeeded += 1
+            if self.failures:
+                logger.info("Ambient %s recovered after %d failures", self.label, self.failures)
+                self.failures = 0
+        else:
+            self.failures += 1
+            if self.failures == 1:
+                logger.warning("Ambient %s report failed", self.label)
+
+        if now >= self.summary_at:
+            if self.succeeded:
+                logger.log(
+                    self.summary_level, "Ambient %s reports delivered: %d", self.label, self.succeeded
+                )
+                self.succeeded = 0
+            if self.failures > 1:
+                logger.warning("Ambient %s consecutive failures: %d", self.label, self.failures)
+            self.summary_at = now + 60
+
+
 def run_monitor(
     server_url: str,
     classifier_enabled: bool = False,
@@ -575,6 +608,9 @@ def run_monitor(
         classifier_label,
         activity_endpoint,
     )
+
+    activity_log = _ReportLog("activity")
+    decision_log = _ReportLog("audio decision", quiet=shadow_mode)
 
     # Shadow logging throttle state
     last_logged_class: Optional[str] = None
@@ -638,14 +674,10 @@ def run_monitor(
                                 },
                             )
                             resp.raise_for_status()
-                            logger.info(
-                                "Reported '%s' to server (YAMNet active)",
-                                ml_mode,
-                            )
-                        except httpx.HTTPError as e:
-                            logger.warning(
-                                "Failed to report ML result to server: %s", e
-                            )
+                        except httpx.HTTPError:
+                            activity_log.record(False)
+                        else:
+                            activity_log.record(True)
 
                     # Log ML decision — throttled in shadow mode
                     # (log on class change, mode signal, or every 30s)
@@ -691,8 +723,10 @@ def run_monitor(
                                 },
                             )
                             resp.raise_for_status()
-                        except httpx.HTTPError as e:
-                            logger.debug("Failed to log ML decision: %s", e)
+                        except httpx.HTTPError:
+                            decision_log.record(False)
+                        else:
+                            decision_log.record(True)
 
             _stop.wait(POLL_INTERVAL)
 
