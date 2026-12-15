@@ -1,9 +1,8 @@
 # Home Hub Local Workspace
 
-This document describes the Windows development-machine layout and ChatGPT
-snapshot workflow. For ordinary source-only development, prefer native Cloud
-under [the admin hub workflow](PROJECT_ADMIN_HUB.md#preferred-source-workflow--december-12-2026-504).
-These Windows instructions apply when local execution is actually necessary.
+Use the [assigned session](PROJECT_ADMIN_HUB.md#native-homehub-workflow)
+for ordinary source work. These Windows instructions apply only when
+local execution is needed.
 They are operational guidance, not product authority; the cross-system product
 contract remains `docs/PROJECT_SPEC.md`.
 
@@ -35,9 +34,9 @@ Both Vault options require two independently verified complete restores on
 WD local and encrypted B2 offsite, exact [transaction reconciliation](https://github.com/agatte/home-hub/issues/489#issuecomment-7722143857),
 fresh source/destination evidence, old and new pinned updater paths, task XML,
 principal and Start In, drained work, Obsidian registration, rollback and natural
-delivery checks. Obtain separate approvals before any host or task action.
-[WD qualification](https://github.com/agatte/home-hub/issues/97#issuecomment-7721919626)
-still needs writer isolation, mount persistence and independent recovery.
+delivery checks. Group the exact host and task effects for explicit approval.
+[Both manual database restores](WD_BACKUP_REPLICA.md#routine-restic-workflow)
+are complete. They do not cover the Vault or prove unattended writer isolation.
 F: is excluded. D working storage is not an independent backup.
 
 ### Protected Windows Sandbox / host boundary
@@ -46,7 +45,7 @@ Protected Windows Sandbox remains the approved environment for Windows-specific 
 
 The historical C-based configuration below predates D cutover. Its pinned hash does not attest the current configuration. That mapping treats the Sandbox itself as the filesystem/blast-radius boundary. Host `C:\Users\Anthony\Documents\home-hub-project` maps to `C:\Work\home-hub-project` **writable**, and host `C:\Users\Anthony\Documents\osrs-flip-assistant-project` maps to `C:\Work\osrs-flip-assistant-project` **writable**. `C:\Work\PC-Performance-Audit` remains writable. D:/E: forensic sources and Git/Python/Java toolchains remain read-only. Host Bridge exposes `Exchange\Requests` as writable and `Exchange\Responses` as read-only. There is no whole-host `C:` mapping. Read-only mappings stay read-only unless the protected `.wsb` boundary is deliberately changed after review. The corrected protected WSB SHA-256 is `1C3843E3A522E9E7DBF8A797921032EF7DF79008386012C436C0D1154D862980`.
 
-Real write/read/cleanup probes passed after reopening the exact protected WSB for both Home Hub and OSRS, and automatic Sandbox RDC reconnect remained healthy. Within those writable project roots, normal issue-driven development may edit files, create branches/worktrees as appropriate, run tests, and use Codex. The mapping grants filesystem write capability only; it does not waive Home Hub rules protecting unrelated work and secrets or the separate authorization gates for commit, push, merge, deploy, restart, credentials, hardware/device writes, and other consequential actions.
+The protected Sandbox supports normal project edits, branches, tests and Codex within its writable mappings. Follow the [ordinary integration grant](../AGENTS.md#publishing-and-live-system-boundaries). A mapping gives no additional host, secret, deployment or device authority.
 
 Unrestricted RDC to real host `C:` is prohibited. The real-host endpoint is the restricted Home Hub control plane, not a generic filesystem or shell surface. Real-host administration uses only the typed Host Bridge allowlist; do not create a generic command, arbitrary-path filesystem, registry, service/task, delete, disk/partition, driver, firmware, or credential bridge to solve convenience problems.
 

@@ -12,6 +12,18 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-15 — Reducing owner work after successful restores
+
+The [B2 recovery](https://github.com/agatte/home-hub/issues/97#issuecomment-7743783886)
+and owner-reported WD backup and independent restore succeeded. Repeated
+passwords, manual receipts and helper troubleshooting made the process
+unacceptable. [#504](https://github.com/agatte/home-hub/issues/504) now
+favors direct delivery, tested interactions and a single record of each
+decision. Preserve both proofs without replay.
+
+**Next:** Use the [routine recovery design](WD_BACKUP_REPLICA.md#routine-restic-workflow)
+for future work. Scheduling and alert delivery remain unverified.
+
 ### 2026-12-14 — Native entry, recovery boundaries and independent progress
 
 [The owner corrected #504](https://github.com/agatte/home-hub/issues/504#issuecomment-7722544889)

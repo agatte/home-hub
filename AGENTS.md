@@ -20,16 +20,12 @@ their subject is actually involved.
   tracked/untracked work; avoid broad resets, cleanup, rewrites, or reformatting.
 - In the [witnessed D workspace](docs/LOCAL_WORKSPACE.md#canonical-workspace),
   host `D:\HomeHub-Data\workspace` maps to `C:\Work\home-hub-project`.
-  Verify the active mapping before path-sensitive work. Preserve main,
-  linked worktrees, historical roots and root file `=` if present.
-- Prefer native Codex Cloud in the qualified `homehub-source-trial` environment
-  for ordinary source-only development, coordinated by the assigned owner (see
-  the [admin hub](docs/PROJECT_ADMIN_HUB.md#direct-dot-coordination)). Use a
-  separate task checkout, approved repository scope and existing restricted
-  network/credential policy; no private media, production connections or
-  unapproved plugins. Reuse verified unchanged configuration and check material
-  changes, not a fresh exhaustive audit for every feature. #664 qualifies one
-  bounded source milestone; no universal isolation or release claim.
+  Verify the mapping for path-sensitive work. Preserve main, linked
+  worktrees, historical roots and the root file `=` if present.
+- Work in the assigned session. Use a verified checkout or GitHub tools for
+  ordinary source work. The qualified Cloud source environment remains an
+  option with its restricted network and credential policy. Keep private
+  assets, production connections and unapproved plugins out of Cloud.
 - Protected Windows Sandbox remains the approved Windows-specific development environment and local fallback. The active protected `.wsb` mappings are the filesystem security boundary; do not infer access beyond explicitly mapped folders, and do not treat stale workspace copies of a `.wsb` as authority.
 - The earlier protected mapping makes the full Home Hub project root (`C:\Work\home-hub-project`) and OSRS project root (`C:\Work\osrs-flip-assistant-project`) normal writable development workspaces inside Sandbox; PC Recovery & Performance Audit remains writable. D:/E: forensic mappings and Git/Python/Java tool mappings remain read-only. Host Bridge Requests are writable and Responses are read-only. There is no whole-host `C:` mapping. That historical WSB SHA-256 is `1C3843E3A522E9E7DBF8A797921032EF7DF79008386012C436C0D1154D862980`.
 - Generic RDC filesystem/shell access is allowed only inside the protected Sandbox boundary. Unrestricted RDC to the real host `C:` is prohibited. Real-host administration must use only the bounded Host Bridge allowlist; do not add arbitrary shell, path, registry, service/task, delete, disk, driver, credential, or other generic host-admin escape hatches.
@@ -45,54 +41,31 @@ their subject is actually involved.
 
 ## Practical execution and ownership
 
-- **Short requests are enough.** For "Continue #N", open its latest decisions,
-  relevant spec and exact active task/PR. For a feature name, identify the owner
-  first. Check current source and conflicting work. Act on the next authorized
-  outcome, even while a separate physical or recovery milestone waits. Use the
-  [native workflow](docs/PROJECT_ADMIN_HUB.md#native-homehub-workflow) for
-  project context, missing assets, task recovery and closeout. Keep private
-  references in their approved location.
-
-- **Native Codex first for engineering.** The owner can work directly in native
-  Codex Cloud for eligible source work. ChatGPT Project is useful for planning,
-  direct small checks and independent assessment. Dot and Work are optional,
-  not mandatory intermediaries. One desktop diagnostic batch passed.
-  Its exception expired. Preserve the host boundary.
-- **One owner, one useful outcome.** Recover the owning issue, current task
-  and approvals; finish the next meaningful batch. Use existing native task
-  recovery/callbacks. If Dot is specifically assigned, record the approved
-  handoff even while busy and verify admission before dispatch. No competing
-  workers, presumed delivery or mandatory owner relay. Unrelated read-only
-  checks and non-conflicting planning can continue.
-- **Prefer standard tools and minimal moving parts.** HomeHub is a personal
-  system. Do not build custom wrappers, extra services, test harnesses or
-  permission mechanisms just for hypothetical risks. Extend established tools
-  when a concrete unmet requirement warrants it. Keep safety measures tied to
-  the actual data, device, lifecycle or security risk.
-- **Do the work, not the ceremony.** Perform permitted routine diagnostics and
-  checks directly; reuse relevant evidence. Combine coherent authorized steps
-  rather than asking for repeated approvals or command relays. Prefer a useful
-  end-to-end result over repeated artificial trials. Report the failing stage
-  and actionable sanitized reason; never expose secrets. A successful test or
-  plan is not operational acceptance.
-- **Keep the actual boundaries.** The host, credentials, private data,
-  consequential integration, production, device and destructive-operation
-  rules in this guide remain in force. Do not route around a denied operation.
-  If genuinely blocked, record its impact, owner and reopening condition.
-  Otherwise continue through verification within the selected scope.
-  See the [admin hub](docs/PROJECT_ADMIN_HUB.md#direct-dot-coordination).
+- Take a short request through a working result. Find the owning issue, latest
+  relevant decisions, applicable spec and actual task or PR. Recover pending
+  work before starting another attempt. Check the target of an uncertain
+  write before retrying. Continue independent work around a real blocker.
+- Do the routine work directly, including fixes, focused tests, review, CI
+  follow-through and eligible integration. Use existing tools and reuse
+  evidence while the relevant inputs hold. Do not require a second worker,
+  a trial run on real data, a waiting period or an owner relay for each step.
+- Ask once for the outstanding decisions that can be made together. Identify
+  the affected data or system, effect, risk and recovery option. Honor exact
+  scope, platform prompts, explicit denials and genuine expiry or freshness
+  limits. Ask again only if something material changes or permission is missing.
+- Automate permitted steps. If an owner console is unavoidable, first exercise
+  the actual helper and interaction on disposable inputs in the intended
+  shell, including cancellation, error handling and safe resume. Fix failures
+  before handoff. Give one tested entry per necessary trust boundary and a
+  short result. Keep secrets, private receipts and raw logs out of chat.
 
 ## Durable knowledge workflow
 
-For substantive work, follow [docs/KNOWLEDGE_WORKFLOW.md](docs/KNOWLEDGE_WORKFLOW.md)
-without waiting for a separate documentation request. Read the smallest relevant
-current authority set at task start; distinguish live evidence, accepted
-decisions, implementation proof, dated history, and unverified hypotheses.
-During investigation and implementation, capture material discoveries and their
-evidence in the owning issue or reviewed docs. Before handoff, reconcile changed
-decisions, dependencies, operational lessons, and remaining gates so a fresh
-session can resume from GitHub/repo rather than chat history. Do not add a
-parallel agent-memory database or rewrite unrelated documentation.
+Leave the result where the work lives. A PR with tests often suffices.
+Update the owning issue when its outcome, decision or next action changes.
+Link evidence once. Avoid routine checkpoints, copied history or duplicate
+closeouts. Change the [owning guidance](docs/KNOWLEDGE_WORKFLOW.md) when
+future behavior changes.
 
 The Windows Obsidian `HomeHub Knowledge Vault` is a read-oriented mirror of
 reviewed GitHub Markdown, not source authority or continuous assistant memory.
@@ -105,56 +78,15 @@ local LLM experiments do not gain device, lifecycle or host authority.
 
 ## Model routing and delegation
 
-- Use the cheapest credible current model likely to finish correctly after narrowing
-  the task with repo/runtime evidence.
-- Follow the dated model/effort and availability table in
-  [docs/PROJECT_ADMIN_HUB.md](docs/PROJECT_ADMIN_HUB.md). Prefer GPT-6 Luna
-  for bounded mechanical work, GPT-6.2 Sol for substantive engineering, and GPT-6.1 Terra selectively for visual/desktop
-  reasoning or focused fixes when available.
-- Sol Medium is the normal engineering target; High for difficult concurrency,
-  lifecycle, ownership, performance, security/data-integrity or deep verification.
-  Extra High only for demonstrated complexity or failed simpler attempts.
-- GPT-6.3 Astra Medium/High is preferred for hard architecture, unresolved
-  cross-service defects and consequential review when the native Work/Codex
-  interface actually supports it. GPT-6.2 Astra and verified Sol remain
-  fallbacks. Extra High/Max only for demonstrated need; Ultra/Persistent are
-  optional separately bounded work, not routine dispatch. Model choice within
-  authorized scope does not itself need another approval.
-- Select the available model and explicit supported effort through native
-  task controls. Record requested/configured/resolved settings distinctly.
-  Native Cloud Sol 6.2 Medium is verified in #664; Astra 6.3 Work assessment
-  returned, but Dot-to-Cloud Astra 6.3 execution is not yet witnessed. No
-  special model-only trial is necessary. Use it on the next suitable task.
-- For Windows-specific guarded Sandbox tasks, the active pinned CLI remains
-  0.166.0 with #645 explicit -Model/-Effort (low/medium/high/xhigh/max or CLI
-  default); verified 6.2 Sol/Astra are available. Staged 0.177.3 and the
-  corrected result-publication candidate remain held under #504; no launcher
-  activation, review bypass, silent model substitution or shared config change.
-  Use Standard speed and task-driven selection, not a global model pin.
-- **Default dispatch:** answer narrow Git/CI/status questions, one-line docs and
-  deterministic checks with direct tools. A native Codex owner can perform
-  substantial implementation and verification directly. If delegation is
-  explicitly selected, use one scoped worker and recover its result first.
-- **Before a new Codex task:** inspect the owning issue, live Git/PR and actual
-  native task identity/status, or the Sandbox registry/worktree for a local
-  task. Recover exact unresolved work before creating another task. Avoid
-  repeated scouts/preflights; refresh only changed or essential facts.
-- **Token and review discipline:** specify intended model/effort and why in the
-  task brief, use explicit supported dispatch settings when available, and distinguish
-  prompt-only effort from configured/resolved effort. Reserve higher effort for
-  evidenced complexity. Direct coordinator review and relevant tests/CI are
-  sufficient for genuinely low-risk changes; no mandatory separate model
-  reviewer. Consequential security, lifecycle, data integrity, shared
-  infrastructure, ownership or hardware changes still need proportional
-  independent review. Never repeat/bypass a denied review or invalidate
-  existing findings by changing routes. Use native task usage when exposed;
-  for Sandbox only, `scripts/report_codex_usage.py` provides registry telemetry;
-  cached input is part of input, not an extra cost, and launcher defaults do not
-  identify the resolved model or account billing.
-- Keep Codex model choice task-driven rather than pinning a repo/global default.
-  Delegation prompts should name the recommended model/effort and why delegation
-  helps, then give Goal, Context, Constraints, and Done When. Match review depth
-  to risk; do not spend a stronger model on deterministic work without cause.
+Use the current capable session and [available controls](docs/PROJECT_ADMIN_HUB.md).
+Keep deterministic checks direct. Do not change defaults, retry a held
+launcher or require telemetry for delivery. If a handoff is requested,
+recover the existing task and send only the missing scope and evidence.
+Direct review suffices for routine work. Obtain proportionate independent
+review for consequential security, lifecycle, data integrity, shared
+infrastructure, ownership or hardware changes. Preserve unresolved findings
+and denied reviews.
+
 
 ## Product and sensing invariants
 
@@ -189,46 +121,32 @@ local LLM experiments do not gain device, lifecycle or host authority.
 
 ## Completion and validation
 
-For an approved bounded task, continue through investigation, reversible
-implementation, proportional validation, and integration preparation until the
-acceptance criteria are met. Do not stop after the first successful implementation
-merely to ask for review.
-Stop when the task is complete, a consequential action needs authorization, or
-unresolved ambiguity would change the product contract.
+Test changed behavior on disposable data. Broaden coverage when shared
+behavior or a failure warrants it. Verify the usable outcome on the intended
+surface when authorized. Distinguish a passing test, integrated source,
+deployment and observed use. Tell the owner what works, what remains and
+any decision that actually blocks it.
 
-Local tests use disposable fixtures and have no production authority. Run the
-checks needed to prove touched contracts, fix failures caused by the requested
-change, and rerun affected checks without asking at each step. Broaden testing
-only when shared behavior, failures, or a release gate justify it.
-
-Use a repo-local skill only when its description matches the task. Ordinary issue
-implementation, CI inspection, and code search do not require a skill.
 
 ## Publishing and live-system boundaries
 
 **Bounded low-risk authorization (#504, owner-approved November 10, 2026):**
 When the owner selects an identifiable low-risk development milestone, that
 request conditionally authorizes its in-scope commit, push, PR creation/update
-and guarded merge without repeated approval prompts. The original milestone,
-not the assistant's classification alone, determines scope. Before publication
-and merge, verify exact current ref/base, intended paths and behavior, required
-CI on the current head, proportionate review and clean mergeability. Fix
-ordinary in-scope test/documentation defects and reverify without asking for
-another "continue" or approval. A new SHA does not itself void the grant.
+and guarded merge without repeated approval prompts. The owner's request sets
+the scope. Check the base and diff before publication. Merge only after
+final-head review, required CI success and clean mergeability. Fix ordinary
+in-scope defects and reverify without another approval. A new SHA does not itself void the grant.
 Stop on changed scope or risk, red/missing/uncertain checks, unresolved review,
 conflicts, changed owner intent, or blocked branch rules. Never force a ref,
 bypass required checks, or infer authority to merge an older draft-only PR.
 
-Commit, push and merge remain separate **verified actions**, but one bounded
-owner instruction may authorize all three conditionally. This is not blanket
-permission for unrelated features. High-risk changes involving security,
-data integrity, ownership, lifecycle safety or physical systems need their
-own specific integration authorization. Deployment, database migrations or
-live writes, service restarts, host/device/lighting writes, credentials,
-private-data access, destructive operations and worktree retirement ALWAYS
-require separate explicit authorization. Continue all currently authorized
-checks in the present interaction; never request "continue" for routine CI
-reading or promise background monitoring without a configured mechanism.
+One request can cover this whole sequence. High-risk integration, deployment,
+migrations, live writes, restarts, host or device actions, credential or
+private-data access, destructive work and worktree retirement require explicit
+authority for those effects and targets. Group related steps when possible.
+Follow required checks in-session. Never infer a background wake or expand a
+denied operation.
 
 Start production investigation read-only. Prefer bounded read endpoints and
 SELECT-only queries before live writes; never infer live health from committed

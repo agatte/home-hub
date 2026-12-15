@@ -5,20 +5,17 @@
 > **Evidence baselines:** [`audits/ARCHITECTURE_ORCHESTRATION_AUDIT_2026_09_22.md`](audits/ARCHITECTURE_ORCHESTRATION_AUDIT_2026_09_22.md) and [`audits/LIGHTING_AUTHORITY_AUDIT_2026_10_04.md`](audits/LIGHTING_AUTHORITY_AUDIT_2026_10_04.md). Security remediation is tracked under #284 and canonical children #285-#296.
 > **Product authority:** [`PROJECT_SPEC.md`](PROJECT_SPEC.md).
 
-> **[December 14 owner correction](https://github.com/agatte/home-hub/issues/504#issuecomment-7722544889).** Run [native workflow delivery](PROJECT_ADMIN_HUB.md#native-homehub-workflow) alongside recovery. This order constrains dependent actions. Keep implementing independent work through review, CI and usable verification without waiting for a backup, a physical witness or an optional coordinator.
->
-> 1. [#679](https://github.com/agatte/home-hub/issues/679): source integrated and owner-reported deployment successful; native coordinator retains natural physical acceptance. No repeat deploy or manufactured test.
-> 2. **2A (#504):** [practical native Windows diagnostics accepted](https://github.com/agatte/home-hub/issues/504#issuecomment-7716524179); two individual native approvals succeeded, no owner-executed PowerShell. #683 simplified the development policy. The one-batch exception is exhausted; no standing host permission or strict MXC claim. **First recovery operation — 2B: [#97](https://github.com/agatte/home-hub/issues/97).** Option A uses the established owner-operated Latitude route with permitted native Windows work. [Dot release](https://github.com/agatte/home-hub/issues/97#issuecomment-7716769425); HomeHub Operations accepted sole execution ownership. [One conditional first proof approved](https://github.com/agatte/home-hub/issues/97#issuecomment-7717887881): next eligible successful normal 04:30 producer, account estimate <= $1, protected credentials, one scoped writer/init/encrypted backup and independent restore after PC stability clearance. No upload/restore yet; do not repeat preparation or the held same-day attempt. Next is the [WD local access gate](https://github.com/agatte/home-hub/issues/97#issuecomment-7721919626) before a separate encrypted Restic/SFTP proof. Preserve independent B2 offsite recovery. F: excluded. Scheduling, retention changes and delivered failure alerts require separate approval. Establish recovery coverage for unique work, Vault notes/settings, Canvas and essential Latitude configuration before physical consolidation.
-> 3. #504/#489/#486/#365: protect/classify worktrees and local customizations, organize Vault/history, verify natural sync and reviewed retention. The [D workspace evidence](LOCAL_WORKSPACE.md#canonical-workspace) and separate Vault options govern planning. The [ignored DB and log](https://github.com/agatte/home-hub/issues/504#issuecomment-7722152007) block the first retirement candidate. Implement independent workflow work now; actual moves, retirement or deletion cannot precede verified recovery and applicable approvals. The [D-compatible Sandbox startup/reconnect](https://github.com/agatte/home-hub/issues/504#issuecomment-7689425314) has been observed; retain guarded fallback. #489 draft #500 is not authorized for merge; #486 deletion remains paused.
-> 4. #504/#344/#365: complete actionable Projects backlog, task coordination, model routing, durable knowledge and cross-milestone continuation with meaningful owner acceptance. [Native issue enrollment](https://github.com/agatte/home-hub/issues/344#issuecomment-7721183846) is configured. Exported coverage reached 104/104. Observe genuine auto-add and natural Vault delivery when available. No test issue or bot.
-> 5. **Final cleanup phase: original Dec 12 PC/HomeHub audit.** Preserve [#365 action plan](https://github.com/agatte/home-hub/issues/365#issuecomment-7666714777) and resume [#563 boot-identity blocker](https://github.com/agatte/home-hub/issues/563#issuecomment-7667178446). No repeat audit, Valheim migration or source activation implied. The new PC stability incident remains separately owned; handle actual dependencies narrowly.
-> 6. **Deferred long-term Option B (#504/#631):** after the other cleanup phases, return to the [native Codex remote-host assessment](https://github.com/agatte/home-hub/issues/504#issuecomment-7717138836) and original bounded release acceptance. The official capability is promising, not a qualified Latitude route. Existing assistant-access hold and disabled Phase2 remain; no install, connection, alternate transport or permission expansion. Original acceptance is preserved, not waived.
->
-> Existing owners, local customizations, #674 natural reliability acceptance, device/production gates and private-data boundaries remain intact. The private original audit stays in the owner's Library. Actual Vault delivery is separate from source publication.
+Use the [native workflow](PROJECT_ADMIN_HUB.md#native-homehub-workflow) for ordinary delivery. Start with the next useful outcome. A hold applies to the operation it protects. Continue unrelated engineering through verification and eligible integration.
+
+**Recovery sequence.** Preserve the [B2 restore](https://github.com/agatte/home-hub/issues/97#issuecomment-7743783886) and owner-confirmed WD backup and independent restore. Both manual database proofs are complete. Do not repeat setup or proofs. Keep F: excluded. Use [#97](https://github.com/agatte/home-hub/issues/97) for routine protection and failure delivery. A database restore does not establish coverage for unique work, Vault history and settings, Canvas or essential Latitude configuration.
+
+**Physical changes.** Protect existing checkouts, ignored data, local customizations and all Vault siblings. The [workspace holds](LOCAL_WORKSPACE.md#canonical-workspace) and exact-target authority remain. Keep #500 draft-only and #486 paused. Preserve the [original December 12 audit](https://github.com/agatte/home-hub/issues/365#issuecomment-7666714777) for the final cleanup phase and the [#563 boot issue](https://github.com/agatte/home-hub/issues/563#issuecomment-7667178446). No repeat audit, Valheim migration, rollout or access change. [Option B](https://github.com/agatte/home-hub/issues/504#issuecomment-7717434867) follows cleanup and audit. The [#631 denial](https://github.com/agatte/home-hub/issues/631#issuecomment-7394733405) and disabled Phase2 stand.
+
+[Previous sequence and qualification evidence](https://github.com/agatte/home-hub/blob/5135f323c41416b7edbc137c6674bf8c29089951/docs/EXECUTION_MAP.md).
 
 ## Current gate-aware routing
 
-> **Last reconciled:** 2026-12-14 (issue states and routing in this table only)
+> **Last reconciled:** 2026-12-15 (workflow and recovery routes only)
 
 Start with the owning issue and its latest decisions. The table identifies
 independent work and what would unlock the next step. It does not rank the
@@ -26,10 +23,10 @@ whole backlog or convey permission to act on a host.
 
 | Work / owner | Current gate | Narrow next step |
 |---|---|---|
-| [#504](https://github.com/agatte/home-hub/issues/504) native workflow | Implementation and operational acceptance are separate | Use the [acceptance ledger](PROJECT_ADMIN_HUB.md#acceptance-ledger-for-504) on a real request. Recover one task, verify its result and measure prompts and time through use. |
-| [#365](https://github.com/agatte/home-hub/issues/365) continuity | Source checks available, current natural delivery unknown | Check the reviewed delta and provenance on authorized natural delivery. Preserve the private Project and its reference assets. |
+| [#504](https://github.com/agatte/home-hub/issues/504) native workflow | Owner reported excessive supervision | Use one tested operation per necessary console. Judge improvement from real use. Leave the CI pilot paused. |
+| [#365](https://github.com/agatte/home-hub/issues/365) continuity | [Natural delivery witnessed](https://github.com/agatte/home-hub/issues/365#issuecomment-7725143345) for a prior revision | Use reviewed source directly. Check mirror delivery only when needed and authorized. |
 | [#344](https://github.com/agatte/home-hub/issues/344) Projects | Native configuration and 104/104 inventory witnessed | Observe the next genuine issue arriving once in Backlog. Avoid test cards or duplicate enrollment. |
-| [#97](https://github.com/agatte/home-hub/issues/97) recovery | Conditional attended first proof | Follow the exact B2 receipt above. WD qualification follows separately. This gates recovery-dependent operations only. |
+| [#97](https://github.com/agatte/home-hub/issues/97) recovery | Manual B2 and WD database restores passed | Use the [routine design](WD_BACKUP_REPLICA.md#routine-restic-workflow). Scheduling, independent receipt custody for new runs and delivered alerts still need operational evidence. |
 | [#489](https://github.com/agatte/home-hub/issues/489) layout and [#486](https://github.com/agatte/home-hub/issues/486) retention | No migration, deletion paused | Preserve all siblings and compare the [workspace options](LOCAL_WORKSPACE.md#canonical-workspace). Require two independent restores and exact approval. |
 | [#217](https://github.com/agatte/home-hub/issues/217) Canvas | Historical C source unresolved | Keep original and D assets protected until identity and independent recovery are established. |
 | [#679](https://github.com/agatte/home-hub/issues/679) lighting | Owner reported deployment | Existing owner retains natural physical acceptance. No repeat deployment. |
@@ -56,21 +53,7 @@ issues and PRs for later integration, release and physical acceptance.
 >
 > **Historical 2026-10-07 release checkpoint (not a current queue or deploy claim):** #285/#286, #322–#324 and Project Admin recovery PR #329 had been merged through `0f4b2c2`; no supported production rollout was established at that checkpoint. The former #246 → #283 → #276 implementation order is superseded. Durable per-change proof remains in Git/PRs and the owning issues; current runtime evidence must still be checked.
 
-This file exists so a future ChatGPT/Codex session can answer **what should we do next, what is actually ready, and what model/depth is appropriate** without rediscovering the whole architecture.
-
-**Current execution routing:** [direct native Codex](PROJECT_ADMIN_HUB.md#direct-dot-coordination)
-is preferred for ordinary engineering; use qualified Cloud for source-only work.
-Dot is optional, not a required owner relay. Reuse the [#664 witness](https://github.com/agatte/home-hub/issues/504#issuecomment-7654929066)
-and #679 native delivery. The accepted desktop-local read-only batch is useful
-evidence, not a standing host grant; further host actions require their own authority.
-Keep one execution owner. Use native task identity/callback and the verified
-environment; keep guarded Sandbox for Windows-specific work and local fallback.
-Direct review and relevant tests/CI suffice for low-risk work; independent
-review is proportional to actual consequential risk. No permission or product
-priority change. The 0.177.3 launcher correction and direct CLI #14 remain held.
-Work is optional. Preserve Music #431/#254 listening acceptance, #131 genuine-use
-acceptance, and #217 Canvas ownership/physical gates. Select subsequent useful
-milestones through owner direction, not another qualification-only trial.
+Use the [current routing table](#current-gate-aware-routing) above. Retain the #431/#254 listening, #131 genuine-use and #217 physical acceptance decisions with their owners.
 
 ## How to use this map
 
@@ -78,7 +61,7 @@ milestones through owner direction, not another qualification-only trial.
 2. Use this file for sequencing, readiness, dependencies, and handoff depth.
 3. Before executing any packet, cheaply re-check its named code files, owning GitHub issue, and current Git status. This map is guidance, not proof that nothing changed after the reconciliation SHA.
 4. Current code/runtime evidence outranks stale status prose. Production/deployment/physical claims still require live evidence.
-5. If current evidence contradicts a packet's architecture assumption, stop that packet and escalate rather than forcing the old plan.
+5. Resolve a stale assumption from current evidence. Ask only if it changes scope, safety or an unresolved product decision.
 
 Readiness vocabulary:
 
@@ -300,23 +283,10 @@ The accepted design contains the full bundle schema, virtual wall/monotonic time
 
 ## Model economy
 
-See [PROJECT_ADMIN_HUB.md](PROJECT_ADMIN_HUB.md) for the current dated model/effort matrix, capability gates and evidence. This map's earlier family/effort recommendations remain historical task-specific risk guidance, not proof of resolved CLI settings.
-
-- **GPT-6 Luna (Low/Medium):** bounded inventory, extraction, mechanical edits and focused tests; deterministic direct tools first.
-- **GPT-6.1 Terra (Medium):** selective visual/desktop reasoning and narrow verifiable fixes; use only when available and helpful.
-- **GPT-6.2 Sol (Medium):** substantive default following successful genuine 6.2 dispatch; verified 6.1 Sol remains fallback.
-- **Sol High / Extra High:** difficult lifecycle, concurrency, ownership, security/data-integrity and deep multi-step work; Extra High only when justified.
-- **GPT-6.3 Astra (Medium / High):** preferred in supported native Work/Codex for hard architecture, stalled cross-component problems and consequential review. Verified 6.2 Astra/Sol fallback. Extra High/Max only for demonstrated need and supported settings. Model choice alone does not require separate approval inside authorized scope.
-- Standard speed, task-driven selection, no global pin. Native Cloud #664 verified Sol6.2 Medium; confirm Astra6.3 native selection on suitable work. Windows fallback CLI 0.166.0 and #645 explicit effort remain active; 0.177.3 correction held. See admin hub for exact capability evidence. Persistent is separately bounded; no routine additional agents.
+Use the [admin hub](PROJECT_ADMIN_HUB.md#codex-delegation-and-usage-check-504) for current preferences and launcher holds.
 
 ## Update discipline
 
-Whenever a packet is completed, materially re-scoped, or invalidated:
-
-1. update the owning GitHub issue with the concrete current checkpoint;
-2. update this map only if sequencing/readiness/model recommendation materially changed;
-3. update `PROJECT_SPEC.md` only for accepted cross-system product-policy/status changes;
-4. preserve dated audits as historical evidence rather than rewriting them;
-5. stamp the next reconciliation date and SHA here.
-
-Do not let this file become a second issue tracker. GitHub owns bounded work; this file owns **cross-issue execution orientation and handoff economy**.
+Change this map only when the route or dependency changes. Date the affected
+scope. Keep implementation evidence on the PR, decisions on the owning issue
+or spec, and earlier audits intact. No recurring reconciliation deadline.
