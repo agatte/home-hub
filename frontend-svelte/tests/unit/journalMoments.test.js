@@ -202,3 +202,16 @@ test('stale reads stop issuing pages', async () => {
   assert.equal(calls, 1)
   assert.deepEqual(report.items, [])
 })
+
+test('music moments show only valid recorded volume levels, including zero', () => {
+  const detail = (event_type, volume, favorite_title = '') => parseJournalFeed('sonos', page([
+    { id: 1, timestamp: stamp, event_type, volume, favorite_title },
+  ]))?.items[0]?.detail
+  assert.equal(detail('volume', 0), 'Recorded volume: 0%')
+  assert.equal(detail('play', 100, 'Morning'), 'Morning · Recorded volume: 100%')
+  for (const value of [null, undefined, '25', false, 3.5, -1, 101]) {
+    assert.equal(detail('volume', value), 'Volume not recorded')
+    assert.equal(detail('play', value, 'Morning'), 'Morning')
+    assert.equal(detail('pause', value), '')
+  }
+})
