@@ -1,4 +1,77 @@
-# HomeHub supplemental WD replica
+# HomeHub database backup and recovery
+
+The [manual B2 database restore](https://github.com/agatte/home-hub/issues/97#issuecomment-7743783886)
+and [owner-reported WD backup and independent restore](https://github.com/agatte/home-hub/issues/97)
+succeeded. Preserve both proofs, original attempts, private receipts and
+restored files. Do not replay setup, issue another proof writer, repeat a
+download or treat an old grant as current. Keep F: excluded.
+
+## Routine Restic workflow
+
+This is the design for future runs. The manual proofs do not establish
+scheduling, alert delivery, broader file coverage or authorization to change
+access. Leave the existing producer, retention and protected copies intact.
+
+1. **One setup decision.** Group the proposed source, WD and encrypted B2
+   destinations, principals, cost limit, schedule, failure channel and
+   rollback. Include the intended credential provisioning and storage.
+   Respect existing access holds. Rollback disables only the new schedule
+   and new access in scope, preserving all backups. Exclude pruning and
+   migration unless explicitly selected.
+2. **Unlock once per necessary security boundary.** For attended work let
+   the approved manager supply the repository password through Restic's
+   [password command](https://restic.readthedocs.io/en/stable/030_preparing_a_new_repo.html)
+   from a scoped unlocked session. Keep recovery access independent of
+   writers. For an authorized Linux service with compatible systemd, use
+   [encrypted service credentials](https://systemd.io/CREDENTIALS/) and
+   point `--password-file` at the unit's runtime credential. Scope backend
+   credentials separately to the job and destination. Keep independent
+   recovery material outside the producer and NAS. Never put secret values
+   in command arguments, transcripts, receipts, persistent environment
+   settings or shared files. If secure retrieval fails, stop once.
+3. **Use the completed snapshot.** Require the normal successful producer
+   and postflight, a consistent private source, healthy pinned destination,
+   sufficient space, correct mount and isolated writer. Respect Travel and
+   existing locks. Use actual freshness, credential lifetime and transfer
+   constraints. Avoid arbitrary start windows and short interactive timers.
+   Back up once per destination. A failed destination does not invalidate
+   the other. Preserve partial or uncertain results.
+4. **Carry the receipt automatically.** Bind the source generation, size
+   and SHA-256 to the expected destination and full repository ID. Consume
+   [Restic JSON lines](https://restic.readthedocs.io/en/stable/075_scripting.html)
+   privately. Require exit zero and one successful non-dry-run summary
+   with a full snapshot ID. Reject incomplete input. Have an independent
+   receiver compare expected identity and source evidence, retain the
+   versioned receipt in protected storage outside writer control and
+   confirm readback. Without custody, report the gap and reconcile the
+   existing snapshot. Never ask for pasted IDs or silently select latest.
+5. **Restore when needed.** One recovery action loads the independently
+   retained receipt and reader for the selected destination. Verify the
+   destination, repository, snapshot and member before restoring from that
+   destination alone to a fresh private encrypted target with no overwrite.
+   Compare size and digest, then run the [read-only SQLite check](../scripts/verify_restored_sqlite.py).
+   Report the failing stage safely. Reuse preserved output after interruption
+   when identity and integrity can be established. Never infer success from
+   a timeout or rerun a write on an unknown outcome.
+
+**Before owner use**, exercise the exact launch, prompts and output in the
+target shell with disposable fixtures. Cover wrong credentials, cancellation,
+partial transfer, interrupted receipt storage and resume. Never test with a
+real proof. Where a console is unavoidable, provide one tested entry per
+trust boundary. Return one sanitized result with the affected destination,
+stage and recovery action. Keep private details local.
+
+**Operational acceptance** needs a normal scheduled success per destination,
+independently readable receipts and observed notification of a failed or
+stale backup through the agreed channel. Use a harmless test event for the
+alert. Dispatch alone cannot demonstrate delivery. Preserve healthy copies
+if another destination fails. Do not change retention or access implicitly.
+
+## Historical GPG replica candidate
+
+The rest of this file describes a separate, held implementation. Its
+512 MiB limit, installation commands, timers and fixture steps do not
+apply to the Restic workflow. Do not run it as a follow-up to either proof.
 
 The #97 source candidate adds a daily replica of completed Latitude SQLite
 snapshots. The existing owner-reported encrypted fixture roundtrip and
