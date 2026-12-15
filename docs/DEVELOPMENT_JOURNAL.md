@@ -12,6 +12,31 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-14 — Actionable backlog and native Projects enrollment (#344, #504, #365)
+
+The owner installed the shortened native-Codex-first Project Instructions.
+[PR #684](https://github.com/agatte/home-hub/pull/684) reconciled the
+recovery-first roadmap; all five postmerge jobs passed. The stale #461,
+#157 and #365 opening anchors now reflect actual acceptance rather than old
+implementation gates. Read-only Sandbox triage identified 91 named
+ancestor-aligned worktrees without an exact open-PR match, not retirement
+eligibility. Preserve unique work and recovery-first safeguards.
+
+The owner configured native issue-only enrollment, Backlog defaults and
+one-way completion status, disabling automatic issue closure and PR-link
+promotion. [#344 configuration](https://github.com/agatte/home-hub/issues/344#issuecomment-7720378251).
+The [second All Work export](https://github.com/agatte/home-hub/issues/344#issuecomment-7720900455)
+verified all 104 open issues exactly once (up from 84), plus six closed
+issues; all 20 added items were Backlog. The owner reports correcting
+six active cards. [Explicit preference](https://github.com/agatte/home-hub/issues/344#issuecomment-7721100825):
+no recurring manual board maintenance. Issues/PRs remain authoritative;
+optional fields may lag if direct authorized Projects access is unavailable.
+
+**Next:** observe genuine auto-add behavior during ordinary issue activity;
+no artificial issue or additional automation. Continue compatible #504 work
+without making it wait for board fields or the time-gated #97 first proof.
+Actual Vault delivery and overall workflow acceptance remain separate.
+
 ### 2026-12-13–14 — Development setup, lighting and recoverable backups (#504, #679, #97)
 
 The owner moved the Dec 12 audit after the setup and recovery milestones.
