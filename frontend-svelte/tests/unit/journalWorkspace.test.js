@@ -277,3 +277,28 @@ it('cleans up its midnight timer and visibility listener on unmount', async()=>{
   expect(apiGet).not.toHaveBeenCalled()
   expect(apiPost).not.toHaveBeenCalled()
 })
+
+it('keeps recorded volume and provenance visible in Music without further requests',async()=>{
+  setup()
+  const original = vi.mocked(apiGet).getMockImplementation()
+  vi.mocked(apiGet).mockImplementation(async path=>{
+    if(path.startsWith('/api/events/sonos')) return page([
+      {id:3,timestamp:today+'T17:00:00Z',event_type:'volume',volume:0,triggered_by:'manual'},
+      {id:2,timestamp:today+'T16:00:00Z',event_type:'play',volume:32,favorite_title:'Morning',triggered_by:'auto'},
+      {id:1,timestamp:today+'T15:00:00Z',event_type:'volume',volume:null,triggered_by:'manual'},
+    ])
+    return original?.(path)
+  })
+  render(Journal)
+  await screen.findByText('Recorded volume: 0%')
+  const reads = vi.mocked(apiGet).mock.calls.length
+  await fireEvent.click(screen.getByRole('button',{name:'Music'}))
+  expect(screen.getByText('Recorded volume: 0%')).toBeInTheDocument()
+  expect(screen.getByText('Morning · Recorded volume: 32%')).toBeInTheDocument()
+  expect(screen.getByText('Volume not recorded')).toBeInTheDocument()
+  expect(screen.getAllByText('Manual request')).toHaveLength(2)
+  expect(screen.getByText('Automation')).toBeInTheDocument()
+  expect(screen.queryByText('Desk light')).toBeNull()
+  expect(apiGet).toHaveBeenCalledTimes(reads)
+  expect(apiPost).not.toHaveBeenCalled()
+})

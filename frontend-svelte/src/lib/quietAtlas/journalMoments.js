@@ -151,7 +151,13 @@ export function parseJournalFeed(kind,body) {
     }else if(kind==='sonos'){
       if(typeof row.event_type!=='string')return null
       if(!Object.hasOwn(musicTypes,row.event_type))continue
-      title=musicTypes[row.event_type]+' recorded';detail=safeLabel(row.favorite_title);source=sourceLabel(musicSources,row.triggered_by);palette='cinema'
+      title=musicTypes[row.event_type]+' recorded'
+      const level = row.volume
+      const volume = Number.isInteger(level) && level >= 0 && level <= 100
+        ? 'Recorded volume: ' + level + '%'
+        : row.event_type === 'volume' ? 'Volume not recorded' : ''
+      detail = [safeLabel(row.favorite_title), volume].filter(Boolean).join(' · ')
+      source=sourceLabel(musicSources,row.triggered_by);palette='cinema'
     }else return null
     items.push({key:kind+':'+row.id,kind,at,subMillisecondMicros,date:journalLocalDate(at),title,detail,source,palette,settings})
   }
