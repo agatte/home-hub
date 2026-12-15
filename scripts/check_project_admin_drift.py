@@ -124,6 +124,25 @@ def fetch_issues(repository: str = REPO) -> dict[int, dict]:
     raise ValueError("Issue pagination limit exceeded; refusing partial results")
 
 
+def check_route_date(
+    execution_map: str, today: date, max_age_days: int
+) -> tuple[list[str], list[str]]:
+    drift: list[str] = []
+    notices: list[str] = []
+    match = LAST_RECONCILED.search(execution_map)
+    if not match:
+        drift.append("EXECUTION_MAP: missing Last reconciled YYYY-MM-DD header")
+    else:
+        checkpoint = date.fromisoformat(match.group(1))
+        days_old = (today - checkpoint).days
+        if days_old < 0:
+            drift.append(f"EXECUTION_MAP: checkpoint {checkpoint} is in the future")
+        elif days_old > max_age_days:
+            notices.append(f"EXECUTION_MAP: checkpoint is {days_old} days old; review when useful")
+
+    return drift, notices
+
+
 def audit(
     hub: str, execution_map: str, issues: dict[int, dict], today: date, max_age_days: int = 30
 ) -> tuple[list[str], list[str]]:
@@ -156,16 +175,9 @@ def audit(
         if number not in current_refs:
             drift.append(f"Open physical gate #{number}: missing current navigation link")
 
-    match = LAST_RECONCILED.search(execution_map)
-    if not match:
-        drift.append("EXECUTION_MAP: missing Last reconciled YYYY-MM-DD header")
-    else:
-        checkpoint = date.fromisoformat(match.group(1))
-        days_old = (today - checkpoint).days
-        if days_old < 0:
-            drift.append(f"EXECUTION_MAP: checkpoint {checkpoint} is in the future")
-        elif days_old > max_age_days:
-            notices.append(f"EXECUTION_MAP: checkpoint is {days_old} days old; review when useful")
+    date_drift, date_notices = check_route_date(execution_map, today, max_age_days)
+    drift.extend(date_drift)
+    notices.extend(date_notices)
 
     if "GitHub Projects board existence/configuration has **not** been verified" in hub:
         notices.append("GitHub Projects board inventory remains an explicitly unverified gate")
@@ -420,7 +432,7 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--snapshot", type=Path, help="Offline JSON issue metadata fixture")
     source.add_argument(
         "--local", action="store_true",
-        help="Check local navigation and journal structure only, without GitHub or a snapshot",
+        help="Check local navigation, routing and journal structure without GitHub or a snapshot",
     )
     source.add_argument("--live", action="store_true", help="Read GitHub issues (no writes)")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
@@ -457,7 +469,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.local:
             print("Local documentation only; issue state and Vault delivery unchecked.")
             issues = None
-            drift, notices = [], []
+            map_path = (args.root / "docs" / "EXECUTION_MAP.md").resolve()
+            if not map_path.is_relative_to(args.root.resolve()):
+                raise ValueError("Execution map outside repository")
+            execution_map = map_path.read_text(encoding="utf-8")
+            drift, notices = check_route_date(execution_map, args.as_of, args.max_age_days)
+            # No issue records here. Validate the table shape and owner links only.
+            drift.extend(check_current_gate_rows(execution_map, {}))
         else:
             hub = (args.root / "docs" / "PROJECT_ADMIN_HUB.md").read_text(encoding="utf-8")
             execution_map = (args.root / "docs" / "EXECUTION_MAP.md").read_text(encoding="utf-8")

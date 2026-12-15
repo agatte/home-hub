@@ -40,8 +40,8 @@ for a durable decision. Preserve superseded evidence as dated history.
 No transcript ingestion, additional scheduler or parallel ledger.
 
 Run `python -B scripts/check_project_admin_drift.py --local --strict` from
-a source checkout for a network-free check of living links and journal
-structure. This checks neither issue state nor physical Vault delivery.
+a source checkout for a network-free check of living links, routing dates,
+owner and gate fields, and journal structure. This checks neither issue state nor physical Vault delivery.
 Use the existing issue-aware options below when current metadata is needed.
 The hourly/logon updater handles eligible Markdown after protected integration.
 For a separately authorized natural witness compare the managed source
