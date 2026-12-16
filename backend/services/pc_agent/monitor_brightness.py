@@ -747,7 +747,8 @@ class Reconciler:
         period: str,
         ema_lux: Optional[float],
         baseline_lux: Optional[float],
-    ) -> None:
+    ) -> tuple[str, str]:
+        """Return independent brightness and color outcomes for local diagnostics."""
         with self._lock:
             now = time.time()
             gap = now - self._last_reconcile_at if self._last_reconcile_at else 0.0
@@ -777,7 +778,7 @@ class Reconciler:
                 # Also forget our last_applied so we don't keep tripping the
                 # sentinel against a stale baseline.
                 self._last_applied_brightness = current
-                return
+                return "manual_change", "color_skipped"
             if drifted and not agent_was_running:
                 logger.info(
                     "Brightness drift across pause (last=%d current=%d gap=%.1fs) — "
@@ -791,11 +792,11 @@ class Reconciler:
             if now < self._manual_override_until:
                 # Still in cooldown — only re-engage the color preset, not
                 # the brightness write.
-                self._maybe_apply_color_temperature(period)
-                return
+                return "manual_hold", self._maybe_apply_color_temperature(period)
 
             target = resolve_target(mode, period, ema_lux, baseline_lux)
 
+            result = "below_threshold"
             if (
                 self._last_applied_brightness is None
                 or abs(target - self._last_applied_brightness) >= HYSTERESIS
@@ -810,10 +811,13 @@ class Reconciler:
                         f"{ema_lux:.0f}" if ema_lux is not None else "n/a",
                     )
                     self._last_applied_brightness = target
+                    result = "brightness_applied"
+                else:
+                    result = "brightness_failed"
 
-            self._maybe_apply_color_temperature(period)
+            return result, self._maybe_apply_color_temperature(period)
 
-    def _maybe_apply_color_temperature(self, period: str) -> None:
+    def _maybe_apply_color_temperature(self, period: str) -> str:
         """Apply and periodically verify the period's monitor-native color target.
 
         Periodic readback repairs display sleep/reconnect resets without hammering
@@ -824,17 +828,17 @@ class Reconciler:
         period_changed = period != self._last_attempted_period_for_color
         verify_due = now - self._last_color_verify_at >= COLOR_REVERIFY_INTERVAL_S
         if not period_changed and not verify_due:
-            return
+            return "color_not_due"
         self._last_color_verify_at = now
 
         if not period_changed:
             matches = _rgb_gain_matches_period(period)
             if matches is True:
-                return
+                return "color_verified"
             if matches is None:
                 # Preserve once-per-period behavior for displays without
                 # readable RGB gains; Samsung recovery is gain-based.
-                return
+                return "color_unreadable"
             logger.info("Monitor color drift detected for period=%s; reconciling", period)
 
         self._last_attempted_period_for_color = period
@@ -845,12 +849,13 @@ class Reconciler:
                 period,
             )
             self._last_applied_period_for_color = period
-            return
+            return "color_applied"
         logger.warning(
             "Monitor warmth unavailable for period=%s target=%s; leaving monitor color unchanged",
             period,
             COLOR_TEMP_PERIOD_PRESET.get(period),
         )
+        return "color_failed"
 
 
 # ---------------------------------------------------------------------------
@@ -1222,6 +1227,9 @@ def run_agent(
         )
         return
 
+    from backend.services.pc_agent.content_brightness_shadow import ShadowObserver
+    from backend.services.pc_agent.loop_progress import LoopProgress
+
     _stop = stop_event or threading.Event()
 
     # Confirm at least one monitor responds. If none, log and continue —
@@ -1268,7 +1276,9 @@ def run_agent(
         ws_url,
     )
 
-    from backend.services.pc_agent.content_brightness_shadow import ShadowObserver
+    # Listener callbacks must not mask a stalled periodic loop. Report only
+    # completed periodic reconciliations and log outside the display lock.
+    progress = LoopProgress(logger, "Periodic display")
     shadow_observer = ShadowObserver()
     last_lux_refresh = 0.0
     last_sun_refresh = time.time()  # refreshed above; track from now
@@ -1295,7 +1305,7 @@ def run_agent(
                 shipped_target=resolve_target(mode, period, lux_val, baseline),
                 logger=logger,
             )
-            reconciler.reconcile(mode, period, lux_val, baseline)
+            progress.record(*reconciler.reconcile(mode, period, lux_val, baseline))
 
             _stop.wait(RECONCILE_INTERVAL_S)
     finally:
