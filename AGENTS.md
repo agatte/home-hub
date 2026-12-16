@@ -31,6 +31,12 @@ their subject is actually involved.
 - Generic RDC filesystem/shell access is allowed only inside the protected Sandbox boundary. Unrestricted RDC to the real host `C:` is prohibited. Real-host administration must use only the bounded Host Bridge allowlist; do not add arbitrary shell, path, registry, service/task, delete, disk, driver, credential, or other generic host-admin escape hatches.
 - Normal issue-driven work may edit project files and create branches/worktrees as appropriate within the writable Home Hub and OSRS mappings, run tests, and use Codex there. Writable mapping does not waive project rules around unrelated work, secrets, Git/worktrees, consequential actions, production authority, or deployment. Codex inherits those same restrictions; delegation is not a bypass.
 - Sandbox Codex tasks use the existing `.rdc-sandbox-state/Invoke-CodexProjectTask.ps1` entrypoint and repo-owned `scripts/CodexSandboxTask.ps1`. Before launching after an RDC timeout or fresh chat, inspect the persistent task registry and existing worker first. Exact recovery commands and stop gates: `docs/LOCAL_WORKSPACE.md` (Durable Sandbox Codex task recovery). Never use a stale RDC UUID, assume `codex` in PATH, or spawn a second worker on an unresolved Write task.
+- The owner performs deliberate file and directory deletion on their PC.
+  Do not run removal commands or indirect equivalents. A request to delete
+  calls for checking scope and recovery and offering a safe owner step.
+  Preserve stricter holds and worktree guards. This supersedes any earlier
+  provision for agent-executed PC deletion. Ordinary authorized edits and
+  non-destructive moves remain in scope.
 - Before destructive Windows operations, verify the exact target path, Git/worktree registration and cleanliness plus unique-state preservation when relevant, use the narrowest native operation available, and retain before/after or rollback evidence sufficient to prove what changed and what was preserved. The guarded worktree-removal rule below remains mandatory.
 - Use an isolated worktree when overlap or branch isolation materially helps.
 - Worktree deletion is safety-critical. Never recursively delete a worktree with `Remove-Item`, `rm`, `rmdir`, `rd`, `del`, or equivalent. The real-host guard remains `C:\RecoveryTools\Safe-RemoveGitWorktree.ps1 -Project home-hub -WorktreePath <absolute-path>` and is not replaced. The separately activated #504 Sandbox-only policy below is **not** permission to remove any worktree; every exact target requires an independent owner approval and full guard preflight.
@@ -70,8 +76,9 @@ future behavior changes.
 The Windows Obsidian `HomeHub Knowledge Vault` is a read-oriented mirror of
 reviewed GitHub Markdown, not source authority or continuous assistant memory.
 The existing hourly-plus-login updater was operationally verified on October 22,
-2026 under #399/#422; consult their latest evidence before reporting current
-host status. Never edit managed `HomeHub Source` directly. Existing scheduled
+2026 under #399/#422. See [#489](https://github.com/agatte/home-hub/issues/489)
+for the newer history layout and [#365](https://github.com/agatte/home-hub/issues/365)
+for delivery evidence. Never edit managed `HomeHub Source` directly. Existing scheduled
 operation does not authorize a new manual refresh, task/bundle change or host
 action. Model-assisted summaries are advisory and must cite current evidence;
 local LLM experiments do not gain device, lifecycle or host authority.
@@ -82,7 +89,10 @@ Handle routine work directly. For substantial work with independent pieces,
 use a small team of native subagents when the benefit justifies the tokens.
 Start with one to three helpers as needed. Give each a clear outcome, a
 distinct scope and only the context it needs. One lead integrates. Reuse
-results and avoid duplicate investigations. Respect the session limit.
+results and avoid duplicate investigations. Reassess as scope changes without
+asking the owner to classify tasks. Six helpers is the owner's requested
+ceiling per session. Honor lower runtime limits. Do not create or message
+separate chats without explicit permission.
 
 For major visual redesigns, let designers explore three or four genuinely
 different directions within the product and safety constraints. Share rough
@@ -96,7 +106,8 @@ what changed or was discovered, what the owner can try and where a decision
 matters. Use actual activity and results. Keep routine updates brief.
 
 Use the current capable session and [available controls](docs/PROJECT_ADMIN_HUB.md).
-Keep deterministic checks direct. Do not change defaults, retry a held
+Keep deterministic checks direct. Do not change defaults without explicit
+owner direction. Do not retry a held
 launcher or require telemetry for delivery. If a handoff is requested,
 recover the existing task and send only the missing scope and evidence.
 Direct review suffices for routine work. Obtain proportionate independent
