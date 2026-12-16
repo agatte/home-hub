@@ -78,6 +78,23 @@ local LLM experiments do not gain device, lifecycle or host authority.
 
 ## Model routing and delegation
 
+Handle routine work directly. For substantial work with independent pieces,
+use a small team of native subagents when the benefit justifies the tokens.
+Start with one to three helpers as needed. Give each a clear outcome, a
+distinct scope and only the context it needs. One lead integrates. Reuse
+results and avoid duplicate investigations. Respect the session limit.
+
+For major visual redesigns, let designers explore three or four genuinely
+different directions within the product and safety constraints. Share rough
+interactive options together before polishing one. Explain the tradeoffs,
+recommend a direction and let the owner choose or combine ideas. For
+security choices, compare the real risk, user effort and recovery cost.
+Prefer the simplest adequate protection. Keep required safeguards intact.
+
+Report meaningful milestones in the main chat. Say who is working on what,
+what changed or was discovered, what the owner can try and where a decision
+matters. Use actual activity and results. Keep routine updates brief.
+
 Use the current capable session and [available controls](docs/PROJECT_ADMIN_HUB.md).
 Keep deterministic checks direct. Do not change defaults, retry a held
 launcher or require telemetry for delivery. If a handoff is requested,
