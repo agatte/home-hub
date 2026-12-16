@@ -112,6 +112,9 @@ def run_agent(
     if stop_event is None:
         stop_event = threading.Event()
 
+    from backend.services.pc_agent.loop_progress import LoopProgress
+
+    progress = LoopProgress(logger, "Sleep poll")
     timer_deadline: Optional[float] = None  # Unix time when to suspend, or None
 
     logger.info(
@@ -123,6 +126,7 @@ def run_agent(
         while not stop_event.wait(POLL_INTERVAL):
             mode = _fetch_mode(client, server_url)
             if mode is None:
+                progress.record("mode_missing", "armed" if timer_deadline is not None else "idle")
                 continue  # Transient — leave timer state alone
 
             if mode == "sleeping":
@@ -156,13 +160,16 @@ def run_agent(
                             LOCAL_INPUT_IDLE_VETO_SECONDS,
                             SLEEP_DELAY_SECONDS,
                         )
+                        progress.record("mode_ok", "input_rearmed")
                         continue
 
                     logger.info("Sleep timer fired — suspending PC")
                     timer_deadline = None
                     _suspend_pc()
-                # On resume, the next poll re-evaluates from the current mode.
-                # If user is still in sleeping (rare — they'd have woken to
-                # use it), the timer re-arms and we cycle again.
+                    progress.record("mode_ok", "suspend_call_returned")
+                else:
+                    progress.record("mode_ok", "armed")
+            else:
+                progress.record("mode_ok", "idle")
 
     logger.info("Sleep watcher stopped")
