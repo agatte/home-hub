@@ -14,7 +14,7 @@ try {
   await page.route('**/*', route => {
     const url = new URL(route.request().url())
     if (url.origin !== origin || /^\/(api|ws|health|static)\b/.test(url.pathname) ||
-        /\/(init\.js|HueAppHold\.svelte|hueAppHold\.js)$/.test(url.pathname)) {
+        /\/(init\.js|sonos\.js|api\.js|HueAppHold\.svelte|hueAppHold\.js)$/.test(url.pathname)) {
       unexpected.push(url.pathname)
       return route.abort()
     }
@@ -34,6 +34,36 @@ try {
     await page.getByLabel('Online').uncheck()
     await page.getByText(/HomeHub is disconnected/).waitFor()
     await click('Reset lights')
+    await page.getByText('5 of 6 lights on').waitFor()
+    await click('Music')
+    const firstTrack = page.getByRole('button', { name: /^Open music player: Afterglow\b/ })
+    const nextTrack = page.getByRole('button', { name: /^Open music player: Northbound\b/ })
+    const player = page.getByRole('dialog', { name: 'Music player' })
+    const volume = player.getByRole('slider')
+    await firstTrack.click()
+    await player.waitFor()
+    assert.equal(await volume.inputValue(), '36')
+    await click('Play')
+    await click('Pause')
+    await click('Next')
+    await player.getByRole('heading', { name: 'Northbound' }).waitFor()
+    await volume.press('ArrowRight')
+    await page.keyboard.press('Escape')
+    await player.waitFor({ state: 'hidden' })
+
+    // Reopen to verify the command changed the store, not just the slider DOM.
+    await nextTrack.click()
+    assert.equal(await volume.inputValue(), '37')
+    await player.getByRole('button', { name: 'Close music player' }).click()
+    await page.getByLabel('Online').uncheck()
+    await page.getByRole('button', { name: /^Open music player:/ }).waitFor({ state: 'hidden' })
+    await page.getByLabel('Online').check()
+    await click('Reset music')
+    await firstTrack.click()
+    await player.getByRole('button', { name: 'Play', exact: true }).waitFor()
+    assert.equal(await volume.inputValue(), '36')
+    await page.keyboard.press('Escape')
+    await click('Lighting')
     await page.getByText('5 of 6 lights on').waitFor()
     await page.setViewportSize({ width: 1280, height: 800 })
     await click('Wide')
