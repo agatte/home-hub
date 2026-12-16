@@ -17,7 +17,8 @@
     "build:inspect:apartment": "node ./devtools/apartment-whitebox/generate-scene.mjs && vite build --config ./devtools/apartment-whitebox/vite.config.mjs",
     "test:inspect:apartment": "node ./devtools/apartment-whitebox/generate-scene.mjs && vitest run --config ./devtools/apartment-whitebox/vitest.config.mjs",
     "dev:apartment-canvas": "node ./devtools/apartment-whitebox/generate-scene.mjs && vite --config ./devtools/apartment-canvas-preview/vite.config.mjs",
-    "build:apartment-canvas": "node ./devtools/apartment-whitebox/generate-scene.mjs && vite build --config ./devtools/apartment-canvas-preview/vite.config.mjs"
+    "build:apartment-canvas": "node ./devtools/apartment-whitebox/generate-scene.mjs && vite build --config ./devtools/apartment-canvas-preview/vite.config.mjs",
+    "dev:lighting": "vite --config ./devtools/lighting-preview/vite.config.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.59.1",
