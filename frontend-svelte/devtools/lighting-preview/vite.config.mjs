@@ -13,7 +13,7 @@ export default defineConfig({
   plugins: [svelte({ configFile: false })],
   resolve: {
     alias: [
-      ...['init', 'connection', 'lights', 'lightCommandResults'].map(name => ({
+      ...['sonos', 'init', 'connection', 'lights', 'lightCommandResults'].map(name => ({
         find: '$lib/stores/' + name + '.js', replacement: path('./simulation.js'),
       })),
       { find: './HueAppHold.svelte', replacement: path('./HoldUnavailable.svelte') },
