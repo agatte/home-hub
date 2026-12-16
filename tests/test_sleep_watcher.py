@@ -12,13 +12,23 @@ fire. Non-Windows is a no-op for the suspend call. Tests cover:
 from __future__ import annotations
 
 import threading
+from contextlib import contextmanager, nullcontext
+from logging import NullHandler
+from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
 
-from backend.services.pc_agent import sleep_watcher
+from backend.services.pc_agent import sleep_holds
+
+# The watcher's existing logging setup opens a relative log at import time.
+with patch("pathlib.Path.mkdir"), patch(
+    "logging.handlers.RotatingFileHandler", return_value=NullHandler()
+):
+    from backend.services.pc_agent import sleep_watcher
+
 from backend.services.pc_agent.sleep_watcher import (
     SLEEP_DELAY_SECONDS,
     _get_local_input_idle_seconds,
@@ -43,18 +53,27 @@ class _FakeStopEvent:
 
     def __init__(self, n_iterations: int) -> None:
         self._remaining = n_iterations
+        self._stopped = False
 
     def wait(self, _timeout: float) -> bool:  # noqa: D401
-        if self._remaining <= 0:
+        if self._stopped or self._remaining <= 0:
             return True
         self._remaining -= 1
         return False
 
     def is_set(self) -> bool:
-        return self._remaining <= 0
+        return self._stopped
 
     def set(self) -> None:
-        self._remaining = 0
+        self._stopped = True
+
+
+@pytest.fixture(autouse=True)
+def _isolate_runtime(monkeypatch):
+    monkeypatch.setattr(sleep_watcher, "httpx", SimpleNamespace(Client=MagicMock()))
+    monkeypatch.setattr(
+        sleep_holds, "suspend_admission", lambda: nullcontext(sleep_holds.HoldStatus())
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -167,6 +186,8 @@ def _run_with(
     times: list[float],
     suspend_mock: Optional[MagicMock] = None,
     idle_seconds: Optional[list[Optional[int]]] = None,
+    idle_mock: Optional[MagicMock] = None,
+    stop: Optional[_FakeStopEvent] = None,
 ):
     """Drive ``run_agent`` for ``len(modes)`` iterations.
 
@@ -181,13 +202,13 @@ def _run_with(
     suspend_mock = suspend_mock or MagicMock()
     fetch_mock = MagicMock(side_effect=modes)
     time_mock = MagicMock(side_effect=times)
-    idle_mock = MagicMock(side_effect=idle_seconds or [None])
-    stop = _FakeStopEvent(n_iterations=len(modes))
+    idle_mock = idle_mock or MagicMock(side_effect=idle_seconds, return_value=None)
+    stop = stop or _FakeStopEvent(n_iterations=len(modes))
 
     with patch.object(sleep_watcher, "_fetch_mode", fetch_mock), \
          patch.object(sleep_watcher, "_suspend_pc", suspend_mock), \
          patch.object(sleep_watcher, "_get_local_input_idle_seconds", idle_mock), \
-         patch.object(sleep_watcher.time, "time", time_mock):
+         patch.object(sleep_watcher, "time", SimpleNamespace(time=time_mock, monotonic=lambda: 100)):
         run_agent("http://x", stop_event=stop)
 
     return suspend_mock, fetch_mock, time_mock, idle_mock
@@ -233,28 +254,28 @@ class TestRunAgentStateMachine:
         suspend, _, _, idle_mock = _run_with(
             modes=["sleeping", "sleeping", "sleeping"],
             times=[1000.0, 1001.0, 5000.0, 8601.0],
-            idle_seconds=[60, 1000],
+            idle_seconds=[60, 1000, 1000],
         )
         assert suspend.call_count == 1
-        assert idle_mock.call_count == 2
+        assert idle_mock.call_count == 3
 
     def test_stale_local_input_allows_suspend(self):
         suspend, _, _, idle_mock = _run_with(
             modes=["sleeping", "sleeping"],
             times=[1000.0, 1001.0, 5000.0],
-            idle_seconds=[601],
+            idle_seconds=[601, 601],
         )
         assert suspend.call_count == 1
-        assert idle_mock.call_count == 1
+        assert idle_mock.call_count == 2
 
     def test_unavailable_local_input_preserves_suspend_behavior(self):
         suspend, _, _, idle_mock = _run_with(
             modes=["sleeping", "sleeping"],
             times=[1000.0, 1001.0, 5000.0],
-            idle_seconds=[None],
+            idle_seconds=[None, None],
         )
         assert suspend.call_count == 1
-        assert idle_mock.call_count == 1
+        assert idle_mock.call_count == 2
 
 
     def test_disarms_when_mode_changes(self):
@@ -320,6 +341,130 @@ class TestRunAgentStateMachine:
         assert time_mock.call_count == 2
 
 
+class TestJobHoldAdmission:
+    def test_hold_granted_during_last_input_check_defers_until_released(self, monkeypatch):
+        events = []
+        status = sleep_holds.HoldStatus()
+        hold = sleep_holds.Hold("a" * 32, "backup", 10, 60_010)
+
+        def read_input():
+            nonlocal status
+            events.append("input")
+            if events == ["input"]:
+                status = sleep_holds.HoldStatus((hold,), 20)
+            else:
+                status = sleep_holds.HoldStatus()
+            return 601
+
+        @contextmanager
+        def admission():
+            events.append("hold check")
+            try:
+                yield status
+            finally:
+                events.append("unlock")
+
+        monkeypatch.setattr(sleep_holds, "suspend_admission", admission)
+        _run_with(
+            modes=["sleeping"] * 3,
+            times=[1000, 1001, 5000, 5005],
+            idle_mock=MagicMock(side_effect=read_input),
+            suspend_mock=MagicMock(side_effect=lambda: events.append("suspend")),
+        )
+        assert events == [
+            "input", "hold check", "unlock", "input", "hold check", "input", "suspend", "unlock",
+        ]
+
+    def test_stop_during_admission_io_skips_suspend(self, monkeypatch):
+        stop = _FakeStopEvent(n_iterations=3)
+        unlocked = MagicMock()
+
+        @contextmanager
+        def admission():
+            stop.set()
+            try:
+                yield sleep_holds.HoldStatus()
+            finally:
+                unlocked()
+
+        monkeypatch.setattr(sleep_holds, "suspend_admission", admission)
+        suspend, fetch, _, idle = _run_with(
+            modes=["sleeping"] * 3,
+            times=[1000, 1001, 5000],
+            stop=stop,
+        )
+        suspend.assert_not_called()
+        unlocked.assert_called_once_with()
+        idle.assert_called_once_with()
+        assert fetch.call_count == 2
+
+    def test_input_during_admission_io_rearms_for_full_delay(self, monkeypatch):
+        idle = MagicMock(return_value=1000)
+        admission_calls = MagicMock()
+        unlocked = MagicMock()
+
+        @contextmanager
+        def admission():
+            admission_calls()
+            idle.return_value = 0 if admission_calls.call_count == 1 else 1000
+            try:
+                yield sleep_holds.HoldStatus()
+            finally:
+                unlocked()
+                idle.return_value = 1000
+
+        def suspend_now():
+            assert admission_calls.call_count == 2
+            assert unlocked.call_count == 1
+
+        monkeypatch.setattr(sleep_holds, "suspend_admission", admission)
+        suspend, _, _, _ = _run_with(
+            modes=["sleeping"] * 4,
+            times=[1000, 1001, 5000, 5100, 8699, 8700],
+            idle_mock=idle,
+            suspend_mock=MagicMock(side_effect=suspend_now),
+        )
+        suspend.assert_called_once_with()
+        assert idle.call_count == 4
+        assert unlocked.call_count == 2
+
+    def test_indeterminate_holds_retry_without_log_spam(self, monkeypatch, caplog):
+        unknown = sleep_holds.HoldStatus(problem="hold state IO unavailable")
+        admission = MagicMock(side_effect=[nullcontext(unknown), nullcontext(unknown),
+                                          nullcontext(sleep_holds.HoldStatus())])
+        monkeypatch.setattr(sleep_holds, "suspend_admission", admission)
+        suspend, _, _, _ = _run_with(
+            modes=["sleeping"] * 4,
+            times=[1000, 1001, 5000, 5005, 5010],
+            idle_seconds=[None, None, None, None],
+        )
+        assert suspend.call_count == 1
+        assert admission.call_count == 3
+        assert caplog.text.count("Automatic suspend deferred: hold state IO unavailable") == 1
+
+    def test_mode_change_cancels_deadline_while_hold_is_blocking(self, monkeypatch):
+        hold = sleep_holds.Hold("a" * 32, "render", 10, 60_010)
+        admission = MagicMock(return_value=nullcontext(sleep_holds.HoldStatus((hold,), 20)))
+        monkeypatch.setattr(sleep_holds, "suspend_admission", admission)
+        suspend, _, _, _ = _run_with(
+            modes=["sleeping", "sleeping", "working", "sleeping"],
+            times=[1000, 1001, 5000, 5005, 5006],
+        )
+        suspend.assert_not_called()
+        admission.assert_called_once_with()
+
+    def test_recent_input_rearms_before_checking_holds(self, monkeypatch):
+        admission = MagicMock()
+        monkeypatch.setattr(sleep_holds, "suspend_admission", admission)
+        suspend, _, _, _ = _run_with(
+            modes=["sleeping", "sleeping", "sleeping"],
+            times=[1000, 1001, 5000, 5005],
+            idle_seconds=[60],
+        )
+        suspend.assert_not_called()
+        admission.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # run_agent — stop_event termination
 # ---------------------------------------------------------------------------
@@ -340,3 +485,26 @@ class TestRunAgentTermination:
             run_agent("http://x", stop_event=evt)
 
         fetch_mock.assert_not_called()
+
+
+@pytest.fixture(autouse=True)
+def offline_startup(monkeypatch):
+    monkeypatch.setattr(sleep_holds.sleep_boot, "prepare", MagicMock())
+
+
+def test_boot_conflict_refreshes_after_unlock_before_new_poll(monkeypatch):
+    events = []
+    monkeypatch.setattr(sleep_watcher.sleep_boot, "prepare", lambda: events.append("probe"))
+
+    @contextmanager
+    def admission():
+        events.append("lock")
+        try:
+            yield sleep_holds.HoldStatus(problem=sleep_holds.BOOT_CONFLICT)
+        finally:
+            events.append("unlock")
+
+    monkeypatch.setattr(sleep_holds, "suspend_admission", admission)
+    suspend, _, _, _ = _run_with(modes=["sleeping"] * 2, times=[1000, 1001, 5000])
+    suspend.assert_not_called()
+    assert events == ["probe", "lock", "unlock", "probe"]
