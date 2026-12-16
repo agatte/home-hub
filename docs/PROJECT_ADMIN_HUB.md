@@ -23,6 +23,16 @@ This is the Vault-readable navigation layer for [#365](https://github.com/agatte
 
 Take a short request through the next usable outcome. “Continue #504” means resume from current evidence and do the work. The [delivery rules](../AGENTS.md#publishing-and-live-system-boundaries) cover ordinary integration. Do not turn one permission into a chain of confirmations.
 
+### Using the project board
+
+For a short request like “Continue #504”, resume the [owning issue](https://github.com/agatte/home-hub/issues/504)
+and its next unfinished step. The owner can follow **Active & Review** on
+[Project #1](https://github.com/users/agatte/projects/1) and open **Needs Approval**
+for decisions. Report important decisions directly even if a card is stale.
+Issues hold decisions and remaining work. PRs hold implementation and checks.
+Reuse the same issue as scope grows. Update it when the outcome or next action
+changes. Keep the project fields current where authorized. No owner card upkeep.
+
 ### Where context lives
 
 | Entry | Use and boundary |
@@ -128,6 +138,8 @@ Initial conservative triage assigned a primary Workstream and Status to all 89 o
 **Native enrollment and lifecycle configuration — Dec 14, 2026 (#344):** The owner enabled Auto-add to project for `agatte/home-hub` with `is:issue is:open`, and Item added to project for issue items only → Backlog. Item closed (issue and PR items) and Pull request merged (PR items) set Done; Auto-add sub-issues remains enabled. Auto-close issue and Pull request linked to issue are disabled, as is issue-status sync. [Saved configuration evidence](https://github.com/agatte/home-hub/issues/344#issuecomment-7720378251). Board status is not authority to close an issue. GitHub closing keywords and Development links are separate issue-lifecycle mechanisms; preserve outstanding deployment and physical acceptance.
 
 [Actual coverage reconciliation](https://github.com/agatte/home-hub/issues/344#issuecomment-7720900455) compared two unfiltered All Work TSV exports to complete paginated repository issue metadata. The first represented 84 of 104 open issues; after the owner's scoped bulk addition the second represented all 104 exactly once, with six historical closed issues retained and no duplicate or foreign rows. All 20 newly added items had Backlog status. This verifies membership and default status following manual addition, **not** a genuine automatic enrollment event. Auto-add is not retroactive; if coverage is questioned, compare the unfiltered view's native TSV export to current open repository issues and add only missing items (restore archived entries where applicable).
+
+[December 15 membership](https://github.com/agatte/home-hub/issues/344) covered 105 of 105 open issues, including #692. For a quick check use [open issues missing from the board](https://github.com/agatte/home-hub/issues?q=is%3Aissue%20is%3Aopen%20-project%3Aagatte%2F1) with project access. Confirm a known member appears in the positive filter first. Membership alone cannot establish card status or the enrollment event.
 
 [Owner maintenance requirement](https://github.com/agatte/home-hub/issues/344#issuecomment-7721100825): no routine manual board updates by the owner. The owner reports completing the six focused cleanup/acceptance corrections; no post-correction export was inspected. Agents maintain authoritative issue/PR checkpoints and useful Project fields at meaningful boundaries only when an existing authorized Projects capability is available. The current ChatGPT GitHub connector cannot directly edit these fields; native Codex access is not yet established. Optional custom fields may lag rather than becoming a prerequisite to development. No duplicate board, new token, bot, artificial test issue or recurring owner data entry. Use ordinary genuine issue activity for the remaining auto-add witness. Verify saved-view behavior during ordinary use, not another recurring audit.
 

@@ -17,9 +17,10 @@ coordination folder, not a source tree or a Sandbox mount.
 
 | Host or proposal | Role |
 |---|---|
+| `D:\HomeHub-Data\native-692` | Independent native PC checkout for ordinary work. Verify origin, branch, local changes and current master. Its Git metadata is separate from the Sandbox workspace. Preserve both. |
 | `D:\HomeHub-Data\workspace` | Witnessed as `C:\Work\home-hub-project` with main and worktrees. No second worktree move is indicated. |
 | `D:\HomeHub-Data\artifacts\apartment-canvas` | Separate `C:\Work\ApartmentCanvasData` mapping. [Retained C original unresolved](https://github.com/agatte/home-hub/issues/217#issuecomment-7722142905). No fallback or retirement. |
-| `Documents\HomeHub Knowledge Vault` | Live host-only Vault. Preserve settings, notes, managed source, every historical sibling and installed rollback. |
+| `Documents\HomeHub Knowledge Vault` | Live host-only Vault. Keep settings, notes, managed source and rollback intact. [#489](https://github.com/agatte/home-hub/issues/489) completed history filing. Generated history goes to D by month. Originals remain protected on C. |
 | `Documents\HomeHub Vault Storage` | Prior [#489](https://github.com/agatte/home-hub/issues/489) organizational choice. Same-volume moves require verified identity and ACL preservation. No space savings or activation. |
 | Dedicated D Vault parent outside writable mappings | Alternative for owner review only. A cross-volume copy creates new identities. Existing same-volume checks cannot authorize it. Require a separately reviewed copy, verification, attended switch and rollback design retaining C originals. No junction into the project. |
 
@@ -30,7 +31,7 @@ dependencies, task registry and all launcher paths before any change. Three
 are protected. The shortlisted CI checkout contains an ignored database and
 log outside guard allowances. No repair, fetch, prune or removal is authorized.
 
-Both Vault options require two independently verified complete restores on
+The two full relocation options are parked. Either would require two independently verified complete restores on
 WD local and encrypted B2 offsite, exact [transaction reconciliation](https://github.com/agatte/home-hub/issues/489#issuecomment-7722143857),
 fresh source/destination evidence, old and new pinned updater paths, task XML,
 principal and Start In, drained work, Obsidian registration, rollback and natural
