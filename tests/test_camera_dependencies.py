@@ -24,6 +24,9 @@ def test_camera_providers():
         media,
         ("opencv-contrib-python", "==4.13.0.92"),
     ]
-    assert providers("linux", "requirements.txt") == [media, headless]
+    assert providers("linux", "requirements.txt") == [
+        media,
+        ("opencv-contrib-python", "==4.13.0.92"),
+    ]
     for platform in ("win32", "linux"):
         assert providers(platform, "requirements-test.txt") == [headless]

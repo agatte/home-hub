@@ -1383,8 +1383,8 @@ pandas>=2.2.0              # Feature engineering DataFrames
 **Phase 2 additions:**
 ```
 # ML — Phase 2
-mediapipe>=0.10.0           # Camera pose estimation
-opencv-python-headless>=4.9 # Camera capture (headless = no GUI deps)
+mediapipe==0.10.33                 # Camera pose estimation
+opencv-contrib-python==4.13.0.92  # Single cv2 provider required by MediaPipe
 scikit-learn>=1.4.0         # MiniBatchKMeans for screen sync
 ```
 

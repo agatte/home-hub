@@ -46,9 +46,8 @@ scikit-learn==1.8.0       # K-means (screen sync) + IsotonicRegression (predicto
 lightgbm==4.6.0           # Behavioral mode prediction
 ai-edge-litert==2.1.4     # TFLite runtime for YAMNet audio classification
 mediapipe==0.10.33        # Face detection + BlazePose (camera presence)
-# Windows MediaPipe requires contrib. Only one wheel may own cv2.
-opencv-contrib-python==4.13.0.92 ; sys_platform == "win32"
-opencv-python-headless==4.13.0.92 ; sys_platform != "win32"
+# MediaPipe requires contrib. Use a fresh environment, see docs/DESKTOP_CAMERA_DEPENDENCIES.md.
+opencv-contrib-python==4.13.0.92
 
 # Utilities
 aiofiles==25.1.0          # Async file operations
