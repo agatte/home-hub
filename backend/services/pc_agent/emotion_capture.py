@@ -39,6 +39,8 @@ from typing import Any, Callable, Optional
 
 import httpx
 
+from backend.services.pc_agent.watchdog import stage
+
 # Cadences. 2s capture stride matches the EmotionService EMA's expected
 # input rate; 30s settings-poll keeps the enable flag responsive without
 # hammering the backend.
@@ -1335,6 +1337,7 @@ class EmotionCapture:
         frame = None
         rgb = None
         try:
+            stage("camera")
             ret, frame = self._cap.read() if self._cap is not None else (False, None)
             if not ret or frame is None:
                 self._note_webcam_unavailable("read_returned_false")
@@ -1361,7 +1364,9 @@ class EmotionCapture:
             )
 
             try:
+                stage("inference")
                 result = self._landmarker.detect(mp_image)
+                stage("post_inference")
             except Exception:
                 logger.debug("FaceLandmarker.detect failed", exc_info=True)
                 return
@@ -1783,6 +1788,7 @@ class EmotionCapture:
             "timestamp": (captured_at or datetime.now(timezone.utc)).isoformat(),
         }
         try:
+            stage("http")
             resp = self._client.post(self._blendshape_endpoint, json=payload)
             if resp.status_code >= 400:
                 logger.warning(
@@ -1832,6 +1838,7 @@ class EmotionCapture:
         if posture_confidence is not None:
             payload["posture_confidence"] = posture_confidence
         try:
+            stage("http")
             resp = self._client.post(self._observation_endpoint, json=payload)
             if resp.status_code >= 400:
                 logger.warning(
@@ -2011,6 +2018,7 @@ class EmotionCapture:
             "target_lux": LUX_CALIBRATION_TARGET,
         }
         try:
+            stage("http")
             resp = self._client.post(self._lux_calibration_endpoint, json=payload)
             if resp.status_code >= 400:
                 logger.warning(
@@ -2121,6 +2129,7 @@ class EmotionCapture:
             "captured_at": datetime.now(timezone.utc).isoformat(),
         }
         try:
+            stage("http")
             resp = self._client.post(self._lux_endpoint, json=payload)
             if resp.status_code >= 400:
                 logger.warning(
@@ -2252,6 +2261,7 @@ def run_agent(
             if heartbeat is not None:
                 heartbeat()
             try:
+                stage("tick")
                 capture.tick()
             except Exception:
                 logger.error("emotion_capture tick failed", exc_info=True)

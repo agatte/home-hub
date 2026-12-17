@@ -31,6 +31,7 @@ import httpx
 import psutil
 
 from backend.config import settings
+from backend.services.pc_agent.watchdog import stage, wait_for_backoff
 from backend.services.pc_agent.game_list import (
     BROWSER_PROCESSES,
     GAME_NAME_BY_PROCESS,
@@ -1442,6 +1443,7 @@ def run_agent(
             if heartbeat is not None:
                 heartbeat()
             try:
+                stage("detect")
                 mode = detector.detect()
                 now = time.time()
                 mode_changed = detector.has_changed(mode)
@@ -1454,6 +1456,7 @@ def run_agent(
                         logger.debug(f"Heartbeat: {mode}")
 
                     try:
+                        stage("report")
                         resp = client.post(
                             endpoint,
                             json={
@@ -1488,7 +1491,7 @@ def run_agent(
                 break
             except Exception as e:
                 logger.error(f"Unexpected error: {e}", exc_info=True)
-                _stop.wait(backoff)
+                wait_for_backoff(_stop, backoff, heartbeat)
                 backoff = min(backoff * 2, 60)
     finally:
         client.close()

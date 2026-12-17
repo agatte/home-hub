@@ -192,3 +192,79 @@ def test_backend_health_outage_is_not_a_supervisor_hang(monkeypatch):
     assert state.restarts == 0
     assert state.last_error is None
     assert _agent_hung(state, now) is False
+
+
+def test_activity_exception_backoff_keeps_real_watchdog_fresh(monkeypatch):
+    from unittest.mock import Mock
+    from backend.services.pc_agent import activity_detector as agent
+
+    state = _wired_state(last_progress_at=100)
+    now = 100
+    waits = []
+    stop = Mock()
+    stop.is_set.side_effect = lambda: sum(waits) >= 123
+
+    def beat():
+        state.last_progress_at = now
+
+    def detect():
+        nonlocal now
+        now += 1
+        raise RuntimeError("synthetic")
+
+    def wait(seconds):
+        nonlocal now
+        now += seconds
+        waits.append(seconds)
+        assert not _agent_hung(state, now)
+        return False
+
+    stop.wait.side_effect = wait
+    monkeypatch.setattr(agent, "TrustedWakeInputTracker", Mock())
+    monkeypatch.setattr(agent, "ActivityDetector", Mock(return_value=Mock(detect=detect)))
+    monkeypatch.setattr(agent.httpx, "Client", Mock())
+    monkeypatch.setattr(agent, "logger", Mock())
+    agent.run_agent("http://unused.invalid", stop_event=stop, heartbeat=beat)
+    assert sum(waits) == 123  # 1+2+4+8+16+32+60
+    assert waits[-6:] == [10] * 6
+    assert _agent_hung(state, now + 61)
+
+
+@pytest.mark.parametrize("handle,error", [(0, 5), (99, 183)])
+def test_mutex_failure_or_competing_owner_blocks_start(monkeypatch, handle, error):
+    import ctypes
+    from unittest.mock import Mock
+    from backend.services.pc_agent import supervisor
+
+    kernel = Mock()
+    kernel.CreateMutexW.return_value = handle
+    monkeypatch.setattr(supervisor, "sys", Mock(platform="win32"))
+    monkeypatch.setattr(supervisor, "_mutex_handle", None)
+    monkeypatch.setattr(ctypes, "WinDLL", Mock(return_value=kernel), raising=False)
+    monkeypatch.setattr(ctypes, "set_last_error", Mock(), raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: error, raising=False)
+    assert not supervisor._acquire_mutex()
+    assert supervisor._mutex_handle is None
+    assert kernel.CloseHandle.call_count == int(bool(handle))
+
+
+def test_hang_reports_only_stage_and_timings_without_refreshing_progress(monkeypatch):
+    from unittest.mock import Mock
+    from backend.services.pc_agent import supervisor
+
+    state = _wired_state(last_progress_at=100)
+    state.thread.watchdog_stage = ("camera", 150)
+    state.last_error = "private"
+    owner = object.__new__(AgentSupervisor)
+    owner._process_identity = None
+    owner._recovery_started = False
+    owner._exit_fn = Mock()
+    crumbs = Mock()
+    monkeypatch.setattr(supervisor, "FileBreadcrumbs", lambda _: crumbs)
+    monkeypatch.setattr(supervisor, "time", Mock(monotonic=lambda: 200))
+    owner._handle_hung_agent(state, 100)
+    detail = crumbs.write.call_args.args[2]
+    assert "stale_s=100.0 last_stage=camera stage_wall_s=50.0" in detail
+    assert "private" not in detail
+    assert _agent_hung(state, 200)
+    owner._exit_fn.assert_called_once_with(1)
