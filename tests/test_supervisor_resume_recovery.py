@@ -107,7 +107,10 @@ class _Ops:
         self.killed_identities = []
         self.kicks = 0
 
-    def inspect_identity(self, identity):
+    def inspect_identity(self, identity, *, wait_ms=0):
+        if wait_ms:
+            assert wait_ms == 15000
+            self.waited = identity
         if self.inspections:
             self.last_inspection = self.inspections.pop(0)
         return self.last_inspection
@@ -207,3 +210,17 @@ def test_breadcrumb_file_rotates_at_small_bound(tmp_path):
     breadcrumbs.write("two", "stage", "y" * 20)
     assert path.exists()
     assert path.with_suffix(".log.1").exists()
+
+
+def test_pending_exit_waits_once_and_launches_only_with_proof():
+    old = ProcessIdentity(42, 123)
+    for outcome in IdentityInspection:
+        ops = _Ops([IdentityInspection.EXACT, IdentityInspection.EXACT, outcome])
+        crumbs = _Breadcrumbs()
+        gone = outcome is IdentityInspection.ABSENT_OR_DIFFERENT
+        assert _recover(old, ops, crumbs) is gone
+        assert ops.waited == old
+        assert ops.termination_requests == [old]
+        assert ops.kicks == int(gone)
+        assert crumbs.stages.count("exit-pending") == 1
+        assert ("old-identity-confirmed-gone" in crumbs.stages) is gone

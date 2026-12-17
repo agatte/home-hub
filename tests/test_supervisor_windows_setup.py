@@ -129,3 +129,32 @@ assert {"activity_detector", "ambient_monitor", "emotion_capture"} <= supervisor
         "register_monitor_brightness begin",
     ]
     assert startup_stages[7] == "register_screen_sync end elapsed=13.000s"
+
+
+def test_scheduled_fallback_remains_single_instance():
+    setup = _text("setup-supervisor-task.ps1")
+    assert "-RepetitionInterval (New-TimeSpan -Minutes 5)" in setup
+    assert "-MultipleInstances IgnoreNew" in setup
+
+
+def test_native_mutex_blocks_duplicate_and_allows_later_retry(monkeypatch):
+    import sys
+    import uuid
+    import pytest
+    from backend.services.pc_agent import supervisor
+
+    if sys.platform != "win32":
+        pytest.skip("Windows mutex")
+    monkeypatch.setattr(supervisor, "MUTEX_NAME", "HomeHubTest_" + uuid.uuid4().hex)
+    monkeypatch.setattr(supervisor, "_mutex_handle", None)
+    assert supervisor._acquire_mutex()
+    owner = supervisor._mutex_handle
+    try:
+        assert supervisor._acquire_mutex()
+        supervisor._mutex_handle = None  # Simulate a second launch with no cached handle.
+        assert not supervisor._acquire_mutex()
+    finally:
+        supervisor._mutex_handle = owner
+        supervisor._release_mutex()
+    assert supervisor._acquire_mutex()
+    supervisor._release_mutex()

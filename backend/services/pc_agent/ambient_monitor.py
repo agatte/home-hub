@@ -37,6 +37,7 @@ from collections import deque
 from datetime import datetime
 from typing import Callable, Optional
 
+from backend.services.pc_agent.watchdog import stage
 from backend.services.pc_agent.classifier_gate import ClassifierGate
 
 import httpx
@@ -637,10 +638,12 @@ def run_monitor(
             # observe + log + optionally POST YAMNet decisions for ML lane
             # consumption, but no longer publishes mode opinions to the
             # engine's priority system.
+            stage("audio")
             rms_result = monitor.check()
 
             # ── YAMNet classification ──────────────────────────
             if classifier_enabled:
+                stage("classify")
                 ml_result = monitor.classify_scene()
                 if ml_result is not None:
                     mode_signal = ml_result["mode_signal"]
@@ -664,6 +667,7 @@ def run_monitor(
                     # In active mode, use ML result for mode changes
                     if not shadow_mode and ml_mode is not None:
                         try:
+                            stage("http")
                             resp = client.post(
                                 activity_endpoint,
                                 json={
@@ -700,6 +704,7 @@ def run_monitor(
                         last_logged_mode_signal = mode_signal
                         last_log_time = now_log
                         try:
+                            stage("http")
                             resp = client.post(
                                 ml_endpoint,
                                 json={

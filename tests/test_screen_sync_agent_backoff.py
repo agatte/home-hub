@@ -26,7 +26,7 @@ def test_maximum_backoff_keeps_heartbeat_progress_and_full_duration() -> None:
     assert interrupted is False
     assert stop.waits == [10.0] * 6
     assert sum(stop.waits) == 60.0
-    assert len(heartbeats) == 5
+    assert len(heartbeats) == 6
 
 
 def test_stop_event_interrupts_backoff_without_waiting_remaining_slices() -> None:
@@ -39,7 +39,7 @@ def test_stop_event_interrupts_backoff_without_waiting_remaining_slices() -> Non
 
     assert interrupted is True
     assert stop.waits == [10.0, 10.0]
-    assert len(heartbeats) == 1
+    assert len(heartbeats) == 2
 
 
 def test_standalone_backoff_uses_original_single_interruptible_wait() -> None:

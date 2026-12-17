@@ -195,11 +195,17 @@ def _acquire_mutex() -> bool:
     if _mutex_handle is not None:
         return True
     import ctypes
-    _mutex_handle = ctypes.windll.kernel32.CreateMutexW(None, True, MUTEX_NAME)
-    if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
-        ctypes.windll.kernel32.CloseHandle(_mutex_handle)
-        _mutex_handle = None
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.restype = ctypes.c_void_p
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    ctypes.set_last_error(0)
+    handle = kernel.CreateMutexW(None, True, MUTEX_NAME)
+    if not handle:
         return False
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        kernel.CloseHandle(handle)
+        return False
+    _mutex_handle = handle
     return True
 
 
@@ -214,10 +220,10 @@ def _release_mutex() -> None:
         return
     import ctypes
     try:
-        ctypes.windll.kernel32.ReleaseMutex(_mutex_handle)
+        ctypes.windll.kernel32.ReleaseMutex(ctypes.c_void_p(_mutex_handle))
     except Exception:
         pass
-    ctypes.windll.kernel32.CloseHandle(_mutex_handle)
+    ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(_mutex_handle))
     _mutex_handle = None
 
 
@@ -568,7 +574,12 @@ class AgentSupervisor:
         breadcrumbs = FileBreadcrumbs(RECOVERY_BREADCRUMB_FILE)
         identity = self._process_identity
         identity_text = identity.value if identity is not None else f"{os.getpid()}:unknown"
-        breadcrumbs.write("supervisor", "hang-detected", f"{state.name} {identity_text}")
+        stage, since = getattr(state.thread, "watchdog_stage", ("startup", None))
+        duration = f" stage_wall_s={time.monotonic() - since:.1f}" if since is not None else ""
+        breadcrumbs.write("supervisor", "hang-detected", (
+            f"{state.name} {identity_text} stale_s={stale:.1f} "
+            f"last_stage={stage}{duration}"
+        ))
         if sys.platform == "win32" and identity is not None:
             try:
                 self._recovery_launcher(identity, RECOVERY_BREADCRUMB_FILE)

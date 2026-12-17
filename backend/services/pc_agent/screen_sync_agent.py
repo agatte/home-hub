@@ -41,6 +41,7 @@ import numpy as np
 import psutil
 
 from backend.services.pc_agent.content_brightness_shadow import ContentSignal
+from backend.services.pc_agent.watchdog import stage, wait_for_backoff as _wait_for_backoff
 from backend.services.pc_agent.game_list import MEDIA_PROCESSES
 from backend.services.pc_agent.windows_media_session import (
     WindowsMediaSessionProbe,
@@ -73,7 +74,6 @@ DAMAGE_POST_FLOOR = 16            # agent-side cheap pre-filter (backend gates f
 DAMAGE_POST_MIN_INTERVAL = 0.25  # ≤4 damage posts/sec
 LOG_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "home-hub" / "logs"
 PID_FILE = LOG_DIR / "screen_sync_agent.pid"
-_BACKOFF_HEARTBEAT_INTERVAL = 10.0
 _MEDIA_SESSION_PROBE = WindowsMediaSessionProbe()
 
 # Sticky-cluster tuning. K-means reassigns cluster labels each fit, so two
@@ -441,33 +441,6 @@ def capture_dominant_color() -> Optional[tuple[tuple[int, int, int], int]]:
         return None
 
 
-def _wait_for_backoff(
-    stop_event: threading.Event,
-    duration: float,
-    heartbeat: Optional[Callable[[], None]],
-) -> bool:
-    """Wait out network backoff while reporting only intentional progress.
-
-    Long retry sleeps are sliced when supervised so they cannot look like a
-    hung agent. Capture, color computation, and HTTP calls remain outside this
-    helper; if any of those block, no heartbeat is emitted and the supervisor
-    can still detect the hang. Standalone agents retain the original one-shot
-    interruptible wait.
-    """
-    if heartbeat is None:
-        return stop_event.wait(duration)
-
-    remaining = duration
-    while remaining > 0:
-        wait_slice = min(remaining, _BACKOFF_HEARTBEAT_INTERVAL)
-        if stop_event.wait(wait_slice):
-            return True
-        remaining -= wait_slice
-        if remaining > 0:
-            heartbeat()
-    return False
-
-
 def run_agent(
     server_url: str,
     stop_event: Optional[threading.Event] = None,
@@ -512,6 +485,7 @@ def run_agent(
                 need_color = now - last_color >= CAPTURE_INTERVAL
                 if rust_active or need_color:
                     captured_wall = time.time()
+                    stage("grab")
                     arr = _grab_array(sct)
                 else:
                     arr = None
@@ -519,6 +493,7 @@ def run_agent(
                 if (rust_active or need_color) and arr is None and content_signal is not None:
                     content_signal.invalidate()
                 if arr is not None:
+                    stage("compute")
                     # Damage path — only while Rust is active. Cheap edge-
                     # vignette score, posted above the floor + throttled; the
                     # backend holds the real threshold + flinch logic.
@@ -528,6 +503,7 @@ def run_agent(
                                 and now - last_damage_post >= DAMAGE_POST_MIN_INTERVAL):
                             last_damage_post = now
                             try:
+                                stage("event_http")
                                 client.post(event_endpoint,
                                             json={"type": "damage", "score": round(score, 1)})
                             except httpx.HTTPError as e:
@@ -538,11 +514,13 @@ def run_agent(
                     # which gates the fast loop above.
                     if need_color:
                         last_color = now
+                        stage("color")
                         cl = _color_luma_from_array(arr)
                         if cl is None and content_signal is not None:
                             content_signal.invalidate()
                         if cl is not None:
                             rgb, luma = cl
+                            stage("media")
                             payload = _build_color_payload(rgb, luma)
                             if content_signal is not None:
                                 _publish_content_shadow(
@@ -550,6 +528,7 @@ def run_agent(
                                     now, captured_wall,
                                 )
                             try:
+                                stage("color_http")
                                 resp = client.post(
                                     color_endpoint, json=payload
                                 )

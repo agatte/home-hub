@@ -63,7 +63,7 @@ class TerminationResult(Enum):
 
 
 class RecoveryOperations(Protocol):
-    def inspect_identity(self, identity: ProcessIdentity) -> IdentityInspection: ...
+    def inspect_identity(self, identity: ProcessIdentity, *, wait_ms: int = 0) -> IdentityInspection: ...
 
     def terminate_exact(self, identity: ProcessIdentity) -> TerminationResult: ...
 
@@ -167,7 +167,7 @@ class WindowsRecoveryOperations:
         finally:
             kernel32.CloseHandle(handle)
 
-    def inspect_identity(self, identity: ProcessIdentity) -> IdentityInspection:
+    def inspect_identity(self, identity: ProcessIdentity, *, wait_ms: int = 0) -> IdentityInspection:
         if sys.platform != "win32":
             return IdentityInspection.INDETERMINATE
         ctypes.set_last_error(0)
@@ -191,7 +191,7 @@ class WindowsRecoveryOperations:
             # another handle remains open. Query the signaled state on this
             # same identity-checked handle; never infer exit from a timeout
             # or an unsuccessful wait.
-            wait = kernel32.WaitForSingleObject(handle, 0)
+            wait = kernel32.WaitForSingleObject(handle, wait_ms)
             if wait == WAIT_OBJECT_0:
                 return IdentityInspection.ABSENT_OR_DIFFERENT
             if wait == WAIT_TIMEOUT:
@@ -310,7 +310,8 @@ def recover_supervisor(
     breadcrumbs.write(recovery_id, "force-termination-attempted", identity.value)
     termination = operations.terminate_exact(identity)
     breadcrumbs.write(recovery_id, "force-termination-result", termination.name.lower())
-    deadline = monotonic() + verify_seconds
+    started = monotonic()
+    deadline = started + verify_seconds
     while monotonic() < deadline:
         inspection = operations.inspect_identity(identity)
         if inspection is IdentityInspection.ABSENT_OR_DIFFERENT:
@@ -322,7 +323,18 @@ def recover_supervisor(
     if inspection is IdentityInspection.ABSENT_OR_DIFFERENT:
         breadcrumbs.write(recovery_id, "old-identity-confirmed-gone", "forced-deadline")
         return _launch_replacement(operations, breadcrumbs, recovery_id, "forced-deadline")
-    breadcrumbs.write(recovery_id, "recovery-failed", f"post-terminate {inspection.name.lower()}")
+    # TerminateProcess is asynchronous. Only a confirmed pending exit gets
+    # one event-driven wait on a freshly identity-checked handle. Never kill
+    # again or infer exit from a timeout. The scheduled launcher remains armed.
+    if termination is TerminationResult.TERMINATED and inspection is IdentityInspection.EXACT:
+        breadcrumbs.write(recovery_id, "exit-pending", f"elapsed_s={monotonic()-started:.2f}")
+        inspection = operations.inspect_identity(identity, wait_ms=15000)
+        if inspection is IdentityInspection.ABSENT_OR_DIFFERENT:
+            breadcrumbs.write(recovery_id, "old-identity-confirmed-gone",
+                              f"delayed elapsed_s={monotonic()-started:.2f}")
+            return _launch_replacement(operations, breadcrumbs, recovery_id, "delayed")
+    breadcrumbs.write(recovery_id, "recovery-failed",
+                      f"post-terminate {inspection.name.lower()} elapsed_s={monotonic()-started:.2f}")
     return False
 
 
