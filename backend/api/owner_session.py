@@ -116,7 +116,10 @@ def valid_context(conn) -> bool:
     """Require a configured exact browser origin, matching Host and direct transport."""
     if not hasattr(conn, "headers") or not hasattr(conn, "scope"):
         return False
-    origin = conn.headers.get("origin", "")
+    return _valid_origin_context(conn, conn.headers.get("origin", ""))
+
+
+def _valid_origin_context(conn, origin: str) -> bool:
     allowed = [x.strip() for x in (settings.HOME_HUB_OWNER_ALLOWED_ORIGINS or "").split(",") if x.strip()]
     if not origin or origin not in allowed or any(h in conn.headers for h in ("forwarded", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-for", "x-real-ip")):
         return False
@@ -140,6 +143,18 @@ def valid_session(conn) -> bool:
     if not valid_context(conn):
         return False
     return _valid_token(conn.cookies.get(COOKIE, ""))
+
+
+def valid_same_origin_owner_read(request: Request) -> bool:
+    """Authorize browser reads whose navigation or same-origin fetch omits Origin."""
+    if request.method not in ("GET", "HEAD"):
+        return False
+    if request.headers.get("sec-fetch-site") != "same-origin":
+        return False
+    origin = f"{request.scope['scheme']}://{request.headers.get('host', '')}"
+    if request.headers.get("origin", origin) != origin:
+        return False
+    return _valid_origin_context(request, origin) and _valid_token(request.cookies.get(COOKIE, ""))
 
 
 async def send_state_if_authorized(conn, payload: str) -> bool:

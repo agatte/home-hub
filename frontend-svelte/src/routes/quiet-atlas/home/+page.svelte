@@ -12,6 +12,7 @@
   import QuietAtlasHomeLightingReveal from '$lib/components/QuietAtlasHomeLightingReveal.svelte'
   import QuietAtlasHomeModeControls from '$lib/components/QuietAtlasHomeModeControls.svelte'
   import QuietAtlasAllOff from '$lib/components/QuietAtlasAllOff.svelte'
+  import QuietAtlasApartmentWalkthrough from '$lib/components/QuietAtlasApartmentWalkthrough.svelte'
   import QuietAtlasHomeSuggestions from '$lib/components/QuietAtlasHomeSuggestions.svelte'
   import BrightnessSuggestionReview from '$lib/components/BrightnessSuggestionReview.svelte'
   import { brightnessReviewId, brightnessReviewParam } from '$lib/quietAtlas/brightnessSuggestionReview.js'
@@ -343,10 +344,13 @@
       <h1><span class="desktop-home-heading">Home</span><span class="mobile-home-heading">Home</span></h1>
       <p class="subhead">Lights, modes, and what’s happening at home.</p>
     </div>
-    <a class="apartment-link" href="/quiet-atlas/household" aria-label="Open household tools">
-      <span class="icon-dot" aria-hidden="true"></span>
-      More tools <span aria-hidden="true">↗</span>
-    </a>
+    <div class="foreword-actions">
+      <QuietAtlasApartmentWalkthrough />
+      <a class="apartment-link" href="/quiet-atlas/household" aria-label="Open household tools">
+        <span class="icon-dot" aria-hidden="true"></span>
+        More tools <span aria-hidden="true">↗</span>
+      </a>
+    </div>
   </header>
 
   <section class="phone-status" data-palette={contextTone} aria-label="Reported HomeHub status">
@@ -576,6 +580,7 @@
   .disclaimer {flex:1;min-width:190px;}
   .theme-toggle {background:transparent;border:1px solid var(--line);border-radius:99px;color:var(--ink);padding:7px 14px;cursor:pointer;}
   .foreword {display:flex;align-items:end;justify-content:space-between;gap:16px;margin:24px 0 23px;}
+  .foreword-actions {display:flex;align-items:center;gap:10px;}
   .eyebrow {font-size:14px;letter-spacing:.14em;font-weight:750;color:var(--gold);margin:0 0 9px;}
   h1,h2,p {margin-top:0;}
   h1 {font-size:clamp(29px,3.2vw,43px);font-weight:610;letter-spacing:-.045em;line-height:1.13;margin-bottom:7px;}
@@ -647,7 +652,7 @@
     .brand {font-size:14px;}
     .disclaimer {flex-basis:calc(100% - 105px);min-width:0;line-height:1.25;}
     .theme-toggle {padding:5px 9px;font-size:14px;}
-    .foreword {display:block;margin:14px 0 13px;}
+    .foreword {align-items:center;gap:8px;margin:14px 0 13px;}
     .eyebrow {font-size:14px;margin-bottom:6px;}
     h1 {font-size:29px;margin-bottom:4px;}
     .subhead {font-size:14px;}
