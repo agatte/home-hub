@@ -35,7 +35,13 @@ from zoneinfo import ZoneInfo
 from backend.services.camera_constants import FACE_TRUST_THRESHOLD
 from backend.services.decision_clock import DecisionClock, SystemDecisionClock
 from backend.services.heartbeat import HeartbeatRegistry
-from backend.services.light_state_calculator import path_light_brightness
+from backend.services.light_state_calculator import (
+    KITCHEN_MODES,
+    KITCHEN_PERIODS,
+    NAVIGATION_DESK_STICKY_SECONDS as DESK_STICKY_SECONDS,
+    path_light_brightness,
+    presence_authority_ready,
+)
 
 logger = logging.getLogger("home_hub.transit_lighting")
 
@@ -128,7 +134,6 @@ BED_EXIT_ABSENT_FRAMES = 5
 # committed-zone path below, the desk-sticky block does NOT honor the
 # BED_EXIT_ABSENT_FRAMES bypass — the sticky-window release IS its real-exit
 # detector, so a long head-down streak isn't mistaken for leaving.
-DESK_STICKY_SECONDS = 15
 
 # Desktop process evidence is an independent anti-flicker attendance signal.
 # Keep its idle bound aligned with DESK_STICKY_SECONDS: active keyboard/mouse
@@ -152,6 +157,28 @@ TRANSIT_FACE_TRUST_THRESHOLD = FACE_TRUST_THRESHOLD
 # Late-night adjustment — don't blind him if it's past 23:00 or before 06:00.
 LATE_NIGHT_START_HOUR = 23
 LATE_NIGHT_END_HOUR = 6
+
+
+INPUT_BLOCK = "recent desktop interaction"
+
+
+def transit_block_reason(automation, mode: str, cam_status: dict) -> str | None:
+    """Recheck the same transient vetoes at polling, dispatch and settlement."""
+    # Input is a short attendance veto, independent of the detector's Gaming hold.
+    recent = getattr(automation, "is_recent_desktop_interaction", None)
+    if callable(recent):
+        try:
+            if recent(
+                max_idle_seconds=DESKTOP_INPUT_STICKY_SECONDS,
+                max_report_age_seconds=DESKTOP_PROCESS_FRESH_SECONDS,
+            ):
+                return INPUT_BLOCK
+        except Exception:
+            logger.debug("Recent desktop interaction check failed", exc_info=True)
+    # A committed posture can outlast the zone during reclined viewing.
+    if mode == "watching" and cam_status.get("posture") == "reclined":
+        return "watching+reclined (user not navigating)"
+    return None
 
 
 class TransitLightingService:
@@ -204,6 +231,7 @@ class TransitLightingService:
         # fresh strong-presence observation. Continuous absence cannot create
         # repeated synthetic walks after a timeout/deactivation.
         self._presence_armed: bool = False
+        self._transit_origin: tuple[str, datetime] | None = None
         # When transit last deactivated — gates the re-fire cooldown so a
         # presence flicker can't immediately re-grab the lights (see
         # REFIRE_COOLDOWN_SECONDS).
@@ -299,7 +327,7 @@ class TransitLightingService:
 
     async def _check(self) -> None:
         """One tick of the state machine — may activate or deactivate."""
-        now = self._clock.utc_now().astimezone(TZ)
+        now = self._clock.utc_now()
 
         # Use the override-aware mode so a manual relax / working / gaming /
         # watching override still lets transit fire when Anthony leaves the
@@ -324,6 +352,7 @@ class TransitLightingService:
             self._presence_during_absent_since = None
             self._strong_absent_streak = 0
             self._presence_armed = False
+            self._transit_origin = None
             if self._active:
                 await self._deactivate("camera disabled")
             self._record_block("camera disabled")
@@ -365,7 +394,37 @@ class TransitLightingService:
         # when the desktop sees Anthony head-on.
         if not strongly_present and self._presence_fusion is not None:
             strongly_present = self._presence_fusion.is_strongly_present_any()
+        if not presence_authority_ready(cam_status) or cam_status.get("paused") or mode not in TRIGGER_MODES:
+            self._transit_origin = None
+        elif strongly_present:
+            # Remember a physical origin, never failure of the other service.
+            zone_seen = self._presence_fusion.latest_strong_zone() if self._presence_fusion else zone
+            get_period = getattr(self._automation, "get_time_period", None)
+            if zone_seen == "desk" and desk_sticky and callable(get_period) and get_period() == "day":
+                self._transit_origin = ("desk", now)
+            elif zone_seen in {"bed", "couch"} and not desk_sticky:
+                self._transit_origin = (zone_seen, now)
+            else:
+                self._transit_origin = None
+        elif self._transit_origin is not None:
+            # A missing dwell window invalidates continuity. A retained Couch
+            # label is not a new physical reading and cannot renew an old trip.
+            origin, last = self._transit_origin
+            gap = (now - last).total_seconds()
+            # A Desk confirmation can straddle sunset. Only yield the
+            # pending daylight exit if DeskExit actually saw it while
+            # eligible. Polls are staggered and a clock change is not proof.
+            armed = getattr(self._automation, "_navigation_desk_armed_at", None)
+            if not 0 <= gap < ABSENT_TRIGGER_SECONDS or (desk_sticky and origin != "desk"):
+                self._transit_origin = None
+            elif origin == "desk" and armed is not None and armed >= last:
+                self._transit_origin = None
+            else:
+                self._transit_origin = (origin, now)
         if strongly_present:
+            sighting = getattr(self._automation, "_navigation_requalified", None)
+            if callable(sighting) and presence_authority_ready(cam_status):
+                sighting(now)
             self._strong_absent_streak = 0
         else:
             self._strong_absent_streak += 1
@@ -382,7 +441,10 @@ class TransitLightingService:
             # desk is freshly confirmed again — he didn't walk to the kitchen,
             # he sat back down. Revert immediately so the transit lift doesn't
             # linger after he's clearly settled.
-            if desk_sticky or zone in STATIONARY_ZONES:
+            # Latitude retains the Couch label after losing the person.
+            # The lingering label alone cannot end the walk it just armed.
+            retained_couch = zone == "couch" and not strongly_present
+            if desk_sticky or (zone in STATIONARY_ZONES and not retained_couch):
                 where = "desk" if desk_sticky else zone
                 if strongly_present:
                     self._presence_armed = True
@@ -408,6 +470,13 @@ class TransitLightingService:
             return
 
         # ── Not active: look for conditions to activate ──
+        if not presence_authority_ready(cam_status):
+            self._camera_absent_since = None
+            self._presence_during_absent_since = None
+            self._strong_absent_streak = 0
+            self._record_block("presence authority unknown")
+            return
+
         # A strong observation establishes the presence session even when the
         # user is stationary at the desk/couch. It must happen before the
         # stationary-zone gates below; those gates prevent activation, but
@@ -429,42 +498,19 @@ class TransitLightingService:
         if self._last_deactivated_at is not None and (
             now - self._last_deactivated_at
         ).total_seconds() < REFIRE_COOLDOWN_SECONDS:
+            # A short return may be the only sighting before the next
+            # departure. Keep its origin while the checks above still
+            # confirm continuity. Start dwell only once cooldown ends.
             self._record_block("refire cooldown")
             return
 
-        # Fresh real desktop input corroborates that the user is still at the
-        # PC when camera/fused desk evidence temporarily flakes. This is a
-        # short physical-attendance veto, not the activity detector's 180s
-        # Gaming hold: the idle bound matches DESK_STICKY_SECONDS so a genuine
-        # desk exit can still progress through the ordinary absent dwell.
-        recent_desktop_interaction = getattr(
-            self._automation, "is_recent_desktop_interaction", None,
-        )
-        if callable(recent_desktop_interaction):
-            try:
-                if recent_desktop_interaction(
-                    max_idle_seconds=DESKTOP_INPUT_STICKY_SECONDS,
-                    max_report_age_seconds=DESKTOP_PROCESS_FRESH_SECONDS,
-                ):
-                    self._record_block("recent desktop interaction")
-                    return
-            except Exception:
-                logger.debug(
-                    "Recent desktop interaction check failed",
-                    exc_info=True,
-                )
-
-        # Watching + reclined: user is consuming content, not navigating —
-        # even if zone is null/uncommitted. Closes the 2026-05-12 incident
-        # where the camera's zone decommitted mid-watching-session and
-        # transit fired 107× / 30min on face-detection flutter
-        # (confidence ~0.30 bouncing across the trust threshold). The
-        # STATIONARY_ZONES gate below only fires when zone is committed
-        # as "bed"; this gate catches the same intent via posture when
-        # the zone signal isn't reliable.
-        posture = cam_status.get("posture")
-        if mode == "watching" and posture == "reclined":
-            self._record_block("watching+reclined (user not navigating)")
+        blocked = transit_block_reason(self._automation, mode, cam_status)
+        if blocked:
+            # Real input stops the dwell, but does not invalidate continuous
+            # camera evidence of a daytime Desk origin across sunset.
+            if blocked != INPUT_BLOCK or not self._transit_origin or self._transit_origin[0] != "desk":
+                self._transit_origin = None
+            self._record_block(blocked)
             return
 
         # Desk freshly confirmed (within the sticky window) → he's at the
@@ -533,6 +579,7 @@ class TransitLightingService:
         if (now - self._camera_absent_since).total_seconds() >= ABSENT_TRIGGER_SECONDS:
             self._presence_armed = False
             await self._activate(mode)
+            self._transit_origin = None
 
     def _record_block(self, reason: str) -> None:
         """Note that the activate path bailed; log only on reason transitions.
@@ -555,7 +602,15 @@ class TransitLightingService:
             )
             self._last_block_reason = None
 
-    def _navigation_states(self, mode: str) -> dict[str, dict]:
+    def _navigation_lux(self):
+        try:
+            return self._automation._read_fresh_camera_lux()
+        except Exception:
+            return None, None
+
+    def _navigation_states(
+        self, mode: str, period: Optional[str] = None, *, sample=None,
+    ) -> dict[str, dict]:
         """Per-light targets for transit. Lower at late-night to avoid glare.
 
         Yields the kitchen pair to ``DeskExitKitchenService`` when it owns
@@ -575,10 +630,7 @@ class TransitLightingService:
         # onto the curve's "night" (late_night) / "evening" (otherwise) rows;
         # the legacy fixed values stay as the camera-down fallback. CT is
         # unchanged.
-        try:
-            lux, baseline = self._automation._read_fresh_camera_lux()
-        except Exception:
-            lux, baseline = None, None
+        lux, baseline = sample if sample is not None else self._navigation_lux()
         curve_period = "night" if late_night else "evening"
         ct = 400 if late_night else 360
         l1_fallback = 60 if late_night else 120
@@ -597,15 +649,19 @@ class TransitLightingService:
         # bias) is left on the current mode's state so walking back into the
         # bedroom feels continuous.
         states: dict[str, dict] = {"1": living_room}
-        # Cede kitchen during the productive evening/night window so the two
-        # services don't fight: transit would set kitchen to 40 bri while
-        # DeskExitKitchenService wants 60–120 for the same desk-exit event.
-        # Hour-based check matches DeskExitKitchen's TRIGGER_PERIODS (evening
-        # 18:00+, night = winddown_start_hour onward, late_night above) — we
-        # use a simple hour gate here to avoid importing the schedule.
-        productive_yield = mode in {"working", "gaming", "watching", "idle"}
-        evening_or_night = hour >= 18 or late_night
-        if not (productive_yield and evening_or_night):
+        # Transit may be the only service armed when a daytime Desk
+        # departure crosses sunset. Preserve that single daylight request,
+        # still subject to the shared per-trip group and final write guards.
+        # Bed/Couch departures and V1 replay retain their original hours.
+        get_period = getattr(self._automation, "get_time_period", None)
+        origin = self._transit_origin[0] if self._transit_origin else None
+        if callable(get_period) and origin not in {"bed", "couch"}:
+            period = period or get_period()
+        else:
+            period = "late_night" if late_night else "evening" if hour >= 18 else "day"
+        daylight_exit = origin == "desk" and period == "evening"
+        productive_yield = mode in KITCHEN_MODES and period in KITCHEN_PERIODS and not daylight_exit
+        if not productive_yield:
             states["3"] = kitchen
             states["4"] = kitchen
         # At late_night specifically, also cede L1 to DeskExitKitchen's
@@ -614,36 +670,40 @@ class TransitLightingService:
         # overwrote the corridor's L1 four seconds later (2026-05-28
         # bathroom-trip incident: L1 brighten then dim mid-ramp). At
         # evening/night transit still owns L1 — corridor is late_night-only.
-        if productive_yield and late_night:
+        if productive_yield and period == "late_night":
             states.pop("1", None)
         return states
 
     async def _activate(self, mode: str) -> None:
-        states = self._navigation_states(mode)
-        if not states:
-            # All lights ceded (productive evening/night with only kitchen in
-            # the prior version's payload) — nothing to do here, DeskExit
-            # owns the cue. Don't stamp active state.
-            logger.info(
-                "Transit yielded (mode=%s) — DeskExitKitchen owns the path",
-                mode,
+        started = self._clock.utc_now()
+        schedule = getattr(self._automation, "_apply_scheduled_navigation", None)
+        if callable(schedule):
+            started = self._automation._navigation_start(started)
+            sample = self._navigation_lux()
+            owned, _, states = await schedule(
+                "transit", lambda period: self._navigation_states(mode, period, sample=sample),
+                HARD_TIMEOUT_SECONDS, started=started,
             )
+        else:
+            states = self._navigation_states(mode)
+            if not states:
+                return
+            owned = await self._automation.apply_transit_override(
+                states, duration_seconds=HARD_TIMEOUT_SECONDS, transition_time=5,
+            )
+        # The V1 replay adapter has no receipt and retains its original
+        # requested-light semantics. The engine returns actual ownership.
+        if owned is not None and not owned:
+            self._camera_absent_since = None
             return
-        # Fast 0.5s "snap on" rather than a 2s ramp — when stepping into a
-        # dark room you want lights *now*, not a slow fade-in.
-        await self._automation.apply_transit_override(
-            states,
-            duration_seconds=HARD_TIMEOUT_SECONDS,
-            transition_time=5,
-        )
         self._active = True
-        self._transit_start = self._clock.utc_now().astimezone(TZ)
+        self._transit_start = started
         self._camera_present_since = None
         self._presence_during_absent_since = None
-        self._owned_lights = set(states.keys())
+        self._owned_lights = set(states) if owned is None else owned
         logger.info(
             "Transit lighting activated (mode=%s, lights=%s)",
-            mode, list(states.keys()),
+            mode, sorted(self._owned_lights),
         )
 
     async def _deactivate(self, reason: str) -> None:
@@ -662,7 +722,7 @@ class TransitLightingService:
         self._presence_during_absent_since = None
         self._transit_start = None
         self._owned_lights = set()
-        self._last_deactivated_at = self._clock.utc_now().astimezone(TZ)
+        self._last_deactivated_at = self._clock.utc_now()
         logger.info("Transit lighting deactivated (%s)", reason)
 
     async def close(self) -> None:

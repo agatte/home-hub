@@ -296,6 +296,21 @@ PATH_LIGHT_CURVE: dict[tuple[str, str], tuple[int, int]] = {
 }
 
 
+# Shared schedule ownership for desk exit and transit. Daytime belongs
+# to transit, including an early morning ramp before sunrise.
+NAVIGATION_DESK_STICKY_SECONDS = 15
+KITCHEN_MODES = frozenset({"working", "idle", "gaming", "watching"})
+KITCHEN_PERIODS = frozenset({"evening", "night", "late_night"})
+
+
+def presence_authority_ready(cam_status: dict) -> bool:
+    """Whether camera absence can be treated as real evidence."""
+    explicit = cam_status.get("presence_authority_ready")
+    if explicit is not None:
+        return bool(explicit)
+    return cam_status.get("last_detection") in {"present", "absent"}
+
+
 def path_light_brightness(
     lux: Optional[float],
     baseline: Optional[float],
