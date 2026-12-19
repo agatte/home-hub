@@ -1571,3 +1571,190 @@ async def test_period_veto_also_guards_a_deadband_refresh_without_retiring_the_h
         assert [cmd["bri"] for _, cmd in calls] == current
     else:
         assert sync.last_color_at > stamp
+
+
+@pytest.mark.parametrize("stage", ["validated", "send", "publication", "deadband"])
+@pytest.mark.parametrize("lid", ["2", "5"])
+@pytest.mark.parametrize("elapsed", [999, 1000, 2000])
+@pytest.mark.parametrize("level", ["bright", "low", "equal"])
+async def test_final_watching_clock_limit_survives_worker_and_publication(
+    trip, monkeypatch, stage, lid, elapsed, level,
+):
+    from backend.services import lighting_authority
+
+    # Evening sends while a warm night target deduplicates. The matched
+    # samples below settle exactly at the next period's per-lamp cap.
+    deadband = stage == "deadband"
+    trip.start = trip.start.replace(hour=22 if deadband else 20, minute=59, second=58, microsecond=999000)
+    frame, sync, calls = await _night_video(trip, monkeypatch, [lid])
+    await trip.engine.reapply_current_mode(force_resend=True)
+    matched = {"2": (27, 25), "5": (65, 15)} if deadband else {"2": (31, 30), "5": (75, 18)}
+    gray, next_cap = matched[lid]
+    channel = {"bright": 240, "low": 6, "equal": gray}[level]
+    rgb = (channel,) * 3
+    for n in range(12):
+        trip.now = trip.start + timedelta(milliseconds=20 * n)
+        assert (await frame(True, rgb))["applied"]
+    previous = sync.fresh_authoritative_state(lid)
+    stamp = sync.last_color_at
+    sample = sync._last_bri.copy()
+    calls.clear()
+    anchor = trip.now = trip.start + timedelta(seconds=1)
+
+    def mono():
+        return 5000 + (trip.now - anchor).total_seconds()
+
+    monkeypatch.setattr(route, "time", SimpleNamespace(monotonic=mono))
+    monkeypatch.setattr(lighting_authority, "_native_monotonic", mono)
+    sync._frame_clock = mono
+    boundary = trip.engine.lighting_transition_boundary
+    validate, commit = boundary.validate_dispatch, lighting_authority.DeskAcceptanceGuard.commit
+    checks = commits = 0
+
+    def after_validation(validator):
+        nonlocal checks
+        result = validate(validator)
+        if result[0]:
+            checks += 1
+            if stage == "validated" and checks == 2:
+                trip.now += timedelta(microseconds=elapsed)
+        return result
+
+    def before_commit(guard, *args):
+        nonlocal commits
+        commits += 1
+        if stage != "validated" and commits == (2 if stage == "publication" else 1):
+            trip.now += timedelta(microseconds=elapsed)
+        return commit(guard, *args)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(boundary, "validate_dispatch", after_validation)
+        mp.setattr(lighting_authority.DeskAcceptanceGuard, "commit", before_commit)
+        result = await frame(True, rgb)
+    assert trip.now == anchor + timedelta(microseconds=elapsed)
+    accepted = elapsed < 1000 or level != "bright"
+    assert result["applied"] == accepted
+    if not accepted:
+        assert sync.last_color_at == stamp and sync._last_bri == sample
+        if stage == "publication":
+            assert len(calls) == 1 and sync.fresh_authoritative_state(lid) is None
+        else:
+            assert not calls and sync.fresh_authoritative_state(lid) == previous
+    else:
+        if level == "equal":
+            assert sync.fresh_authoritative_state(lid)["bri"] == next_cap
+        if deadband:
+            assert not calls and sync.last_color_at > stamp
+    trip.now += timedelta(milliseconds=10)
+    assert (await frame(True, rgb))["applied"]
+    assert sync.fresh_authoritative_state(lid)["bri"] <= sync.get_cap(
+        "watching", lid, "bed", None, trip.engine._get_time_period(),
+    )
+
+
+@pytest.mark.parametrize("sunset", [False, True])
+async def test_raw_watching_deadline_uses_the_configured_schedule(trip, monkeypatch, sunset):
+    from backend.services import lighting_authority
+
+    engine = trip.engine
+    edge = trip.start.replace(hour=17, minute=23, second=17) if sunset else trip.start.replace(hour=20, minute=0)
+    if sunset:
+        engine._weather_service = SimpleNamespace(get_cached=lambda: {"sunset": edge.timestamp()})
+    else:
+        engine._schedule_config.weekday.winddown_start_hour = edge.hour
+    trip.start = edge - timedelta(milliseconds=1001)
+    frame, sync, calls = await _night_video(trip, monkeypatch, ["2"])
+    await engine.reapply_current_mode(force_resend=True)
+    if not sunset:
+        for _ in range(12):
+            assert (await frame(True, (240, 240, 240)))["applied"]
+    calls.clear()
+    anchor = trip.now = edge - timedelta(milliseconds=1)
+    period = engine._get_time_period()
+    assert period == ("day" if sunset else "evening")
+
+    def mono():
+        return 4000 + (trip.now - anchor).total_seconds()
+
+    monkeypatch.setattr(route, "time", SimpleNamespace(monotonic=mono))
+    monkeypatch.setattr(lighting_authority, "_native_monotonic", mono)
+    sync._frame_clock = mono
+    commit = lighting_authority.DeskAcceptanceGuard.commit
+
+    def at_boundary(guard, *args):
+        trip.now = edge
+        return commit(guard, *args)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(lighting_authority.DeskAcceptanceGuard, "commit", at_boundary)
+        assert not (await frame(True, (240, 240, 240)))["applied"]
+    assert not calls
+    assert engine._get_time_period() == ("evening" if sunset else "night")
+    assert (await frame(True, (240, 240, 240)))["applied"]
+    assert len(calls) == 1 and calls[0][1]["bri"] <= (40 if sunset else 30)
+
+
+@pytest.mark.parametrize("action,age", [("watching", 3), ("auto", 10)])
+@pytest.mark.parametrize("lock", [None, "dnd", "disabled"])
+@pytest.mark.parametrize("change", ["fixed", "bed", "repeat", "aba", "worker"])
+async def test_direct_watching_retains_the_room_but_not_a_stale_desk_lift(
+    trip, monkeypatch, action, age, lock, change,
+):
+    from tests.test_ws_manual_light_guard import soft_latched_bridge
+
+    engine = trip.engine
+    engine._dnd._persist = AsyncMock()
+    await trip.tick(0, "desk", poll=False)
+    await _watch(trip)
+    assert await engine.set_manual_override("cooking", source="api:fixture")
+    if lock == "dnd":
+        await engine.enable_dnd(1)
+    if lock == "disabled":
+        engine.enabled = False
+    req = route.Request({
+        "type": "http", "method": "POST", "path": "/override", "headers": [],
+        "app": SimpleNamespace(state=SimpleNamespace(automation=engine)), "client": ("fixture", 80),
+    })
+    _, hue, _, calls = soft_latched_bridge.__wrapped__(monkeypatch)
+    engine._hue = hue
+    boundary = engine.lighting_transition_boundary
+    hue.set_transition_boundary(boundary)
+    original = trip.fusion.get_source_reading("desktop")
+    trip.now = trip.start + timedelta(seconds=age)
+
+    def publish(desk):
+        trip.now += timedelta(milliseconds=100)
+        trip.fusion.on_observation(replace(
+            original, captured_at=trip.now, face_present=desk,
+            zone="desk" if desk else "bed", detection_source="face" if desk else "pose",
+        ))
+
+    checks = 0
+    validate = boundary.validate_dispatch
+
+    def late_change(validator):
+        nonlocal checks
+        result = validate(validator)
+        if result[0] and any(key == "2" for key, _ in validator.dispatch_lease.light_generations):
+            checks += 1
+            if checks == 2:
+                publish(False)
+        return result
+
+    if change == "worker":
+        monkeypatch.setattr(boundary, "validate_dispatch", late_change)
+    async with boundary.serialized():
+        task = asyncio.create_task(route.set_override.__wrapped__(route.ManualOverride(mode=action), req))
+        await asyncio.sleep(0)
+        assert not task.done()
+        if change in {"bed", "aba"}:
+            publish(False)
+        if change in {"aba", "repeat"}:
+            publish(True)
+    assert (await task)["status"] == "ok"
+    assert engine.current_mode == "watching" and engine._manual_override == (action == "watching")
+    if change == "worker":
+        assert checks == 2
+    assert [cmd["bri"] for lid, cmd in calls if lid == 2] == ([70] if change == "fixed" else [])
+    assert sorted(lid for lid, _ in calls if lid != 2) == [1, 3, 4, 5, 6]
+    assert all(not cmd["on"] for lid, cmd in calls if lid in (3, 4))

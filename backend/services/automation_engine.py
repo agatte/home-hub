@@ -1926,17 +1926,32 @@ class AutomationEngine:
                 return state  # No scoped per-light acceptance boundary.
         return result
 
-    def _twilight_progress(self, period, now):
-        if period != "evening":
-            return None
+    def _evening_start(self, now):
         try:
             weather = self._weather_service.get_cached() if self._weather_service else None
         except Exception:
             weather = None
-        start = _calc_resolve_evening_start(
+        return _calc_resolve_evening_start(
             self._schedule_config, now, sunset_ts=(weather or {}).get("sunset"),
         )
-        elapsed = (now - start).total_seconds()
+
+    def _watching_period_edges(self, now, period):
+        """Use the ordinary schedule at each possible change within a frame."""
+        utc = now.astimezone(timezone.utc)
+        # Hour-based schedule edges and the trusted sunset may both fall
+        # inside one frame. Only the existing period resolver decides.
+        edges = {utc.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)}
+        if period == "day":
+            edges.add(self._evening_start(now).astimezone(timezone.utc))
+        for edge in sorted(edges):
+            seconds = (edge - utc).total_seconds()
+            if 0 < seconds <= SCREEN_SYNC_FRESH_SECONDS:
+                yield seconds, self._get_time_period(edge.astimezone(now.tzinfo))
+
+    def _twilight_progress(self, period, now):
+        if period != "evening":
+            return None
+        elapsed = (now - self._evening_start(now)).total_seconds()
         total = GENERAL_SUNSET_RAMP_MINUTES * 60
         return elapsed / total if 0 <= elapsed < total else None
 
@@ -6203,11 +6218,14 @@ class AutomationEngine:
         receipts = {}
         if watching_refresh is None:
             watching_refresh = not self._manual_override
-        if inherited is None and mode == "watching" and watching_refresh:
+        if inherited is None and mode == "watching":
             at_desk = self._current_zone_posture()[0] == "desk"
-            if physical is None:
+            # Direct Auto and Watching decisions still own the room. Only
+            # their L2 Desk lift depends on the original physical evidence.
+            if physical is None and (watching_refresh or at_desk):
                 receipts = self._watching_context_receipts(at_desk)
-            watching_token = self._watching_plan_at_desk.set(at_desk)
+            if watching_refresh:
+                watching_token = self._watching_plan_at_desk.set(at_desk)
         token = mode_apply_epoch.set(owner)
         physical_token = mode_physical_validator.set(physical)
         receipt_token = mode_light_receipts.set(receipts) if inherited is None else None

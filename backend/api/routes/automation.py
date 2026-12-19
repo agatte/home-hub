@@ -1157,7 +1157,7 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
     lux_mult = _bedroom_lux_multiplier(bedroom_lux)
     weather_condition = engine._get_current_weather_condition()
 
-    def watching_ceiling(light_id, *, daylight=False):
+    def watching_ceiling(light_id, brightness, *, daylight=False):
         # Current policy can veto the original level, never raise or replace
         # it. Bind this check only through the immediate raw commit. A fresh
         # non-Desk update while queued is fine if the level is still safe.
@@ -1167,12 +1167,26 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
 
             receipt = DeskAcceptanceGuard(engine, presence, float("inf"))
         live_zone, live_posture = screen_position()
-        cap = sync.get_cap(
-            "watching", light_id, live_zone, live_posture, engine._get_time_period(),
-            1.0 if daylight else _bedroom_lux_multiplier(getattr(request.app.state, "bedroom_lux", None)),
-            None if daylight else engine._get_current_weather_condition(),
-        )
-        return cap, receipt
+        lux = 1.0 if daylight else _bedroom_lux_multiplier(getattr(request.app.state, "bedroom_lux", None))
+        weather = None if daylight else engine._get_current_weather_condition()
+
+        def cap_at(slot):
+            return sync.get_cap("watching", light_id, live_zone, live_posture, slot, lux, weather)
+
+        # Anchor before sampling wall time. A worker can cross a period
+        # change after the last policy check. The same bound applies to
+        # a deadband refresh even when there is no new bridge command.
+        anchor = time.monotonic()
+        edges = getattr(type(engine), "_watching_period_edges", None)
+        now = engine._now() if callable(edges) else None
+        live_period = engine._get_time_period()
+        cutoff = frame_accepted_at + SCREEN_SYNC_FRESH_SECONDS
+        if now is not None:
+            for seconds, later in edges(engine, now, live_period):
+                if brightness > cap_at(later):
+                    cutoff = min(cutoff, anchor + seconds)
+                    break
+        return cap_at(live_period), receipt, cutoff
 
     # Per-light skip gate. A lamp may sit out a frame because the user
     # dragged its slider (manual_light_overrides) or because the LoL

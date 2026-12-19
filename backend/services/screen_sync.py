@@ -35,6 +35,7 @@ from functools import wraps
 from pathlib import Path
 import sys
 import time
+from copy import copy
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
@@ -475,8 +476,17 @@ def _leased_frame(method):
                 ):
                     return False
                 if watching_ceiling is not None and eligible.brightness is not None:
-                    cap, cap_receipt = watching_ceiling(light_id)
-                    return eligible.brightness <= cap and (cap_receipt is None or cap_receipt.current())
+                    cap, cap_receipt, cutoff = watching_ceiling(light_id, eligible.brightness)
+                    if eligible.brightness > cap:
+                        return False
+                    # Never renew or mutate the original physical evidence.
+                    # Carry the earlier strict cutoff into the raw commit.
+                    if physical_acceptance is not None:
+                        cap_receipt = copy(physical_acceptance)
+                    if cap_receipt is not None:
+                        prior = cap_receipt.conflict_not_after
+                        cap_receipt.conflict_not_after = cutoff if prior is None else min(prior, cutoff)
+                        return cap_receipt.current()
                 return True
 
             eligible.brightness = None
@@ -489,7 +499,7 @@ def _leased_frame(method):
             def accept_publication():
                 # A current projector cap cannot replace the original Desk
                 # receipt, renew its deadline or authorize a brighter target.
-                guard = physical_acceptance if physical_acceptance is not None else cap_receipt
+                guard = cap_receipt if cap_receipt is not None else physical_acceptance
                 if guard is not None:
                     return guard.commit(authority, lease, light_id, None, False)
                 with authority.publication_gate():
