@@ -43,14 +43,15 @@ class TestDistanceBranching:
         line = pick_fg_tts(yards=49, rng=random.Random(42))
         assert line in _POOLS["standard"]
 
-    def test_none_yards_picks_standard(self):
-        line = pick_fg_tts(yards=None, rng=random.Random(42))
-        assert line in _POOLS["standard"]
+    def test_missing_yards_never_leaves_an_unfinished_distance(self):
+        line = pick_fg_tts(yards=None, rng=random.Random(5))
+        assert "{yards}" not in line
+        assert "{kicker}" not in line
 
     def test_unknown_yards_via_pool_key(self):
         # Direct call to the helper.
-        assert _pool_key_for_distance(None) == "standard"
-        assert _pool_key_for_distance(0) == "standard"
+        assert _pool_key_for_distance(None) == "unknown"
+        assert _pool_key_for_distance(0) == "unknown"
         assert _pool_key_for_distance(49) == "standard"
         assert _pool_key_for_distance(50) == "big_kick"
         assert _pool_key_for_distance(65) == "big_kick"
@@ -58,6 +59,12 @@ class TestDistanceBranching:
 
 class TestPoolIntegrity:
     """Every authored line must carry the right substitution placeholders."""
+
+    def test_distance_alone_never_establishes_first_points(self):
+        for lines in _POOLS.values():
+            for line in lines:
+                assert "on the board" not in line.lower()
+                assert "first points" not in line.lower()
 
     def test_every_standard_line_has_kicker_and_yards(self):
         for line in _POOLS["standard"]:
@@ -97,12 +104,6 @@ class TestSubstitution:
         assert "Matt Gay" in substituted
 
     def test_no_double_spaces_after_substitution_with_real_yards(self):
-        # Real ESPN play events always carry yardage. The picker doesn't
-        # claim graceful substitution when yards is empty/None — every
-        # standard-pool line references "{yards}" because real plays
-        # always have it. Synthetic test fires with yards=None will
-        # produce mildly awkward output ("from  yards") which is
-        # acceptable for the rare synthetic-test path.
         for seed in range(20):
             for yards_val in (25, 50, 60):
                 line = pick_fg_tts(yards=yards_val, rng=random.Random(seed))
