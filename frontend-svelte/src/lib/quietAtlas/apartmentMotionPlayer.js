@@ -58,7 +58,7 @@ export class ApartmentMotionPlayer {
     }
     if (sameView(next, this.goal)) return
     const active = this.move
-    const since = active ? performance.now() - active.start : 0
+    const since = active ? Math.max(0, active.lastSlot * 1000 / FPS) : 0
     if (active && next.starts.length === 1 && next.desk && next.cinema) {
       const device = next.starts[0]
       const outgoing = device === 'desk' ? 'cinema' : 'desk'
@@ -73,7 +73,7 @@ export class ApartmentMotionPlayer {
         : active.phase === 'desk-from-cinema' && !next.cinema && next.readings.cinema?.state === 'off'
           ? 'desk-switch' : null
       if (alternate && this.layout.tracks[alternate]) {
-        this.startMove(active.from, next, alternate, active.start)
+        this.startMove(active.from, next, alternate, active.start, Math.max(-1, active.lastSlot - 1))
         return
       }
     }
@@ -144,11 +144,11 @@ export class ApartmentMotionPlayer {
     this.schedule()
   }
 
-  startMove(from, to, phase, start) {
+  startMove(from, to, phase, start, lastSlot = -1) {
     const ignition = phase === 'cinema-off' || phase === 'cinema-both' || phase === 'cinema-switch'
     if (ignition) this.fireEpoch = start + PAN_MS
     this.goal = to
-    this.move = { phase, from, to, start, ignition }
+    this.move = { phase, from, to, start, ignition, lastSlot, waitingAt: null }
     this.generation += 1
     this.schedule()
   }
@@ -162,17 +162,18 @@ export class ApartmentMotionPlayer {
     const move = this.move
     if (move) {
       const end = holdIgnition && move.ignition ? FINAL - 1 : FINAL
-      const slot = Math.min(end, Math.max(0, Math.floor((now - move.start) * FPS / 1000 + 1e-8)))
+      const due = Math.min(end, Math.max(0, Math.floor((now - move.start) * FPS / 1000 + 1e-8)))
+      const slot = Math.min(due, move.lastSlot + 1)
       const ids = this.layout.tracks[move.phase]
       return {
-        slot, move, id: ids[slot], lookahead: ids.slice(slot, slot + 25),
+        slot, move, overdue: due > slot, id: ids[slot], lookahead: ids.slice(slot, slot + 25),
         projection: this.layout.screens.tracks[move.phase][slot],
         appearance: panAppearance(move.from, move.to, move.phase, slot),
       }
     }
     const key = stillKey(this.goal)
     return {
-      slot: FINAL, move: null, id: this.layout.stills[key], lookahead: [],
+      slot: FINAL, move: null, overdue: false, id: this.layout.stills[key], lookahead: [],
       projection: this.layout.screens.stills[key], appearance: stillAppearance(this.goal),
     }
   }
@@ -202,6 +203,7 @@ export class ApartmentMotionPlayer {
     if (selection.projection && selection.appearance.cinema > 0 && !this.fire.first) {
       this.fire.warmStart()
       if (selection.move?.ignition && selection.slot === FINAL) {
+        selection.move.waitingAt ??= now
         selection = this.selection(now, true)
       } else {
         this.schedule()
@@ -212,9 +214,14 @@ export class ApartmentMotionPlayer {
     const predictions = this.warmPaths(this.goal).flatMap(name => (this.layout.tracks[name] ?? []).slice(0, 14))
     this.cache.request([id, ...lookahead, ...predictions], !!move, id)
     if (this.closed) return
+    if (move && slot <= move.lastSlot) {
+      this.schedule()
+      return
+    }
     const blob = this.cache.get(id)
     if (!blob && this.paintedId !== id) {
-      // Keep the last authorized image while the next original JPEG arrives.
+      // Hold the last authorized plate. Advance only after this original sample arrives.
+      if (move) move.waitingAt ??= now
       this.schedule()
       return
     }
@@ -239,6 +246,16 @@ export class ApartmentMotionPlayer {
         this.decoding = false
         if (!this.closed && this.generation !== generation) this.schedule()
       }
+    }
+    if (move) {
+      if (move.waitingAt !== null || selection.overdue) {
+        // Discard elapsed stall time from the camera clock. A moving fireplace has
+        // its own clock and continues independently when the projector is already on.
+        const mediaTime = slot * 1000 / FPS
+        move.start = Math.max(move.start, Math.max(now, performance.now()) - mediaTime)
+        move.waitingAt = null
+      }
+      move.lastSlot = slot
     }
     const { appearance, projection } = selection
     this.tint(appearance)

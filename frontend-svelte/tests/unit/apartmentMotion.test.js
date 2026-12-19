@@ -94,7 +94,7 @@ describe('ignition playback', () => {
   it.each(['cinema-off','cinema-both','cinema-switch'])('keeps %s on the last ignition frame until phase zero can paint atomically', async phase => {
     const { player, fire, draws } = fakePlayer()
     const next = read(null, 'off', 'on', 10000)
-    player.startMove(rest, next, phase, 0)
+    player.startMove(rest, next, phase, 0, 208)
     await player.tick(6990)
     await player.tick(7010)
     expect(draws).toEqual([['room', 209]])
@@ -119,12 +119,14 @@ describe('ignition playback', () => {
       player.power = initial
       player.startMove(off, initial, firstPhase, performance.now() - at)
       const firstMove = player.move
+      if (firstMove) firstMove.lastSlot = Math.floor(at * .03)
       player.observe(evidence('on', 'on', 10002), 10002)
       expect(player.move).toBe(firstMove)
       expect(player.pending?.device).toBe(deskFirst ? 'cinema' : 'desk')
       player.observe(evidence('on', 'on', 10003), 10003)
       expect(player.move).toBe(firstMove)
       player.fire.first = /** @type {typeof player.fire.first} */ (/** @type {unknown} */ ({ image: { id: 0 }, close() {} }))
+      if (firstMove) firstMove.lastSlot = 209
       await player.tick((firstMove?.start ?? 0) + 7010)
       expect(player.pending).toBeNull()
       expect(player.move?.phase).toBe(secondPhase)
@@ -146,6 +148,42 @@ describe('ignition playback', () => {
     player.observe(evidence('on', null, 10003), 10003)
     expect(player.pending).toBeNull()
     expect(player.move?.phase).toBe('desk-off')
+    player.close()
+  })
+
+  it('holds the last visible plate and resumes at the next exact ignition slot after starvation', async () => {
+    const { player, draws } = fakePlayer()
+    const next = read(null, 'off', 'on', 10000)
+    const track = Array.from({ length: 211 }, (_, index) => index + 1000)
+    player.layout.tracks['cinema-off'] = track
+    player.startMove(rest, next, 'cinema-off', 0, 118)
+    let ready = false
+    player.cache.get = id => id !== 1119 || ready ? { id } : undefined
+
+    await player.tick(3990)
+    await player.tick(5100)
+    expect(draws).toEqual([])
+    expect(player.move?.lastSlot).toBe(118)
+    ready = true
+    await player.tick(5130)
+    expect(draws).toEqual([['room', 1119]])
+    expect(player.move?.lastSlot).toBe(119)
+    expect(player.move?.start).toBeCloseTo(5130 - 119 * 1000 / 30)
+    await player.tick(5164)
+    expect(draws.at(-1)).toEqual(['room', 1120])
+    expect(player.move?.lastSlot).toBe(120)
+    player.close()
+  })
+
+  it('keeps the seven-second media clock when the original frames are ready', async () => {
+    const { player } = fakePlayer()
+    const end = read(null, 'on', 'off', 10000)
+    player.startMove(rest, end, 'desk-off', 0, 208)
+    await player.tick(6990)
+    expect(player.move?.start).toBe(0)
+    expect(player.move?.lastSlot).toBe(209)
+    await player.tick(7000.1)
+    expect(player.move).toBeNull()
     player.close()
   })
 
@@ -171,7 +209,7 @@ describe('ignition playback', () => {
     const off = read(null, 'off', 'off', 10000)
     const desk = read(off, 'on', 'off', 10001)
     player.power = desk
-    player.startMove(off, desk, 'desk-off', performance.now() - 1500)
+    player.startMove(off, desk, 'desk-off', performance.now() - 1500, 45)
     player.observe(evidence('off', 'on', 10002), 10002)
     expect(player.goal.view).toBe('rest')
     expect(player.move).toBeNull()

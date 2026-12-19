@@ -142,7 +142,7 @@ Point `HOME_HUB_APARTMENT_MOTION_FILE` at the absolute path of the finished SQLi
 
 Only direct owner sessions can request the package. Home holds original frame bytes in bounded page memory, clears them when the tab is hidden, and reauthorizes when it becomes visible. A mode or activity is insufficient evidence of display power. Without verified readings, Home shows the neutral Rest view. **Appearance & details → Preview bedroom animation** runs the illustrative sequence without device requests. Exit returns to the reported state. Reduced motion uses stills.
 
-Review the actual Home layout on desktop and phone at the intended size. Compare Rest, Desk and Cinema and check lighting access, ignition through the first continuous frame, and exit or lock during playback. Check a second run separately from cold loading.
+Review the actual Home layout on desktop and phone at the intended size. Compare Rest, Desk and Cinema and check lighting access, ignition through the first continuous frame, and exit or lock during playback. Check a second run separately from cold loading. When an original frame arrives late, Home holds the previous plate and resumes the camera clock when the next frame is ready. The seven-second camera timing applies with the frames available. A fireplace that is already powered keeps its own phase through buffered turns.
 
 ## Tool choices
 
