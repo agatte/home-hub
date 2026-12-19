@@ -288,7 +288,8 @@ class HueBridge:
     def _request(self, method: str, path: str, payload: dict | None = None):
         try:
             response = self._client.request(method, path, json=payload)
-            response.raise_for_status()
+            if response.status_code != 200:
+                raise HueTransportError("Unexpected Hue response")
             return response.json()
         except Exception:
             # HTTPX status exceptions include the v1 credential-bearing URL.
@@ -299,7 +300,7 @@ class HueBridge:
         # config, application whitelist and unrelated resources on every poll.
         lights = self._request("GET", self._lights)
         if not isinstance(lights, dict) or not all(
-            re.fullmatch("[0-9]+", ref) and isinstance(row, dict)
+            re.fullmatch("[1-9][0-9]{0,9}", ref) and isinstance(row, dict)
             and isinstance(row.get("state"), dict)
             for ref, row in lights.items()
         ):

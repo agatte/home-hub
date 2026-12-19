@@ -15,11 +15,12 @@ import logging
 import re
 import time
 from typing import TYPE_CHECKING, Any, Optional
-from uuid import UUID
 
 import httpx
 
-from backend.services.hue_transport import STREAM_SILENCE_SECONDS, valid_event_stream
+from backend.services.hue_transport import (
+    STREAM_SILENCE_SECONDS, valid_event_stream, validated_light_resources,
+)
 from backend.services.lighting_transition_boundary import lighting_write_validator
 
 if TYPE_CHECKING:
@@ -169,30 +170,9 @@ class HueV2Service:
         """Read all native lights. A partial or ambiguous join is unusable."""
         response = await self._client.get("/light")
         response.raise_for_status()
-        data = response.json()
-        scoped = self._legacy_ids is not None
-        if (not isinstance(data, dict) or data.get("errors", None if scoped else []) != []
-                or not isinstance(data.get("data"), list)):
+        if response.status_code != 200:
             raise ValueError("Invalid Hue inventory")
-        seen = set()
-        refs = set()
-        for row in data["data"]:
-            if not isinstance(row, dict):
-                raise ValueError("Invalid Hue light")
-            rid = row.get("id")
-            if (not isinstance(rid, str) or not rid or rid in seen
-                    or (scoped and (row.get("type") != "light" or str(UUID(rid)) != rid))):
-                raise ValueError("Invalid Hue resource")
-            seen.add(rid)
-            ref = row.get("id_v1")
-            if ref is None:
-                continue  # No safe mapping to a HomeHub light.
-            number = ref.removeprefix("/lights/") if isinstance(ref, str) else ""
-            if (ref != f"/lights/{number}" or not number.isascii() or not number.isdecimal()
-                    or number.startswith("0") or len(number) > 10 or ref in refs):
-                raise ValueError("Invalid Hue reference")
-            refs.add(ref)
-        return data["data"]
+        return validated_light_resources(response.json())
 
     async def _build_id_map(self) -> None:
         """Build the legacy view without adding discoveries to any writers."""
@@ -313,7 +293,8 @@ class HueV2Service:
                 manifest.raise_for_status()
                 result = manifest.json()
                 rows = result.get("data")
-                if (result.get("errors") != [] or not isinstance(rows, list) or len(rows) != 1
+                if (manifest.status_code != 200 or result.get("errors") != []
+                        or not isinstance(rows, list) or len(rows) != 1
                         or rows[0].get("id") != scene_id or not self._scene_allowed(rows[0])
                         or (validator is not None and not validator())):
                     return False
@@ -366,8 +347,15 @@ class HueV2Service:
                 or not isinstance(payload.get("data"), list)
             ):
                 return False
+            if response.status_code != 200:
+                return False
+            rows = payload["data"]
+            if self._legacy_ids is not None:
+                rows = validated_light_resources(payload)
             observed: set[str] = set()
-            for row in payload["data"]:
+            for row in rows:
+                if self._legacy_ids is not None and "id_v1" not in row:
+                    continue
                 if not isinstance(row, dict) or row.get("type") != "light":
                     return False
                 ref = row.get("id_v1")
@@ -375,9 +363,6 @@ class HueV2Service:
                     return False
                 light_id = ref.removeprefix("/lights/")
                 if self._legacy_ids is not None and light_id not in self._legacy_ids:
-                    if (not light_id.isascii() or not light_id.isdecimal() or light_id.startswith("0")
-                            or row.get("id") in mapping.values()):
-                        return False
                     continue
                 if (
                     light_id not in expected or light_id in observed

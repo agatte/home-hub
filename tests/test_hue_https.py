@@ -142,8 +142,9 @@ class _BridgeHandler(BaseHTTPRequestHandler):
             content = {"data": rows, "errors": []}
             if lab.mutate_v2:
                 lab.mutate_v2(content)
-        elif self.path == V2 + "/light/" + _rid(2) and self.command == "PUT" and key == KEY:
-            content = {"data": [{"rid": _rid(2), "rtype": "light"}], "errors": []}
+        elif (self.path in (V2 + "/light/" + _rid(2), V2 + "/light/" + _rid(7))
+              and self.command == "PUT" and key == KEY):
+            content = {"data": [{"rid": self.path.rsplit("/", 1)[1], "rtype": "light"}], "errors": []}
         elif self.path == SSE and self.headers.get("Accept") == "text/event-stream" and key == KEY:
             code = lab.stream_status
             if lab.stream_type is not None:
@@ -155,7 +156,7 @@ class _BridgeHandler(BaseHTTPRequestHandler):
         if not isinstance(content, bytes):
             headers["Content-Type"] = "application/json"
             content = json.dumps(content).encode()
-        self.send_response(code)
+        self.send_response(206 if lab.partial_path == self.path else code)
         self.send_header("Content-Length", str(len(content)))
         for header, value in headers.items():
             self.send_header(header, value)
@@ -179,6 +180,7 @@ class _Server(ThreadingTCPServer):
         self.requests, self.names, self.attempts = [], [], []
         self.redirect = self.missing = None
         self.mutate_v1 = self.mutate_v2 = None
+        self.partial_path = None
         self.stream_status = 200
         self.stream_type = "Text/Event-Stream; charset=utf-8"
         self.hold_stream = None
