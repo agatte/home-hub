@@ -4,13 +4,14 @@ server-sent EventStream that pushes external light changes (Hue app, wall
 dimmer, motion sensor) to the dashboard in ~150ms instead of waiting for
 the next v1 poll cycle.
 
-Complements the v1 HueService (phue2) with direct HTTPS calls to the bridge's
+Complements the v1 HueService with verified HTTPS calls to the bridge's
 CLIP v2 API. This enables native scene activation (visible to Alexa) and
 dynamic light effects (candlelight, fireplace, sparkle, etc.).
 """
 import asyncio
 import json
 import logging
+import re
 import time
 from typing import TYPE_CHECKING, Any, Optional
 from uuid import UUID
@@ -49,6 +50,11 @@ AVAILABLE_EFFECTS = [
 ]
 
 
+def _resource_id(value) -> bool:
+    # Check before URL normalization can move a write to another resource.
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value) is not None
+
+
 def _write_acknowledged(payload: Any, resource_id: str, resource_type: str) -> bool:
     """Require an error-free v2 write envelope for the requested resource.
 
@@ -70,14 +76,15 @@ class HueV2Service:
     """
     Controls Philips Hue lights via the CLIP API v2.
 
-    Uses direct HTTPS calls to the bridge for features not available in phue2:
+    Uses direct HTTPS calls to the bridge for features not available in v1:
     native scene management, dynamic effects, and room groupings.
     """
 
-    def __init__(self, bridge_ip: str, username: str) -> None:
+    def __init__(self, bridge_ip: str, username: str, *, bridge_id: str = "") -> None:
         self._bridge_ip = bridge_ip
         self._username = username
-        self._base_url = f"https://{bridge_ip}/clip/v2/resource"
+        self._expected_id = bridge_id
+        self._verified_id = None
         self._client: Optional[httpx.AsyncClient] = None
         # Separate client for the EventStream. The REST client's base_url
         # points at /clip/v2/resource, but the SSE endpoint lives at
@@ -111,6 +118,15 @@ class HueV2Service:
         self._v2_to_v1 = {v: k for k, v in self._v1_to_v2.items()}
         self._scene_cache = []
 
+    @property
+    def bridge_id(self) -> str | None:
+        """Private, verified bridge identity for internal inventory matching."""
+        return self._verified_id if self._connected else None
+
+    @property
+    def secure(self) -> bool:
+        return self.bridge_id is not None
+
     def set_ack_observer(self, observer) -> None:
         """Inject a bounded synchronous observer, or None to detach.
 
@@ -124,36 +140,28 @@ class HueV2Service:
         self._heartbeat = registry
 
     async def connect(self) -> None:
-        """
-        Initialize the HTTPS clients and build the v1↔v2 ID mapping.
+        """Use the same confirmed bridge ID and key on both verified TLS pools."""
+        from backend.services.hue_transport import confirmed_endpoint
 
-        The bridge uses a self-signed certificate, so SSL verification is
-        disabled. The v1 API username works as the v2 API key.
-        """
+        await self.close()
         try:
-            self._client = httpx.AsyncClient(
-                base_url=self._base_url,
-                headers={"hue-application-key": self._username},
-                verify=False,
-                timeout=10.0,
+            endpoint = await asyncio.to_thread(
+                confirmed_endpoint, self._bridge_ip, self._username, self._expected_id
             )
-            self._stream_client = httpx.AsyncClient(
-                base_url=f"https://{self._bridge_ip}",
-                headers={"hue-application-key": self._username},
-                verify=False,
-                # No read timeout — SSE connections are long-lived and the
-                # bridge can go minutes between events.
-                timeout=httpx.Timeout(connect=10.0, read=None, write=10.0, pool=10.0),
-            )
+            self._client = endpoint.v2_client(self._username)
+            self._stream_client = endpoint.v2_client(self._username, stream=True)
             # Test connectivity and build ID map
             await self._build_id_map()
+            self._verified_id = endpoint.bridge_id
             self._connected = True
             logger.info(
                 f"Hue v2 API connected — {len(self._v1_to_v2)} lights mapped"
             )
         except Exception:
             logger.error("Hue v2 connection failed")
-            self._connected = False
+        finally:
+            if not self._connected:
+                await self.close()
 
     async def light_resources(self) -> list[dict]:
         """Read all native lights. A partial or ambiguous join is unusable."""
@@ -288,7 +296,7 @@ class HueV2Service:
             True for bridge acceptance, not observed scene state.
             False may include partial application.
         """
-        if not self._connected or not self._client:
+        if not self._connected or not self._client or not _resource_id(scene_id):
             return False
 
         try:
@@ -416,7 +424,7 @@ class HueV2Service:
             return False
 
         v2_id = self.v1_to_v2_id(v1_light_id)
-        if not v2_id:
+        if not _resource_id(v2_id):
             logger.error("Hue effect write skipped: resource mapping unavailable")
             return False
 
@@ -541,13 +549,14 @@ class HueV2Service:
 
     async def close(self) -> None:
         """Close both HTTPS clients (REST + EventStream)."""
+        self._connected = False
+        self._verified_id = None
         if self._client:
             await self._client.aclose()
             self._client = None
         if self._stream_client:
             await self._stream_client.aclose()
             self._stream_client = None
-        self._connected = False
 
     # ------------------------------------------------------------------
     # EventStream — push-based external-change visibility (Phase 3)

@@ -1,5 +1,5 @@
 """
-Philips Hue bridge service — wraps phue2 for light control.
+Philips Hue bridge service — verified local HTTPS with phue2-compatible replies.
 """
 import asyncio
 from concurrent.futures import Future
@@ -93,13 +93,15 @@ class HueService:
     """
     Controls Philips Hue lights via the bridge's local API.
 
-    Uses phue2 library for communication. Polls light state periodically
+    Uses the local HTTPS v1 adapter. Polls light state periodically
     and pushes changes to WebSocket clients.
     """
 
-    def __init__(self, bridge_ip: str, username: str) -> None:
+    def __init__(self, bridge_ip: str, username: str, *, bridge_id: str = "") -> None:
         self._bridge_ip = bridge_ip
         self._username = username
+        self._expected_id = bridge_id
+        self._verified_id = None
         self._bridge = None
         self._connected = False
         self._ack_observer = None  # Explicit injection only; never enabled at startup.
@@ -311,27 +313,37 @@ class HueService:
         """Whether the bridge connection is active."""
         return self._connected
 
+    @property
+    def bridge_id(self) -> str | None:
+        """Private, verified bridge identity for internal inventory matching."""
+        return self._verified_id if self._connected else None
+
+    @property
+    def secure(self) -> bool:
+        return self.bridge_id is not None
+
+    async def close(self) -> None:
+        """Release the synchronous TLS pool after the lighting workers stop."""
+        bridge, self._bridge = self._bridge, None
+        self._connected = False
+        self._verified_id = None
+        if bridge is not None:
+            await asyncio.to_thread(bridge.close)
+
     async def connect(self) -> None:
-        """
-        Connect to the Hue bridge.
+        """Confirm the signed identity and existing key without registering an app."""
+        from backend.services.hue_transport import HueBridge
 
-        On first-ever connection, the user must press the bridge's physical
-        button. Subsequent connections use the stored username.
-        """
+        await self.close()
         try:
-            from phue import Bridge
-
             self._bridge = await asyncio.to_thread(
-                Bridge, self._bridge_ip, self._username
+                HueBridge.connect, self._bridge_ip, self._username, self._expected_id
             )
+            self._verified_id = self._bridge.endpoint.bridge_id
             self._connected = True
-            logger.info("Connected to Hue bridge")
-        except ImportError:
-            logger.error("phue2 not installed — run: pip install phue2")
-            self._connected = False
+            logger.info("Connected to Hue bridge over verified HTTPS")
         except Exception:
-            logger.error("Hue bridge connection failed")
-            self._connected = False
+            logger.error("Hue HTTPS connection failed. Check bridge trust and configuration.")
 
     async def get_all_lights(self, *, require_explicit_power: bool = False) -> list[dict]:
         """
@@ -522,7 +534,7 @@ class HueService:
             return False
 
         try:
-            # phue2 expects int light IDs
+            # Preserve the v1 adapter's integer ID contract.
             lid = int(light_id)
 
             # Legacy callers retain the bridge's ordered desaturation shim.
