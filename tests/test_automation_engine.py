@@ -3401,9 +3401,11 @@ class TestTransitOverrideKitchenPair:
 
     @pytest.fixture
     def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
+        engine = AutomationEngine(
             hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws,
         )
+        engine._effect_manager._tracker_known = True
+        return engine
 
     async def test_prune_expired_pops_dedup_cache(self, engine):
         # Simulate a transit activation that has since expired: deadlines in

@@ -67,6 +67,10 @@ class LightOverrideManager:
         self._transition_boundary = transition_boundary
         self._cancelled_write_notifier = cancelled_write_notifier
         self._incident_capture: object | None = None
+        # Private to this manager. Legacy replay snapshots carry deadlines
+        # only, so no new field crosses the replay or persistence boundary.
+        self._transit_owners: dict[str, str] = {}
+        self._last_navigation_attempt: dict[str, datetime] = {}
 
     def set_navigation_incident_capture(self, capture: object | None) -> None:
         """Attach/detach the passive navigation recorder."""
@@ -180,7 +184,7 @@ class LightOverrideManager:
         """
         if not self._st.transit_light_overrides:
             return
-        now = self._clock.utc_now().astimezone(TZ)
+        now = self._clock.utc_now()
         expired = [
             lid for lid, deadline in self._st.transit_light_overrides.items()
             if deadline <= now
@@ -188,6 +192,7 @@ class LightOverrideManager:
         for lid in expired:
             self._notify_authority([lid])
             del self._st.transit_light_overrides[lid]
+            self._transit_owners.pop(lid, None)
             self._st.transit_light_targets.pop(lid, None)
             # Mirrors clear_transit_override's pop. Without it, the dedup
             # cache retains transit values after deadline expiry and the
@@ -200,13 +205,32 @@ class LightOverrideManager:
                 expired,
             )
 
+    def attempted_navigation_groups(self, since: datetime) -> set[str]:
+        """Count even an ambiguous attempt on one pendant for the whole pair."""
+        attempted = {
+            lid for lid, at in self._last_navigation_attempt.items() if at >= since
+        }
+        if attempted & {"3", "4"}:
+            attempted.update(("3", "4"))
+        return attempted
+
+    def desk_exit_owns_pair(self) -> bool:
+        return all(
+            lid in self._st.transit_light_overrides
+            and self._transit_owners.get(lid) == "desk_exit_kitchen"
+            for lid in ("3", "4")
+        )
+
     async def apply_transit_override(
         self,
         states: dict[str, dict],
         duration_seconds: int = 600,
         transition_time: int = 20,
         trigger: str = "transit",
-    ) -> None:
+        validators: Optional[dict[str, Callable[[], bool]]] = None,
+        deadline: Optional[datetime] = None,
+        receipt_deadline: Optional[Callable[[], datetime]] = None,
+    ) -> set[str]:
         """Apply temporary per-light brightness, protected from mode reconcile.
 
         Writes the given per-light states directly to the bridge and protects
@@ -232,13 +256,14 @@ class LightOverrideManager:
             and not self._transition_boundary.held_by_current_task
         ):
             async with self._transition_boundary.serialized():
-                await self.apply_transit_override(
+                return await self.apply_transit_override(
                     states,
                     duration_seconds=duration_seconds,
                     transition_time=transition_time,
                     trigger=trigger,
+                    validators=validators,
+                    deadline=deadline, receipt_deadline=receipt_deadline,
                 )
-                return
 
         # Away/external-off: never path-light an empty apartment. The
         # absence-based triggers (desk-loss) fire constantly while away —
@@ -256,7 +281,7 @@ class LightOverrideManager:
                 reason="away_or_external_off_suppressed",
                 owner=trigger,
             )
-            return
+            return set()
 
         hue = self._hue_getter()
         if not hue or not hue.connected:
@@ -269,7 +294,7 @@ class LightOverrideManager:
                 reason="adapter_unavailable",
                 owner=trigger,
             )
-            return
+            return set()
 
         # Kitchen-pair atomicity: L3 + L4 must move as a unit in functional
         # modes. If the user has manually set one (e.g., L4 at bri=114),
@@ -306,28 +331,78 @@ class LightOverrideManager:
                         reason="manual_kitchen_pair",
                         owner=trigger,
                     )
-                    return
+                    return set()
 
-        deadline = self._clock.utc_now().astimezone(TZ) + timedelta(seconds=duration_seconds)
+        if validators is not None:
+            # Worker acceptance is per lamp, but even an eligibility change
+            # between these checks cannot submit half a kitchen batch.
+            allowed = {guard: guard() for guard in set(validators.values())}
+            eligible = {lid for lid in states if allowed[validators[lid]]}
+            if {"3", "4"} <= states.keys() and not {"3", "4"} <= eligible:
+                eligible.difference_update(("3", "4"))
+            states = {lid: state for lid, state in states.items() if lid in eligible}
+
+        # The no-validator caller tracks requests, so keep its writes
+        # and leave its cache intact on a failed request.
+        # Guarded navigation is a lift. Compare acknowledged targets, never infer a
+        # physical reading from them. Leave a brighter composition alone
+        # without stamping an override, and keep both pendants together.
+        # A scheduled repaint of an existing desk exit is allowed to dim.
+        repaint = trigger == "desk_exit_kitchen" and self.desk_exit_owns_pair()
+        skip_lift = set()
+        for lid, target in states.items():
+            prior = self._st.last_applied_per_light.get(lid) or {}
+            if (
+                validators is not None and not repaint
+                and prior.get("on") is True and target.get("on") is True
+                and prior.get("bri") is not None and target.get("bri") is not None
+                and prior["bri"] >= target["bri"]
+            ):
+                skip_lift.update(("3", "4") if lid in ("3", "4") else (lid,))
+        if skip_lift:
+            states = {lid: state for lid, state in states.items() if lid not in skip_lift}
+
+        if deadline is None:
+            deadline = self._clock.utc_now() + timedelta(seconds=duration_seconds)
         tasks = []
         changed_ids: list[str] = []
+        attempted: set[str] = set()
+
+        async def send(lid, payload):
+            guard = validators.get(lid) if validators else None
+            writer = hue.set_light
+            native = getattr(guard, "native_writer", None) == writer
+            entered = self._clock.utc_now()
+            try:
+                return await writer(lid, payload)
+            finally:
+                # A False or timeout says nothing about physical completion.
+                # Only the exact native worker can prove a pre-dispatch veto.
+                if validators is not None and (not native or guard.dispatch_accepted):
+                    attempted.add(lid)
+                    self._last_navigation_attempt[lid] = entered
+
         # Capture before-state for event logging — same pattern as
         # _apply_per_light. Without this, transit writes were invisible to
         # light_adjustments queries (2026-05-12 incident: 107 transit cycles
         # in 30 min produced zero rows in the analytics surface).
+        previous = {lid: self._st.last_applied_per_light.get(lid) for lid in states}
         pre_values: dict[str, dict] = {}
         for light_id, state in states.items():
             pre_values[light_id] = (
                 self._st.last_applied_per_light.get(light_id) or {}
             ).copy()
             cmd = {**state, "transitiontime": transition_time}
-            tasks.append(lambda lid=light_id, payload=cmd: hue.set_light(lid, payload))
+            tasks.append(lambda lid=light_id, payload=cmd: send(lid, payload))
             changed_ids.append(light_id)
         results = []
         if tasks:
             if self._transition_boundary is not None:
                 try:
-                    results = await self._transition_boundary.write_many(tasks, light_ids=changed_ids)
+                    results = await self._transition_boundary.write_many(
+                        tasks, light_ids=changed_ids,
+                        validators=[validators[lid] for lid in changed_ids] if validators else None,
+                    )
                 except asyncio.CancelledError:
                     for light_id in changed_ids:
                         self._st.last_applied_per_light.pop(light_id, None)
@@ -346,8 +421,27 @@ class LightOverrideManager:
             for light_id, result in zip(changed_ids, results)
             if result is not True
         ]
-        for light_id in successful:
+        # Check all receipts before publishing any of them. Each publication
+        # revokes earlier leases, including the one shared by the pair.
+        owned = [
+            lid for lid in successful
+            if validators is None or validators[lid]()
+        ]
+        if validators and {"3", "4"} <= set(changed_ids) and not {"3", "4"} <= set(owned):
+            # A partial bridge acknowledgement is real, but must not pin a
+            # split pair for the next ten minutes. Allow ordinary repair.
+            owned = [lid for lid in owned if lid not in ("3", "4")]
+        # False or a timeout can follow a physical mutation. Only drop the
+        # exact pre-write cache entry, never a later owner's confirmation.
+        for lid in attempted - set(owned):
+            if (self._st.last_applied_per_light.get(lid) is previous[lid]
+                    and previous[lid] == pre_values[lid]):
+                self.forget_dedup_light(lid)
+        if owned and receipt_deadline is not None:
+            deadline = receipt_deadline()
+        for light_id in owned:
             self._notify_authority([light_id])
+            self._transit_owners[light_id] = trigger
             state = states[light_id]
             self._st.transit_light_overrides[light_id] = deadline
             self._st.transit_light_targets[light_id] = {
@@ -361,7 +455,7 @@ class LightOverrideManager:
         logger.info(
             "%s override writes: success=%s failed=%s (expires %s)",
             trigger, successful, failed,
-            deadline.strftime("%H:%M:%S"),
+            deadline.astimezone(TZ).strftime("%H:%M:%S"),
         )
         self._capture_outcome(
             phase=f"{trigger}_override",
@@ -369,30 +463,42 @@ class LightOverrideManager:
             acknowledged_light_ids=successful,
             failed_light_ids=failed,
             skipped_light_ids=proposed_light_ids - set(states),
-            owned_light_ids=successful,
+            owned_light_ids=owned,
             cache=self._st.last_applied_per_light,
             owner=trigger,
         )
-        event_logger = self._event_logger_getter()
-        if event_logger:
-            current_mode = self._current_mode_getter()
-            for light_id in successful:
-                state = states[light_id]
-                prev = pre_values.get(light_id, {})
-                await event_logger.log_light_adjustment(
-                    light_id=light_id,
-                    bri_before=prev.get("bri"), bri_after=state.get("bri"),
-                    hue_before=prev.get("hue"), hue_after=state.get("hue"),
-                    sat_before=prev.get("sat"), sat_after=state.get("sat"),
-                    ct_before=prev.get("ct"), ct_after=state.get("ct"),
-                    mode_at_time=current_mode,
-                    trigger=trigger,
-                )
+        try:
+            event_logger = self._event_logger_getter()
+            if event_logger:
+                current_mode = self._current_mode_getter()
+                for light_id in successful:
+                    state = states[light_id]
+                    prev = pre_values.get(light_id, {})
+                    await event_logger.log_light_adjustment(
+                        light_id=light_id,
+                        bri_before=prev.get("bri"), bri_after=state.get("bri"),
+                        hue_before=prev.get("hue"), hue_after=state.get("hue"),
+                        sat_before=prev.get("sat"), sat_after=state.get("sat"),
+                        ct_before=prev.get("ct"), ct_after=state.get("ct"),
+                        mode_at_time=current_mode,
+                        trigger=trigger,
+                    )
+        except (Exception, asyncio.CancelledError):
+            # No receipt can reach the caller. Retire only this exact
+            # publication, leaving replacements and other stages untouched.
+            orphaned = [
+                lid for lid in owned if self._st.transit_light_overrides.get(lid) is deadline
+            ]
+            await self.clear_transit_override(orphaned, owner=trigger, restore=False)
+            raise
+        return set(owned)
 
     async def clear_transit_override(
         self,
         light_ids: Optional[list[str]] = None,
         transition_time: int = 30,
+        owner: Optional[str] = None,
+        restore: bool = True,
     ) -> None:
         """Remove transit overrides and revert the affected lights to the current mode.
 
@@ -407,7 +513,10 @@ class LightOverrideManager:
             light_ids = list(self._st.transit_light_overrides.keys())
         cleared = []
         for lid in light_ids:
+            if owner is not None and self._transit_owners.get(lid, owner) != owner:
+                continue
             if lid in self._st.transit_light_overrides:
+                self._transit_owners.pop(lid, None)
                 self._notify_authority([lid])
                 del self._st.transit_light_overrides[lid]
                 self._st.transit_light_targets.pop(lid, None)
@@ -418,6 +527,8 @@ class LightOverrideManager:
         # re-send the mode's state to them.
         for lid in cleared:
             self.forget_dedup_light(lid)
+        if not restore:
+            return
         # Reapply against the EFFECTIVE (override-aware) mode. Using the raw
         # `_current_mode` field here discards an active manual override and
         # snaps lights to whatever the PC activity detector last reported —

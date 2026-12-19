@@ -23,13 +23,19 @@ State machine:
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 from backend.services.camera_service import FACE_TRUST_THRESHOLD
 from backend.services.heartbeat import HeartbeatRegistry
-from backend.services.light_state_calculator import path_light_brightness
+from backend.services.light_state_calculator import (
+    KITCHEN_MODES as TRIGGER_MODES,
+    KITCHEN_PERIODS as TRIGGER_PERIODS,
+    NAVIGATION_DESK_STICKY_SECONDS as DESK_STICKY_SECONDS,
+    path_light_brightness,
+    presence_authority_ready,
+)
 
 logger = logging.getLogger("home_hub.desk_exit_kitchen")
 
@@ -63,17 +69,6 @@ RETURN_DESK_SUSTAIN_SECONDS = 3
 # TransitLightingService.
 REFIRE_COOLDOWN_SECONDS = 45
 
-# Modes that imply "Anthony might be heading to the kitchen for a snack /
-# water / break." Skips sleeping (lights stay off), social/relax (deliberate
-# ambient palette), cooking (kitchen is already bright), gameday (own logic).
-TRIGGER_MODES = frozenset({"working", "idle", "gaming", "watching"})
-
-# Time periods where the kitchen baseline is dim enough that a leave-desk
-# brighten is meaningful. Day is excluded — working/day kitchen sits at 140
-# already so a bump on top is noise, not signal. late_night collapses to
-# night below.
-TRIGGER_PERIODS = frozenset({"evening", "night", "late_night"})
-
 # Kitchen targets — moderate path-light in evening, gentle at night to avoid
 # a 60-bri "lighthouse" effect at 1am. Pair must move together (kitchen-pair
 # rule enforced by apply_desk_exit_override).
@@ -99,8 +94,7 @@ HARD_TIMEOUT_SECONDS = 4 * 3600
 KITCHEN_FACE_TRUST_THRESHOLD = FACE_TRUST_THRESHOLD
 
 # Sticky desk-confirmation window — mirrors TransitLightingService's
-# DESK_STICKY_SECONDS (kept local rather than imported to avoid a
-# cross-service dependency, same pattern as FACE_TRUST_THRESHOLD above).
+# DESK_STICKY_SECONDS using the same navigation constant.
 # The desktop pc_agent posts a raw, un-debounced face_present every frame
 # and PresenceFusion retains only the latest reading per source, so
 # is_at_desk_fresh() flips false on a single head-down / lean-back frame.
@@ -109,7 +103,6 @@ KITCHEN_FACE_TRUST_THRESHOLD = FACE_TRUST_THRESHOLD
 # within this window as "still at desk" bridges the per-frame drops via the
 # fusion high-water mark while a genuine exit still arms within ~25s
 # (15s sticky + 10s absent dwell).
-DESK_STICKY_SECONDS = 15
 
 
 # ── Late-night corridor brighten ────────────────────────────────────────
@@ -238,6 +231,7 @@ class DeskExitKitchenService:
         # kitchen-only path because the corridor manages three lights with
         # a sequenced ramp-up + wind-down, not a single override.
         self._corridor_active: bool = False
+        self._corridor_owned: set[str] = set()
         self._corridor_substate: Optional[str] = None
         self._corridor_substate_started_at: Optional[datetime] = None
         self._corridor_activated_at: Optional[datetime] = None
@@ -269,7 +263,7 @@ class DeskExitKitchenService:
                 await asyncio.sleep(POLL_INTERVAL_SECONDS)
 
     async def _check(self) -> None:
-        now = datetime.now(tz=TZ)
+        now = datetime.now(tz=timezone.utc)
         mode = getattr(self._automation, "current_mode", "idle")
         period = self._automation._get_time_period()
 
@@ -284,26 +278,22 @@ class DeskExitKitchenService:
             self._record_block("camera disabled")
             return
 
-        # ── Late-night corridor branch ──
-        # At late_night with a productive mode active, route to the
-        # corridor state machine (L1 + kitchen pair, sequenced). This
-        # supersedes the kitchen-only path for the late_night period —
-        # if we entered late_night with kitchen-only already active,
-        # gracefully promote.
-        if period == "late_night" and mode in TRIGGER_MODES:
-            if self._active:
-                await self._deactivate("promoting to corridor at late_night")
+        # A period change is not a new departure. Keep a held kitchen pair
+        # across 23:00, and an existing corridor through the pre-ramp night
+        # window. Releasing either first would restore Working/night = Off
+        # with no fresh edge left to start the replacement.
+        if period == "late_night" and mode in TRIGGER_MODES and not self._active:
             await self._check_corridor(now, mode, cam_status)
             return
 
-        # Rolled out of late_night (or mode left trigger set) while
-        # corridor was active — wind it down through the same sequence.
         if self._corridor_active:
             if mode not in TRIGGER_MODES:
                 await self._corridor_full_deactivate(
                     f"mode left trigger set (mode={mode})",
                 )
-            elif period != "late_night":
+            elif period in TRIGGER_PERIODS:
+                await self._tick_corridor_active(now, mode, cam_status)
+            else:
                 # Sequenced wind-down — kitchen first, L1 lingers. The
                 # period crossing isn't a hard-stop reason; let the
                 # holding-state state machine handle it.
@@ -329,6 +319,10 @@ class DeskExitKitchenService:
             if strong_zone is not None:
                 await self._deactivate(f"strong presence elsewhere (zone={strong_zone})")
                 return
+            limit = CORRIDOR_HARD_TIMEOUT_SECONDS if period == "late_night" else HARD_TIMEOUT_SECONDS
+            if self._activate_ts and (now - self._activate_ts).total_seconds() >= limit:
+                await self._deactivate("hard timeout")
+                return
             if self._automation.is_at_desk_fresh():
                 # Require a SUSTAINED return before deactivating — a single
                 # recovered face_present frame must not release the kitchen
@@ -344,11 +338,6 @@ class DeskExitKitchenService:
             # Lost the fresh-desk signal again — reset the return streak so a
             # later flicker has to re-accumulate from scratch.
             self._return_streak_start = None
-            if self._activate_ts and (
-                now - self._activate_ts
-            ).total_seconds() >= HARD_TIMEOUT_SECONDS:
-                await self._deactivate("hard timeout")
-                return
             # If the period shifted (eg evening → night) while active, repaint
             # to the new period's brightness so 9pm doesn't keep blasting 120
             # past midnight.
@@ -382,7 +371,7 @@ class DeskExitKitchenService:
         # Unknown/blinded physical authority is not evidence of an empty room.
         # Do not arm path lighting until at least one camera frame can make a
         # trustworthy present/absent decision again.
-        if not self._presence_authority_ready(cam_status):
+        if not presence_authority_ready(cam_status):
             self._camera_absent_since = None
             self._record_block("presence authority unknown")
             return
@@ -445,7 +434,7 @@ class DeskExitKitchenService:
         # Arming phase — same shape as the kitchen-only path but with
         # the corridor-specific dwell threshold. Unknown/blinded physical
         # authority is not evidence of an empty room.
-        if not self._presence_authority_ready(cam_status):
+        if not presence_authority_ready(cam_status):
             self._camera_absent_since = None
             self._record_block("corridor: presence authority unknown")
             return
@@ -509,30 +498,48 @@ class DeskExitKitchenService:
                 await self._corridor_tick_winddown(now)
             return
 
-        # Substate transitions
-        if self._corridor_substate == CORRIDOR_RAMP_L1:
-            # L1 just lit; arm the kitchen pair after the stagger delay.
-            elapsed = (now - (self._corridor_substate_started_at or now)).total_seconds()
-            if elapsed >= CORRIDOR_KITCHEN_RAMP_DELAY_SECONDS:
-                await self._corridor_ramp_kitchen(now)
-            return
-
-        if self._corridor_substate == CORRIDOR_HOLDING:
-            # Both lights up — look for return-to-desk to begin wind-down.
-            if self._automation.is_at_desk_fresh():
-                if self._corridor_return_streak_start is None:
-                    self._corridor_return_streak_start = now
-                elif (
-                    now - self._corridor_return_streak_start
-                ).total_seconds() >= CORRIDOR_RETURN_DESK_SECONDS:
-                    await self._corridor_start_winddown("returned to desk")
-            else:
-                self._corridor_return_streak_start = None
-            return
-
         if self._corridor_substate == CORRIDOR_WINDDOWN_KITCHEN:
             await self._corridor_tick_winddown(now)
             return
+
+        if self._corridor_substate == CORRIDOR_RAMP_L1 and (
+            not presence_authority_ready(cam_status) or self._at_desk_or_recent()
+        ):
+            await self._corridor_start_winddown("departure interrupted before kitchen")
+            return
+
+        # A return can arrive while only the first stage is lit. Never
+        # start the second stage on that evidence or on a blinded frame.
+        if self._automation.is_at_desk_fresh():
+            if self._corridor_return_streak_start is None:
+                self._corridor_return_streak_start = now
+            elif (now - self._corridor_return_streak_start).total_seconds() >= CORRIDOR_RETURN_DESK_SECONDS:
+                await self._corridor_start_winddown("returned to desk")
+            return
+        self._corridor_return_streak_start = None
+        if self._corridor_substate == CORRIDOR_RAMP_L1:
+            elapsed = (now - (self._corridor_substate_started_at or now)).total_seconds()
+            if elapsed >= CORRIDOR_KITCHEN_RAMP_DELAY_SECONDS and presence_authority_ready(cam_status):
+                await self._corridor_ramp_kitchen(now)
+
+    def _departure_start(self, now: datetime) -> datetime:
+        begin = getattr(self._automation, "_navigation_start", None)
+        return begin(now) if callable(begin) else now
+
+    async def _corridor_stage(self, states: dict, started: datetime) -> set[str]:
+        schedule = getattr(self._automation, "_apply_scheduled_navigation", None)
+        if callable(schedule):
+            owned, _, _ = await schedule(
+                "corridor", lambda period: states if period in {"night", "late_night"} else {},
+                CORRIDOR_HARD_TIMEOUT_SECONDS, started=started,
+            )
+            return owned
+        elapsed = (datetime.now(tz=timezone.utc) - started).total_seconds()
+        owned = await self._automation.apply_corridor_override(
+            states, duration_seconds=max(0, int(CORRIDOR_HARD_TIMEOUT_SECONDS - elapsed)),
+            transition_time=15,
+        )
+        return set(states) if owned is None else owned
 
     async def _activate_corridor(self, mode: str) -> None:
         """Fire L1 — Phase 1 of the ramp-up. Kitchen follows on next tick."""
@@ -548,16 +555,28 @@ class DeskExitKitchenService:
         states = {
             "1": {"on": True, "bri": l1_bri, "ct": CORRIDOR_L1_CT},
         }
-        await self._automation.apply_corridor_override(
-            states,
-            duration_seconds=CORRIDOR_HARD_TIMEOUT_SECONDS,
-            transition_time=15,
-        )
-        now = datetime.now(tz=TZ)
+        started = self._departure_start(datetime.now(tz=timezone.utc))
+        owned = await self._corridor_stage(states, started)
+        # A protected or already-bright L1 still allows the kitchen stage.
+        # An interrupted departure does not. Recheck after the awaited write.
+        if not owned:
+            status = self._camera.get_status()
+            if (
+                not status.get("enabled") or status.get("paused")
+                or not presence_authority_ready(status) or self._at_desk_or_recent()
+                or self._strong_presence_elsewhere(status) is not None
+                or getattr(self._automation, "_camera_service", self._camera) is not self._camera
+                or (datetime.now(tz=timezone.utc) - started).total_seconds() >= CORRIDOR_HARD_TIMEOUT_SECONDS
+            ):
+                self._camera_absent_since = None
+                self._corridor_reset_state()
+                return
+        self._corridor_owned = owned
+        now = datetime.now(tz=timezone.utc)
         self._corridor_active = True
         self._corridor_substate = CORRIDOR_RAMP_L1
         self._corridor_substate_started_at = now
-        self._corridor_activated_at = now
+        self._corridor_activated_at = started
         self._corridor_return_streak_start = None
         self._camera_absent_since = None
         logger.info(
@@ -573,21 +592,25 @@ class DeskExitKitchenService:
         )
         kitchen = {"on": True, "bri": k_bri, "ct": CORRIDOR_KITCHEN_CT}
         states = {"3": dict(kitchen), "4": dict(kitchen)}
-        await self._automation.apply_corridor_override(
-            states,
-            duration_seconds=CORRIDOR_HARD_TIMEOUT_SECONDS,
-            transition_time=15,
-        )
+        owned = await self._corridor_stage(states, self._corridor_activated_at or now)
+        self._corridor_owned.update(owned)
+        if not self._corridor_owned:
+            self._corridor_reset_state()
+            return
         self._corridor_substate = CORRIDOR_HOLDING
         self._corridor_substate_started_at = now
         logger.info("Corridor: kitchen pair ramped (bri=%d)", CORRIDOR_KITCHEN_BRI)
 
+    async def _release_corridor_lights(self, ids: list[str]) -> None:
+        owned = [lid for lid in ids if lid in self._corridor_owned]
+        if owned:
+            await self._automation.clear_corridor_override(light_ids=owned, transition_time=30)
+            self._corridor_owned.difference_update(owned)
+
     async def _corridor_start_winddown(self, reason: str) -> None:
         """Begin sequenced wind-down — kitchen first, L1 lingers."""
-        await self._automation.clear_corridor_override(
-            light_ids=["3", "4"], transition_time=30,
-        )
-        now = datetime.now(tz=TZ)
+        await self._release_corridor_lights(["3", "4"])
+        now = datetime.now(tz=timezone.utc)
         self._corridor_substate = CORRIDOR_WINDDOWN_KITCHEN
         self._corridor_substate_started_at = now
         logger.info(
@@ -600,9 +623,7 @@ class DeskExitKitchenService:
         elapsed = (now - (self._corridor_substate_started_at or now)).total_seconds()
         if elapsed < CORRIDOR_L1_LINGER_SECONDS:
             return
-        await self._automation.clear_corridor_override(
-            light_ids=["1"], transition_time=30,
-        )
+        await self._release_corridor_lights(["1"])
         logger.info("Corridor: L1 cleared — deactivated")
         self._corridor_reset_state()
 
@@ -615,14 +636,13 @@ class DeskExitKitchenService:
         """
         if not self._corridor_active:
             return
-        await self._automation.clear_corridor_override(
-            light_ids=["1", "3", "4"], transition_time=30,
-        )
+        await self._release_corridor_lights(["1", "3", "4"])
         logger.info("Corridor: full deactivate (%s)", reason)
         self._corridor_reset_state()
 
     def _corridor_reset_state(self) -> None:
         self._corridor_active = False
+        self._corridor_owned.clear()
         self._corridor_substate = None
         self._corridor_substate_started_at = None
         self._corridor_activated_at = None
@@ -640,14 +660,6 @@ class DeskExitKitchenService:
         if self._last_block_reason is not None:
             logger.info("DeskExit: unblocked (was %s)", self._last_block_reason)
             self._last_block_reason = None
-
-    @staticmethod
-    def _presence_authority_ready(cam_status: dict) -> bool:
-        """Whether camera absence can be treated as real evidence."""
-        explicit = cam_status.get("presence_authority_ready")
-        if explicit is not None:
-            return bool(explicit)
-        return cam_status.get("last_detection") in {"present", "absent"}
 
     def _strong_presence_elsewhere(self, cam_status: dict) -> Optional[str]:
         """Return a fresh strong non-desk physical zone, if any.
@@ -692,12 +704,17 @@ class DeskExitKitchenService:
         CORRIDOR_RETURN_DESK_SECONDS) and are intentionally left on the raw
         fresh signal.
         """
-        if self._automation.is_at_desk_fresh():
-            return True
-        if self._presence_fusion is not None:
+        since = None
+        if not self._automation.is_at_desk_fresh():
+            if self._presence_fusion is None:
+                return False
             since = self._presence_fusion.seconds_since_at_desk()
-            return since is not None and since <= DESK_STICKY_SECONDS
-        return False
+            if since is None or since > DESK_STICKY_SECONDS:
+                return False
+        sighting = getattr(self._automation, "_navigation_requalified", None)
+        if callable(sighting):
+            sighting(datetime.now(tz=timezone.utc), desk_age=since, desk_exit=True)
+        return True
 
     def _sample_lux(self) -> None:
         """Sample the Latitude (living-room) lux once for measure-then-hold.
@@ -714,6 +731,8 @@ class DeskExitKitchenService:
         self._held_baseline = baseline
 
     def _kitchen_states(self, period: str) -> dict[str, dict]:
+        if period == "late_night":
+            period = "night"
         if period == "evening":
             fallback_bri, ct = BRI_EVENING, KITCHEN_CT_EVENING
         else:
@@ -737,15 +756,37 @@ class DeskExitKitchenService:
             self._sample_lux()
             self._desk_departure_armed = False
         target_period = "night" if period == "late_night" else period
-        states = self._kitchen_states(target_period)
-        await self._automation.apply_desk_exit_override(
-            states,
-            duration_seconds=HARD_TIMEOUT_SECONDS,
-            transition_time=5,
-        )
+        started = datetime.now(tz=timezone.utc)
+        elapsed = 0.0
+        if repaint and self._activate_ts:
+            elapsed = (started - self._activate_ts).total_seconds()
+        schedule = getattr(self._automation, "_apply_scheduled_navigation", None)
+        if callable(schedule) and not repaint:
+            started = self._departure_start(started)
+            owned, selected, states = await schedule(
+                "desk_exit_kitchen",
+                lambda current: self._kitchen_states(current) if current in TRIGGER_PERIODS else {},
+                HARD_TIMEOUT_SECONDS, started=started, late_limit=CORRIDOR_HARD_TIMEOUT_SECONDS,
+            )
+            target_period = "night" if selected == "late_night" else selected
+        else:
+            states = self._kitchen_states(target_period)
+            owned = await self._automation.apply_desk_exit_override(
+                states,
+                duration_seconds=max(0, int(HARD_TIMEOUT_SECONDS - elapsed)),
+                transition_time=5,
+            )
+        if owned is not None and not owned:
+            if repaint:
+                self._reset_kitchen("repaint not acknowledged")
+            else:
+                self._camera_absent_since = None
+                self._held_lux = None
+                self._held_baseline = None
+            return
         self._active = True
         if not repaint:
-            self._activate_ts = datetime.now(tz=TZ)
+            self._activate_ts = started
             self._return_streak_start = None
         self._active_period = target_period
         logger.info(
@@ -758,6 +799,9 @@ class DeskExitKitchenService:
         if not self._active:
             return
         await self._automation.clear_desk_exit_override(transition_time=20)
+        self._reset_kitchen(reason)
+
+    def _reset_kitchen(self, reason: str) -> None:
         self._active = False
         self._camera_absent_since = None
         self._activate_ts = None
@@ -765,7 +809,7 @@ class DeskExitKitchenService:
         self._return_streak_start = None
         self._held_lux = None
         self._held_baseline = None
-        self._last_deactivated_at = datetime.now(tz=TZ)
+        self._last_deactivated_at = datetime.now(tz=timezone.utc)
         self._desk_departure_armed = False
         logger.info("DeskExit deactivated (%s)", reason)
 

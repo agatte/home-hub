@@ -13,9 +13,10 @@ others off; fire-and-ice party: warm/cool split across rooms).
 import asyncio
 import logging
 import random
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from backend.config import settings
 
@@ -136,6 +137,8 @@ from backend.services.light_state_calculator import (  # noqa: E402
     apply_brightness_multiplier as _calc_apply_brightness_multiplier,
     apply_general_desk_lux_balance as _apply_general_desk_lux_balance,
     apply_desk_camera_fill,
+    NAVIGATION_DESK_STICKY_SECONDS,
+    presence_authority_ready,
     DESK_COLORED_FILL,
     apply_functional_weather_brightness as _calc_apply_functional_weather_brightness,
     apply_gaming_day_surround_brightness as _calc_apply_gaming_day_surround_brightness,
@@ -658,10 +661,7 @@ class AutomationEngine:
             hue_getter=lambda: self._hue,
             event_logger_getter=lambda: self._event_logger,
             current_mode_getter=lambda: self.current_mode,
-            # Late-bound through self so a rebound _apply_mode (tests spy on
-            # it; future wrappers may decorate it) is honored at call time —
-            # a bound method captured here would go stale.
-            reapply_mode=lambda mode: self._apply_mode(mode),
+            reapply_mode=self._restore_after_navigation,
             suppressed_getter=lambda: self._external_off_detected,
             transition_boundary=self._transition_boundary,
             cancelled_write_notifier=self.forget_ambiguous_light_write,
@@ -677,6 +677,11 @@ class AutomationEngine:
         # _apply_mode stays on the engine as the policy coordinator and calls
         # into here via apply_state; the engine keeps thin _apply_* delegates
         # below so existing callers + test spies are honored.
+        self._navigation_started_at: datetime | None = None
+        self._navigation_desk_armed_at: datetime | None = None
+        self._navigation_restore: ContextVar[tuple[str, str] | None] = ContextVar(
+            "navigation_restore", default=None,
+        )
         self._applicator = LightApplicator(
             state=self._state,
             overrides=self._overrides,
@@ -688,7 +693,7 @@ class AutomationEngine:
             current_mode_getter=lambda: self.effective_mode,
             screen_sync_getter=lambda: self._screen_sync,
             external_owners_getter=self._active_external_light_owners,
-            suppressed_getter=lambda: self._external_off_detected,
+            suppressed_getter=self._lighting_output_suppressed,
             # Cross-dispatch routes back through the engine's _apply_* delegates
             # so spies that patch engine._apply_per_light / _apply_uniform are
             # honored from inside the apply chain (step-4 reapply_mode pattern).
@@ -5373,13 +5378,214 @@ class AutomationEngine:
         self._capture_navigation_evaluation("deadline_tick")
         self._overrides.prune_expired_transit()
 
+    def _lighting_output_suppressed(self) -> bool:
+        if self._external_off_detected:
+            return True
+        restore = self._navigation_restore.get()
+        if restore is None:
+            return False
+        # Only the release task and its delegated writes inherit this
+        # condition. A queued night restore cannot paint after the ramp
+        # or after another composition has taken authority.
+        return (
+            restore != (self.current_mode, self.get_time_period())
+            or not self._enabled or self._away_hold or self._host_return_hold
+            or self.is_dnd_active() or self.current_mode == "sleeping"
+            or self._gaming_scene_transition_pending or self._gaming_scene_override is not None
+            or self._active_scene_override_key is not None
+        )
+
+    async def _restore_after_navigation(self, mode: str, *, force_resend: bool = False) -> None:
+        token = self._navigation_restore.set((mode, self.get_time_period()))
+        try:
+            if not self._lighting_output_suppressed():
+                await self._apply_mode(mode, force_resend=force_resend)
+        finally:
+            self._navigation_restore.reset(token)
+
+    def _navigation_validator(
+        self, trigger: str, ids: set[str], deadline: datetime,
+        selected_period: Callable[[], str] | None = None,
+        *, started: datetime | None = None, late_deadline: datetime | None = None,
+    ):
+        from backend.services.transit_lighting_service import transit_block_reason
+
+        # Recheck the same in-memory sources after waiting for the bridge.
+        # A queued decision is no longer evidence of an ongoing departure.
+        camera = self._camera_service
+        presence = self._presence_fusion
+        mode = self.current_mode
+        original_period = self.get_time_period()
+        lease = self._transition_boundary.authority.issue(trigger, ids)
+
+        def current() -> bool:
+            if self._camera_service is not camera or self._presence_fusion is not presence:
+                return False
+            if camera is not None:
+                status = camera.get_status()
+                if (
+                    not status.get("enabled") or status.get("paused")
+                    or not presence_authority_ready(status)
+                    or status.get("last_detection") not in ("present", "absent")
+                ):
+                    return False
+                if trigger == "transit" and started is not None and transit_block_reason(self, mode, status):
+                    return False
+            if presence is not None:
+                since = presence.seconds_since_at_desk()
+                if (
+                    camera is None or presence.is_strongly_present_any()
+                    or (since is not None and since <= NAVIGATION_DESK_STICKY_SECONDS)
+                ):
+                    return False
+            if started is not None and self._navigation_started_at != started:
+                return False
+            period = selected_period() if selected_period else original_period
+            current_period = self.get_time_period()
+            if late_deadline is not None and "late_night" in {period, current_period}:
+                if self._now() >= late_deadline:
+                    return False
+            same_path = (
+                current_period == period
+                or (trigger in {"desk_exit_kitchen", "corridor"}
+                    and {period, current_period} == {"night", "late_night"})
+            )
+            return (
+                not self.is_dnd_active() and self._now() < deadline
+                and same_path
+                and self.validate_lighting_lease(lease, expected_mode=mode)
+            )
+
+        current.dispatch_lease = lease
+        if started is not None:
+            # Only native Hue guarantees that no bridge call can precede
+            # accept_command. All other adapters remain attempt-on-entry.
+            from backend.services.hue_service import HueService
+            hue = self._hue
+            if (
+                type(hue) is HueService and hue._transition_boundary is self._transition_boundary
+                and getattr(hue.set_light, "__func__", None) is HueService.set_light
+                and getattr(hue._safe_call, "__func__", None) is HueService._safe_call
+            ):
+                current.native_writer = hue.set_light
+                current.dispatch_accepted = False
+
+                def accept():
+                    authority = self._transition_boundary.authority
+                    with authority.publication_gate():
+                        if current.dispatch_accepted or not authority._valid_raw(lease):
+                            return None
+                        current.dispatch_accepted = True
+                        return True
+
+                current.accept_command = accept
+        return current
+
+    def _navigation_requalified(
+        self, now: datetime, *, desk_age: float | None = None, desk_exit: bool = False,
+    ) -> None:
+        """Only a new, qualified sighting can reopen attempted groups."""
+        if desk_exit:
+            self._navigation_desk_armed_at = now
+        started = self._navigation_started_at
+        if started is None:
+            return
+        presence = self._presence_fusion
+        if desk_age is not None:
+            # The Desk high-water mark survives a negative between polls.
+            age = (now.astimezone(timezone.utc) - started.astimezone(timezone.utc)).total_seconds()
+            if not (0 <= desk_age <= NAVIGATION_DESK_STICKY_SECONDS and desk_age < age):
+                return
+        elif presence is not None:
+            reading = presence.freshest_strong_presence()
+            if reading is None or not started < reading.captured_at <= now:
+                return
+        self._navigation_started_at = None
+
+    def _navigation_start(self, now: datetime) -> datetime:
+        """A break in camera authority can reset dwell, never the trip."""
+        if self._navigation_started_at is None:
+            self._navigation_started_at = now.astimezone(timezone.utc)
+        return self._navigation_started_at
+
+    async def _apply_scheduled_navigation(
+        self, trigger: str, select: Callable[[str], dict[str, dict]], duration_seconds: int,
+        *, started: datetime, late_limit: int | None = None,
+    ) -> tuple[set[str], str, dict[str, dict]]:
+        """Fence the two independent groups before queueing.
+
+        Each service selects only its own groups. A schedule change during
+        L1 IO can make the untouched pair eligible. Never reissue a group
+        already attempted by either service on this trip.
+        """
+        from contextlib import nullcontext
+
+        groups = {
+            "transit": ({"1"}, {"3", "4"}),
+            "desk_exit_kitchen": ({"3", "4"},),
+            "corridor": ({"1"}, {"3", "4"}),
+        }[trigger]
+        deadline = started + timedelta(seconds=duration_seconds)
+        late_deadline = started + timedelta(seconds=late_limit) if late_limit else deadline
+        validators = {}
+        for ids in groups:
+            for lid in ids:
+                # Per-worker acceptance, with the same pair-wide authority.
+                validators[lid] = self._navigation_validator(
+                    trigger, ids, deadline, lambda: period, started=started, late_deadline=late_deadline,
+                )
+
+        def receipt_deadline():
+            return min(deadline, late_deadline) if self.get_time_period() == "late_night" else deadline
+
+        boundary = self._transition_boundary
+        async with nullcontext() if boundary.held_by_current_task else boundary.serialized():
+            period = self.get_time_period()
+            if period == "late_night":
+                deadline = min(deadline, late_deadline)
+            offered = {}
+            owned = set()
+            inspected = set()
+            try:
+                while period not in inspected:
+                    # Re-evaluate only across a real schedule change. A target
+                    # revoked before dispatch has consumed no physical attempt.
+                    inspected.add(period)
+                    attempted = self._overrides.attempted_navigation_groups(started)
+                    states = {lid: state for lid, state in select(period).items() if lid not in attempted}
+                    if not states or self._now() >= deadline:
+                        break
+                    offered.update(states)
+                    owned.update(await self._overrides.apply_transit_override(
+                        states, validators=validators, deadline=deadline, trigger=trigger,
+                        receipt_deadline=receipt_deadline,
+                        duration_seconds=duration_seconds, transition_time=15 if trigger == "corridor" else 5,
+                    ))
+                    current = self.get_time_period()
+                    if current in inspected or validators.keys() <= self._overrides.attempted_navigation_groups(started):
+                        break
+                    period = current
+                    if period == "late_night":
+                        deadline = min(deadline, late_deadline)
+            except (Exception, asyncio.CancelledError):
+                # A second group can be interrupted after an earlier ACK.
+                # The service has not yet received either receipt.
+                orphaned = [
+                    lid for lid in owned
+                    if any(self._transit_light_overrides.get(lid) is d for d in (deadline, late_deadline))
+                ]
+                if orphaned:
+                    await self._overrides.clear_transit_override(orphaned, owner=trigger, restore=False)
+                raise
+            return owned, period, offered
+
     async def apply_transit_override(
         self,
         states: dict[str, dict],
         duration_seconds: int = 600,
         transition_time: int = 20,
         trigger: str = "transit",
-    ) -> None:
+    ) -> set[str]:
         """Apply temporary per-light brightness, protected from mode reconcile.
 
         Writes the given per-light states directly to the bridge and protects
@@ -5399,8 +5605,20 @@ class AutomationEngine:
                 ``"desk_exit_kitchen"`` so analytics can distinguish the two
                 paths.
         """
-        await self._overrides.apply_transit_override(
+        # Capture before waiting on other writers. Either kitchen lamp
+        # changing owner revokes both, without revoking an independent L1.
+        deadline = self._now().astimezone(timezone.utc) + timedelta(seconds=duration_seconds)
+        pair = {"3", "4"} & set(states)
+        validators = {}
+        if pair:
+            guard = self._navigation_validator(trigger, pair, deadline)
+            validators.update(dict.fromkeys(pair, guard))
+        for lid in set(states) - pair:
+            validators[lid] = self._navigation_validator(trigger, {lid}, deadline)
+        return await self._overrides.apply_transit_override(
             states,
+            validators=validators,
+            deadline=deadline,
             duration_seconds=duration_seconds,
             transition_time=transition_time,
             trigger=trigger,
@@ -5411,7 +5629,7 @@ class AutomationEngine:
         states: dict[str, dict],
         duration_seconds: int = 4 * 3600,
         transition_time: int = 5,
-    ) -> None:
+    ) -> set[str]:
         """Brighten the kitchen pair when Anthony leaves the desk.
 
         Thin wrapper around ``apply_transit_override`` with the
@@ -5421,12 +5639,20 @@ class AutomationEngine:
         ``DeskExitKitchenService`` sees Anthony back at the desk; the deadline
         is only a wedged-camera failsafe.
         """
-        await self.apply_transit_override(
+        held = self._overrides.desk_exit_owns_pair()
+        owned = await self.apply_transit_override(
             states,
             duration_seconds=duration_seconds,
             transition_time=transition_time,
             trigger="desk_exit_kitchen",
         )
+        if held and not owned:
+            # Failed/superseded repaint: the old brightness is no longer
+            # authoritative. Ordinary reconciliation can repair the pair.
+            await self._overrides.clear_transit_override(
+                ["3", "4"], owner="desk_exit_kitchen", restore=False,
+            )
+        return owned
 
     async def clear_desk_exit_override(self, transition_time: int = 20) -> None:
         """Revert the kitchen pair back to the current mode's state.
@@ -5437,7 +5663,7 @@ class AutomationEngine:
         sites symmetric with the apply method.
         """
         await self.clear_transit_override(
-            light_ids=["3", "4"], transition_time=transition_time,
+            light_ids=["3", "4"], transition_time=transition_time, owner="desk_exit_kitchen",
         )
 
     async def apply_corridor_override(
@@ -5445,7 +5671,7 @@ class AutomationEngine:
         states: dict[str, dict],
         duration_seconds: int = 600,
         transition_time: int = 15,
-    ) -> None:
+    ) -> set[str]:
         """Late-night corridor brighten — L1 + kitchen pair as a path-light unit.
 
         Sibling to ``apply_desk_exit_override``. Drives L1 (living-room
@@ -5465,7 +5691,7 @@ class AutomationEngine:
         ramp-up calls this twice: once with L1 alone, once with the
         kitchen pair 2s later).
         """
-        await self.apply_transit_override(
+        return await self.apply_transit_override(
             states,
             duration_seconds=duration_seconds,
             transition_time=transition_time,
@@ -5497,13 +5723,15 @@ class AutomationEngine:
         if light_ids is None:
             light_ids = ["1", "3", "4"]
         await self.clear_transit_override(
-            light_ids=light_ids, transition_time=transition_time,
+            light_ids=light_ids, transition_time=transition_time, owner="corridor",
         )
 
     async def clear_transit_override(
         self,
         light_ids: Optional[list[str]] = None,
         transition_time: int = 30,
+        *,
+        owner: str = "transit",
     ) -> None:
         """Remove transit overrides and revert the affected lights to the current mode.
 
@@ -5512,7 +5740,7 @@ class AutomationEngine:
             transition_time: deciseconds for the revert (30 = 3s — fast-but-not-jarring).
         """
         await self._overrides.clear_transit_override(
-            light_ids=light_ids, transition_time=transition_time,
+            light_ids=light_ids, transition_time=transition_time, owner=owner,
         )
 
     # ------------------------------------------------------------------
@@ -6827,7 +7055,13 @@ class AutomationEngine:
         if lease.whole_generation is not None:
             targets = set(ALL_LIGHT_IDS)
         transit = set(self._transit_light_overrides)
-        blocked = transit.copy()
+        # Only the current kitchen owner may update its own scheduled target.
+        # Reconstruct manual, external, effect and sync protections below.
+        repaint = (
+            lease.producer == "desk_exit_kitchen" and targets == {"3", "4"}
+            and self._overrides.desk_exit_owns_pair()
+        )
+        blocked = transit - targets if repaint else transit.copy()
         if not allow_manual:
             blocked |= set(self.manual_light_overrides)
         external = self._applicator.external_owned_light_ids()
@@ -6848,7 +7082,7 @@ class AutomationEngine:
                 protected -= set(self.manual_light_overrides)
             if allow_screen_sync and self._screen_sync is not None:
                 protected -= self._screen_sync.fresh_owned_light_ids()
-        blocked |= protected
+        blocked |= protected - targets if repaint else protected
         screen_sync_owned: set[str] = set()
         if not allow_screen_sync and not manual_screen_sync_takeover and self._screen_sync is not None:
             screen_sync_owned = self._screen_sync.fresh_owned_light_ids()
