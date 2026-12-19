@@ -1,9 +1,10 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { tick } from 'svelte'
 import Journal from '../../src/routes/journal/+page.svelte'
 import { JOURNAL_LIMIT, journalLocalDate, journalYesterday } from '$lib/quietAtlas/journalMoments.js'
 import { apiGet, apiPost } from '$lib/api.js'
+import { ownerLockEvent } from '$lib/quietAtlas/ownerLockEvents.js'
 
 vi.mock('$lib/api.js',()=>({apiGet:vi.fn(),apiPost:vi.fn()}))
 const now=new Date('2026-11-30T21:00:00Z')
@@ -28,7 +29,7 @@ function setup({fail=false,empty=false}={}){
   vi.mocked(apiPost).mockResolvedValue({status:'ok'})
 }
 beforeEach(()=>{vi.clearAllMocks();vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(now)})
-afterEach(()=>{cleanup();vi.useRealTimers()})
+afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.useRealTimers()})
 
 /** @param {Date} clock */
 function useCalendarClock(clock) {
@@ -301,4 +302,202 @@ it('keeps recorded volume and provenance visible in Music without further reques
   expect(screen.queryByText('Desk light')).toBeNull()
   expect(apiGet).toHaveBeenCalledTimes(reads)
   expect(apiPost).not.toHaveBeenCalled()
+})
+
+function historyFixture() {
+  return {
+    date: today,
+    scenes: { truncated: false, items: [
+      {timestamp: today+'T18:34:00Z', name: 'Private sunset', source: 'guest'},
+    ] },
+    checkpoints: { truncated: false, items: [
+      {timestamp: today+'T18:35:00Z', state: {
+        house:'home', activity:'relax', source:'automatic_relax', mode_override:false, light_override:true,
+      }},
+    ] },
+  }
+}
+
+const historyReply = () => ({ok:true, status:200, json:async()=>historyFixture()})
+async function openHistory() {
+  const button = await screen.findByRole('button', {name:'Time Machine'})
+  await fireEvent.click(button)
+  expect(button).toHaveAttribute('aria-expanded', 'true')
+  return within(screen.getByRole('region', {name:'Time Machine'}))
+}
+
+it('opens on demand, seeks, steps and keeps all existing filters and writes independent', async()=>{
+  setup()
+  const get = vi.fn().mockResolvedValue(historyReply())
+  vi.stubGlobal('fetch', get)
+  render(Journal)
+  await screen.findByText('Desk light')
+  await fireEvent.click(screen.getByRole('button',{name:'Music'}))
+  const reads = vi.mocked(apiGet).mock.calls.length
+  expect(get).not.toHaveBeenCalled()
+  const panel = await openHistory()
+  await panel.findByText('Private sunset')
+  expect(get).toHaveBeenCalledWith('/api/journal/history/'+today, expect.objectContaining({
+    method:'GET', mode:'same-origin', cache:'no-store', credentials:'same-origin', redirect:'error',
+  }))
+  expect(panel.getByText('Source · Guest request tag')).toBeInTheDocument()
+  const slider = panel.getByRole('slider',{name:'Time on '+today+' in Indianapolis'})
+  expect(slider).toHaveAttribute('aria-valuetext','2:00:00 PM EST')
+  expect(panel.getByText('Desk light')).toBeInTheDocument()
+  expect(panel.getByText(/Power unknown/)).toBeInTheDocument()
+  expect(panel.getByText(/0 → 42/)).toBeInTheDocument()
+  expect(panel.getByRole('button',{name:'Next recorded instant'})).toBeDisabled()
+  await fireEvent.click(panel.getByRole('button',{name:'Previous recorded instant'}))
+  expect(slider).toHaveAttribute('aria-valuetext','1:35:00 PM EST')
+  expect(panel.getByText('Home')).toBeInTheDocument()
+  expect(panel.getByText('Activity · Relaxing')).toBeInTheDocument()
+  expect(panel.getByText('Mode override inactive · Light override active')).toBeInTheDocument()
+  expect(panel.getByText('Checkpoint source · Automatic Relax')).toBeInTheDocument()
+  expect(panel.queryByText('Desk light')).toBeNull()
+  await fireEvent.click(panel.getByRole('button',{name:'Zoom to hour'}))
+  expect(slider).toHaveAttribute('min','785')
+  expect(slider).toHaveAttribute('max','845')
+  await fireEvent.input(slider,{target:{value:'810'}})
+  await fireEvent.click(panel.getByRole('button',{name:'Full day'}))
+  expect(slider).toHaveAttribute('min','0')
+  expect(slider).toHaveAttribute('aria-valuetext','1:30:00 PM EST')
+  expect(panel.getByText('No record at this instant')).toBeInTheDocument()
+  expect(panel.getByText('Earlier records')).toBeInTheDocument()
+  expect(panel.queryByText('At this instant')).toBeNull()
+  expect(panel.queryByText('Private sunset')).toBeNull()
+  expect(panel.queryByText('Home')).toBeNull()
+  await fireEvent.click(panel.getByRole('button',{name:'Next recorded instant'}))
+  expect(slider).toHaveAttribute('aria-valuetext','1:34:00 PM EST')
+  expect(panel.getByText('Private sunset')).toBeInTheDocument()
+  expect(screen.getByRole('button',{name:'Music'})).toHaveAttribute('aria-pressed','true')
+  expect(get).toHaveBeenCalledTimes(1)
+  expect(apiGet).toHaveBeenCalledTimes(reads)
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('keeps out-of-order disputed light rows, missing settings and zero separate from power',async()=>{
+  setup()
+  const original = vi.mocked(apiGet).getMockImplementation()
+  const same = {light_id:'3', light_name:'Kitchen', timestamp:today+'T20:15:00.000002Z'}
+  vi.mocked(apiGet).mockImplementation(async path=>{
+    if(path.startsWith('/api/events/lights')) return page([
+      {...same, id:1, timestamp:today+'T20:15:00.000001Z', trigger:'scene'},
+      {...same, id:2, trigger:'ws', bri_before:42, bri_after:0, ct_before:345, ct_after:345},
+      {...same, id:3, trigger:'automation', bri_before:42, bri_after:70},
+    ])
+    return original?.(path)
+  })
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:false,status:403}))
+  render(Journal)
+  const panel = await openHistory()
+  await panel.findByText(/Unlock owner controls/)
+  expect(panel.getByText(/Lighting incomplete/)).toBeInTheDocument()
+  expect(panel.getByText(/Order and cause are unknown/)).toBeInTheDocument()
+  expect(panel.getAllByText('Kitchen')).toHaveLength(2)
+  expect(panel.getByText(/42 → 0/)).toBeInTheDocument()
+  expect(panel.getByText(/42 → 70/)).toBeInTheDocument()
+  expect(panel.getByText(/345 → 345 \(unchanged\)/)).toBeInTheDocument()
+  expect(panel.getByText('Trigger · Dashboard request')).toBeInTheDocument()
+  expect(panel.getByText('Trigger · Automation')).toBeInTheDocument()
+  await fireEvent.click(panel.getByRole('button',{name:'Previous recorded instant'}))
+  expect(panel.getByText('No settings recorded')).toBeInTheDocument()
+  expect(panel.getByRole('slider')).toHaveAttribute('aria-valuetext','3:15:00.000001 PM EST')
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('removes private values, cursor and markers on lock here, in another tab, or on pagehide',async()=>{
+  setup()
+  let lockElsewhere = () => {}
+  vi.stubGlobal('BroadcastChannel', class {
+    addEventListener(type, listener) { lockElsewhere = () => listener({data:'locked'}) }
+    close() {}
+  })
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(historyReply()))
+  render(Journal)
+  for (const lock of [()=>window.dispatchEvent(new Event(ownerLockEvent)), ()=>lockElsewhere(),
+    ()=>window.dispatchEvent(new Event('pagehide'))]) {
+    const panel = await openHistory()
+    await panel.findByText('Private sunset')
+    await fireEvent.click(panel.getByRole('button',{name:'Previous recorded instant'}))
+    expect(panel.getByRole('slider')).toHaveAttribute('aria-valuetext','1:35:00 PM EST')
+    lock()
+    await tick()
+    expect(panel.queryByText('Private sunset')).toBeNull()
+    expect(panel.queryByText('Home')).toBeNull()
+    expect(panel.getByRole('slider')).toHaveAttribute('aria-valuetext','2:00:00 PM EST')
+    await fireEvent.click(panel.getByRole('button',{name:'Previous recorded instant'}))
+    expect(panel.getByRole('slider')).toHaveAttribute('aria-valuetext','1:00:00 PM EST')
+    await fireEvent.click(panel.getByRole('button',{name:'Time Machine'}))
+  }
+})
+
+it.each(['lock','close','archive','refresh'])('discards delayed owner JSON after %s',async(action)=>{
+  setup()
+  let release = () => {}
+  const pending = new Promise(resolve=>{release=()=>resolve(historyFixture())})
+  const json = vi.fn(()=>pending)
+  const get = vi.fn().mockResolvedValue({ok:true,status:200,json})
+  vi.stubGlobal('fetch', get)
+  render(Journal)
+  const panel = await openHistory()
+  await waitFor(()=>expect(json).toHaveBeenCalled())
+  if(action==='lock')window.dispatchEvent(new Event(ownerLockEvent))
+  if(action==='close')await fireEvent.click(panel.getByRole('button',{name:'Time Machine'}))
+  if(action==='archive')await fireEvent.change(screen.getByLabelText('Choose a date'),{target:{value:archive}})
+  if(action==='refresh')await fireEvent.click(screen.getByRole('button',{name:'Refresh'}))
+  expect(get.mock.calls[0][1].signal.aborted).toBe(true)
+  release()
+  await pending
+  await tick()
+  expect(screen.queryByText('Private sunset')).toBeNull()
+  expect(screen.queryByText('Home')).toBeNull()
+  if(action==='archive')expect(screen.queryByRole('button',{name:'Time Machine'})).toBeNull()
+  expect(get).toHaveBeenCalledTimes(1)
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('uses each opening time for the private read and preserves the original moment read time through rollover',async()=>{
+  setup({empty:true})
+  vi.setSystemTime(new Date(today+'T17:00:00Z')) // Indianapolis noon
+  const fixture = historyFixture()
+  fixture.scenes.items[0].timestamp = today+'T17:10:00Z'
+  const observed = fixture.checkpoints.items[0]
+  observed.timestamp = today+'T17:20:00.012345Z'
+  const get = vi.fn().mockImplementation(async()=>({ok:true,status:200,json:async()=>fixture}))
+  vi.stubGlobal('fetch',get)
+  render(Journal)
+  const button = await screen.findByRole('button',{name:'Time Machine'})
+  vi.setSystemTime(new Date(today+'T17:30:00Z'))
+  const panel = await openHistory()
+  await panel.findByText('Private sunset')
+  const slider = panel.getByRole('slider')
+  expect(slider).toHaveAttribute('aria-valuetext','12:20:00.012345 PM EST')
+  expect(panel.getByText(/requested on 2026-11-30 at 12:00 PM EST/)).toBeInTheDocument()
+  await fireEvent.click(button)
+  observed.timestamp = '2026-12-01T04:59:59.999999Z'
+  vi.setSystemTime(new Date('2026-12-01T05:02:00Z'))
+  const reopened = await openHistory()
+  await reopened.findByText('Private sunset')
+  expect(reopened.getByRole('slider')).toHaveAttribute('aria-valuetext','11:59:59.999999 PM EST')
+  expect(get.mock.calls.map(call=>call[0])).toEqual(Array(2).fill('/api/journal/history/'+today))
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('marks the synthetic end boundary plainly and leaves Away activity unreported', async()=>{
+  setup({empty:true})
+  const fixture = {
+    date:yesterday, scenes:{items:[],truncated:false},
+    checkpoints:{items:[{timestamp:yesterday+'T18:00:00Z',state:{house:'away',activity:null}}],truncated:false},
+  }
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:true,status:200,json:async()=>fixture}))
+  render(Journal)
+  await screen.findByRole('button',{name:'Time Machine'})
+  await fireEvent.change(screen.getByLabelText('Choose a date'),{target:{value:yesterday}})
+  const panel = await openHistory()
+  await panel.findByText('Away')
+  expect(panel.getByText('Activity not reported')).toBeInTheDocument()
+  const slider = panel.getByRole('slider')
+  await fireEvent.input(slider,{target:{value:'1440'}})
+  expect(slider).toHaveAttribute('aria-valuetext','End of day')
+  expect(panel.queryByText(/999999/)).toBeNull()
 })

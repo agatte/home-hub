@@ -1,5 +1,6 @@
 <script>
   import { onMount } from 'svelte'
+  import JournalTimeMachine from '$lib/components/JournalTimeMachine.svelte'
   import { BookOpen, CalendarDays, Lightbulb, Music, Activity, RefreshCw, ChevronLeft, ChevronRight } from 'lucide-svelte'
   import { apiGet, apiPost } from '$lib/api.js'
   import { JOURNAL_DAYS, JOURNAL_FEEDS, journalLocalDate, shiftJournalDate, journalYesterday, journalDateLabel, journalMomentTime, journalDayBounds, compareJournalInstants, readJournalDay } from '$lib/quietAtlas/journalMoments.js'
@@ -19,6 +20,7 @@
   let filter = 'all'
   let visibleLimit = 12
   let momentsRequest = 0
+  let momentsReadAt = 0
   let summaryRequest = 0
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let midnightTimer
@@ -98,6 +100,7 @@
     momentsLoading=recentDates.includes(date)
     if(!momentsLoading)return
     const bounds = journalDayBounds(date)
+    momentsReadAt = Date.now()
     const reports = await Promise.all(JOURNAL_FEEDS.map(feed=>readJournalDay(apiGet,feed.kind,bounds,current)))
     if(current()){feeds=reports;momentsLoading=false}
   }
@@ -228,6 +231,12 @@
       <button type="button" class="icon-button" aria-label="Newer journal day" disabled={busy||activeIndex<=0} on:click={()=>selectDate(dates[activeIndex-1])}><ChevronRight size={20} aria-hidden="true"/></button>
     </div>
   </section>
+
+  {#if inRecentWindow && !momentsLoading}
+    {#key momentsRequest}
+      <JournalTimeMachine date={activeDate} {feeds} {momentsReadAt}/>
+    {/key}
+  {/if}
 
   <section class="moments-section" aria-labelledby="moments-title" aria-busy={momentsLoading}>
     <div class="section-head"><div><p class="eyebrow">RECORDED HISTORY</p><h2 id="moments-title">Moments of the day</h2></div>
