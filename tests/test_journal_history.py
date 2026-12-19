@@ -111,6 +111,7 @@ async def test_stale_disabled_contradictory_unknown_and_malformed_break_the_reco
     invalid = [
         {"apartment_away": 0}, {"sleeping_active": None}, {"effective_mode": "idle"},
         {"effective_mode": "sleeping"}, {"effective_mode": "away", "apartment_away": 1},
+        {"apartment_away": True, "effective_mode": "away", "sleeping_active": 0},
         {"apartment_away": True}, {"effective_mode": "winding_down"}, {"version": "v2"},
         {"decision_pipeline_health": {"status": "healthy", "freshness": "stale"}},
         {"decision_pipeline_health": {"status": "disabled", "freshness": "fresh"}},
@@ -186,3 +187,42 @@ async def test_existing_owner_guard_no_store_window_and_revocation(monkeypatch):
         assert response.status_code == 403 and "private" not in response.text
         assert (await client.post(url, headers=FETCH)).status_code == 405
         assert len(reads) == 2
+
+
+@pytest.mark.parametrize(("mode", "source", "category", "flag"), [
+    ("relax", "physical_context_relax", "automatic_relax", False),
+    ("gameday", "gameday:auto", "game_schedule", True),
+    ("pregameday", "gameday:auto:pregame", "game_schedule", True),
+    ("pregameday", "gameday:auto:synthetic:pregame", "game_test", True),
+    ("social", "guest", "guest", True),
+    ("working", "api:secret", "override", True),
+    ("away", "api:awake", None, True),
+    ("away", "api:asleep", None, True),
+])
+async def test_producer_to_journal_preserves_gate_without_claiming_person(session, mode, source, category, flag):
+    from backend.services.living_room_context import (
+        LivingRoomDecisionGate, LivingRoomDecisionRecorder, LivingRoomSnapshotBuilder,
+    )
+
+    held = ("sleeping" if source == "api:asleep" else "working") if mode == "away" else mode
+    builder = LivingRoomSnapshotBuilder(
+        latitude_configured=lambda: False, camera_status=dict, presence_sources=dict,
+        living_room_lux=dict, hue_status=dict, weather_status=dict, sonos_status=dict,
+        activity_context=lambda: {"effective_mode": mode, "effective_source": "manual"},
+        policy_context=lambda: {
+            "manual_mode_active": True, "manual_mode_source": source, "manual_mode": held,
+            "apartment_away": mode == "away", "sleeping_active": held == "sleeping",
+        },
+        ownership_context=dict, pipeline_status=lambda: {"enabled": True}, mood_status=dict,
+    )
+    gate = LivingRoomDecisionGate(builder, LivingRoomDecisionRecorder(session))
+    envelope = await gate.evaluate()
+    when = datetime.fromisoformat(envelope.snapshot.evaluated_at)
+    await seed(session, scene(when, "Guest preset", "guest"))
+    result = await history.read_history(when.astimezone(history.TZ).date(), when)
+    assert "secret" not in str(result)
+    assert result["scenes"]["items"][0]["source"] == "guest"
+    assert result["checkpoints"]["items"][0]["state"] == dict(
+        house="away" if mode == "away" else "home", activity=None if mode == "away" else mode,
+        source=category, mode_override=flag, light_override=False,
+    )

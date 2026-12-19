@@ -12,8 +12,8 @@ _SCENE_LIMIT = 200
 _CHECKPOINT_LIMIT = 500
 _VERSION = "living_room_capability_snapshot.v1"
 _BEHAVIOR = "living_room_scene_curator_shadow_eligibility"
-_ACTIVITIES = {"general", "working", "gaming", "watching", "cooking", "relax", "social", "gameday"}
-_SOURCES = {"process", "ambient", "automation", "time_of_day", "manual", "pc_agent"}
+_ACTIVITIES = {"general", "working", "gaming", "watching", "cooking", "relax", "social", "gameday", "pregameday"}
+_SOURCES = {"process", "ambient", "automation", "time_of_day", "pc_agent"}
 
 
 def _stamp(value: datetime) -> str:
@@ -23,7 +23,7 @@ def _stamp(value: datetime) -> str:
 
 def _scene(row) -> dict:
     source = row.source
-    if source not in {"preset", "custom", "bridge", "atmosphere"}:
+    if source not in {"preset", "custom", "bridge", "atmosphere", "guest"}:
         # Request tags can contain network addresses or arbitrary text.
         source = next((tag for tag in ("alexa", "ios_shortcut", "api")
                        if isinstance(source, str) and source.startswith(tag + ":")), None)
@@ -52,6 +52,7 @@ def _checkpoint_query():
         field("effective_source").label("source"),
         flag("apartment_away").label("away"),
         flag("sleeping_active").label("sleeping"),
+        field("manual_mode_override.source").label("override_source"),
         flag("manual_mode_override.present").label("mode_flag"),
         flag("manual_mode_override.authoritative").label("authoritative"),
         field("manual_mode_override.status").label("mode_status"),
@@ -70,7 +71,9 @@ def _checkpoint(row) -> dict:
             or row.status != "healthy" or row.freshness != "fresh"):
         return result
 
-    if (row.away, row.sleeping, row.mode) == ("true", "false", "away"):
+    # A hard Away hold outranks a still-held Sleeping mode. These flags
+    # are sampled independently, and neither admits a missing/numeric value.
+    if row.away == "true" and row.mode == "away" and row.sleeping in {"true", "false"}:
         house, activity = "away", None
     elif (row.away, row.sleeping, row.mode) == ("false", "true", "sleeping"):
         house, activity = "sleeping", None
@@ -84,10 +87,23 @@ def _checkpoint(row) -> dict:
     flags = {"true": True, "false": False}
     mode_valid = (row.authoritative == "true" and row.mode_status == "healthy"
                   and row.mode_freshness == "not_applicable" and row.stale_fallback == "false")
+    # The engine calls the override path "manual" even for automation.
+    # The recorded flag describes that gate, never the person who acted.
+    source = row.source if row.source in _SOURCES else None
+    if row.source == "manual":
+        source = "override"
+        if mode_valid:
+            source = {
+                "physical_context_relax": "automatic_relax",
+                "gameday:auto": "game_schedule",
+                "gameday:auto:pregame": "game_schedule",
+                "gameday:auto:synthetic:pregame": "game_test",
+                "guest": "guest",
+            }.get(row.override_source, "override")
     result["state"] = {
         "house": house,
         "activity": activity,
-        "source": row.source if row.source in _SOURCES else None,
+        "source": None if house == "away" else source,
         "mode_override": flags.get(row.mode_flag) if mode_valid else None,
         "light_override": flags.get(row.light_flag) if row.light_freshness == "not_applicable" else None,
     }
