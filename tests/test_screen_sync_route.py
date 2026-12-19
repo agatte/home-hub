@@ -2294,3 +2294,46 @@ async def test_evening_neutral_does_not_replace_cinematic_context_370(desk_fill_
 @pytest.mark.parametrize("light", ["2", "5"])
 async def test_evening_neutral_final_bridge_receipt_370(desk_fill_rig, change, monkeypatch, rgb, light):
     await test_diffuse_fill_at_final_hue_acceptance(desk_fill_rig, change, monkeypatch, rgb, period="evening", light=light)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prior_hold", [True, False])
+async def test_fallback_lamps_do_not_inherit_another_sources_video_on_pause(monkeypatch, prior_hold):
+    hue = _FakeHue()
+    sync = ScreenSyncService(hue_service=hue, target_light_ids=["2", "5"])
+    now = datetime.now(timezone.utc)
+
+    class Wall(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(screen_sync_module, "datetime", Wall)
+    desktop = _make_request(_owned_watching_engine("desktop"), sync)
+    laptop = _make_request(_owned_watching_engine("latitude"), sync)
+
+    async def frame(source, media=True):
+        return await receive_screen_color(
+            ScreenColorReport(r=255, g=180, b=80, source=source, foreground_media=media),
+            laptop if source == "laptop" else desktop,
+        )
+
+    if prior_hold:
+        assert (await frame("desktop"))["applied"]
+        await frame("desktop", False)
+        assert sync.held_owned_light_ids() == {"2", "5"}
+    assert (await frame("laptop"))["applied"]
+    assert sync.last_source == "laptop"
+    acknowledged = sync.last_color_at
+    hue.calls.clear()
+    for _ in range(11):
+        now += timedelta(seconds=2)
+        assert not (await frame("desktop", False))["applied"]
+        assert not sync.held_owned_light_ids()
+    assert sync.last_color_at == acknowledged
+    assert not sync.fresh_owned_light_ids() and not hue.calls
+    assert (await frame("desktop"))["applied"]
+    for _ in range(11):
+        now += timedelta(seconds=2)
+        await frame("desktop", False)
+        assert sync.held_owned_light_ids() == {"2", "5"}

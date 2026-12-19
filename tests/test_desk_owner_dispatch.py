@@ -132,6 +132,7 @@ def runtime(mode='watching'):
     e = ENGINE['AutomationEngine'].__new__(ENGINE['AutomationEngine'])
     e.current_mode = mode
     e._enabled = True
+    e.is_dnd_active = lambda: False
     for name in ('_external_off_detected', '_away_hold', '_host_return_hold', '_gaming_scene_transition_pending'):
         setattr(e, name, False)
     for name in ('_active_scene_override_key', '_gaming_scene_override', '_active_effect_name'):
@@ -291,7 +292,7 @@ class DeskOwnerDispatch(unittest.IsolatedAsyncioTestCase):
             APP['mode_apply_epoch'].reset(token)
 
     async def test_screen_sync_lease_revocation(self):
-        for change in ('unchanged', 'expiry', 'same-mode-ABA', 'manual'):
+        for change in ('unchanged', 'expiry', 'same-mode-ABA', 'manual', 'dnd'):
             e, _, b, t = runtime()
             lease = b.authority.issue('screen_sync', ['2'])
             t.release.clear()
@@ -311,6 +312,8 @@ class DeskOwnerDispatch(unittest.IsolatedAsyncioTestCase):
                     b.authority.invalidate()
                 if change == 'manual':
                     e.manual_light_overrides['2'] = object()
+                if change == 'dnd':
+                    e.is_dnd_active = lambda: True
                 t.release.set()
                 self.assertEqual(await asyncio.wait_for(task, 2), change == 'unchanged')
                 self.assertEqual(len(t.calls), int(change == 'unchanged'))

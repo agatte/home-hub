@@ -35,6 +35,7 @@ from functools import wraps
 from pathlib import Path
 import sys
 import time
+from copy import copy
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
@@ -427,7 +428,9 @@ def _leased_frame(method):
     @wraps(method)
     async def guarded(self, *args, **kwargs):
         final_guard = kwargs.pop("final_guard", None)
+        watching_ceiling = kwargs.pop("watching_ceiling", None)
         incoming_lease = kwargs.pop("authority_lease", None)
+        sequence = kwargs.pop("frame_sequence", None)
         desk_neutral_page = kwargs.pop("desk_neutral_page", False)
         physical_acceptance = kwargs.pop("physical_acceptance", None)
         desk_ct_claim_current = kwargs.pop("desk_ct_claim_current", None)
@@ -447,8 +450,11 @@ def _leased_frame(method):
         if (evening_ct and self._authority_validator is not None
             and (physical_acceptance is None or not callable(desk_ct_claim_current))):
             return False
-        self.invalidate_pending_frames([light_id])
-        sequence = self._frame_sequence_by_light[light_id]
+        if sequence is None:
+            self.invalidate_pending_frames([light_id])
+            sequence = self._frame_sequence_by_light[light_id]
+        elif self._frame_sequence_by_light.get(light_id) != sequence:
+            return False
         mode = bound.arguments.get("mode", "watching" if method.__name__ == "apply_watching_daylight" else "gaming")
         source = bound.arguments.get("source", "desktop")
         authority = self._transition_boundary.authority
@@ -456,37 +462,82 @@ def _leased_frame(method):
         accepted_at = self._frame_clock()
 
         async def apply_locked():
+            cap_receipt = None
+
             def eligible():
-                return (
+                nonlocal cap_receipt
+                if not (
                     not lease.intent_only and authority.valid(lease)
                     and self._frame_sequence_by_light.get(light_id) == sequence
                     and 0 <= self._frame_clock() - accepted_at < SCREEN_SYNC_FRESH_SECONDS
                     and (self._authority_validator is None or self._authority_validator(lease, light_id, mode, source))
                     and (final_guard is None or final_guard())
                     and (physical_acceptance is None or physical_acceptance.current())
-                )
+                ):
+                    return False
+                if watching_ceiling is not None and eligible.brightness is not None:
+                    cap, cap_receipt, cutoff = watching_ceiling(light_id, eligible.brightness)
+                    if eligible.brightness > cap:
+                        return False
+                    # Never renew or mutate the original physical evidence.
+                    # Carry the earlier strict cutoff into the raw commit.
+                    if physical_acceptance is not None:
+                        cap_receipt = copy(physical_acceptance)
+                    if cap_receipt is not None:
+                        prior = cap_receipt.conflict_not_after
+                        cap_receipt.conflict_not_after = cutoff if prior is None else min(prior, cutoff)
+                        return cap_receipt.current()
+                return True
+
+            eligible.brightness = None
             if not eligible():
                 return False
 
             if physical_acceptance is not None:
                 authority.bind_source_gate(physical_acceptance.source_context)
+
+            def accept_publication():
+                # A current projector cap cannot replace the original Desk
+                # receipt, renew its deadline or authorize a brighter target.
+                guard = cap_receipt if cap_receipt is not None else physical_acceptance
+                if guard is not None:
+                    return guard.commit(authority, lease, light_id, None, False)
+                with authority.publication_gate():
+                    return True if authority._valid_raw(lease) else None
+
+            if physical_acceptance is not None or watching_ceiling is not None:
+                eligible.accept_publication = accept_publication
+
+            # Only the native worker can prove that a failed call never
+            # reached the bridge. Other adapters are uncertain on entry.
+            if mode == "watching" and light_id in self._last_sent_state:
+                from backend.services.hue_service import HueService
+
+                hue = self._hue
+                native = (
+                    type(hue) is HueService and hue._transition_boundary is self._transition_boundary
+                    and getattr(hue.set_light, "__func__", None) is HueService.set_light
+                    and getattr(hue._safe_call, "__func__", None) is HueService._safe_call
+                )
+                if native:
+                    eligible.dispatched = False
+
+            # Native Watching frames have a second, on-loop acceptance
+            # after worker preflight. A pause or newer frame can still
+            # revoke the whole pending request before any bridge mutation.
+            if physical_acceptance is not None or mode == "watching":
                 consumed = False
+
                 def accept():
                     nonlocal consumed
-                    if consumed:
+                    if consumed or self._frame_sequence_by_light.get(light_id) != sequence:
                         return None
                     consumed = True
-                    # Keep the exact current frame lease, including its normal
-                    # owner checks above; no new writer or fallback retry.
-                    return physical_acceptance.commit(
-                        authority, lease, light_id, None, False,
-                    )
+                    receipt = accept_publication()
+                    eligible.dispatched = receipt is not None
+                    return receipt
+
                 eligible.accept_command = accept
-                def accept_publication():
-                    return physical_acceptance.commit(
-                        authority, lease, light_id, None, False,
-                    )
-                eligible.accept_publication = accept_publication
 
             def refresh_lease():
                 nonlocal lease
@@ -832,9 +883,12 @@ class ScreenSyncService:
         """Most recent accepted screen-sync frame for each managed light."""
         return dict(self._last_color_at_by_light)
 
-    def _record_source_write(self, source: str, light_id: str) -> bool:
+    def _record_source_write(self, source: str, light_id: str, *, target=None) -> bool:
         frame = self._frame_guard.get()
         if frame is not None:
+            # A no-write deadband refresh keeps the actual previous level.
+            if target is None:
+                frame[0].brightness = self._last_sent_state.get(light_id, {}).get("bri")
             if not frame[0]():
                 return False
             accept = getattr(frame[0], "accept_publication", None)
@@ -860,11 +914,18 @@ class ScreenSyncService:
             authority.record_screen_sync_continuation(light_id)
         else:
             authority.invalidate([light_id])
+        if target is not None:
+            self._last_sent_state[light_id] = target
         self._last_color_at = observed_at
         self._last_source = source
         self._last_color_at_by_source[source] = observed_at
         self._last_color_at_by_light[light_id] = observed_at
         self._last_frame_kind_by_light[light_id] = (source, frame[2] if frame is not None else None)
+        # A fallback fixture may receive live video from either device.
+        # An accepted replacement ends the other source's pause claim.
+        for key in tuple(self._hold_refreshed_at):
+            if key[1] == light_id and key[0] != source:
+                self._hold_refreshed_at.pop(key)
         if frame is not None and frame[5] is not None:
             self._desk_ct_guard_by_light[light_id] = frame[5]
         else:
@@ -903,6 +964,18 @@ class ScreenSyncService:
                 self.invalidate_pending_frames([light_id])
                 self.supersede_light(light_id)
 
+    def _continuing_watching_hold(self, source: str, light_id: str, now: datetime) -> bool:
+        previous = self._hold_refreshed_at.get((source, light_id))
+        return (
+            source in {"desktop", "laptop"}
+            and self._last_frame_kind_by_light.get(light_id) in {
+                (source, "apply_color"), (source, "apply_watching_daylight"),
+            }
+            and previous is not None
+            and 0 <= (now - previous).total_seconds() < SCREEN_SYNC_FRESH_SECONDS
+            and not any(lid == light_id and owner != source for owner, lid in self._hold_refreshed_at)
+        )
+
     def refresh_watching_hold(self, source: str, light_ids: list[str]) -> None:
         """Keep last valid media targets authoritative during sticky Watching.
 
@@ -913,27 +986,30 @@ class ScreenSyncService:
         """
         # A newer non-media frame revokes queued color work even before a lamp
         # has any acknowledged target to hold. This does not acquire ownership.
-        self._revoke_ineligible_desk_ct_targets()
+        # A pause can extend a live target, never reclaim an expired one
+        # solely from the delivery cache after a gap in screen reports.
+        fresh = self.fresh_owned_light_ids()
         self.invalidate_pending_frames(light_ids)
         now = datetime.now(timezone.utc)
         for light_id in light_ids:
-            if light_id in self._targets and light_id in self._last_sent_state:
-                previous_at = self._hold_refreshed_at.get((source, light_id))
+            if light_id in fresh and light_id in self._targets and light_id in self._last_sent_state:
                 kind = self._last_frame_kind_by_light.get(light_id)
-                continuing = (
-                    source in {"desktop", "laptop"}
-                    and kind in {(source, "apply_color"), (source, "apply_watching_daylight")}
-                    and previous_at is not None
-                    and 0 <= (now - previous_at).total_seconds() < SCREEN_SYNC_FRESH_SECONDS
-                    and not any(lid == light_id and held_source != source
-                                for held_source, lid in self._hold_refreshed_at)
-                )
                 authority = self._transition_boundary.authority
-                if continuing:
+                if kind is None or kind[0] != source:
+                    # Competing intent revokes a queued owner request but
+                    # cannot inherit a different source's held color.
+                    authority.invalidate([light_id])
+                    continue
+                if self._continuing_watching_hold(source, light_id, now):
                     authority.record_screen_sync_continuation(light_id)
                 else:
                     authority.invalidate([light_id])
                 self._hold_refreshed_at[(source, light_id)] = now
+
+    def reserve_pending_frames(self, light_ids: list[str]) -> dict[str, int]:
+        """Order all targets together, without claiming light ownership."""
+        self.invalidate_pending_frames(light_ids)
+        return {lid: self._frame_sequence_by_light[lid] for lid in light_ids}
 
     def invalidate_pending_frames(self, light_ids: list[str]) -> None:
         """Replace/cancel producer work without acquiring physical ownership."""
@@ -975,9 +1051,20 @@ class ScreenSyncService:
         for light_id, observed_at in list(self._last_color_at_by_light.items()):
             age = (now - observed_at).total_seconds()
             if age < -2.0 or age >= SCREEN_SYNC_FRESH_SECONDS:
-                self._transition_boundary.authority.invalidate([light_id])
+                # The original color expires even if a continuous same-source
+                # pause still owns its target. Retain only the kind needed to
+                # validate that hold, never a new color or capture timestamp.
+                kind = self._last_frame_kind_by_light.get(light_id)
+                if (
+                    age >= SCREEN_SYNC_FRESH_SECONDS and kind is not None
+                    and light_id in self._last_sent_state
+                    and self._continuing_watching_hold(kind[0], light_id, now)
+                ):
+                    self._transition_boundary.authority.record_screen_sync_continuation(light_id)
+                else:
+                    self._transition_boundary.authority.invalidate([light_id])
+                    self._last_frame_kind_by_light.pop(light_id, None)
                 self._last_color_at_by_light.pop(light_id, None)
-                self._last_frame_kind_by_light.pop(light_id, None)
 
         # Preserve per-light freshness without letting a desktop L2/L5 frame
         # refresh laptop-capable L1/L3/L4 ownership.
@@ -1093,38 +1180,74 @@ class ScreenSyncService:
             return None
         return self.authoritative_state(light_id)
 
-    async def _set_light_serialized(self, light_id: str, state: dict) -> bool:
+    async def _set_light_serialized(
+        self, light_id: str, state: dict, *, watching_source: str | None = None,
+    ) -> bool:
         """Validate immediately before mutation; publish inside the same lock."""
         if not self._transition_boundary.held_by_current_task:
             raise RuntimeError("ScreenSync write requires a leased frame boundary")
         frame = self._frame_guard.get()
-        if frame is None or not frame[0]():
+        if frame is None:
             return False
+        if watching_source is not None:
+            frame[0].brightness = state["bri"]
+        if not frame[0]():
+            return False
+        previous = self._last_sent_state.get(light_id)
+        stamp = self._last_color_at_by_light.get(light_id)
+        entered = published = False
+
+        def send():
+            nonlocal entered
+            entered = True
+            return self._hue.set_light(light_id, state)
+
+        def unchanged():
+            # A pause may extend the original color beyond its own expiry.
+            # It cannot turn an uncertain target into a new physical receipt.
+            current_stamp = self._last_color_at_by_light.get(light_id)
+            return (
+                self._last_sent_state.get(light_id) is previous
+                and (current_stamp is stamp or current_stamp is None)
+            )
+
+        def disputed():
+            return entered and getattr(frame[0], "dispatched", True) and unchanged()
+
         try:
             success = await self._transition_boundary.run_write(
-                lambda: self._hue.set_light(light_id, state), validator=frame[0],
-                light_ids=[light_id],
+                send, validator=frame[0], light_ids=[light_id],
             )
+            if success is not True:
+                return False
+            # Acknowledgement is a physical mutation, not new semantic ownership.
+            current = frame[0]()
+            self._transition_boundary.authority.invalidate([light_id], intent=False)
+            if not current:
+                if watching_source is None:
+                    self._drop_physical_claim(light_id)
+                return False
+            frame[1]()  # Continue under our own acknowledged write.
+            if watching_source is not None and (
+                not unchanged() or not self._record_source_write(
+                    watching_source, light_id, target=self._stable_target(state),
+                )
+            ):
+                return False
+            published = True
+            return True
         except asyncio.CancelledError:
-            self.supersede_light(light_id)
-            if self._cancelled_write_notifier is not None:
-                self._cancelled_write_notifier([light_id])
+            if watching_source is None or disputed():
+                self.supersede_light(light_id)
+                if self._cancelled_write_notifier is not None:
+                    self._cancelled_write_notifier([light_id])
             raise
-        # Stronger synchronous intent can be published while bridge I/O awaits.
-        # The physical write may already have happened, but it earns no freshness.
-        if success is not True:
-            return False
-        current = frame[0]()
-        # The bridge mutation itself is an acknowledgement, not new semantic
-        # ownership. Accepted frames publish ownership in _record_source_write.
-        self._transition_boundary.authority.invalidate([light_id], intent=False)
-        if not current:
-            # The stale command may nevertheless have reached the bridge. Old
-            # dedup/freshness caches can no longer prove physical state.
-            self._drop_physical_claim(str(light_id))
-            return False
-        frame[1]()  # Continue acknowledgement under our own successful write.
-        return True
+        finally:
+            # False, cancellation and a rejected publication can all follow
+            # a real write. Retire only the contested prior sample. Never
+            # retry or remove another lamp's or a newer owner's receipt.
+            if watching_source is not None and not published and disputed():
+                self._drop_physical_claim(light_id)
 
     def set_lighting_authority_validator(self, boundary, validator) -> None:
         self._transition_boundary = boundary
@@ -1351,15 +1474,11 @@ class ScreenSyncService:
             "ct": ct,
             "bri": bri,
             "transitiontime": self._transitiontime_for("watching", period),
-        })
+        }, watching_source=source)
         if success is not True:
             return False
         self._last_daylight_state[light_id] = {"ct": ct, "bri": bri}
-        # Publish CT targets to the same hold/reconciliation record as HSB.
-        self._last_sent_state[light_id] = {"ct": ct, "bri": bri}
         self._last_bri[light_id] = float(bri)
-        if not self._record_source_write(source, light_id):
-            return False
         await self._maybe_log_adjustment(
             light_id, None, None, bri, "watching",
             trigger="screen_sync_daylight", ct=ct,
@@ -1445,20 +1564,21 @@ class ScreenSyncService:
         if max_step is not None and last_bri > 0.0:
             br = max(last_bri - max_step, min(last_bri + max_step, br))
         sh, ss, sb = self._smooth(
-            light_id, h, s, br, alpha=self._smoothing_alpha_for(mode, period),
+            light_id, h, s, br, alpha=self._smoothing_alpha_for(mode, period), publish=False,
         )
-        # Neutral white composition releases vivid history immediately; keep
-        # brightness easing so a page switch does not produce a room-light pop.
+        # A neutral white page releases vivid history immediately. Respect
+        # the current physical cap even when transitioning from brighter Desk.
         frame = self._frame_guard.get()
         if frame is not None and frame[3]:
             ss = min(ss, float(s))
+        sb = min(sb, float(max_bri))
+
+        def publish_sample() -> None:
+            # Only accepted frames, including deadband refreshes, advance EMA.
+            self._last_hue[light_id] = sh
             self._last_sat[light_id] = ss
-        if sb > max_bri:
-            sb = float(max_bri)
-            # The physical write and the EMA state must agree. Otherwise the
-            # next frame can keep easing out of a stale brighter context and
-            # repeatedly challenge the newly-lower projector cap.
             self._last_bri[light_id] = sb
+
         ih, isat, ibri = int(sh), int(ss), int(sb)
         last_sent = self._last_sent_state.get(light_id)
         if (
@@ -1471,19 +1591,20 @@ class ScreenSyncService:
             and abs(last_sent.get("bri", ibri) - int(br)) < 2
             and self._within_deadband(last_sent, ih, isat, ibri, mode, period)
         ):
-            return self._record_source_write(source, light_id)
+            if not self._record_source_write(source, light_id):
+                return False
+            publish_sample()
+            return True
         success = await self._set_light_serialized(light_id, {
             "on": True,
             "hue": ih,
             "sat": isat,
             "bri": ibri,
             "transitiontime": self._transitiontime_for(mode, period),
-        })
+        }, watching_source=source)
         if success is not True:
             return False
-        self._last_sent_state[light_id] = {"hue": ih, "sat": isat, "bri": ibri}
-        if not self._record_source_write(source, light_id):
-            return False
+        publish_sample()
         await self._maybe_log_adjustment(light_id, ih, isat, ibri, mode)
         return True
 
@@ -1579,7 +1700,7 @@ class ScreenSyncService:
 
     def _smooth(
         self, light_id: str, h: float, s: float, b: float,
-        alpha: Optional[float] = None,
+        alpha: Optional[float] = None, *, publish: bool = True,
     ) -> tuple[float, float, float]:
         """Apply EMA smoothing with hue-wrap handling for the given light."""
         if alpha is None:
@@ -1600,9 +1721,10 @@ class ScreenSyncService:
         smoothed_s = last_s + alpha * (s - last_s)
         smoothed_b = last_b + alpha * (b - last_b)
 
-        self._last_hue[light_id] = smoothed_h
-        self._last_sat[light_id] = smoothed_s
-        self._last_bri[light_id] = smoothed_b
+        if publish:
+            self._last_hue[light_id] = smoothed_h
+            self._last_sat[light_id] = smoothed_s
+            self._last_bri[light_id] = smoothed_b
 
         return (smoothed_h, smoothed_s, smoothed_b)
 
