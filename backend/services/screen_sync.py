@@ -427,6 +427,7 @@ def _leased_frame(method):
     @wraps(method)
     async def guarded(self, *args, **kwargs):
         final_guard = kwargs.pop("final_guard", None)
+        watching_ceiling = kwargs.pop("watching_ceiling", None)
         incoming_lease = kwargs.pop("authority_lease", None)
         sequence = kwargs.pop("frame_sequence", None)
         desk_neutral_page = kwargs.pop("desk_neutral_page", False)
@@ -460,25 +461,41 @@ def _leased_frame(method):
         accepted_at = self._frame_clock()
 
         async def apply_locked():
+            cap_receipt = None
+
             def eligible():
-                return (
+                nonlocal cap_receipt
+                if not (
                     not lease.intent_only and authority.valid(lease)
                     and self._frame_sequence_by_light.get(light_id) == sequence
                     and 0 <= self._frame_clock() - accepted_at < SCREEN_SYNC_FRESH_SECONDS
                     and (self._authority_validator is None or self._authority_validator(lease, light_id, mode, source))
                     and (final_guard is None or final_guard())
                     and (physical_acceptance is None or physical_acceptance.current())
-                )
+                ):
+                    return False
+                if watching_ceiling is not None and eligible.brightness is not None:
+                    cap, cap_receipt = watching_ceiling(light_id)
+                    return eligible.brightness <= cap and (cap_receipt is None or cap_receipt.current())
+                return True
+
+            eligible.brightness = None
             if not eligible():
                 return False
 
             if physical_acceptance is not None:
                 authority.bind_source_gate(physical_acceptance.source_context)
 
-                def accept_publication():
-                    return physical_acceptance.commit(
-                        authority, lease, light_id, None, False,
-                    )
+            def accept_publication():
+                # A current projector cap cannot replace the original Desk
+                # receipt, renew its deadline or authorize a brighter target.
+                guard = physical_acceptance if physical_acceptance is not None else cap_receipt
+                if guard is not None:
+                    return guard.commit(authority, lease, light_id, None, False)
+                with authority.publication_gate():
+                    return True if authority._valid_raw(lease) else None
+
+            if physical_acceptance is not None or watching_ceiling is not None:
                 eligible.accept_publication = accept_publication
 
             # Only the native worker can prove that a failed call never
@@ -506,11 +523,7 @@ def _leased_frame(method):
                     if consumed or self._frame_sequence_by_light.get(light_id) != sequence:
                         return None
                     consumed = True
-                    if physical_acceptance is not None:
-                        receipt = accept_publication()
-                    else:
-                        with authority.publication_gate():
-                            receipt = True if authority._valid_raw(lease) else None
+                    receipt = accept_publication()
                     eligible.dispatched = receipt is not None
                     return receipt
 
@@ -863,6 +876,9 @@ class ScreenSyncService:
     def _record_source_write(self, source: str, light_id: str, *, target=None) -> bool:
         frame = self._frame_guard.get()
         if frame is not None:
+            # A no-write deadband refresh keeps the actual previous level.
+            if target is None:
+                frame[0].brightness = self._last_sent_state.get(light_id, {}).get("bri")
             if not frame[0]():
                 return False
             accept = getattr(frame[0], "accept_publication", None)
@@ -1161,7 +1177,11 @@ class ScreenSyncService:
         if not self._transition_boundary.held_by_current_task:
             raise RuntimeError("ScreenSync write requires a leased frame boundary")
         frame = self._frame_guard.get()
-        if frame is None or not frame[0]():
+        if frame is None:
+            return False
+        if watching_source is not None:
+            frame[0].brightness = state["bri"]
+        if not frame[0]():
             return False
         previous = self._last_sent_state.get(light_id)
         stamp = self._last_color_at_by_light.get(light_id)

@@ -3873,7 +3873,12 @@ class AutomationEngine:
             "Camera commit → re-apply mode=%s with overlay-aware overlay",
             mode,
         )
-        await self._apply_mode(mode, force_resend=True)
+        # The user may own the Activity. This particular refresh still
+        # originates at the camera and cannot outlive its physical context.
+        if mode == "watching" and self._manual_override:
+            await self._apply_mode(mode, force_resend=True, watching_refresh=True)
+        else:
+            await self._apply_mode(mode, force_resend=True)
 
     def _mode_transition_is_current(self, mode: str, revision: int) -> bool:
         """Check a committed owner epoch, including same-mode owner ABA."""
@@ -4934,7 +4939,12 @@ class AutomationEngine:
         # because we've just released the override and per-light overrides;
         # the cache may not reflect what's actually on the bridge.
         cleared_mode = self.current_mode
-        await self._apply_mode(cleared_mode, force_resend=True)
+        if cleared_mode == "watching" and (user_requested_auto or source.startswith("api:")):
+            # Auto is a direct owner decision, even while an existing DND
+            # or disabled state continues to block autonomous lighting.
+            await self._apply_mode(cleared_mode, force_resend=True, watching_refresh=False)
+        else:
+            await self._apply_mode(cleared_mode, force_resend=True)
         if not self._mode_transition_is_current(cleared_mode, clear_revision):
             return
         await self._broadcast_mode()
@@ -6157,7 +6167,9 @@ class AutomationEngine:
             self, presence, deadline, source_readings=(("desktop", desktop),),
         )}
 
-    async def _apply_mode(self, mode: str, *, force_resend: bool = False) -> None:
+    async def _apply_mode(
+        self, mode: str, *, force_resend: bool = False, watching_refresh: bool | None = None,
+    ) -> None:
         """Fence delegated static-mode Hue writes to their originating owner.
 
         The async task-scoped token follows existing _apply_state and effect
@@ -6189,7 +6201,9 @@ class AutomationEngine:
         # the same context check. Never replace a stricter physical receipt.
         watching_token = None
         receipts = {}
-        if inherited is None and mode == "watching" and not self._manual_override:
+        if watching_refresh is None:
+            watching_refresh = not self._manual_override
+        if inherited is None and mode == "watching" and watching_refresh:
             at_desk = self._current_zone_posture()[0] == "desk"
             if physical is None:
                 receipts = self._watching_context_receipts(at_desk)

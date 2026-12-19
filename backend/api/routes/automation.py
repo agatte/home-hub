@@ -851,6 +851,8 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
             if (light_id == "2" or evening_desk_neutral) and desk_fill_reading is not None and not desk_fill_eligible():
                 return False
             current_presence = getattr(request.app.state, "presence", None)
+            if frame_mode == "watching" and current_presence is not presence:
+                return False
             if frame_mode == "watching" and zone == "desk" and presence is not None:
                 bound_presence = getattr(engine, "_presence_fusion", None)
                 if isinstance(bound_presence, PresenceFusion) and bound_presence is not presence:
@@ -858,7 +860,7 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
                 # A fresh fill check may only tighten the original receipt.
                 if desk_context is not None and not desk_context.current():
                     return False
-                if current_presence is not presence or current_presence.latest_zone() != "desk":
+                if current_presence.latest_zone() != "desk":
                     return False
             if neutral_desk_page:
                 reader = getattr(current_presence, "get_source_reading", None)
@@ -991,19 +993,19 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
     # wired (boot / tests). During evening/night Watching, any non-Desk result
     # (including Bed with posture=None or an abstaining zone=None) uses the
     # projector-safe fail-darker envelope in ScreenSyncService.
-    camera = getattr(request.app.state, "camera_service", None)
-    if presence is not None:
+    def screen_position():
+        if presence is None:
+            camera = getattr(request.app.state, "camera_service", None)
+            return getattr(camera, "zone", None), getattr(camera, "posture", None)
         paired = getattr(type(presence), "latest_zone_posture", None)
         if callable(paired):
-            zone, posture = paired(presence)
-        elif isinstance(presence, PresenceFusion):
+            return paired(presence)
+        if isinstance(presence, PresenceFusion):
             snapshot = presence.get_status()
-            zone, posture = snapshot["zone"], snapshot["posture"]
-        else:
-            zone, posture = presence.latest_zone(), presence.latest_posture()
-    else:
-        zone = getattr(camera, "zone", None) if camera else None
-        posture = getattr(camera, "posture", None) if camera else None
+            return snapshot["zone"], snapshot["posture"]
+        return presence.latest_zone(), presence.latest_posture()
+
+    zone, posture = screen_position()
 
     # Time period drives the per-period cap/floor envelope so the lamps
     # dim alongside the room as evening rolls into night.
@@ -1155,6 +1157,23 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
     lux_mult = _bedroom_lux_multiplier(bedroom_lux)
     weather_condition = engine._get_current_weather_condition()
 
+    def watching_ceiling(light_id, *, daylight=False):
+        # Current policy can veto the original level, never raise or replace
+        # it. Bind this check only through the immediate raw commit. A fresh
+        # non-Desk update while queued is fine if the level is still safe.
+        receipt = None
+        if desk_context is None and isinstance(presence, PresenceFusion) and boundary is not None:
+            from backend.services.lighting_authority import DeskAcceptanceGuard
+
+            receipt = DeskAcceptanceGuard(engine, presence, float("inf"))
+        live_zone, live_posture = screen_position()
+        cap = sync.get_cap(
+            "watching", light_id, live_zone, live_posture, engine._get_time_period(),
+            1.0 if daylight else _bedroom_lux_multiplier(getattr(request.app.state, "bedroom_lux", None)),
+            None if daylight else engine._get_current_weather_condition(),
+        )
+        return cap, receipt
+
     # Per-light skip gate. A lamp may sit out a frame because the user
     # dragged its slider (manual_light_overrides) or because the LoL
     # champion service owns it mid-match.
@@ -1180,6 +1199,7 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
                 light_id,
                 period=period,
                 handoff_progress=handoff_progress,
+                watching_ceiling=partial(watching_ceiling, daylight=True),
                 physical_acceptance=desk_fill_acceptance if evening_desk_neutral else desk_context,
                 desk_ct_claim_current=(
                     partial(_evening_desk_ct_claim_current, request.app.state,
@@ -1213,6 +1233,7 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
                 authority_lease=frame_leases.get(light_id),
                 frame_sequence=sequences.get(light_id),
                 desk_neutral_page=neutral_desk_page,
+                watching_ceiling=watching_ceiling if frame_mode == "watching" else None,
                 desk_diffuse_fill=light_id == "2" and desk_fill_reading is not None,
                 physical_acceptance=(
                     desk_fill_acceptance if light_id == "2" and desk_fill_acceptance is not None

@@ -327,9 +327,24 @@ async def test_established_desktop_viewing_survives_desk_loss(trip, monkeypatch,
             assert trip.bridge._lights["5"]["bri"] <= 18
 
 
-async def test_same_desktop_watching_renewal_during_older_release_await(trip, monkeypatch):
-    await _depart(trip, dest="bed", renew=True)
+@pytest.mark.parametrize("deadline_first", [False, True])
+async def test_same_desktop_watching_renewal_during_older_release_await(
+    trip, monkeypatch, deadline_first,
+):
     engine = trip.engine
+    allow_deadline, finished = asyncio.Event(), asyncio.Event()
+    reconcile = engine._reconcile_desk_activity_from_physical_source
+
+    async def ordered_reconciliation():
+        if asyncio.current_task() is not engine._desk_authority_expiry_task:
+            return await reconcile()
+        await allow_deadline.wait()
+        result = await reconcile()
+        finished.set()
+        return result
+
+    monkeypatch.setattr(engine, "_reconcile_desk_activity_from_physical_source", ordered_reconciliation)
+    await _depart(trip, dest="bed", renew=True)
     await trip.tick(35, "bed")
     previous = engine._desk_activity_owner
     entered, resume = asyncio.Event(), asyncio.Event()
@@ -352,8 +367,14 @@ async def test_same_desktop_watching_renewal_during_older_release_await(trip, mo
     await asyncio.wait_for(entered.wait(), timeout=2)
     try:
         trip.now += timedelta(seconds=0.1)
+        assert previous is not None
+        if deadline_first:
+            allow_deadline.set()
+            engine._desk_authority_wakeup.set()
+            await asyncio.wait_for(finished.wait(), timeout=2)
+            assert engine._desk_activity_owner is None
         await _watch(trip)
-        assert engine._desk_activity_owner == previous
+        assert engine._desk_activity_owner == (None if deadline_first else previous)
         result = await route.receive_screen_color(
             ScreenColorReport(r=255, g=180, b=80, source="desktop", foreground_media=True), req,
         )
@@ -363,6 +384,7 @@ async def test_same_desktop_watching_renewal_during_older_release_await(trip, mo
     finally:
         resume.set()
     await pending
+    allow_deadline.set()
     assert engine._desk_activity_owner is None
     assert engine.current_mode == "watching"
     assert engine._last_process_semantic_by_device["desktop"] is accepted
@@ -1329,3 +1351,223 @@ async def test_uncertain_watching_write_retires_only_its_own_sample(
     assert not (await frame(False))["applied"]
     assert not sync.held_owned_light_ids()
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("stage", ["sample", "queue", "worker"])
+@pytest.mark.parametrize("change", ["legacy", "weak", "unchanged", "equal", "unknown", "night", "upright"])
+async def test_watching_vetoes_only_levels_above_the_current_cap(trip, monkeypatch, stage, change):
+    from backend.services.presence_fusion import PresenceReading
+
+    frame, sync, calls = await _night_video(trip, monkeypatch, ["2", "5"])
+    await trip.tick(1, "couch" if change == "legacy" else "bed", poll=False)
+    engine = trip.engine
+    period = "evening"
+    monkeypatch.setattr(engine, "_get_time_period", lambda now=None: period)
+    # Seed the real evening Watching baseline (30/15), including smoothing.
+    await engine.reapply_current_mode(force_resend=True)
+    calls.clear()
+    if change == "upright":
+        sync.set_cap_override("watching", "bed", "upright", 12)
+    if change == "equal":
+        sync.set_cap_override("watching", "bed", "reclined", 34, "2")
+        sync.set_cap_override("watching", "bed", "reclined", 16, "5")
+    changed = False
+
+    def publish():
+        nonlocal changed, period
+        changed = True
+        trip.now += timedelta(milliseconds=250)
+        fusion = trip.fusion
+        if change == "unknown":
+            fusion.invalidate_source("desktop")
+        elif change == "night":
+            period = "night"
+        elif change in {"unchanged", "upright"}:
+            fusion.on_observation(replace(
+                fusion.get_source_reading("desktop"), captured_at=trip.now,
+                posture="upright" if change == "upright" else None,
+            ))
+        else:
+            legacy = change == "legacy"
+            fusion.on_observation(PresenceReading(
+                source="latitude", captured_at=trip.now, face_present=True,
+                face_confidence=.92 if legacy else .30, detection_source="pose" if legacy else "face",
+                zone="bed" if legacy else "couch", posture="reclined",
+            ))
+
+    boundary = engine.lighting_transition_boundary
+    if stage == "sample":
+        fusion_type = type(trip.fusion)
+        reader = "latest_zone_posture" if hasattr(fusion_type, "latest_zone_posture") else "get_status"
+        original = getattr(fusion_type, reader)
+
+        def after_sample(fusion):
+            snapshot = original(fusion)
+            if not changed:
+                publish()
+            return snapshot
+
+        monkeypatch.setattr(fusion_type, reader, after_sample)
+    elif stage == "worker":
+        validate = boundary.validate_dispatch
+
+        def preflight(validator):
+            result = validate(validator)
+            if result[0] and not changed:
+                publish()
+            return result
+
+        monkeypatch.setattr(boundary, "validate_dispatch", preflight)
+    async with boundary.serialized():
+        pending = asyncio.create_task(frame(True, (249, 124, 49)))
+        await asyncio.sleep(0)
+        assert not pending.done()
+        if stage == "queue":
+            publish()
+    result = await pending
+    assert changed
+    expected = {
+        "legacy": {5: 17}, "weak": {5: 17}, "upright": {5: 17}, "equal": {2: 34},
+        "night": {2: 30, 5: 16} if stage == "sample" else {5: 17},
+    }.get(change, {2: 34, 5: 17})
+    assert [(lid, state["bri"]) for lid, state in calls] == list(expected.items())
+    assert result["lights"] == [str(lid) for lid in expected]
+    assert sync.fresh_owned_light_ids() == set(result["lights"])
+    if change in {"legacy", "weak", "equal"}:
+        assert engine._current_zone_posture() == ("bed", "reclined")
+    calls.clear()
+    assert (await frame(True, (5, 250, 31)))["lights"] == ["2", "5"]
+    for lid in ("2", "5"):
+        assert sync.fresh_authoritative_state(lid)["bri"] <= sync.get_cap(
+            "watching", lid, *engine._current_zone_posture(), period,
+        )
+
+
+@pytest.mark.parametrize("hour", [21, 23])
+@pytest.mark.parametrize("manual", [False, True])
+@pytest.mark.parametrize("lock", [None, "dnd", "disabled"])
+async def test_camera_recomposes_only_the_current_automatic_or_manual_watching_context(
+    trip, monkeypatch, hour, manual, lock,
+):
+    from backend.api import _guards
+    from backend.api.routes.camera import PresenceObservation, post_observation
+    from tests.test_ws_manual_light_guard import soft_latched_bridge
+
+    class Wall(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return trip.now.astimezone(tz)
+
+    monkeypatch.setattr(_guards, "datetime", Wall)
+    trip.start = trip.start.replace(hour=hour)
+    await trip.tick(0, "bed", poll=False)
+    engine = trip.engine
+    engine._dnd._persist = AsyncMock()
+    if manual:
+        assert await engine.set_manual_override("watching", source="api:fixture")
+    else:
+        await _watch(trip)
+    if lock == "dnd":
+        await engine.enable_dnd(1)
+    elif lock == "disabled":
+        engine.enabled = False
+    _, hue, _, calls = soft_latched_bridge.__wrapped__(monkeypatch)
+    engine._hue = hue
+    hue.set_transition_boundary(engine.lighting_transition_boundary)
+    req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        automation=engine, presence=trip.fusion,
+    )))
+
+    async def post(desk):
+        await post_observation(PresenceObservation(
+            source="desktop", captured_at=trip.now, face_present=desk,
+            detection_source="face" if desk else "pose", zone="desk" if desk else "bed",
+            pose_visible_landmarks=None if desk else 17,
+        ), req)
+
+    async with engine.lighting_transition_boundary.serialized():
+        trip.now += timedelta(seconds=1)
+        older = asyncio.create_task(post(True))
+        await asyncio.sleep(0)
+        assert trip.fusion.latest_zone() == "desk"
+        trip.now += timedelta(milliseconds=200)
+        newer = asyncio.create_task(post(False))
+        await asyncio.sleep(0)
+        assert trip.fusion.latest_zone() == "bed"
+        if lock is None:
+            assert not older.done() and not newer.done()
+    await asyncio.gather(older, newer)
+    assert engine._manual_override == manual and engine.current_mode == "watching"
+    if lock is None:
+        assert [cmd["bri"] for lid, cmd in calls if lid == 2] == [20]
+    else:
+        assert not calls
+
+
+@pytest.mark.parametrize("lock", ["dnd", "disabled"])
+@pytest.mark.parametrize("choice", ["auto", "watching", "revoked"])
+async def test_explicit_auto_restores_detected_watching_under_an_existing_lock(trip, choice, lock):
+    await trip.tick(0, "bed", poll=False)
+    engine = trip.engine
+    engine._dnd._persist = AsyncMock()
+    await _watch(trip)
+    assert await engine.set_manual_override("cooking", source="api:fixture")
+    assert trip.bridge._lights["3"]["on"]
+    if lock == "dnd":
+        await engine.enable_dnd(1)
+    else:
+        engine.enabled = False
+    req = route.Request({
+        "type": "http", "method": "POST", "path": "/override", "headers": [],
+        "app": SimpleNamespace(state=SimpleNamespace(automation=engine)), "client": ("fixture", 80),
+    })
+    trip.bridge.set_light.reset_mock()
+    async with engine.lighting_transition_boundary.serialized():
+        mode = "watching" if choice == "watching" else "auto"
+        task = asyncio.create_task(route.set_override(route.ManualOverride(mode=mode), req))
+        await asyncio.sleep(0)
+        if choice == "revoked":
+            assert not task.done()
+            engine._external_off_detected = True
+    await task
+    assert engine.current_mode == "watching" and engine._manual_override == (choice == "watching")
+    if choice == "revoked":
+        trip.bridge.set_light.assert_not_awaited()
+    else:
+        assert [cmd["bri"] for cmd in trip.commands("2")] == [20]
+        assert all([cmd["on"] for cmd in trip.commands(lid)] == [False] for lid in ("3", "4"))
+
+
+@pytest.mark.parametrize("hour,prior,current", [(20, [39, 21], [30, 18]), (22, [29, 17], [25, 15])])
+@pytest.mark.parametrize("cross", [False, True])
+async def test_period_veto_also_guards_a_deadband_refresh_without_retiring_the_hold(
+    trip, monkeypatch, hour, prior, current, cross,
+):
+    trip.start = trip.start.replace(hour=hour, minute=59, second=59, microsecond=900000)
+    frame, sync, calls = await _night_video(trip, monkeypatch, ["2", "5"])
+    await trip.engine.reapply_current_mode(force_resend=True)
+    bright = (240, 240, 240)
+    for n in range(12):
+        trip.now = trip.start + timedelta(milliseconds=6 * n)
+        assert (await frame(True, bright))["applied"]
+    await frame(False)
+    stamp = sync.last_color_at
+    sample = sync._last_bri.copy()
+    calls.clear()
+    async with trip.engine.lighting_transition_boundary.serialized():
+        # A legacy foreground report does not explicitly end the pause.
+        task = asyncio.create_task(frame(None, bright))
+        await asyncio.sleep(0)
+        assert not task.done()
+        trip.now = trip.start + timedelta(milliseconds=250 if cross else 90)
+    result = await task
+    assert result["applied"] != cross
+    assert [cmd["bri"] for _, cmd in calls] == ([] if cross or hour == 22 else prior)
+    assert sync.held_owned_light_ids() == {"2", "5"}
+    assert [sync.fresh_authoritative_state(lid)["bri"] for lid in ("2", "5")] == prior
+    if cross:
+        assert sync.last_color_at == stamp and sync._last_bri == sample
+        assert (await frame(True, bright))["lights"] == ["2", "5"]
+        assert [cmd["bri"] for _, cmd in calls] == current
+    else:
+        assert sync.last_color_at > stamp
