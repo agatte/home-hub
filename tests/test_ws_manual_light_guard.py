@@ -99,7 +99,10 @@ class Engine:
     async def recheck_manual_relight_power(self):
         return True
 
-    def mark_light_manual(self, lid, state, *, acknowledged_owner_manual=False, individual_fixture=False):
+    def mark_light_manual(
+        self, lid, state, *, acknowledged_owner_manual=False,
+        individual_fixture=False, linked_owner_request=False,
+    ):
         assert self._transition_boundary.held_by_current_task
         self.stamps.append((lid, dict(state)))
         self.manual_light_overrides.add(lid)
@@ -1685,6 +1688,57 @@ async def test_individual_receipt_extends_only_live_intent(soft_latched_bridge, 
     live = age in {"active", "due"}
     assert calls[-1] == (5, {"bri": 4, "on": power} if live else {"bri": 4})
     assert lamp["on"] == (power if live else not power)
+
+
+@pytest.mark.parametrize("source", [
+    "scene_readback", "service", "plain", "context_only", "takeover_only", "linked", "individual",
+])
+@pytest.mark.parametrize("power", [True, False])
+@pytest.mark.parametrize("edit", [{"bri": 4}, {"hue": 48300, "sat": 209}])
+async def test_individual_edit_inherits_only_acknowledged_owner_requests(
+    soft_latched_bridge, source, power, edit,
+):
+    from backend.api.routes.scenes import _snapshot_target
+
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._current_mode = "working"
+    engine._external_off_detected = False
+    lid = "3"
+    lamp = inventory[lid]["state"]
+    boundary = engine.lighting_transition_boundary
+    old = {"on": power, "bri": 180, "ct": 251}
+    # An unrelated mark must also retire an earlier, equal-valued owner request.
+    assert await phone_command(engine, hue, old, lid=lid) == "acknowledged"
+    if source in {"scene_readback", "service"}:
+        target = _snapshot_target({"light_id": lid, **old, "colormode": "ct"}, 0)
+        async with boundary.serialized():
+            if source == "scene_readback":
+                engine.record_leased_light_write(lid, target, supersede_screen_sync=True)
+            engine.mark_light_manual(lid, target)
+    elif source in {"linked", "individual"}:
+        assert await phone_command(engine, hue, old, lid=lid, individual=source == "individual") == "acknowledged"
+    else:
+        result = await dispatch_manual_light(
+            engine, hue, lid, old, owner_takeover=source == "takeover_only",
+            context_valid=(lambda: True) if source == "context_only" else None,
+        )
+        assert result.status == "acknowledged"
+    assert engine._state.manual_light_targets[lid] == old
+    lamp["on"] = not power
+    calls.clear()
+    assert await phone_command(engine, hue, edit, lid=lid) == "acknowledged"
+    assert len(calls) == 1 and lamp["on"] is not power
+    owner = source in {"linked", "individual"}
+    expected = {**old, **edit} if owner else edit.copy()
+    if "hue" in edit:
+        expected.pop("ct", None)
+    assert engine._state.manual_light_targets[lid] == expected
+    async with boundary.serialized():
+        restored = await engine._applicator.establish_effect_release({}, None, {lid})
+    assert restored.successful == {lid}
+    assert lamp["on"] is (power if owner else not power)
+    if not owner:
+        assert "on" not in calls[-1][1]
 
 
 @pytest.mark.parametrize("first", [{"bri": 16}, {"on": False}, {"on": True}, {"hue": 0, "sat": 112}])

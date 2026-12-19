@@ -298,6 +298,10 @@ async def dispatch_manual_light(
                 ack_options = {"acknowledged_owner_manual": True} if accepted and ordered_owner else {}
                 if external_off_target is not None:
                     engine.mark_light_manual(light_id, state, individual_fixture=True, **ack_options)
+                elif owner_takeover and context_valid is not None:
+                    # A linked owner's explicit fields can inform a later
+                    # individual edit, without gaining individual authority.
+                    engine.mark_light_manual(light_id, state, linked_owner_request=True)
                 else:
                     engine.mark_light_manual(light_id, state, **ack_options)
                 # Save acknowledged intent before the leased-write record

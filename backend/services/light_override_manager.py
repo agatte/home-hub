@@ -107,7 +107,7 @@ class LightOverrideManager:
 
     def mark_manual(
         self, light_id: str, target: Optional[dict] = None, *, acknowledged_owner_manual: bool = False,
-        individual_timeout_hours: int | None = None,
+        individual_timeout_hours: int | None = None, linked_owner_request: bool = False,
     ) -> None:
         """Mark a light as manually adjusted — protects it from automation.
 
@@ -155,13 +155,12 @@ class LightOverrideManager:
                 base = self._st.last_applied_per_light.get(light_id, {})
             saved = {**base, **normalized}
             self._st.manual_light_targets[light_id] = saved
-            explicit = saved.copy() if individual_timeout_hours is not None else normalized
-            if "ct" in explicit:
-                explicit.pop("hue", None)
-                explicit.pop("sat", None)
-            self._manual_requests[light_id] = _ManualReceipt(
-                now, saved, explicit, individual_timeout_hours is not None,
-            )
+            # A scene snapshot, service mark or bulk write protects its own
+            # target but is not an owner request for the next individual edit.
+            individual = individual_timeout_hours is not None
+            if individual or linked_owner_request:
+                explicit = saved.copy() if individual else normalized
+                self._manual_requests[light_id] = _ManualReceipt(now, saved, explicit, individual)
         logger.info(f"Light {light_id} marked as manually overridden")
 
     def guard_manual_receipt(
