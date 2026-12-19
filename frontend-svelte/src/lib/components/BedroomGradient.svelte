@@ -71,10 +71,13 @@
       <p>Projector cabinet · {lamp.reachable ? lamp.on === null ? 'Power unknown' : lamp.on ? 'On' : 'Off' : 'Offline'}</p>
     </div>
     {#if ready}
-      <button class="power" type="button" aria-label={lamp.on ? 'Turn off Bedroom Gradient' : 'Turn on Bedroom Gradient'}
-        class:lit={lamp.on} disabled={disabled} on:click={() => changeHueFixture(lamp, { on: !lamp.on })}>
-        <Power size={17} aria-hidden="true" />{lamp.on ? 'Off' : 'On'}
-      </button>
+      <!-- A changed power report retires the pressed button, including its click handler. -->
+      {#key lamp.on}
+        <button class="power" type="button" aria-label={lamp.on ? 'Turn off Bedroom Gradient' : 'Turn on Bedroom Gradient'}
+          class:lit={lamp.on} disabled={disabled} on:click={() => changeHueFixture(lamp, { on: !lamp.on })}>
+          <Power size={17} aria-hidden="true" />{lamp.on ? 'Off' : 'On'}
+        </button>
+      {/key}
     {:else}
       <button type="button" disabled={pending} on:click={() => refreshHueFixtures()}>Refresh</button>
     {/if}

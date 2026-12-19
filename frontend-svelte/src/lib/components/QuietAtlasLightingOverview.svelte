@@ -32,12 +32,12 @@
   /** @type {(sceneId: string) => void} Parent owns existing authorized actuation. */
   export let onOpenScene = () => {}
 
-  $: gradient = functional ? $bedroomGradient : null
+  $: gradient = functional && $bedroomGradient !== 'unverified' ? $bedroomGradient : null
   $: showRoomColor = $connected && $deviceStatus.hue && snapshotStatus === 'recent-read'
   $: roomBackgrounds = Object.fromEntries(groups.map(group => [group.id,
     group.id === 'bedroom' && gradient
       ? roomColorBackground(group.fixtureIds, { ...snapshotFixtures, [gradient.light_id]: gradient }, showRoomColor)
-      : roomColorBackground(group.fixtureIds, snapshotFixtures, showRoomColor)]))
+      : roomColorBackground(group.fixtureIds, snapshotFixtures, showRoomColor && group.status !== 'unknown')]))
   $: quickScenes = selectQuickScenes(sceneList, favoriteSceneIds)
   $: house = houseStateLabel($automation.house_state) || 'State unavailable'
   $: activity = activityLabel($automation.activity)

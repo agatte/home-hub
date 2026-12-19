@@ -72,17 +72,22 @@
     { id: 'kitchen', name: 'Kitchen', detail: '2 lights', fixtures: ['3', '4'] },
     { id: 'plant', name: 'Plant', detail: '1 light', fixtures: ['6'] },
   ]
-  $: gradient = $bedroomGradient
+  $: gradient = $bedroomGradient === 'unverified' ? null : $bedroomGradient
+  $: bedroomUnverified = $bedroomGradient === 'unverified'
   $: bedroomHint = !gradient && $hueFixtures.fixtures.some(f => f.eligible && f.reachable)
   $: bedroomLights = gradient ? { ...$lights, [gradient.light_id]: gradient } : $lights
-  $: roomStatuses = Object.fromEntries(groups.map(group => [group.id, group.id === 'bedroom' && gradient
-    ? homeRoomLightSummary([...group.fixtures, gradient.light_id], bedroomLights, $connected)
-    : homeRoomLightSummary(group.fixtures, $lights, $connected)]))
-  $: roomBackgrounds = Object.fromEntries(groups.map(group => [group.id, group.id === 'bedroom' && gradient
-    ? homeSnapshotRoomColor([...group.fixtures, gradient.light_id],
+  $: roomStatuses = Object.fromEntries(groups.map(group => {
+    if (group.id !== 'bedroom') return [group.id, homeRoomLightSummary(group.fixtures, $lights, $connected)]
+    const ids = gradient ? [...group.fixtures, gradient.light_id] : group.fixtures
+    return [group.id, homeRoomLightSummary(ids, bedroomLights, $connected, bedroomUnverified)]
+  }))
+  $: roomBackgrounds = Object.fromEntries(groups.map(group => {
+    if (group.id === 'bedroom' && bedroomUnverified) return [group.id, '']
+    if (group.id === 'bedroom' && gradient) return [group.id, homeSnapshotRoomColor([...group.fixtures, gradient.light_id],
       { ...paletteSnapshot, fixtures: { ...paletteSnapshot.fixtures, [gradient.light_id]: gradient } },
-      contextNowMs, bedroomLights, $connected && $deviceStatus.hue)
-    : homeSnapshotRoomColor(group.fixtures, paletteSnapshot, contextNowMs, $lights, $connected && $deviceStatus.hue)]))
+      contextNowMs, bedroomLights, $connected && $deviceStatus.hue)]
+    return [group.id, homeSnapshotRoomColor(group.fixtures, paletteSnapshot, contextNowMs, $lights, $connected && $deviceStatus.hue)]
+  }))
   $: contextTone = contextDisplay.status === 'recent' ? houseTone(contextDisplay.house) : 'neutral'
 
   const examples = {

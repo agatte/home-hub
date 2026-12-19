@@ -12,19 +12,19 @@ const TIMEOUT = 8000
 
 /** @typedef {import('../quietAtlas/gradientLights.js').HueFixture} HueFixture */
 /** @typedef {{phase:string, fixtures:HueFixture[], lamp:HueFixture|null, missing:boolean,
- *    roleId:string|null, received:number, pending:boolean, note:string}} Snapshot */
+ *    received:number, pending:boolean, note:string}} Snapshot */
 
-/** @param {string|null} [roleId] @returns {Snapshot} */
-function empty(phase = 'inactive', note = '', roleId = null) {
-  return { phase, fixtures: [], lamp: null, missing: false, received: 0, pending: false, note, roleId }
+/** @returns {Snapshot} */
+function empty(phase = 'inactive', note = '') {
+  return { phase, fixtures: [], lamp: null, missing: false, received: 0, pending: false, note }
 }
 
 const state = writable(empty())
 export const hueFixtures = { subscribe: state.subscribe }
-// After a failed refresh, keep only a slot in this owner's room total.
-// A missing report must not turn two dark desk lamps into "All off".
-export const bedroomGradient = derived(state, ({ lamp, roleId }) => lamp ? bedroomReport(lamp) :
-  roleId ? { light_id: roleId, name: 'Bedroom Gradient', on: undefined, reachable: undefined } : null)
+// A new or failed read must not turn two dark desk lamps into "All off".
+// No lamp data survives a suspended session. Locked and guest views stay independent.
+export const bedroomGradient = derived(state, ({ lamp, phase }) => lamp ? bedroomReport(lamp) :
+  ['checking', 'unavailable', 'stale'].includes(phase) ? /** @type {const} */ ('unverified') : null)
 let active = null
 
 export function refreshHueFixtures() { return active?.read() }
@@ -74,7 +74,7 @@ function start() {
     window.clearTimeout(expiryTimer)
     controller?.abort()
     controller = null
-    state.set(empty(phase, note, phase === 'unavailable' ? get(state).roleId : null))
+    state.set(empty(phase, note))
   }
   function lock() {
     locked = true
@@ -98,7 +98,7 @@ function start() {
     window.clearTimeout(refreshTimer)
     const task = controller = new AbortController()
     const timer = window.setTimeout(() => task.abort(), TIMEOUT)
-    if (!get(state).received) state.set(empty('checking', note, get(state).roleId))
+    if (!get(state).received) state.set(empty('checking', note))
     try {
       if (!owner) {
         const session = await request('/api/owner/session', task.signal)
@@ -122,12 +122,11 @@ function start() {
       interrupted = false
       if (confirmed) note = confirmed(snapshot.lamp)
       const received = Date.now()
-      const roleId = snapshot.lamp?.id ?? null
       window.clearTimeout(expiryTimer)
       expiryTimer = window.setTimeout(() => {
-        if (get(state).received === received) state.set(empty('stale', 'The Hue report is out of date.', roleId))
+        if (get(state).received === received) state.set(empty('stale', 'The Hue report is out of date.'))
       }, MAX_AGE)
-      state.set({ ...snapshot, phase: 'ready', received, pending: false, note, roleId })
+      state.set({ ...snapshot, phase: 'ready', received, pending: false, note })
     } catch {
       if (controller === task) clear('unavailable', confirmed
         ? 'Request accepted, but Hue readback is unavailable.' : note || 'Couldn’t check Hue. Try refreshing.')

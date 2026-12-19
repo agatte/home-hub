@@ -195,6 +195,35 @@ describe('Hue discovery and binding', () => {
 })
 
 describe('Independent lamp and gradient controls', () => {
+  it.each([true,false].flatMap(on => ['pointer','keyboard'].flatMap(input =>
+    ['stable','inverted','returned'].map(update => ({on,input,update})))))(
+    'power activation follows the pressed direction only ($on, $input, $update)', async ({on,input,update}) => {
+      lamp.on = on
+      await bedroom()
+      const target = button(on ? 'Turn off Bedroom Gradient' : 'Turn on Bedroom Gradient')
+      if (input === 'pointer') await pointer(target,'pointerdown')
+      else { target.focus(); await fireEvent.keyDown(target,{key:' '}) }
+      if (update !== 'stable') lamp.on = !on
+      await refreshHueFixtures()
+      await tick()
+      if (update === 'returned') {
+        lamp.on = on
+        await refreshHueFixtures()
+        await tick()
+      }
+      if (input === 'pointer') await pointer(target,'pointerup')
+      else await fireEvent.keyUp(target,{key:' '})
+      await fireEvent.click(target)
+      expect(writes).toEqual(update === 'stable' ? [{path:state,body:{token:lamp.token,on:!on}}] : [])
+      if (update !== 'stable') {
+        const fresh = button(lamp.on ? 'Turn off Bedroom Gradient' : 'Turn on Bedroom Gradient')
+        expect(fresh).not.toBe(target)
+        const direction = !lamp.on
+        await fireEvent.click(fresh)
+        expect(writes).toEqual([{path:state,body:{token:lamp.token,on:direction}}])
+      }
+    })
+
   it('stages precise edits including add, remove, reverse and advertised blend with a single Apply', async () => {
     await bedroom()
     await click(/Colors/)
@@ -387,25 +416,33 @@ describe('Truthful owner readback', () => {
     expect(screen.queryByText('Bedroom Gradient')).toBeNull()
   })
 
-  it('keeps a linked lamp unknown during a failed read, then forgets it on lock', async () => {
+  it.each(['refresh','hide','reconnect'])('withholds room totals throughout an owner read failure after %s', async cause => {
     lamp.on = true
     await bedroom()
+    const desks = { 2:{on:false,reachable:true}, 5:{on:false,reachable:true} }
+    const room = () => buildLightingOverview(desks,true,get(bedroomGradient)).find(g => g.id === 'bedroom')
+    expect(room()).toMatchObject({total:3, onCount:1})
+    if (cause === 'hide') { hidden = true; document.dispatchEvent(new Event('visibilitychange')) }
+    if (cause === 'reconnect') connected.set(false)
     onRead = () => result({detail:'unavailable'},503)
-    await refreshHueFixtures()
+    if (cause === 'hide') { hidden = false; document.dispatchEvent(new Event('visibilitychange')) }
+    if (cause === 'reconnect') connected.set(true)
+    if (cause === 'refresh') await refreshHueFixtures()
+    else expect(room()?.status).toBe('unknown')
     await settle(15100)
     expect(get(hueFixtures).fixtures).toEqual([])
     expect(screen.queryByRole('button',{name:'Turn off Bedroom Gradient'})).toBeNull()
-    const unknown = get(bedroomGradient)
-    if (!unknown) throw new Error('The linked lamp disappeared from the room total')
-    expect(unknown).not.toHaveProperty('token')
-    const desks = { 2:{on:false,reachable:true}, 5:{on:false,reachable:true} }
-    const room = buildLightingOverview(desks,true,unknown).find(g => g.id === 'bedroom')
-    expect(room?.total).toBe(3)
-    expect(room?.status).not.toBe('off')
-    expect(homeRoomLightSummary(['2','5',unknown.light_id],{...desks,[unknown.light_id]:unknown},true))
+    expect(room()?.status).toBe('unknown')
+    expect(get(bedroomGradient)).toBe('unverified')
+    expect(homeRoomLightSummary(['2','5'],desks,true,get(bedroomGradient) === 'unverified'))
       .toEqual({label:'Checking lights',tone:'unknown'})
+    expect(JSON.stringify(get(hueFixtures))).not.toMatch(/opaque-fixture|42"|Bedroom Gradient/)
+    onRead = () => result(data)
+    await refreshHueFixtures()
+    expect(room()).toMatchObject({total:3, onCount:1})
     window.dispatchEvent(new Event(ownerLockEvent))
     expect(get(bedroomGradient)).toBeNull()
+    expect(room()).toMatchObject({total:2, onCount:0, status:'off'})
   })
 
   it('uses the newly enrolled token after Add and never the original candidate token', async () => {

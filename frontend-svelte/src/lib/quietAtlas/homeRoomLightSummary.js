@@ -10,10 +10,12 @@ import { hexColor } from './gradientLights.js'
  * @param {string[]} fixtureIds
  * @param {Record<string, { on?: boolean, reachable?: boolean }>} lightMap
  * @param {boolean} connected
+ * @param {boolean} [unverified] The owner inventory cannot yet confirm every fixture in this room.
  * @returns {{ label: string, tone: 'on'|'off'|'unknown'|'offline' }}
  */
-export function homeRoomLightSummary(fixtureIds, lightMap, connected) {
+export function homeRoomLightSummary(fixtureIds, lightMap, connected, unverified = false) {
   if (!connected) return { label: 'Disconnected', tone: 'offline' }
+  if (unverified) return { label: 'Checking lights', tone: 'unknown' }
   if (!fixtureIds.length) return { label: 'No lights', tone: 'unknown' }
 
   const fixtures = fixtureIds.map((id) => lightMap[id])
