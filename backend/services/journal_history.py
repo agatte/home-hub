@@ -121,10 +121,13 @@ async def read_history(day: date, now: datetime) -> dict:
                 query.where(clock >= start, clock < end, clock <= now)
                 .order_by(clock.desc(), key.desc()).limit(limit + 1)
             )).all()
-            return {
-                "items": [project(row) for row in rows[:limit]],
-                "truncated": len(rows) > limit,
-            }
+            truncated = len(rows) > limit
+            if truncated:
+                # A tie crossing the cap has no trustworthy winner. Exclude
+                # the whole boundary instant, including any equal siblings.
+                cutoff = rows[-1][0]
+                rows = [row for row in rows if row[0] > cutoff]
+            return {"items": [project(row) for row in rows], "truncated": truncated}
 
         scenes = await read(
             select(SceneActivation.timestamp, SceneActivation.scene_name, SceneActivation.source),

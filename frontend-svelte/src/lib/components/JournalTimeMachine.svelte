@@ -2,16 +2,18 @@
   import { onMount } from 'svelte'
   import { History, ChevronDown, SkipBack, SkipForward } from 'lucide-svelte'
   import { ownerLockChannelName, ownerLockEvent } from '$lib/quietAtlas/ownerLockEvents.js'
-  import { JOURNAL_FEEDS, journalMomentTime } from '$lib/quietAtlas/journalMoments.js'
+  import { JOURNAL_FEEDS, journalLocalDate, journalMomentTime } from '$lib/quietAtlas/journalMoments.js'
   import { exactTime, inspectMoment, privateHistory, timeline, timelineBounds, timelineScale } from '$lib/quietAtlas/journalTimeMachine.js'
 
   /** @type {string} */
   export let date
   /** @type {import('$lib/quietAtlas/journalMoments.js').JournalReport[]} */
   export let feeds
+  /** @type {number} */
+  export let momentsReadAt
 
   const names = { activity: 'Mode log', checkpoints: 'House State', lights: 'Lighting', scenes: 'Scene', sonos: 'Music' }
-  const bounds = timelineBounds(date, Date.now())
+  let bounds = timelineBounds(date, momentsReadAt)
   let open = false
   let status = ''
   /** @type {AbortController | null} */
@@ -28,6 +30,9 @@
   $: cursor = selection ?? history.stops.at(-1) ?? bounds.last
   $: moment = inspectMoment(history.items, cursor)
   $: count = moment.selected.flat().length
+  $: label = count === 0 && cursor === bounds.last
+    ? bounds.complete ? 'End of day' : journalMomentTime(cursor.at)
+    : exactTime(cursor)
   $: minute = cursor.at === bounds.last.at ? bounds.minutes : Math.floor((cursor.at - bounds.start) / 60_000)
   $: warnings = feeds.flatMap(feed => {
     const name = JOURNAL_FEEDS.find(entry => entry.kind === feed.kind)?.label
@@ -76,6 +81,7 @@
     clear()
     open = !open
     if (!open) return
+    bounds = timelineBounds(date, Date.now())
     const controller = new AbortController()
     request = controller
     status = 'Reading checkpoints and scenes…'
@@ -96,6 +102,8 @@
       if (controller.signal.aborted || document.visibilityState === 'hidden') throw Error()
       extra = privateHistory(data, date)
       if (!extra) throw Error()
+      // A read can return records that arrived after the panel was opened.
+      bounds = timelineBounds(date, Date.now())
       status = ''
     } catch {
       if (request === controller) status = 'Checkpoints and scenes unavailable. Reopen to retry.'
@@ -142,7 +150,7 @@
           <button type="button" aria-label="Previous recorded instant" disabled={!moment.previous}
             on:click={() => step(moment.previous)}><SkipBack size={18} aria-hidden="true"/></button>
           <div class="selection" role="status" aria-atomic="true">
-            <strong>{exactTime(cursor)}</strong>
+            <strong>{label}</strong>
             {count ? count === 1 ? '1 record' : count + ' records' : 'No record at this instant'}
           </div>
           <button type="button" aria-label="Next recorded instant" disabled={!moment.next}
@@ -155,7 +163,7 @@
             {/each}
           </div>
           <input type="range" min={scale.min} max={scale.max} step="1" value={minute}
-            aria-label="Time on {date} in Indianapolis" aria-valuetext={exactTime(cursor)}
+            aria-label="Time on {date} in Indianapolis" aria-valuetext={label}
             aria-describedby="time-hint" on:input={event => seek(event.currentTarget.valueAsNumber)}/>
         </div>
         <div class="scale" aria-hidden="true">
@@ -207,6 +215,8 @@
         {/if}
       {/each}
       {#if missing.length}<p>No evidence shown up to this time for {missing.join(', ')}.</p>{/if}
+      <p>Mode, light and music history was requested on {journalLocalDate(momentsReadAt)} at {journalMomentTime(momentsReadAt)}.
+        Use Refresh in Moments of the day for newer records.</p>
       <p>Records can be incomplete. Mode logs can differ from effective Activity. Manual override flags can include automation.
         A request or scene can’t confirm device state.</p>
     {/if}

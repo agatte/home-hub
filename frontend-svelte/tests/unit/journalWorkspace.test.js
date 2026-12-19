@@ -455,3 +455,49 @@ it.each(['lock','close','archive','refresh'])('discards delayed owner JSON after
   expect(get).toHaveBeenCalledTimes(1)
   expect(apiPost).not.toHaveBeenCalled()
 })
+
+it('uses each opening time for the private read and preserves the original moment read time through rollover',async()=>{
+  setup({empty:true})
+  vi.setSystemTime(new Date(today+'T17:00:00Z')) // Indianapolis noon
+  const fixture = historyFixture()
+  fixture.scenes.items[0].timestamp = today+'T17:10:00Z'
+  const observed = fixture.checkpoints.items[0]
+  observed.timestamp = today+'T17:20:00.012345Z'
+  const get = vi.fn().mockImplementation(async()=>({ok:true,status:200,json:async()=>fixture}))
+  vi.stubGlobal('fetch',get)
+  render(Journal)
+  const button = await screen.findByRole('button',{name:'Time Machine'})
+  vi.setSystemTime(new Date(today+'T17:30:00Z'))
+  const panel = await openHistory()
+  await panel.findByText('Private sunset')
+  const slider = panel.getByRole('slider')
+  expect(slider).toHaveAttribute('aria-valuetext','12:20:00.012345 PM EST')
+  expect(panel.getByText(/requested on 2026-11-30 at 12:00 PM EST/)).toBeInTheDocument()
+  await fireEvent.click(button)
+  observed.timestamp = '2026-12-01T04:59:59.999999Z'
+  vi.setSystemTime(new Date('2026-12-01T05:02:00Z'))
+  const reopened = await openHistory()
+  await reopened.findByText('Private sunset')
+  expect(reopened.getByRole('slider')).toHaveAttribute('aria-valuetext','11:59:59.999999 PM EST')
+  expect(get.mock.calls.map(call=>call[0])).toEqual(Array(2).fill('/api/journal/history/'+today))
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('marks the synthetic end boundary plainly and leaves Away activity unreported', async()=>{
+  setup({empty:true})
+  const fixture = {
+    date:yesterday, scenes:{items:[],truncated:false},
+    checkpoints:{items:[{timestamp:yesterday+'T18:00:00Z',state:{house:'away',activity:null}}],truncated:false},
+  }
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:true,status:200,json:async()=>fixture}))
+  render(Journal)
+  await screen.findByRole('button',{name:'Time Machine'})
+  await fireEvent.change(screen.getByLabelText('Choose a date'),{target:{value:yesterday}})
+  const panel = await openHistory()
+  await panel.findByText('Away')
+  expect(panel.getByText('Activity not reported')).toBeInTheDocument()
+  const slider = panel.getByRole('slider')
+  await fireEvent.input(slider,{target:{value:'1440'}})
+  expect(slider).toHaveAttribute('aria-valuetext','End of day')
+  expect(panel.queryByText(/999999/)).toBeNull()
+})

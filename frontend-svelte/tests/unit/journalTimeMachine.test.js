@@ -34,6 +34,7 @@ test('uses Indianapolis day bounds through both 1:30 readings and the final micr
   assert.equal(items[0].source, 'Game Day schedule')
   assert.equal(items[0].flags, 'Mode override active · Light override inactive')
   assert.equal(items[1].title, 'Sleeping')
+  assert.equal(items[1].detail, 'Activity not reported')
   assert.equal(items[1].flags, 'Mode override unknown · Light override unknown')
   assert.deepEqual(inspectMoment(items, bounds.last).selected, [[items[2]]])
   const partial = timelineBounds(date, Date.parse('2026-11-01T06:00:00Z'))
@@ -43,7 +44,7 @@ test('uses Indianapolis day bounds through both 1:30 readings and the final micr
 test('rejects wrong dates, malformed instants and over-limit feeds, flags truncated or shuffled results', () => {
   const body = makeBody([{timestamp: stamp, state}, {timestamp: stamp + '.000001Z', state}])
   body.scenes.truncated = true
-  assert.deepEqual(privateHistory(body, date)?.warnings, ['Scenes limited to the latest 200', 'Checkpoints out of order'])
+  assert.deepEqual(privateHistory(body, date)?.warnings, ['Scenes incomplete · up to 200 records', 'Checkpoints out of order'])
   assert.isNull(privateHistory({...body, date: '2026-10-31'}, date))
   assert.isNull(privateHistory(makeBody(new Array(501).fill(body.checkpoints.items[0])), date))
   for (const timestamp of ['2026-11-01T03:59:59Z', '2026-11-02T05:00:00Z', 'invalid', null]) {

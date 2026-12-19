@@ -33,7 +33,7 @@ export function exactTime(instant) {
 export function timelineBounds(date, now) {
   const { start, end } = journalDayBounds(date)
   const last = { at: Math.min(end - 1, now), subMillisecondMicros: now >= end ? 999 : 0 }
-  return { start, last, minutes: Math.ceil((last.at - start) / 60_000) }
+  return { start, last, complete: now >= end, minutes: Math.ceil((last.at - start) / 60_000) }
 }
 
 /** @param {Record<string,string>} labels @param {unknown} value */
@@ -55,7 +55,7 @@ function checkpoint(state) {
   }
   return {
     title: home ? 'Home' : state.house === 'away' ? 'Away' : 'Sleeping',
-    detail: home ? 'Activity · ' + activity : 'No awake activity',
+    detail: home ? 'Activity · ' + activity : 'Activity not reported',
     flags: 'Mode override ' + flag(state.mode_override) + ' · Light override ' + flag(state.light_override),
     source: label(checkpointSources, state.source) || 'Source unknown',
   }
@@ -77,7 +77,7 @@ export function privateHistory(body, date) {
     const limit = kind === 'scenes' ? 200 : 500
     const name = kind === 'scenes' ? 'Scenes' : 'Checkpoints'
     if (!Array.isArray(feed?.items) || feed.items.length > limit || typeof feed.truncated !== 'boolean') return null
-    if (feed.truncated) warnings.push(name + ' limited to the latest ' + limit)
+    if (feed.truncated) warnings.push(name + ' incomplete · up to ' + limit + ' records')
     /** @type {Instant | null} */
     let previous = null
     for (const row of feed.items) {

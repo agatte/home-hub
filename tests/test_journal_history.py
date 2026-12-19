@@ -98,13 +98,26 @@ async def test_local_calendar_includes_both_fall_hours_and_excludes_next_midnigh
 async def test_independent_caps_stable_ties_and_future_exclusion(session, monkeypatch):
     monkeypatch.setattr(history, "_SCENE_LIMIT", 2)
     monkeypatch.setattr(history, "_CHECKPOINT_LIMIT", 1)
-    await seed(session, *(scene(STAMP, name) for name in ["A", "B", "C"]),
-               scene(STAMP + timedelta(microseconds=1), "Future"), checkpoint(),
+    earlier = STAMP - timedelta(microseconds=1)
+    await seed(session, scene(earlier, "A"), *(scene(STAMP, name) for name in ["B", "C"]),
+               scene(STAMP + timedelta(microseconds=1), "Future"), checkpoint(earlier),
                checkpoint(effective_mode="sleeping", sleeping_active=True))
     result = await history.read_history(DAY, STAMP)
     assert result["scenes"]["truncated"] and result["checkpoints"]["truncated"]
     assert [item["name"] for item in result["scenes"]["items"]] == ["C", "B"]
     assert result["checkpoints"]["items"][0]["state"]["house"] == "sleeping"
+
+
+async def test_caps_never_select_one_winner_from_a_split_tie(session, monkeypatch):
+    monkeypatch.setattr(history, "_SCENE_LIMIT", 2)
+    monkeypatch.setattr(history, "_CHECKPOINT_LIMIT", 1)
+    later = STAMP + timedelta(microseconds=1)
+    await seed(session, scene(STAMP, "A"), scene(STAMP, "B"), scene(later, "C"),
+               checkpoint(), checkpoint(effective_mode="sleeping", sleeping_active=True))
+    result = await history.read_history(DAY, later)
+    assert result["checkpoints"] == {"truncated": True, "items": []}
+    assert result["scenes"]["truncated"]
+    assert [item["name"] for item in result["scenes"]["items"]] == ["C"]
 
 
 async def test_stale_disabled_contradictory_unknown_and_malformed_break_the_record(session, db_engine):

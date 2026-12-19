@@ -20,6 +20,7 @@
   let filter = 'all'
   let visibleLimit = 12
   let momentsRequest = 0
+  let momentsReadAt = 0
   let summaryRequest = 0
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let midnightTimer
@@ -99,6 +100,7 @@
     momentsLoading=recentDates.includes(date)
     if(!momentsLoading)return
     const bounds = journalDayBounds(date)
+    momentsReadAt = Date.now()
     const reports = await Promise.all(JOURNAL_FEEDS.map(feed=>readJournalDay(apiGet,feed.kind,bounds,current)))
     if(current()){feeds=reports;momentsLoading=false}
   }
@@ -232,7 +234,7 @@
 
   {#if inRecentWindow && !momentsLoading}
     {#key momentsRequest}
-      <JournalTimeMachine date={activeDate} {feeds}/>
+      <JournalTimeMachine date={activeDate} {feeds} {momentsReadAt}/>
     {/key}
   {/if}
 
