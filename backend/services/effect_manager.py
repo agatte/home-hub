@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextvars import ContextVar
 from typing import Any, Awaitable, Callable, Optional
 
 from backend.services.light_state_calculator import (
@@ -25,6 +26,10 @@ from backend.services.lighting_transition_boundary import LightingTransitionBoun
 from backend.services.light_applicator import mode_physical_validator
 
 logger = logging.getLogger("home_hub.automation.effects")
+
+# A disjoint static fixture planned by the same Activity. The initiating
+# task alone sees its own reconciliation handoff, never a concurrent one.
+mode_accent_lease = ContextVar("homehub_mode_accent_lease", default=None)
 
 
 WEATHER_EFFECT_MAP: dict[str, str] = {
@@ -110,7 +115,20 @@ class EffectManager:
             authority.bind_source_gate(guard.source_context)
         if not authority.gaming_scope_current():
             return None
-        authority.invalidate(light_ids)
+        accent = mode_accent_lease.get()
+        if accent is not None and light_ids is None and producer in {"effect_reconcile", "scene_transition"}:
+            # This transition itself revokes all leases. Carry only the
+            # exact, still-current companion over that single publication.
+            # No intervening owner or source can be adopted at completion.
+            with authority.publication_gate():
+                current = authority._valid_raw(accent)
+                authority.invalidate()
+                if current:
+                    mode_accent_lease.set(authority.issue(
+                        accent.producer, [lid for lid, _ in accent.light_generations], gaming_apply=True,
+                    ))
+        else:
+            authority.invalidate(light_ids)
         return authority.issue(producer, light_ids, intent_only=True, gaming_apply=True)
 
     def _attach_effect_acceptance(self, current, checkpoint, physical, *, strict_release=True):

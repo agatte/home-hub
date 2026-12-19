@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 from backend.config import settings
+from backend.services.bedroom_gradient import BedroomGradient
 
 # Mode priority, autonomous-source sets, schedule dataclasses, time rules, and
 # tuning constants live in automation_constants.py (step 1 of the GH#86
@@ -163,6 +164,7 @@ from backend.services.light_state_calculator import (  # noqa: E402
 )
 from backend.services.effect_manager import (  # noqa: E402
     EffectManager,
+    mode_accent_lease,
     WEATHER_EFFECT_SKIP_MODES,
     WEATHER_SKIP_MODES,
 )
@@ -647,6 +649,7 @@ class AutomationEngine:
         # deadline. Reconciliation skips these lights the same way
         # _manual_light_overrides does.
         self._state = EngineState()
+        self._bedroom_gradient = BedroomGradient(self)
         self._override_persist_lock = asyncio.Lock()
         self._external_light_owners: list[Any] = []
         self._suspended_external_owner_ids: set[int] = set()
@@ -2328,6 +2331,44 @@ class AutomationEngine:
         """Shared serialization boundary for autonomous Hue writers."""
         return self._transition_boundary
 
+    @property
+    def bedroom_gradient_binding(self):
+        fixture = self._bedroom_gradient.fixture
+        return fixture.binding if fixture is not None else None
+
+    def bind_bedroom_gradient(self, binding, adapter) -> None:
+        self._bedroom_gradient.bind(binding, adapter)
+
+    def bedroom_gradient_manual(self, binding) -> bool:
+        return self._bedroom_gradient.is_manual(binding)
+
+    async def dispatch_bedroom_gradient(self, binding, state, *, context_valid):
+        return await self._bedroom_gradient.dispatch(binding, state, context_valid)
+
+    async def dispatch_bedroom_gradient_off(self, binding, state, *, context_valid):
+        return await self._bedroom_gradient.dispatch(binding, state, context_valid, group=True)
+
+    async def resume_bedroom_gradient(self, binding, *, context_valid):
+        return await self._bedroom_gradient.resume(binding, context_valid)
+
+    async def turn_off_bedroom_gradient_for_away(self, binding, transitiontime, *, still_away):
+        return await self._bedroom_gradient.away_off(binding, transitiontime, still_away)
+
+    def capture_bedroom_gradient_departure(self):
+        """Pin the Off target before occupancy persistence, including a same-ID relink."""
+        fixture = self._bedroom_gradient.fixture
+        if fixture is None:
+            return None
+
+        async def send(transitiontime, *, still_away):
+            if self._bedroom_gradient.fixture is not fixture:
+                return False
+            return await self.turn_off_bedroom_gradient_for_away(
+                fixture.binding, transitiontime, still_away=still_away,
+            )
+
+        return fixture.binding.light_id, send
+
     def supersede_screen_sync_lights(
         self, light_ids: set[str], *, acknowledged_owner_manual: bool = False,
     ) -> None:
@@ -4000,6 +4041,7 @@ class AutomationEngine:
             detected_at: Optional client observation timestamp. Sleeping wake
                 authority uses only fresh, plausibly synchronized values.
         """
+        apply_mode = self._capture_mode_apply()
         source_key = _activity_source_key(source, factors)
         report_now = self._now()
         observation: Optional[ProcessObservation] = None
@@ -4552,7 +4594,7 @@ class AutomationEngine:
         # itself invalidate the cache: two unknown games can share the exact
         # generic target, while real plan deltas naturally reach the applicator.
         transition_revision = self._mode_transition_revision
-        await self._apply_mode(mode, force_resend=(old_mode != mode))
+        await apply_mode(mode, force_resend=(old_mode != mode))
 
         # Log committed history, but only dispatch for the surviving owner.
         if old_mode != mode:
@@ -4594,6 +4636,7 @@ class AutomationEngine:
                 fusion, zone_posture_rule, etc.) pass their own short label
                 so journalctl shows who flipped the override and from where.
         """
+        apply_mode = self._capture_mode_apply(owner_action=source.startswith("api:"))
         # A sporting schedule is not presence or wake evidence. Admission
         # must happen here, before the first await or any mutation, rather
         # than in the polling caller (which cannot own this boundary).
@@ -4740,7 +4783,7 @@ class AutomationEngine:
         # (now released) get a fresh write to the new mode's state.
         await self._broadcast_mode()
         if self._mode_transition_is_current(mode, transition_revision):
-            await self._apply_mode(mode, force_resend=True)
+            await apply_mode(mode, force_resend=True)
         # Fire mode change callbacks only if the mode and owner survived awaits.
         if old_mode != mode:
             await self._dispatch_mode_change_if_current(mode, transition_revision)
@@ -4778,6 +4821,7 @@ class AutomationEngine:
             user_requested_auto: True only for the explicit user Auto action.
                 Internal timeout/recovery callers must leave this False.
         """
+        apply_mode = self._capture_mode_apply(owner_action=user_requested_auto or source.startswith("api:"))
         # Delayed Game Day clears own only the matching schedule override.
         # Never clear a subsequently chosen manual or lifecycle mode.
         if source in GAMEDAY_SCHEDULE_TARGETS and (
@@ -4941,7 +4985,7 @@ class AutomationEngine:
                     source,
                 )
                 clear_revision = self._mode_transition_revision
-                await self._apply_mode("idle", force_resend=True)
+                await apply_mode("idle", force_resend=True)
                 if not self._mode_transition_is_current("idle", clear_revision):
                     return
                 await self._broadcast_mode()
@@ -4973,9 +5017,9 @@ class AutomationEngine:
         if cleared_mode == "watching" and (user_requested_auto or source.startswith("api:")):
             # Auto is a direct owner decision, even while an existing DND
             # or disabled state continues to block autonomous lighting.
-            await self._apply_mode(cleared_mode, force_resend=True, watching_refresh=False)
+            await apply_mode(cleared_mode, force_resend=True, watching_refresh=False)
         else:
-            await self._apply_mode(cleared_mode, force_resend=True)
+            await apply_mode(cleared_mode, force_resend=True)
         if not self._mode_transition_is_current(cleared_mode, clear_revision):
             return
         await self._broadcast_mode()
@@ -5245,6 +5289,7 @@ class AutomationEngine:
                     if self._last_bed_reclined_during_watching_at is not None else None
                 ),
             }
+            self._bedroom_gradient.save(payload)
             try:
                 await save_setting(OVERRIDE_STATE_KEY, payload)
             except Exception as e:
@@ -5291,6 +5336,7 @@ class AutomationEngine:
                 except (TypeError, ValueError, OverflowError):
                     continue
         self._manual_light_overrides.update(restored)
+        self._bedroom_gradient.restore(saved)
         # Restore zone+posture stamp first — independent of the override
         # itself, and needed even when the override has expired so the
         # gate 2 refractory window is honored across restarts.
@@ -5457,6 +5503,7 @@ class AutomationEngine:
     def _clear_per_light_overrides(self) -> None:
         """Clear all per-light manual overrides."""
         self._overrides.clear_manual_stamps()
+        self._bedroom_gradient.clear()
 
     def _invalidate_dedup_cache(self) -> None:
         """Drop the per-light dedup cache so the next ``_apply_state`` re-sends
@@ -6203,8 +6250,22 @@ class AutomationEngine:
             self, presence, deadline, source_readings=(("desktop", desktop),),
         )}
 
+    def _capture_mode_apply(self, *, owner_action=False):
+        """Never apply a pending intent to a subsequently enrolled lamp."""
+        fixture = self._bedroom_gradient.fixture
+
+        async def apply(mode, **options):
+            if fixture is not self._bedroom_gradient.fixture:
+                options["skip_accent"] = True
+            elif fixture is not None and owner_action and mode == "watching":
+                options["owner_projection_off"] = True
+            await self._apply_mode(mode, **options)
+
+        return apply
+
     async def _apply_mode(
         self, mode: str, *, force_resend: bool = False, watching_refresh: bool | None = None,
+        skip_accent: bool = False, owner_projection_off: bool = False,
     ) -> None:
         """Fence delegated static-mode Hue writes to their originating owner.
 
@@ -6253,11 +6314,13 @@ class AutomationEngine:
             if watching_refresh:
                 watching_token = self._watching_plan_at_desk.set(at_desk)
         token = mode_apply_epoch.set(owner)
+        accent_token = mode_accent_lease.set(None)
         physical_token = mode_physical_validator.set(physical)
         receipt_token = mode_light_receipts.set(receipts) if inherited is None else None
         try:
             await self._apply_mode_under_owner(
                 mode, force_resend=force_resend, desk_lift_guard=desk_lift_guard,
+                skip_accent=skip_accent, owner_projection_off=owner_projection_off,
             )
         finally:
             if gaming_token is not None:
@@ -6267,10 +6330,12 @@ class AutomationEngine:
             if receipt_token is not None:
                 mode_light_receipts.reset(receipt_token)
             mode_physical_validator.reset(physical_token)
+            mode_accent_lease.reset(accent_token)
             mode_apply_epoch.reset(token)
 
     async def _apply_mode_under_owner(
         self, mode: str, *, force_resend: bool = False, desk_lift_guard=None,
+        skip_accent=False, owner_projection_off=False,
     ) -> None:
         """Apply light state for a given mode.
 
@@ -6341,6 +6406,16 @@ class AutomationEngine:
         now = self._now()
         period = self._get_time_period(now)
 
+        # No await before planning. Normal modes release any previous
+        # six-lamp scene marker synchronously before capturing a new lease.
+        original_period = period
+
+        def plan_accent():
+            if not skip_accent:
+                return self._bedroom_gradient.plan(
+                    mode, original_period, physical, owner_projection_off=owner_projection_off,
+                )
+
         # Determine what effect should be active for this mode+period.
         # IMPORTANT: don't stop the current effect yet. Stopping an active
         # effect before the new brightness target is on the bridge causes the
@@ -6370,6 +6445,7 @@ class AutomationEngine:
             if self._sleep_fade_task and not self._sleep_fade_task.done():
                 return  # Fade already in progress
 
+            bedroom = plan_accent()
             # Apply dim initial target — deep ember at bri=20. 1s snap so the
             # first thing Anthony sees (already in bed) is sleep-friendly.
             initial_state = {"on": True, "bri": 20, "hue": 5000, "sat": 254}
@@ -6396,11 +6472,16 @@ class AutomationEngine:
                 await self._transition_boundary.wait_for_settle(applied.successful)
 
             self._sleep_fade_task = asyncio.create_task(self._sleep_fade())
+            if bedroom is not None:
+                await bedroom()
             return
 
         # Social mode: route through party sub-mode system (handles own effects)
         if mode == "social":
-            await self._apply_social_style()
+            bedroom = plan_accent()
+            applied = await self._apply_social_style()
+            if bedroom is not None and applied is not False:
+                await bedroom()
             return
 
         # Check for scene override (user-mapped Hue scene for this mode+time)
@@ -6426,6 +6507,7 @@ class AutomationEngine:
         override_scene = self._scene_overrides.get(mode, {}).get(period)
         self._active_scene_override_key = None
         self._gaming_scene_transition_pending = False
+        bedroom = plan_accent()
         atmosphere_plan = (
             await self._plan_living_room_atmosphere(
                 period=period,
@@ -6932,6 +7014,8 @@ class AutomationEngine:
                     )
                 if not owner_is_current():
                     return
+                if applied is not True:
+                    bedroom = None
                 # Hue can perturb static lamp state while stop_effect_all()
                 # releases a prior effect, after the safety write has already
                 # advanced the normal dedup cache. Atmosphere-owned lights are
@@ -7027,9 +7111,12 @@ class AutomationEngine:
                 )
         else:
             # Unknown mode — fall back to time-based
-            await self._apply_time_based()
+            if await self._apply_time_based() is False:
+                return
+        if bedroom is not None:
+            await bedroom()
 
-    async def _apply_social_style(self) -> None:
+    async def _apply_social_style(self) -> bool | None:
         """Apply the Velvet Speakeasy social palette — static, no effect.
 
         Single-palette replacement for the old sub-style system (color_cycle/
@@ -7046,7 +7133,7 @@ class AutomationEngine:
         )
         transitiontime = MODE_TRANSITION_TIME["social"]
         if self._effect_manager.needs_reconcile(None):
-            await self._reconcile_effect(
+            return await self._reconcile_effect(
                 None,
                 intended_states=state,
                 transitiontime=transitiontime,
@@ -7190,7 +7277,18 @@ class AutomationEngine:
         # cannot prove monotonic currency without their publication contract.
         if any(not callable(getattr(owner, "set_lighting_authority_notifier", None)) for owner in self._active_external_light_owners()):
             return denied("external_owner_missing_authority_notifier")
-        if not self._enabled and not scene_ack:
+        binding = getattr(self, "bedroom_gradient_binding", None)
+        bedside_lease = (
+            binding is not None and lease.whole_generation is None
+            and len(lease.light_generations) == 1 and lease.light_generations[0][0] == binding.light_id
+        )
+        # A direct Watching choice can darken the projection wall while
+        # automation is already disabled. Its lease still fences later locks.
+        projection_off = (
+            bedside_lease and expected_mode == "watching"
+            and lease.producer == "bedroom_gradient_owner_projection_off"
+        )
+        if not self._enabled and not scene_ack and not projection_off:
             return denied("automation_disabled")
         # The authenticated manual dispatcher may address exactly one fixture
         # while the soft latch continues to suppress automatic output.
@@ -7198,7 +7296,7 @@ class AutomationEngine:
         if self._external_off_detected and not (
             allow_manual and manual_screen_sync_takeover
             and not (allow_screen_sync or allow_scene or scene_ack)
-            and owner_manual_external_off_target in ALL_LIGHT_IDS
+            and (owner_manual_external_off_target in ALL_LIGHT_IDS or bedside_lease)
             and lease.producer in {"websocket_manual", "websocket_manual_ack"}
             and lease.whole_generation is None
             and len(lease.light_generations) == 1
@@ -7211,7 +7309,9 @@ class AutomationEngine:
             return denied("away_hold")
         if self._host_return_hold:
             return denied("host_return_hold")
-        if self.current_mode == "sleeping" and not scene_ack:
+        if self.current_mode == "sleeping" and not scene_ack and not (
+            bedside_lease and expected_mode == "sleeping" and lease.producer == "bedroom_gradient_sleep"
+        ):
             return denied("sleeping")
         if expected_mode is not None and self.current_mode != expected_mode:
             return denied("mode_changed")
@@ -7630,7 +7730,7 @@ class AutomationEngine:
     # keeps working. Implementation lives in light_state_calculator.
     _adjust_single_light = staticmethod(_adjust_single_light_pure)
 
-    async def _apply_time_based(self) -> None:
+    async def _apply_time_based(self) -> bool | None:
         """General scheduling uses the same automatic final physical fence."""
         owner = (self._mode_transition_revision, self.effective_mode)
         inherited = mode_apply_epoch.get()
@@ -7643,14 +7743,14 @@ class AutomationEngine:
         physical_token = mode_physical_validator.set(physical)
         receipt_token = mode_light_receipts.set({}) if inherited is None else None
         try:
-            await self._apply_time_based_under_owner()
+            return await self._apply_time_based_under_owner()
         finally:
             if receipt_token is not None:
                 mode_light_receipts.reset(receipt_token)
             mode_physical_validator.reset(physical_token)
             mode_apply_epoch.reset(epoch_token)
 
-    async def _apply_time_based_under_owner(self) -> None:
+    async def _apply_time_based_under_owner(self) -> bool | None:
         """Apply the time-appropriate light state (weekday/weekend aware)."""
         now = datetime.now(tz=TZ)
         hour = now.hour
@@ -7674,7 +7774,7 @@ class AutomationEngine:
             if not 0 <= age <= RECENT_DESK_ATTENDANCE_SECONDS:
                 # An expired session is neither authority to relight nor to
                 # black out. Wait for new authority or the normal schedule.
-                return
+                return False
         if (self._home_awake_confirmed or self._overnight_awake_at is not None) and 0 <= hour < schedule.wake_hour:
             state: dict[str, Any] = {
                 "on": True,
@@ -7934,9 +8034,10 @@ class AutomationEngine:
                 # Expire stale per-light overrides (same 4h window as the
                 # mode-level override, tracked per-entry via the datetime
                 # stamped in mark_light_manual).
+                bedside_expired = self._bedroom_gradient.expire()
                 if self._overrides.expire_manual_stamps(
                     now, self._override_timeout_hours,
-                ):
+                ) or bedside_expired:
                     await self._persist_override_state()
 
                 # Shadow-only living-room decision context. This runs after
@@ -8710,6 +8811,7 @@ class AutomationEngine:
         authority = self._transition_boundary.authority
         # Lifecycle and global owner changes still supersede the read. Native
         # Hue power currency is independent of fixture stamps and color ACKs.
+        bedside = self._bedroom_gradient.fixture
         lifecycle = authority.issue("external_off_poll", [])
         try:
             lights, observation = await observe_power()
@@ -8718,6 +8820,7 @@ class AutomationEngine:
             ids = frozenset(light.get("light_id") for light in lights)
             complete = (
                 set(ALL_LIGHT_IDS) <= ids and len(ids) == len(lights)
+                and (bedside is None or bedside.binding.light_id in ids)
                 and all(light.get("reachable") is True and type(light.get("on")) is bool
                         for light in lights)
             )
@@ -8725,6 +8828,7 @@ class AutomationEngine:
             with authority.publication_gate():
                 if (
                     self._external_off_poll is not poll or self._hue is not hue
+                    or self._bedroom_gradient.fixture is not bedside
                     or not hue.connected or not authority._valid_raw(lifecycle)
                 ):
                     return
@@ -8813,7 +8917,16 @@ class AutomationEngine:
 
         self._external_off_poll = None
         self._external_off_lit_snapshot = None
-        lights = await hue.get_all_lights()
+        bedside = self._bedroom_gradient.fixture
+        read_power = getattr(hue, "get_power_lights", None)
+        lights = await (read_power() if callable(read_power) else hue.get_all_lights())
+        if bedside is not self._bedroom_gradient.fixture:
+            return self._external_off_detected
+        if bedside is not None:
+            # A missing or unknown adopted light cannot prove a dark room.
+            observed = [light for light in lights or () if light.get("light_id") == bedside.binding.light_id]
+            if len(observed) != 1 or type(observed[0].get("on")) is not bool or observed[0].get("reachable") is not True:
+                return self._external_off_detected
         # HueService returns [] when a bridge read is unavailable (including
         # while its circuit breaker is open). An empty snapshot is therefore
         # unknown state, not evidence that every light was externally turned
