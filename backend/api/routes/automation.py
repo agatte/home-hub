@@ -972,8 +972,7 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
     # projector-safe fail-darker envelope in ScreenSyncService.
     camera = getattr(request.app.state, "camera_service", None)
     if presence is not None:
-        zone = presence.latest_zone()
-        posture = presence.latest_posture()
+        zone, posture = presence.latest_zone_posture()
     else:
         zone = getattr(camera, "zone", None) if camera else None
         posture = getattr(camera, "posture", None) if camera else None

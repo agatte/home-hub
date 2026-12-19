@@ -549,10 +549,17 @@ class PresenceFusion:
 
     def _latest_zone_at(
         self, max_age_s: int = DEFAULT_FRESHNESS_S, *, now: datetime) -> Optional[str]:
+        zone, _ = self._latest_zone_reading_at(max_age_s, now=now)
+        return zone
+
+    def _latest_zone_reading_at(
+        self, max_age_s: int, *, now: datetime,
+    ) -> tuple[Optional[str], Optional[PresenceReading]]:
+        """Select the existing qualified zone winner and its immutable reading."""
         from contextlib import nullcontext
 
         with getattr(self, "_physical_source_gate", nullcontext()):
-            candidates: list[tuple[datetime, str]] = []
+            candidates: list[tuple[datetime, str, PresenceReading]] = []
             lat = self._readings.get("latitude")
             if (
                 lat is not None
@@ -560,25 +567,48 @@ class PresenceFusion:
                 and self._fresh(lat, max_age_s, now=now)
                 and self._is_strongly_present(lat)
             ):
-                candidates.append((lat.captured_at, lat.zone))
+                candidates.append((lat.captured_at, lat.zone, lat))
 
             desktop = self._readings.get("desktop")
             if desktop is not None and self._fresh(desktop, max_age_s, now=now):
                 if desktop.zone == "bed" and desktop.detection_source == "pose":
-                    candidates.append((desktop.captured_at, "bed"))
+                    candidates.append((desktop.captured_at, "bed", desktop))
                 elif desktop.zone == "desk" and desktop.face_present:
-                    candidates.append((desktop.captured_at, "desk"))
+                    candidates.append((desktop.captured_at, "desk", desktop))
                 elif (
                     desktop.zone is None
                     and desktop.face_present
                     and desktop.detection_source is None
                 ):
                     # Backward compatibility with pre-zone desktop agents only.
-                    candidates.append((desktop.captured_at, "desk"))
+                    candidates.append((desktop.captured_at, "desk", desktop))
 
             if candidates:
-                return max(candidates, key=lambda item: item[0])[1]
-            return None
+                _, zone, reading = max(candidates, key=lambda item: item[0])
+                return zone, reading
+            return None, None
+
+    def latest_zone_posture(
+        self, max_age_s: int = DEFAULT_FRESHNESS_S,
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Return one coherent physical context for combined decisions.
+
+        Use the same qualified zone winner as latest_zone(), with a single
+        clock sample and source snapshot. Do not borrow posture from another
+        room/source. The desktop classifier only supports frontal Desk
+        posture; even older agents must not lend those labels to Bed.
+        Unknown posture is not evidence of reclining or standing.
+        """
+        now = self._sample_utc_now()
+        zone, reading = self._latest_zone_reading_at(max_age_s, now=now)
+        if reading is None:
+            return None, None
+        if reading.source == "desktop":
+            if zone != "desk" or reading.posture not in ("upright", "slouched"):
+                return zone, None
+        elif reading.posture not in ("upright", "reclined"):
+            return zone, None
+        return zone, reading.posture
 
     def latest_strong_zone(
         self, max_age_s: int = STRONG_PRESENCE_FRESHNESS_S,
@@ -610,7 +640,7 @@ class PresenceFusion:
     def latest_posture(
         self, max_age_s: int = DEFAULT_FRESHNESS_S,
     ) -> Optional[str]:
-        """Best posture reading across sources, honoring geometry.
+        """Standalone posture diagnostic, not a coherent room/posture pair.
 
         Merge rule (Phase 2):
           - If the desktop has a fresh desk-area posture

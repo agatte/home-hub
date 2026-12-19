@@ -675,6 +675,9 @@ class _FakePresence:
     def latest_posture(self, max_age_s: int = 30):
         return self._posture
 
+    def latest_zone_posture(self, max_age_s: int = 30):
+        return self._zone, self._posture
+
 
 @pytest.mark.asyncio
 async def test_watching_desk_cap_fires_off_fused_zone():

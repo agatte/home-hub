@@ -184,11 +184,9 @@ async def post_observation(
     # Latitude camera commit.  Without this edge, a mode that settled while
     # zone was unknown could remain above Desk fixture-comfort ceilings even
     # after fresh desktop evidence committed ``zone=desk``.
-    zone_before = presence.latest_zone()
-    posture_before = presence.latest_posture()
+    zone_before, posture_before = presence.latest_zone_posture()
     presence.on_observation(reading)
-    zone_after = presence.latest_zone()
-    posture_after = presence.latest_posture()
+    zone_after, posture_after = presence.latest_zone_posture()
 
     automation = getattr(request.app.state, "automation", None)
     if automation is not None:
