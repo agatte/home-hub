@@ -932,6 +932,56 @@ class TestDetectHysteresis:
             with self._patch_time(198.0):
                 assert d.detect() == "watching"
 
+    @pytest.mark.parametrize("start", ["idle", "working"])
+    @pytest.mark.parametrize("interruption", ["tab", "unmatched", "unavailable", "terminal"])
+    def test_uncommitted_playback_cannot_borrow_night_working_dwell(
+        self, monkeypatch, start, interruption,
+    ):
+        """A single playback poll followed by work cannot establish Watching."""
+        monkeypatch.setattr("backend.services.pc_agent.activity_detector.get_game_processes", set)
+        monkeypatch.setenv("HOME_HUB_AGENT_DEVICE", "desktop")
+        detector = _make_detector(processes={"firefox.exe", "code.exe"}, fg_proc=None)
+        foreground = ("firefox.exe", "Other page")
+        playback = "playing"
+        idle = 650 if start == "idle" else 52
+        monkeypatch.setattr(detector, "_get_foreground_process_identity", lambda: (*foreground, None))
+        monkeypatch.setattr(detector, "_get_foreground_window", lambda: foreground)
+        monkeypatch.setattr(detector, "_browser_playback_status", lambda *_: playback)
+        monkeypatch.setattr(detector, "_get_idle_seconds", lambda: idle)
+
+        def poll(second):
+            with self._patch_time(second):
+                return detector.detect()
+
+        video = ("firefox.exe", "Video - YouTube - Mozilla Firefox")
+        with patch("backend.services.pc_agent.activity_detector.datetime") as wall:
+            wall.now.return_value = datetime(2026, 12, 19, 21, 30)
+            assert poll(0) == start
+            idle = 52
+            foreground = video
+            assert poll(5) == start
+            assert detector._pending_mode == "watching"
+
+            if interruption == "tab":
+                foreground = ("firefox.exe", "Other page")
+            elif interruption == "terminal":
+                foreground = ("code.exe", "")
+            else:
+                playback = interruption
+            for second in range(10, 70, 5):
+                assert poll(second) == start
+            assert poll(70) == "working"
+            factors = {f["key"]: f["value"] for f in detector.build_factors()}
+            assert factors["candidate_mode"] == factors["classified_mode"] == "working"
+            assert "pending_mode" not in factors
+
+            # A real return earns the existing ten seconds independently.
+            foreground = video
+            playback = "playing"
+            assert poll(75) == "working"
+            assert poll(80) == "working"
+            assert poll(85) == "watching"
+
     def test_watching_sticky_hold_stays_intact_for_terminal_alt_tab(self):
         """The existing night watching hold still absorbs a brief terminal peek."""
         d = _make_detector(

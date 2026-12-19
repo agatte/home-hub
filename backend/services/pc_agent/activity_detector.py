@@ -118,17 +118,6 @@ DWELL_ENTER_WATCHING_PLAYBACK = 10.0  # Strong foreground playback is high-confi
 DWELL_LEAVE_WATCHING_DAY = 90.0   # Loss of playback is weaker evidence; absorb normal pause/tab work
 DWELL_LEAVE_WATCHING_NIGHT = 300.0  # Sticky watching at night (5 min) — no lights flip when running a quick command in bed
 DWELL_LEAVE_WORKING_NIGHT = 300.0   # Symmetric counterpart: once committed working at night, don't flip to watching for 5 min either. Kills the watching↔working alt-tab cycle when Stremio + code are both running.
-# Sticky-watching tolerance — if the candidate was ``watching`` within the
-# last N seconds, brief terminal/IDE polls don't reset the dwell. Without
-# this, a user in bed with YouTube who alt-tabs to type a quick command
-# (eg chatting with Claude Code) keeps resetting the working→watching
-# dwell to 0; 5-min sustained-firefox is unreachable when each terminal
-# poll counts as a fresh "working" candidate. 90s = comfortable for a
-# few command lines + reading replies before going back to the video.
-# 2026-05-18 root cause for "watching never triggered tonight" — diagnosed
-# via ml_decisions factor history showing firefox ↔ windowsterminal
-# bouncing every 30–60s.
-WATCHING_STICKY_SECONDS = 90.0
 # Brief pause/seek during an established browser video session remains intent.
 # A cold Paused session never establishes Watching on its own.
 WATCHING_PAUSE_GRACE_SECONDS = 180.0
@@ -338,10 +327,6 @@ class ActivityDetector:
         self._last_session_intent_at: Optional[float] = None
         self._neutral_since: Optional[float] = None
         self._committed_game: Optional[str] = None
-        # Last time _classify returned ``watching``. Powers the sticky-watching
-        # tolerance in detect() — brief working candidates during a YouTube
-        # session (terminal alt-tab) don't reset the dwell timer.
-        self._last_watching_candidate_at: Optional[float] = None
         self._media_session_probe = WindowsMediaSessionProbe()
         # Pause grace is browser-session continuity, not page-title continuity.
         # Keep only the browser process name + timestamp; never retain page/media
@@ -855,7 +840,6 @@ class ActivityDetector:
         if gap:
             if now < self._last_observation_at:
                 self._last_session_intent_at = None
-            self._last_watching_candidate_at = None
             self._pending_mode = None
             self._pending_since = None
             self._neutral_since = None
@@ -863,31 +847,13 @@ class ActivityDetector:
         if qualified and candidate == self._last_mode:
             self._last_session_intent_at = now
 
-        # Sticky-watching tolerance: once we've seen ``watching`` recently,
-        # brief ``working`` candidates (typically terminal/IDE alt-tabs in
-        # the middle of a YouTube session) get treated as continuing
-        # ``watching`` for hysteresis purposes. Without this, the strict
-        # consecutive dwell at night (DWELL_LEAVE_WORKING_NIGHT=300s) is
-        # unreachable when the user pops back to a terminal every minute.
-        # See WATCHING_STICKY_SECONDS for the rationale.
-        hour = datetime.now().hour
-        is_night = hour >= NIGHT_START_HOUR or hour < NIGHT_END_HOUR
-        if candidate == "watching" and qualified:
-            self._last_watching_candidate_at = now
-        elif (
-            is_night
-            and candidate == "working"
-            and self._last_mode not in {"gaming", "watching"}
-            and self._last_watching_candidate_at is not None
-            and 0 <= (now - self._last_watching_candidate_at) < WATCHING_STICKY_SECONDS
-        ):
-            candidate = "watching"
-
-        # First poll — accept immediately, no dwell.
+        # Only established sessions get the continuity hold below. Until
+        # Watching commits, a work poll interrupts its foreground dwell.
         # Pause grace cannot establish or re-establish intent after release.
         if reason == "foreground_browser_pause_grace":
             candidate = "idle"
 
+        # Accept the first poll immediately.
         if self._last_mode is None:
             self._last_mode = candidate
             self._last_session_intent_at = now if qualified else None
