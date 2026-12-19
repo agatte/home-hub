@@ -1,0 +1,297 @@
+import { MotionFrameCache, decodeMotionImage } from './apartmentMotionAssets.js'
+import { ProjectorFire } from './apartmentProjectorFire.js'
+import { apartmentTint, FPS, observePower, PAN_MS, panAppearance, stillAppearance, stillKey, transitionTrack } from './apartmentMotionState.js'
+
+const FINAL = 210
+/** @type {ReturnType<typeof observePower>} */
+const REST = { view: 'rest', desk: false, cinema: false, starts: [], readings: {} }
+const EXAMPLE_DESK = { view: 'desk', desk: true, cinema: false, starts: ['desk'], readings: {} }
+const EXAMPLE_CINEMA = { view: 'cinema', desk: false, cinema: true, starts: ['cinema'], readings: {} }
+const sameView = (a, b) => stillKey(a) === stillKey(b)
+
+export class ApartmentMotionPlayer {
+  constructor(room, canvas, fireCanvas, surface, device, path, layout, ready, failure) {
+    this.room = room
+    this.canvas = canvas
+    this.surface = surface
+    this.ink = canvas.getContext('2d', { alpha: false })
+    this.canvas.hidden = true
+    if (!this.ink || !fireCanvas.getContext('2d')) throw new Error('Apartment canvas unavailable')
+    this.device = device
+    this.size = device === 'phone' ? [864, 486] : [1280, 720]
+    ;[canvas.width, canvas.height] = this.size
+    this.layout = layout
+    this.onReady = ready
+    this.onFailure = failure
+    this.power = REST
+    this.settled = null
+    this.goal = REST
+    this.move = null
+    this.preview = null
+    this.pending = null
+    this.generation = 0
+    this.raf = 0
+    this.decoding = false
+    this.closed = false
+    this.reduced = false
+    this.paintedId = null
+    this.fireEpoch = 0
+    this.cache = new MotionFrameCache(path, device, () => this.schedule(), failure)
+    this.fire = new ProjectorFire(room, fireCanvas, path, () => this.fireCanLoad(), failure, () => this.schedule())
+  }
+
+  observe(power, now) {
+    const next = observePower(this.power.readings, power, now, this.power.view)
+    this.power = next
+    if (this.preview !== null) return
+    if (this.pending) {
+      const { device, target } = this.pending
+      const current = next.readings[device]
+      const armed = target.readings[device]
+      if (!sameView(next, target) || current?.state !== 'on' || current.source !== armed?.source ||
+          current.observedAt < armed.observedAt) {
+        this.pending = null
+      } else if (!next.starts.length) {
+        // A steady reading must not interrupt the first move or re-arm the queued edge.
+        return
+      }
+    }
+    if (sameView(next, this.goal)) return
+    const active = this.move
+    const since = active ? performance.now() - active.start : 0
+    if (active && next.starts.length === 1 && next.desk && next.cinema) {
+      const device = next.starts[0]
+      const outgoing = device === 'desk' ? 'cinema' : 'desk'
+      if (active.to.view === outgoing && active.to[outgoing] && !active.to[device]) {
+        this.pending = { device, target: next }
+        return
+      }
+    }
+    if (active && active.to.view === next.view) {
+      const alternate = active.phase === 'cinema-both' && !next.desk && next.readings.desk?.state === 'off'
+        ? 'cinema-switch'
+        : active.phase === 'desk-from-cinema' && !next.cinema && next.readings.cinema?.state === 'off'
+          ? 'desk-switch' : null
+      if (alternate && this.layout.tracks[alternate]) {
+        this.startMove(active.from, next, alternate, active.start)
+        return
+      }
+    }
+    if (active && active.to.view === 'rest' && next.starts.length === 1) {
+      const related = transitionTrack(active.from, next, false)
+      if (since < 650 && related && this.layout.tracks[related]) {
+        this.startMove(active.from, next, related, performance.now() - Math.min(since, 350))
+        return
+      }
+      // Finish the current turn before using an earned ignition from the settled Rest pose.
+      this.pending = { device: next.starts[0], target: next }
+      return
+    }
+    if (active && next.starts.length === 1 && !(next.desk && next.cinema)) {
+      const from = active.from
+      const phase = since < 650 ? transitionTrack(from, next, false) : null
+      if (phase && this.layout.tracks[phase]) {
+        this.startMove(from, next, phase, performance.now())
+      } else {
+        // The private package has no arbitrary-angle poses. Establish a neutral
+        // plate before playing the confirmed ignition, never a fully lit proxy.
+        this.pending = { device: next.starts[0], target: next }
+        this.setGoal(REST, null)
+      }
+      return
+    }
+    const from = this.settled
+    const phase = this.reduced ? null : transitionTrack(from, next, !!active)
+    this.setGoal(next, phase)
+  }
+
+  setReduced(value) {
+    if (this.reduced === value) return
+    this.reduced = value
+    if (value && this.move) {
+      this.pending = null
+      const next = this.preview !== null ? EXAMPLE_CINEMA : this.goal
+      if (this.preview !== null) this.preview = 'hold'
+      this.setGoal(next, null)
+    }
+    this.paintedId = null
+    this.schedule()
+  }
+
+  beginPreview() {
+    if (this.closed || this.preview !== null) return
+    this.preview = this.reduced ? 'hold' : 'reset'
+    this.pending = null
+    this.setGoal(this.reduced ? EXAMPLE_CINEMA : REST, null)
+  }
+
+  stopPreview() {
+    if (this.preview === null) return
+    this.preview = null
+    this.pending = null
+    this.setGoal(this.power, null)
+  }
+
+  setGoal(next, phase) {
+    if (phase && this.settled && this.layout.tracks[phase] && !this.reduced) {
+      this.startMove(this.settled, next, phase, performance.now())
+      return
+    }
+    if (next.cinema && (!this.goal.cinema || !this.fireEpoch)) this.fireEpoch = performance.now()
+    this.goal = next
+    this.move = null
+    this.generation += 1
+    this.schedule()
+  }
+
+  startMove(from, to, phase, start) {
+    const ignition = phase === 'cinema-off' || phase === 'cinema-both' || phase === 'cinema-switch'
+    if (ignition) this.fireEpoch = start + PAN_MS
+    this.goal = to
+    this.move = { phase, from, to, start, ignition }
+    this.generation += 1
+    this.schedule()
+  }
+
+  schedule() {
+    if (this.closed || this.raf || this.decoding) return
+    this.raf = requestAnimationFrame(now => this.tick(now))
+  }
+
+  selection(now, holdIgnition = false) {
+    const move = this.move
+    if (move) {
+      const end = holdIgnition && move.ignition ? FINAL - 1 : FINAL
+      const slot = Math.min(end, Math.max(0, Math.floor((now - move.start) * FPS / 1000 + 1e-8)))
+      const ids = this.layout.tracks[move.phase]
+      return {
+        slot, move, id: ids[slot], lookahead: ids.slice(slot, slot + 25),
+        projection: this.layout.screens.tracks[move.phase][slot],
+        appearance: panAppearance(move.from, move.to, move.phase, slot),
+      }
+    }
+    const key = stillKey(this.goal)
+    return {
+      slot: FINAL, move: null, id: this.layout.stills[key], lookahead: [],
+      projection: this.layout.screens.stills[key], appearance: stillAppearance(this.goal),
+    }
+  }
+
+  warmPaths(next) {
+    if (this.reduced) return []
+    if (next.view === 'rest') return ['desk-off', 'cinema-off']
+    if (next.desk && !next.cinema) return ['cinema-switch', 'cinema-both', 'rest-desk']
+    if (!next.desk && next.cinema) return ['desk-switch', 'desk-from-cinema', 'rest-cinema']
+    return [next.view === 'desk' ? 'rest-from-desk-both' : 'rest-both']
+  }
+
+  fireCanLoad() {
+    if (this.closed) return false
+    const play = this.currentSelection
+    if (!play?.move || play.slot >= 190) return true
+    const required = new Set(play.lookahead.slice(0, 14))
+    return [...required].every(id => this.cache.ready.has(id))
+  }
+
+  async tick(now) {
+    this.raf = 0
+    if (this.closed) return
+    const generation = this.generation
+    let selection = this.selection(now)
+    this.currentSelection = selection
+    if (selection.projection && selection.appearance.cinema > 0 && !this.fire.first) {
+      this.fire.warmStart()
+      if (selection.move?.ignition && selection.slot === FINAL) {
+        selection = this.selection(now, true)
+      } else {
+        this.schedule()
+        return
+      }
+    }
+    const { id, slot, move, lookahead } = selection
+    const predictions = this.warmPaths(this.goal).flatMap(name => (this.layout.tracks[name] ?? []).slice(0, 14))
+    this.cache.request([id, ...lookahead, ...predictions], !!move, id)
+    if (this.closed) return
+    const blob = this.cache.get(id)
+    if (!blob && this.paintedId !== id) {
+      // Keep the last authorized image while the next original JPEG arrives.
+      this.schedule()
+      return
+    }
+    if (this.paintedId !== id) {
+      this.decoding = true
+      let decoded
+      try {
+        decoded = await decodeMotionImage(blob)
+        if (this.closed || this.generation !== generation) return
+        if (decoded.image.width !== this.size[0] || decoded.image.height !== this.size[1]) {
+          throw new Error('Unexpected apartment frame size')
+        }
+        this.ink.drawImage(decoded.image, 0, 0)
+        this.paintedId = id
+        this.canvas.hidden = false
+        this.onReady()
+      } catch (error) {
+        if (!this.closed && this.generation === generation) this.onFailure(error)
+        return
+      } finally {
+        decoded?.close()
+        this.decoding = false
+        if (!this.closed && this.generation !== generation) this.schedule()
+      }
+    }
+    const { appearance, projection } = selection
+    this.tint(appearance)
+    this.room.dataset.scene = this.goal.view
+    this.room.dataset.motion = move && slot < FINAL ? move.phase : 'settled'
+    if (move?.ignition && slot === FINAL) this.fireEpoch = performance.now()
+    this.fire.update(projection, this.size, appearance.cinema, this.fireEpoch, this.reduced,
+      !!move?.ignition && slot < FINAL)
+    if (move && slot !== FINAL) {
+      this.schedule()
+      return
+    }
+
+    this.move = null
+    this.settled = this.goal
+    this.cache.request(predictions, false)
+    if (this.preview === 'reset') {
+      this.preview = 'desk'
+      this.setGoal(EXAMPLE_DESK, 'desk-off')
+    } else if (this.preview === 'desk') {
+      this.preview = 'hold'
+      const switchTrack = !!this.layout.tracks['cinema-switch']
+      this.setGoal(switchTrack ? EXAMPLE_CINEMA : { ...EXAMPLE_CINEMA, desk: true },
+        switchTrack ? 'cinema-switch' : 'cinema-both')
+    } else if (this.pending) {
+      const { target, device } = this.pending
+      this.pending = null
+      if (this.power[device] && sameView(this.power, target)) {
+        this.setGoal(this.power, transitionTrack(this.settled, { ...this.power, starts: [device] }, false))
+      }
+    }
+  }
+
+  tint(presentation) {
+    const colors = apartmentTint(presentation)
+    for (const key of ['header', 'wall', 'base', 'warm', 'cool']) {
+      this.surface.style.setProperty('--apartment-' + key, colors[key])
+    }
+    this.surface.style.setProperty('--apartment-spill', colors.spill + '%')
+  }
+
+  close() {
+    this.closed = true
+    this.generation += 1
+    if (this.raf) cancelAnimationFrame(this.raf)
+    this.cache.pause(true)
+    this.fire.close()
+    this.ink.clearRect(0, 0, this.canvas.width, this.canvas.height)
+    this.canvas.hidden = true
+    delete this.room.dataset.scene
+    delete this.room.dataset.motion
+    for (const key of ['header', 'wall', 'base', 'warm', 'cool', 'spill']) {
+      this.surface.style.removeProperty('--apartment-' + key)
+    }
+  }
+}

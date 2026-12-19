@@ -89,6 +89,7 @@ from backend.services.tracing import (
     new_request_id,
     request_id_var,
 )
+from backend.api.apartment_motion import router as apartment_motion_router
 from backend.api.apartment_walkthrough import router as apartment_walkthrough_router
 from backend.api.owner_session import (
     router as owner_router, send_state_if_authorized, valid_session,
@@ -342,6 +343,7 @@ app.include_router(sleep_evidence_router)
 app.include_router(host_router)
 app.include_router(owner_router)
 app.include_router(apartment_walkthrough_router)
+app.include_router(apartment_motion_router)
 app.include_router(lights_router)
 app.include_router(scenes_router)
 app.include_router(sonos_router)

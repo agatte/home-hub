@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     FRONTEND_BUILD: str = "frontend-svelte/build"
     # Optional absolute path to one trusted, self-contained offline walkthrough.
     HOME_HUB_APARTMENT_WALKTHROUGH_FILE: str = ""
+    HOME_HUB_APARTMENT_MOTION_FILE: str = ""
 
     # Hue Bridge
     HUE_BRIDGE_IP: str = "192.168.86.50"

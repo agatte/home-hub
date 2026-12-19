@@ -130,6 +130,20 @@ Retain one editable scene with stable object identities and real units. Derive a
 - Measure on the intended device. Record resolution, render scale, load time, memory if available, frame-time median and slow frames during movement. Separate cold start from warm playback. A preview screenshot, renderer stub or software callback count cannot establish smooth physical playback.
 - A public scan test looked convincing near capture viewpoints but broke down overhead. The older apartment viewer used earlier geometry and lacked verified live performance. Neither establishes current room performance.
 
+### Private Home motion package
+
+Build the data package locally from reviewed frame-packs, the Studio projector geometry, and the lossless fire textures. The builder deduplicates exact JPEG bytes and keeps the accepted projector plates and camera timing. Run it with the same Python environment used for the offline renderer.
+
+```powershell
+python scripts/build_apartment_motion_package.py --base $basePacks --startup $startupPacks --bare $barePacks --replacement-startup $revisedPacks --webp $fireWebp --png $firePng --renderer $studioRenderer --output $privatePackage
+```
+
+Point `HOME_HUB_APARTMENT_MOTION_FILE` at the absolute path of the finished SQLite file outside the checkout and static build. For an update, build to a new file and keep the previous one for rollback. An empty setting leaves the standard Home layout available. The inspection walkthrough has a separate setting.
+
+Only direct owner sessions can request the package. Home holds original frame bytes in bounded page memory, clears them when the tab is hidden, and reauthorizes when it becomes visible. A mode or activity is insufficient evidence of display power. Without verified readings, Home shows the neutral Rest view. **Appearance & details → Preview bedroom animation** runs the illustrative sequence without device requests. Exit returns to the reported state. Reduced motion uses stills.
+
+Review the actual Home layout on desktop and phone at the intended size. Compare Rest, Desk and Cinema and check lighting access, ignition through the first continuous frame, and exit or lock during playback. Check a second run separately from cold loading.
+
 ## Tool choices
 
 Reuse working local tools first. The following projects are candidates or references. No alternative below has demonstrated a better complete HomeHub room. Check license, active maintenance, dependency and device compatibility before adopting a particular version. Pin the tested revision and keep a rollback route.

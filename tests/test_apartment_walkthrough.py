@@ -1,9 +1,10 @@
+import asyncio
 import time
 
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.api import owner_session
+from backend.api import apartment_walkthrough, owner_session
 from backend.main import app
 
 _URL = "/api/owner/apartment-walkthrough"
@@ -81,3 +82,20 @@ def test_walkthrough_is_unavailable_without_an_eligible_file(walkthrough, monkey
     client.cookies.set(owner_session.COOKIE, "fixture-owner")
     assert client.head(_URL, headers=_PROBE).status_code == 404
     assert client.get(_URL, headers=_FRAME).status_code == 404
+
+
+def test_walkthrough_checks_owner_session_on_asgi_loop(walkthrough, monkeypatch):
+    client, _ = walkthrough
+    client.cookies.set(owner_session.COOKIE, "fixture-owner")
+    original = apartment_walkthrough.valid_same_origin_owner_read
+    checked = []
+
+    def guard(request):
+        assert asyncio.current_task() is not None
+        checked.append(request.method)
+        return original(request)
+
+    monkeypatch.setattr(apartment_walkthrough, "valid_same_origin_owner_read", guard)
+    assert client.head(_URL, headers=_PROBE).status_code == 204
+    assert client.get(_URL, headers=_FRAME).status_code == 200
+    assert checked == ["HEAD", "GET"]

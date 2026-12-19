@@ -1,5 +1,6 @@
 ﻿<script>
   import { onMount } from 'svelte'
+  import { notifyOwnerLocked } from '$lib/quietAtlas/ownerLockEvents.js'
   import { ownerLoginTransport } from '$lib/quietAtlas/brightnessSuggestionReview.js'
   let password = ''
   let authenticated = false
@@ -51,6 +52,7 @@
     try {
       const response = await fetch('/api/owner/session', { method: 'DELETE', credentials: 'same-origin' })
       if (!response.ok) throw new Error('logout failed')
+      notifyOwnerLocked()
       window.location.reload()
     } catch { error = 'Unable to lock this session.'; busy = false }
   }
