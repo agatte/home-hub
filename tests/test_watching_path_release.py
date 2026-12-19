@@ -1758,3 +1758,186 @@ async def test_direct_watching_retains_the_room_but_not_a_stale_desk_lift(
     assert [cmd["bri"] for lid, cmd in calls if lid == 2] == ([70] if change == "fixed" else [])
     assert sorted(lid for lid, _ in calls if lid != 2) == [1, 3, 4, 5, 6]
     assert all(not cmd["on"] for lid, cmd in calls if lid in (3, 4))
+
+
+def _learned_watching(trip, monkeypatch, *, calibrated):
+    """Pause a real Watching composition at the preference log, before Desk fill."""
+    from backend.api import _guards
+    from backend.api.routes.camera import PresenceObservation, post_observation
+    from backend.services import lux_channel
+    from backend.services.light_applicator import mode_light_receipts
+    from backend.services.ml.lighting_learner import LightingPreferenceLearner
+    from tests.test_ws_manual_light_guard import soft_latched_bridge
+
+    class Wall(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return trip.now.astimezone(tz)
+
+    for module in (_guards, lux_channel, screen_sync, route):
+        monkeypatch.setattr(module, "datetime", Wall)
+    engine = trip.engine
+    _, hue, _, calls = soft_latched_bridge.__wrapped__(monkeypatch)
+    engine._hue = hue
+    boundary = engine.lighting_transition_boundary
+    hue.set_transition_boundary(boundary)
+    boundary.authority.bind_source_gate(trip.fusion.physical_source_acceptance_gate)
+    sync = screen_sync.ScreenSyncService(hue, target_light_ids=["2", "5", "1", "3", "4"])
+    sync.set_lighting_authority_validator(boundary, engine.validate_screen_sync_lease)
+    engine._screen_sync = sync
+    req = route.Request({
+        "type": "http", "method": "POST", "path": "/override", "headers": [], "client": ("fixture", 80),
+        "app": SimpleNamespace(state=SimpleNamespace(automation=engine, presence=trip.fusion, screen_sync=sync)),
+    })
+    cut = SimpleNamespace(entered=asyncio.Event(), resume=asyncio.Event(), calls=calls)
+
+    async def post(desk):
+        await post_observation(PresenceObservation(
+            source="desktop", captured_at=trip.now, face_present=desk,
+            detection_source="face" if desk else "pose", zone="desk" if desk else "bed",
+            posture="upright" if desk else None, pose_visible_landmarks=None if desk else 17,
+        ), req)
+
+    async def choose(mode):
+        return await route.set_override.__wrapped__(route.ManualOverride(mode=mode), req)
+
+    async def log(**details):
+        if details.get("decision_source") == "lighting_learner" and not cut.entered.is_set():
+            cut.original = (mode_light_receipts.get() or {}).get("2")
+            cut.entered.set()
+            await cut.resume.wait()
+
+    def arm():
+        if calibrated:
+            engine._bedroom_lux = lux_channel.LuxChannel("bedroom", 100)
+            engine._bedroom_lux.update(100)
+        monkeypatch.setattr(LightingPreferenceLearner, "_load_existing", lambda self: None)
+        engine._lighting_learner = LightingPreferenceLearner(None)
+        engine._lighting_learner._preferences = {"watching:night:any": {"1": {"bri": 48}}}
+        engine._ml_logger = SimpleNamespace(log_decision=log)
+        calls.clear()
+
+    return post, choose, arm, cut
+
+
+@pytest.mark.parametrize("action", ["watching", "camera"])
+@pytest.mark.parametrize("age", [3, 10])
+@pytest.mark.parametrize("change", ["fixed", "repeat", "return", "worker", "expiry"])
+async def test_calibrated_watching_cannot_replace_the_original_desk_receipt(
+    trip, monkeypatch, action, age, change,
+):
+    from backend.services import lighting_authority
+
+    engine = trip.engine
+    post, choose, arm, cut = _learned_watching(trip, monkeypatch, calibrated=True)
+    await post(True)
+    await _watch(trip)
+    trip.now += timedelta(seconds=1)
+    await choose("cooking")
+    if action == "camera":
+        trip.now += timedelta(seconds=1)
+        await choose("watching")
+    arm()
+    trip.now = trip.start + timedelta(seconds=age)
+    camera = engine.notify_camera_commit
+    pending = asyncio.create_task(camera() if action == "camera" else choose(action))
+    release = asyncio.Event()
+    newer = []
+
+    async def later_camera():
+        await release.wait()
+        await camera()
+
+    commit = lighting_authority.DeskAcceptanceGuard.commit
+    clock = lighting_authority._native_monotonic
+    raw = []
+    sample = None
+
+    def before_commit(guard, authority, lease, lid, state, protect):
+        nonlocal sample
+        if lid == "2":
+            raw.append(guard)
+            if change == "expiry":
+                sample = guard.deadline + 0.001
+            if change == "worker":
+                prior = trip.fusion.get_source_reading("desktop")
+                trip.fusion.on_observation(replace(prior, captured_at=trip.now))
+        return commit(guard, authority, lease, lid, state, protect)
+
+    try:
+        await asyncio.wait_for(cut.entered.wait(), 2)
+        assert cut.original.current() and not cut.calls
+        monkeypatch.setattr(engine, "notify_camera_commit", later_camera)
+        monkeypatch.setattr(lighting_authority.DeskAcceptanceGuard, "commit", before_commit)
+        monkeypatch.setattr(lighting_authority, "_native_monotonic", lambda: sample or clock())
+        for desk in {"repeat": [True], "return": [False, True]}.get(change, []):
+            trip.now += timedelta(milliseconds=100)
+            newer.append(asyncio.create_task(post(desk)))
+            await asyncio.sleep(0)
+            assert trip.fusion.latest_zone() == ("desk" if desk else "bed")
+            assert not cut.original.current()
+        cut.resume.set()
+        await pending
+        assert sorted(lid for lid, _ in cut.calls if lid != 2) == [1, 3, 4, 5, 6]
+        assert [cmd["bri"] for lid, cmd in cut.calls if lid == 1] == [48]
+        expected = [90 if age == 3 else 70] if change == "fixed" else []
+        assert [cmd["bri"] for lid, cmd in cut.calls if lid == 2] == expected
+        if change in {"fixed", "worker", "expiry"}:
+            assert len(raw) == 1 and raw[0].snapshot == cut.original.snapshot
+            assert (raw[0].lux is not None) == (age == 3)
+            if age == 3:
+                assert raw[0].deadline < cut.original.deadline
+            else:
+                assert raw[0] is cut.original
+        cut.calls.clear()
+    finally:
+        cut.resume.set()
+        release.set()
+        await asyncio.gather(pending, *newer)
+    if change == "return":
+        assert [cmd["bri"] for lid, cmd in cut.calls if lid == 2] == [90]
+
+
+@pytest.mark.parametrize("choice", ["watching", "auto"])
+@pytest.mark.parametrize("lock", ["dnd", "disabled"])
+@pytest.mark.parametrize("change", ["fixed", "repeat", "desk", "return"])
+async def test_explicit_bed_dimming_cannot_borrow_a_desk_lift_during_learning(
+    trip, monkeypatch, choice, lock, change,
+):
+    engine = trip.engine
+    post, choose, arm, cut = _learned_watching(trip, monkeypatch, calibrated=False)
+    await post(False)
+    await _watch(trip)
+    trip.now += timedelta(seconds=1)
+    await choose("cooking")
+    trip.now += timedelta(seconds=1)
+    engine._dnd._persist = AsyncMock()
+    if lock == "dnd":
+        await engine.enable_dnd(1)
+    else:
+        engine.enabled = False
+    arm()
+    trip.now += timedelta(seconds=1)
+    pending = asyncio.create_task(choose(choice))
+    try:
+        await asyncio.wait_for(cut.entered.wait(), 2)
+        async with engine.lighting_transition_boundary.serialized():
+            if change != "fixed":
+                trip.now += timedelta(milliseconds=200)
+                await asyncio.wait_for(post(change != "repeat"), 2)
+            cut.resume.set()
+            await asyncio.sleep(0)
+            assert not pending.done() and not cut.calls
+            if change == "return":
+                assert trip.fusion.latest_zone() == "desk"
+                trip.now += timedelta(milliseconds=200)
+                await asyncio.wait_for(post(False), 2)
+                assert trip.fusion.latest_zone() == "bed"
+    finally:
+        cut.resume.set()
+        await pending
+    assert engine.current_mode == "watching" and engine._manual_override == (choice == "watching")
+    assert sorted(lid for lid, _ in cut.calls if lid != 2) == [1, 3, 4, 5, 6]
+    assert all(not cmd["on"] for lid, cmd in cut.calls if lid in (3, 4))
+    expected = [20] if change in {"fixed", "repeat"} else []
+    assert [cmd["bri"] for lid, cmd in cut.calls if lid == 2] == expected

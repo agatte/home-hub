@@ -1818,7 +1818,7 @@ class AutomationEngine:
             and PresenceFusion._is_strongly_present(contrary)
         )
 
-    def _compose_desk_camera_fill(self, state, mode, period, *, now=None):
+    def _compose_desk_camera_fill(self, state, mode, period, *, now=None, desk_lift_guard=None):
         """Compose L2 comfort under a scoped physical and lux receipt."""
         physical = mode_physical_validator.get()
         manual = bool(self._manual_override)
@@ -1857,7 +1857,25 @@ class AutomationEngine:
             eligible = eligible and snapshot is not None and guard is not None
         ema, baseline = ((snapshot.ema_lux, snapshot.baseline_lux) if snapshot else
                          self._read_fresh_bedroom_lux())
-        light_receipt = guard.with_lux(channel, snapshot) if eligible and guard is not None and snapshot is not None else None
+        receipts = mode_light_receipts.get()
+        original = receipts.get("2", desk_lift_guard) if mode == "watching" and receipts is not None else None
+        # A preference log may have yielded before manual comfort was
+        # evaluated. Only narrow the original Watching evidence, including
+        # when a new observation reports the very same location.
+        if original is not None:
+            eligible = bool(
+                eligible and guard is not None and original.gate is guard.gate
+                and original.snapshot == guard.snapshot and original.current()
+            )
+        light_receipt = None
+        if eligible and guard is not None and snapshot is not None:
+            light_receipt = (original or guard).with_lux(channel, snapshot)
+            if original is not None:
+                light_receipt.deadline = min(original.deadline, guard.deadline)
+                light_receipt.conflict_not_after = min(
+                    (t for t in (original.conflict_not_after, guard.conflict_not_after) if t is not None),
+                    default=None,
+                )
         raw_ema, raw_baseline = ema, baseline
         if eligible and ema is not None and baseline is not None:
             ratio = ema / baseline
@@ -1918,12 +1936,10 @@ class AutomationEngine:
             reason=reason, applied=result != state,
             lux_available=ema is not None and baseline is not None,
         )
-        if result != state and eligible and guard is not None and snapshot is not None:
-            receipts = mode_light_receipts.get()
-            if receipts is not None:
-                receipts["2"] = light_receipt
-            else:
+        if result != state and light_receipt is not None:
+            if receipts is None:
                 return state  # No scoped per-light acceptance boundary.
+            receipts["2"] = light_receipt
         return result
 
     def _evening_start(self, now):
@@ -6215,22 +6231,29 @@ class AutomationEngine:
         # First activation, camera refresh and recurring heartbeats share
         # the same context check. Never replace a stricter physical receipt.
         watching_token = None
+        desk_lift_guard = None
         receipts = {}
         if watching_refresh is None:
             watching_refresh = not self._manual_override
         if inherited is None and mode == "watching":
             at_desk = self._current_zone_posture()[0] == "desk"
-            # Direct Auto and Watching decisions still own the room. Only
-            # their L2 Desk lift depends on the original physical evidence.
-            if physical is None and (watching_refresh or at_desk):
-                receipts = self._watching_context_receipts(at_desk)
+            if physical is None:
+                captured = self._watching_context_receipts(at_desk)
+                if watching_refresh or at_desk:
+                    receipts = captured
+                else:
+                    # A direct non-Desk choice owns its ordinary dimming.
+                    # Only a later Desk lift needs the original L2 veto.
+                    desk_lift_guard = captured.get("2")
             if watching_refresh:
                 watching_token = self._watching_plan_at_desk.set(at_desk)
         token = mode_apply_epoch.set(owner)
         physical_token = mode_physical_validator.set(physical)
         receipt_token = mode_light_receipts.set(receipts) if inherited is None else None
         try:
-            await self._apply_mode_under_owner(mode, force_resend=force_resend)
+            await self._apply_mode_under_owner(
+                mode, force_resend=force_resend, desk_lift_guard=desk_lift_guard,
+            )
         finally:
             if gaming_token is not None:
                 authority.end_gaming_apply(gaming_token)
@@ -6242,7 +6265,7 @@ class AutomationEngine:
             mode_apply_epoch.reset(token)
 
     async def _apply_mode_under_owner(
-        self, mode: str, *, force_resend: bool = False,
+        self, mode: str, *, force_resend: bool = False, desk_lift_guard=None,
     ) -> None:
         """Apply light state for a given mode.
 
@@ -6804,7 +6827,13 @@ class AutomationEngine:
                     state = self._functional_weather_brightness(state, mode, period)
                     state = self._gaming_day_surround_brightness(state, mode, period)
             if not working_day_composed:
+                before_zone = state
                 state = self._apply_zone_overlay(state, mode, period, now=now)
+                # Only Watching at Desk can raise L2 in this overlay.
+                if desk_lift_guard is not None and (
+                    state.get("2", {}).get("bri", 0) > before_zone.get("2", {}).get("bri", 0)
+                ):
+                    mode_light_receipts.get().setdefault("2", desk_lift_guard)
             if (
                 not working_day_composed
                 and mode not in WEATHER_SKIP_MODES
@@ -6812,7 +6841,9 @@ class AutomationEngine:
                 state = self._weather_adjust(state)
             gaming_frame_l2_bri = state.get("2", {}).get("bri")
             if not working_day_composed:
-                state = self._compose_desk_camera_fill(state, mode, period, now=now)
+                state = self._compose_desk_camera_fill(
+                    state, mode, period, now=now, desk_lift_guard=desk_lift_guard,
+                )
                 comfort_zone = self._fixture_comfort_zone()
                 state = _enforce_fixture_comfort_invariants(
                     state, mode, period, comfort_zone,
