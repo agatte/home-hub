@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from backend.services.celebration_volume_policy import compute_celebration_volume
+from backend.services.fg_tts_picker import BIG_KICK_THRESHOLD_YARDS, FG_FALLBACK_LINES
 from backend.services.gameday_service import (
     GameDayState,
     GameDayStateTransition,
@@ -495,23 +496,16 @@ class CelebrationOrchestrator:
         ),
         "field_goal": CelebrationSequence(
             light_steps=_FG_STEPS,
-            tts_lines=[
-                "Field goal is good! {kicker} from {yards}!",
-                "{kicker} drills it from {yards} yards out!",
-                "Three points Colts — {kicker} from {yards}!",
-                "Good! {kicker} nails the {yards}-yarder!",
-                "Colts on the board — {kicker} from {yards}.",
-            ],
+            tts_lines=list(FG_FALLBACK_LINES),
             duration_seconds=2.5,
             base_volume=28,
         ),
         "kickoff": CelebrationSequence(
             light_steps=_KICKOFF_STEPS,
             tts_lines=[
-                "Colts vs {opponent} — kickoff!",
-                "We're underway! Colts taking on the {opponent}.",
-                "Here we go, Colts! Kickoff against the {opponent}.",
-                "Game on. Colts and {opponent}.",
+                "It's kickoff time! Let's go, Colts!",
+                "We're underway! Go Colts!",
+                "Here we go, Colts! Game on!",
             ],
             duration_seconds=1.7,
             base_volume=22,
@@ -1400,7 +1394,7 @@ class CelebrationOrchestrator:
         sequence_key: str,
     ) -> str:
         """Select and render the exact line that will eventually be spoken."""
-        if sequence_key == "kickoff":
+        if sequence_key == "kickoff" and context.get("opponent"):
             template = await self._pick_kickoff_template()
         elif sequence_key == "field_goal":
             template = self._pick_field_goal_template(context)
@@ -1436,11 +1430,8 @@ class CelebrationOrchestrator:
             • ``target_volume`` is None — volume policy hard-suppressed
               (sleeping, DND, or losing blowout).
 
-        Kickoff special-cases via `kickoff_tts_picker.pick_kickoff_tts`
-        which selects a line based on day-of-week (Sunday afternoon /
-        SNF / MNF / TNF / Saturday primetime) and team form (Danny Dimes
-        when Colts have been winning, Daniel Jones otherwise). Other
-        sequences continue to pick from the flat `sequence.tts_lines`.
+        Prepared and on-demand speech share the same template selection
+        and substitution in `_render_tts_text`.
         """
         if not sequence.tts_lines or target_volume is None:
             return
@@ -1610,9 +1601,8 @@ class CelebrationOrchestrator:
 
     def _pick_field_goal_template(self, context: dict) -> str:
         """Dispatch to `fg_tts_picker.pick_fg_tts` with the kick distance
-        extracted from `context['yards']`. Standard pool for sub-50yd
-        kicks, "big_kick" energy pool for 50+yd. Synchronous (no I/O)
-        unlike the kickoff picker — FG doesn't read team form."""
+        extracted from `context['yards']`. The latest scoreboard can
+        include later plays, so it cannot establish first points."""
         from backend.services.fg_tts_picker import pick_fg_tts
 
         # context['yards'] may be int, str (from format_map), or "".
@@ -1623,6 +1613,10 @@ class CelebrationOrchestrator:
             yards = int(raw_yards) if raw_yards not in (None, "") else None
         except (TypeError, ValueError):
             yards = None
+        if yards is not None and yards > 0 and not context.get("kicker"):
+            if yards >= BIG_KICK_THRESHOLD_YARDS:
+                return "What a kick! Good from {yards} yards for the Colts!"
+            return "Field goal from {yards} yards! Three points for the Colts!"
         return pick_fg_tts(yards=yards)
 
     async def _pick_kickoff_template(self) -> str:
@@ -1631,8 +1625,7 @@ class CelebrationOrchestrator:
         ``gameday_team_form`` is optional and may outlive the season that wrote
         it. Only accept it when its season tag and season record match the
         trusted current ``gameday_playoff_state`` and kickoff season; otherwise
-        fail conservative to the
-        measured Daniel Jones pool.
+        use the measured team pool.
         """
         from backend.api.routes.routines import load_setting
         from backend.services.kickoff_tts_picker import (
@@ -1642,10 +1635,9 @@ class CelebrationOrchestrator:
         from backend.services.playoff_state_refresh import nfl_season_year
 
         state = self._safe_current_state()
-        kickoff_at = (
-            state.kickoff_utc if state and state.kickoff_utc is not None
-            else datetime.now(timezone.utc)
-        )
+        if not state or state.kickoff_utc is None or not (state.opponent or "").strip():
+            return random.choice(self.SEQUENCES["kickoff"].tts_lines)
+        kickoff_at = state.kickoff_utc
 
         team_form: Optional[TeamForm] = None
         try:
@@ -1687,7 +1679,7 @@ class CelebrationOrchestrator:
                         )
         except Exception:
             # Missing, malformed, stale, or unreadable form must never block a
-            # kickoff.  Conservative fallback is the measured Jones pool.
+            # kickoff. The measured pool only needs the matchup.
             logger.debug(
                 "celebration: team_form unavailable/untrusted, defaulting to None",
                 exc_info=True,
@@ -1706,14 +1698,13 @@ class CelebrationOrchestrator:
         still need *something* to format against.
         """
         state = self._safe_current_state()
-        # Bare "opponent" fallback (no leading article). Templates that say
-        # "vs the {opponent}" / "the {opponent}" carry their own article;
-        # combining the article with a "the opponent" fallback produced
-        # "vs the the opponent" in synthetic test fires (verified live
-        # 2026-05-07 — kickoff fire said "vs the the opponent"). Real-game
-        # opponents land as bare team names (e.g. "Houston Texans") which
-        # read fine in both article-prefixed and bare-{opponent} templates.
-        opponent = state.opponent if state and state.opponent else "opponent"
+        # Preserve a missing matchup through the viewer delay so kickoff
+        # uses a team-only line even if a later poll fills in the opponent.
+        opponent = state.opponent if state else None
+        if evt.play_type == "kickoff":
+            opponent = (opponent or "").strip()
+        else:
+            opponent = opponent or "opponent"
         score_colts = state.score_colts if state else 0
         score_opp = state.score_opp if state else 0
 
@@ -1724,7 +1715,7 @@ class CelebrationOrchestrator:
             # plays carry the actual player name; the fallback only
             # affects synthetic test fires.
             "player": evt.player or "Indy",
-            "kicker": evt.kicker or "the kicker",
+            "kicker": (evt.kicker or "").strip(),
             "yards": evt.yards if evt.yards is not None else "",
             "opponent": opponent,
             "colts_score": score_colts,
