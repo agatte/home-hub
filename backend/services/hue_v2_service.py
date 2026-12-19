@@ -246,6 +246,8 @@ class HueV2Service:
             resp.raise_for_status()
             data = resp.json()
 
+            if resp.status_code != 200 or data.get("errors") != []:
+                return []
             scenes = []
             for scene in data.get("data", []):
                 if not self._scene_allowed(scene):
@@ -310,7 +312,7 @@ class HueV2Service:
                     observer.observe_v2(resp.status_code, body, scene_id, "scene")
                 except Exception:
                     pass  # Observation cannot change ACK or ownership semantics.
-            if not _write_acknowledged(body, scene_id, "scene"):
+            if resp.status_code != 200 or not _write_acknowledged(body, scene_id, "scene"):
                 logger.warning("Hue scene reply not accepted; remote outcome may be partial")
                 return False
             logger.debug("Hue scene command acknowledged; physical completion unverified")
@@ -439,7 +441,7 @@ class HueV2Service:
                     observer.observe_v2(resp.status_code, body, v2_id, "light")
                 except Exception:
                     pass  # Observation cannot change ACK or ownership semantics.
-            if not _write_acknowledged(body, v2_id, "light"):
+            if resp.status_code != 200 or not _write_acknowledged(body, v2_id, "light"):
                 logger.warning("Hue effect reply not accepted; remote outcome may be partial")
                 return False
             logger.debug("Hue effect command acknowledged; physical completion unverified")
@@ -511,6 +513,8 @@ class HueV2Service:
             resp.raise_for_status()
             data = resp.json()
 
+            if resp.status_code != 200 or data.get("errors") != []:
+                return []
             rooms = []
             for room in data.get("data", []):
                 children = room.get("children", [])

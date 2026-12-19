@@ -26,6 +26,7 @@ def bridge(rows=None, errors=None):
     hue._v1_to_v2 = {lid: f"rid-{lid}" for lid in IDS}
     hue._client = MagicMock()
     response = MagicMock()
+    response.status_code = 200
     response.json.return_value = {
         "errors": [] if errors is None else errors,
         "data": [fixture(lid) for lid in sorted(IDS)] if rows is None else rows,
