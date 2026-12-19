@@ -8,6 +8,7 @@ const REST = { view: 'rest', desk: false, cinema: false, starts: [], readings: {
 const EXAMPLE_DESK = { view: 'desk', desk: true, cinema: false, starts: ['desk'], readings: {} }
 const EXAMPLE_CINEMA = { view: 'cinema', desk: false, cinema: true, starts: ['cinema'], readings: {} }
 const sameView = (a, b) => stillKey(a) === stillKey(b)
+const otherDisplay = device => device === 'desk' ? 'cinema' : 'desk'
 
 export class ApartmentMotionPlayer {
   constructor(room, canvas, fireCanvas, surface, device, path, layout, ready, failure) {
@@ -41,6 +42,7 @@ export class ApartmentMotionPlayer {
   }
 
   observe(power, now) {
+    if (this.closed) return
     const next = observePower(this.power.readings, power, now, this.power.view)
     this.power = next
     if (this.preview !== null) return
@@ -48,9 +50,22 @@ export class ApartmentMotionPlayer {
       const { device, target } = this.pending
       const current = next.readings[device]
       const armed = target.readings[device]
-      if (!sameView(next, target) || current?.state !== 'on' || current.source !== armed?.source ||
+      if (!armed || current?.state !== 'on' || current.source !== armed.source ||
           current.observedAt < armed.observedAt) {
         this.pending = null
+      } else if (!sameView(next, target)) {
+        const outgoing = otherDisplay(device)
+        const before = target.readings[outgoing]
+        const after = next.readings[outgoing]
+        this.pending = null
+        if (before?.state === 'on' && after?.state === 'off' &&
+            after.source === before.source && after.observedAt > before.observedAt) {
+          // The incoming edge is still valid. Settle on the neutral plate before
+          // running that device's single-display ignition.
+          this.pending = { device, target: next }
+          this.setGoal(REST, null)
+          return
+        }
       } else if (!next.starts.length) {
         // A steady reading must not interrupt the first move or re-arm the queued edge.
         return
@@ -61,7 +76,7 @@ export class ApartmentMotionPlayer {
     const since = active ? Math.max(0, active.lastSlot * 1000 / FPS) : 0
     if (active && next.starts.length === 1 && next.desk && next.cinema) {
       const device = next.starts[0]
-      const outgoing = device === 'desk' ? 'cinema' : 'desk'
+      const outgoing = otherDisplay(device)
       if (active.to.view === outgoing && active.to[outgoing] && !active.to[device]) {
         this.pending = { device, target: next }
         return
@@ -108,11 +123,14 @@ export class ApartmentMotionPlayer {
   setReduced(value) {
     if (this.reduced === value) return
     this.reduced = value
-    if (value && this.move) {
+    if (value) {
+      const pending = this.pending
       this.pending = null
-      const next = this.preview !== null ? EXAMPLE_CINEMA : this.goal
-      if (this.preview !== null) this.preview = 'hold'
-      this.setGoal(next, null)
+      if (this.move || pending) {
+        const next = this.preview !== null ? EXAMPLE_CINEMA : pending ? this.power : this.goal
+        if (this.preview !== null) this.preview = 'hold'
+        this.setGoal(next, null)
+      }
     }
     this.paintedId = null
     this.schedule()
@@ -299,6 +317,7 @@ export class ApartmentMotionPlayer {
 
   close() {
     this.closed = true
+    this.pending = null
     this.generation += 1
     if (this.raf) cancelAnimationFrame(this.raf)
     this.cache.pause(true)

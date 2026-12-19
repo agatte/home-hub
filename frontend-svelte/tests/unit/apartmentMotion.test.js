@@ -151,6 +151,67 @@ describe('ignition playback', () => {
     player.close()
   })
 
+  function queueWhileTurning(player, outgoing) {
+    const deskFirst = outgoing === 'desk'
+    const off = read(null, 'off', 'off', 10000)
+    const one = read(off, deskFirst ? 'on' : 'off', deskFirst ? 'off' : 'on', 10010)
+    player.power = one
+    player.startMove(off, one, deskFirst ? 'desk-off' : 'cinema-off', 0, 54)
+    player.observe(evidence('on', 'on', 11840), 11840)
+    const incoming = deskFirst ? 'cinema' : 'desk'
+    expect(player.pending?.device).toBe(incoming)
+    if (player.move) player.move.lastSlot = 99
+    return incoming
+  }
+
+  it.each(['desk', 'cinema'])('keeps the queued ignition when the outgoing %s reports off', async outgoing => {
+    const { player, draws } = fakePlayer()
+    const incoming = queueWhileTurning(player, outgoing)
+    const desk = incoming === 'desk' ? 'on' : 'off'
+    const cinema = incoming === 'cinema' ? 'on' : 'off'
+    player.observe(evidence(desk, cinema, 13340), 13340)
+    expect(player.goal.view).toBe('rest')
+    expect(player.move).toBeNull()
+    expect(player.pending?.device).toBe(incoming)
+    player.observe(evidence(desk, cinema, 13450), 13450)
+    expect(player.pending?.device).toBe(incoming)
+    expect(player.move).toBeNull()
+    await player.tick(performance.now())
+    expect(draws).toEqual([['room', 1]])
+    expect(player.pending).toBeNull()
+    expect(player.move?.phase).toBe(incoming + '-off')
+    const ignition = player.move
+    player.observe(evidence(desk, cinema, 13550), 13550)
+    expect(player.move).toBe(ignition)
+    player.close()
+  })
+
+  it('does not treat a missing outgoing reading as an explicit switch-off', () => {
+    const { player } = fakePlayer()
+    queueWhileTurning(player, 'desk')
+    player.observe(evidence(null, 'on', 13340), 13340)
+    expect(player.pending).toBeNull()
+    expect(player.move).toBeNull()
+    player.close()
+  })
+
+  it.each(['off', 'unknown', 'source change', 'reduced motion', 'lock'])(
+    'cancels an earned edge during the neutral hold on %s', change => {
+      const { player } = fakePlayer()
+      queueWhileTurning(player, 'desk')
+      player.observe(evidence('off', 'on', 13340), 13340)
+      expect(player.pending?.device).toBe('cinema')
+      if (change === 'off') player.observe(evidence('off', 'off', 13400), 13400)
+      if (change === 'unknown') player.observe(evidence('off', null, 13400), 13400)
+      if (change === 'source change') player.observe(evidence('off', 'on', 13400, 'other'), 13400)
+      if (change === 'reduced motion') player.setReduced(true)
+      if (change === 'lock') player.close()
+      expect(player.pending).toBeNull()
+      expect(player.move).toBeNull()
+      player.close()
+    },
+  )
+
   it('holds the last visible plate and resumes at the next exact ignition slot after starvation', async () => {
     const { player, draws } = fakePlayer()
     const next = read(null, 'off', 'on', 10000)
