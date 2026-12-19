@@ -3,7 +3,7 @@
 import stat
 from pathlib import Path
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import FileResponse
 
 from backend.api.owner_session import valid_same_origin_owner_read
@@ -25,8 +25,8 @@ _HEADERS = {
 }
 
 
-@router.api_route("/apartment-walkthrough", methods=["GET", "HEAD"], include_in_schema=False)
-def apartment_walkthrough(request: Request) -> Response:
+async def _authorized_walkthrough_file(request: Request) -> str | None:
+    # Same-loop check with owner logout, before the worker reads the file.
     configured = settings.HOME_HUB_APARTMENT_WALKTHROUGH_FILE
     is_frame = (request.headers.get("sec-fetch-mode"), request.headers.get("sec-fetch-dest")) == (
         "navigate", "iframe",
@@ -39,6 +39,16 @@ def apartment_walkthrough(request: Request) -> Response:
         or not (is_probe if request.method == "HEAD" else is_frame)
         or not valid_same_origin_owner_read(request)
     ):
+        return None
+    return configured
+
+
+@router.api_route("/apartment-walkthrough", methods=["GET", "HEAD"], include_in_schema=False)
+def apartment_walkthrough(
+    request: Request,
+    configured: str | None = Depends(_authorized_walkthrough_file),
+) -> Response:
+    if configured is None:
         return Response(status_code=404, headers=_HEADERS)
 
     path = Path(configured)

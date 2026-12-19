@@ -13,6 +13,7 @@
   import QuietAtlasHomeModeControls from '$lib/components/QuietAtlasHomeModeControls.svelte'
   import QuietAtlasAllOff from '$lib/components/QuietAtlasAllOff.svelte'
   import QuietAtlasApartmentWalkthrough from '$lib/components/QuietAtlasApartmentWalkthrough.svelte'
+  import QuietAtlasApartmentMotion from '$lib/components/QuietAtlasApartmentMotion.svelte'
   import QuietAtlasHomeSuggestions from '$lib/components/QuietAtlasHomeSuggestions.svelte'
   import BrightnessSuggestionReview from '$lib/components/BrightnessSuggestionReview.svelte'
   import { brightnessReviewId, brightnessReviewParam } from '$lib/quietAtlas/brightnessSuggestionReview.js'
@@ -21,6 +22,10 @@
   $: reviewId = brightnessReviewId(reviewParam)
   $: canReviewOnHome = $connected && ['home', 'winding_down'].includes($ambientContext?.house_state ?? '')
   let selectedRoom = null
+  let apartmentMotion
+  let apartmentReady = false
+  let apartmentPreview = false
+  let apartmentPreviewTrigger
   function toggleRoom(id) {
     selectedRoom = selectedRoom === id ? null : id
   }
@@ -331,7 +336,7 @@
 
 <svelte:window on:keydown={closeLighting} />
 
-<main class:daylight class="home-review" aria-label="HomeHub Home">
+<main class:daylight class:motion-ready={apartmentReady} class="home-review" aria-label="HomeHub Home">
   {#if reviewParam !== null}
     {#key reviewParam}
       <BrightnessSuggestionReview id={reviewId} canDismiss={canReviewOnHome}
@@ -345,7 +350,7 @@
       <p class="subhead">Lights, modes, and what’s happening at home.</p>
     </div>
     <div class="foreword-actions">
-      <QuietAtlasApartmentWalkthrough />
+      {#if !apartmentReady}<QuietAtlasApartmentWalkthrough />{/if}
       <a class="apartment-link" href="/quiet-atlas/household" aria-label="Open household tools">
         <span class="icon-dot" aria-hidden="true"></span>
         More tools <span aria-hidden="true">↗</span>
@@ -353,6 +358,10 @@
     </div>
   </header>
 
+  <QuietAtlasApartmentMotion bind:this={apartmentMotion} bind:ready={apartmentReady} bind:previewing={apartmentPreview}
+    on:previewend={() => apartmentPreviewTrigger?.focus()} />
+
+  {#if !apartmentReady}
   <section class="phone-status" data-palette={contextTone} aria-label="Reported HomeHub status">
     <div class="phone-status-header">
       <span>Home status</span>
@@ -386,6 +395,8 @@
       </div>
     </div>
   </section>
+
+  {/if}
 
   <section class="phone-actions" aria-labelledby="phone-lighting-title">
     <div class="phone-actions-head">
@@ -479,6 +490,13 @@
 
   <details class="preview-options">
     <summary>Appearance &amp; details</summary>
+    {#if apartmentReady}
+      <button class="theme-toggle bedroom-preview-trigger" type="button" bind:this={apartmentPreviewTrigger}
+        disabled={apartmentPreview} on:click={() => apartmentMotion?.startPreview()}>
+        Preview bedroom animation
+      </button>
+      <QuietAtlasApartmentWalkthrough />
+    {/if}
   <div class="preview-ribbon">
     <span class="brand">DISPLAY PREVIEW</span>
     <span class="disclaimer">Try day or night view. Example reports do not show current status or change your devices.</span>
@@ -566,6 +584,37 @@
     min-height: 100%;
     font-family: system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
   }
+  .home-review.motion-ready {
+    position:relative;
+    isolation:isolate;
+    container-type:inline-size;
+    --apartment-band-end:calc(69px + 47.506cqw);
+    --apartment-tone-share:45%;
+  }
+  .home-review.motion-ready.daylight {--apartment-tone-share:25%;}
+  .home-review.motion-ready::before {
+    content:"";
+    position:absolute;
+    inset:0;
+    z-index:-1;
+    pointer-events:none;
+    background:linear-gradient(180deg,
+      color-mix(in srgb,rgb(var(--apartment-header,64 81 76)) var(--apartment-tone-share), var(--bg)) 0,
+      color-mix(in srgb,rgb(var(--apartment-wall,52 66 63)) var(--apartment-tone-share), var(--bg)) 36%,
+      color-mix(in srgb,rgb(var(--apartment-base,42 55 51)) var(--apartment-tone-share), var(--bg)) var(--apartment-band-end),
+      var(--bg) calc(var(--apartment-band-end) + 108px));
+  }
+  .motion-ready .foreword {margin:5px 0 7px;align-items:center;}
+  .motion-ready .foreword h1 {margin-bottom:0;}
+  .motion-ready .foreword .eyebrow,.motion-ready .foreword .subhead {display:none;}
+  .motion-ready .lighting-dock {margin-top:0;}
+  .bedroom-preview-trigger {margin:7px 0;min-height:44px;}
+  .bedroom-preview-trigger:disabled {opacity:.55;cursor:default;}
+  @media (max-width:700px) {
+    .home-review.motion-ready {padding-top:10px;--apartment-band-end:calc(56px + 52.22cqw);}
+    .motion-ready .foreword {margin:7px 0 3px;}
+  }
+
   .home-review.daylight {
     --bg:#eeeee6; --stage:#e0e5d8; --deep:#d5dfd3; --line:rgba(45,77,55,.18);
     --ink:#263a2d; --muted:#5b6d5f; --gold:#805f37; --glow:rgba(177,152,112,.14);
