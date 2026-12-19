@@ -187,9 +187,9 @@ class LightOverrideManager:
             )
             if same_receipt and target:
                 disputed = {key for key in target if key in command and target[key] != command[key]}
-                # The adapter may have applied a power-free request despite
-                # losing the reply. Do not leave its contradicted On replayable.
-                if individual_fixture and not preflight_on and "on" not in command and target.get("on") is True:
+                # An uncertain On cannot confirm a prior On contradicted by
+                # preflight, even if the bridge acknowledged other fields.
+                if individual_fixture and not preflight_on and target.get("on") is True:
                     disputed.add("on")
                 if "ct" in command:
                     disputed.update({"hue", "sat"} & target.keys())

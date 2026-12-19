@@ -1813,6 +1813,59 @@ async def test_dark_preflight_does_not_replay_old_on_after_attempt(
     assert lamp["on"] is True and st.manual_light_targets[lid] == {"on": True, "bri": 22}
 
 
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("lit", [False, True])
+@pytest.mark.parametrize("reply", ["on_error", "missing"])
+@pytest.mark.parametrize("command", [{"on": True}, {"on": True, "bri": 25}])
+async def test_uncertain_individual_on_cannot_restore_an_old_on_from_dark(
+    soft_latched_bridge, monkeypatch, linked, lit, reply, command,
+):
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._current_mode = "working"
+    engine._external_off_detected = False
+    lid = "5"
+    lamp = inventory[lid]["state"]
+    st = engine._state
+    assert await phone_command(engine, hue, {"on": True}, lid=lid, individual=not linked) == "acknowledged"
+    assert await phone_command(engine, hue, {"bri": 100}, lid=lid) == "acknowledged"
+    stamp = st.manual_light_overrides[lid]
+    lamp["on"] = lit
+    calls.clear()
+
+    def reject_power(light, state):
+        calls.append((light, state))
+        if reply == "missing":
+            return []
+        path = f"/lights/{light}/state"
+        response = [{"error": {"type": 7, "address": f"{path}/on", "description": "On rejected"}}]
+        if "bri" in state:
+            lamp["bri"] = state["bri"]
+            response.append({"success": {f"{path}/bri": state["bri"]}})
+        return [response]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hue._bridge, "set_light", reject_power)
+        assert await phone_command(engine, hue, command, lid=lid) == "uncertain"
+    assert calls == [(5, command)]
+    assert st.manual_light_overrides[lid] is stamp
+    assert lamp["bri"] == (25 if reply == "on_error" and "bri" in command else 100)
+    calls.clear()
+    async with engine.lighting_transition_boundary.serialized():
+        await engine._applicator.establish_effect_release({}, None, {lid})
+    assert lamp["on"] is lit
+    expected = {} if "bri" in command else {"bri": 100}
+    if lit:
+        expected["on"] = True
+    assert st.manual_light_targets.get(lid) == (expected or None)
+    assert calls == ([(5, expected)] if expected else [])
+
+    # Only a fresh user command can establish the unconfirmed On.
+    calls.clear()
+    assert await phone_command(engine, hue, command, lid=lid) == "acknowledged"
+    assert calls == [(5, command)] and lamp["on"] is True
+    assert st.manual_light_targets[lid] == {**expected, **command}
+
+
 @pytest.mark.parametrize("first", [{"bri": 16}, {"on": False}, {"on": True}, {"hue": 0, "sat": 112}])
 @pytest.mark.parametrize("mode", ["working", "gaming", "watching", "idle", "relax", "social"])
 async def test_individual_does_not_inherit_automation_power_from_linked_adjustment(
