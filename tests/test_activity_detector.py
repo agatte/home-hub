@@ -1394,3 +1394,28 @@ def test_foreground_generic_game_does_not_borrow_background_profile(monkeypatch)
     d = _make_detector(processes={"rustclient.exe", "planetzoo.exe"}, fg_proc="planetzoo.exe")
     assert d.detect() == "gaming"
     assert "game" not in {f["key"]: f["value"] for f in d.build_factors()}
+
+
+@pytest.mark.parametrize("hour", [14, 22])
+def test_watching_entry_uses_only_the_classified_poll(monkeypatch, hour):
+    """A later focus query can race a tab change and use a different dwell."""
+    monkeypatch.setattr("backend.services.pc_agent.activity_detector.get_game_processes", set)
+    d = _make_detector(
+        processes={"firefox.exe"}, fg_proc="code.exe", browser_playback_status="playing",
+    )
+    with (
+        patch("backend.services.pc_agent.activity_detector.datetime") as dt,
+        patch("backend.services.pc_agent.activity_detector.time.monotonic") as clock,
+        patch.object(d, "_get_foreground_window", return_value=("code.exe", "Editor")) as second,
+    ):
+        dt.now.return_value = datetime(2026, 12, 19, hour)
+        clock.return_value = 0
+        assert d.detect() == "working"
+        monkeypatch.setattr(
+            d, "_get_foreground_process_identity",
+            lambda: ("firefox.exe", "Episode - YouTube", None),
+        )
+        for t, expected in [(5, "working"), (10, "working"), (15, "watching")]:
+            clock.return_value = t
+            assert d.detect() == expected
+        second.assert_not_called()

@@ -789,7 +789,9 @@ class ActivityDetector:
             "pause_grace",
         }
 
-    def _dwell_threshold(self, from_mode: Optional[str], to_mode: str) -> float:
+    def _dwell_threshold(
+        self, from_mode: Optional[str], to_mode: str, *, foreground_media: Optional[bool] = None,
+    ) -> float:
         """
         How long the candidate mode must persist before we commit to reporting it.
 
@@ -805,7 +807,7 @@ class ActivityDetector:
 
         Fast-path: an explicit foreground media window (YouTube tab is the
         active window, Stremio is foregrounded, …) commits to ``watching``
-        on DWELL_DEFAULT regardless of time of day. The 300s night gate was
+        on DWELL_ENTER_WATCHING_PLAYBACK regardless of time of day. The 300s night gate was
         protecting against alt-tab churn — when YouTube is literally the
         foreground window, that's not churn, that's intent.
         """
@@ -813,8 +815,11 @@ class ActivityDetector:
         is_night = hour >= NIGHT_START_HOUR or hour < NIGHT_END_HOUR
 
         # Explicit foreground intent overrides night stickiness — see docstring.
-        if to_mode == "watching" and self._foreground_is_media():
-            return DWELL_ENTER_WATCHING_PLAYBACK
+        if to_mode == "watching":
+            if foreground_media is None:
+                foreground_media = self._foreground_is_media()
+            if foreground_media:
+                return DWELL_ENTER_WATCHING_PLAYBACK
 
         if from_mode == "watching" and to_mode != "watching":
             return DWELL_LEAVE_WATCHING_NIGHT if is_night else DWELL_LEAVE_WATCHING_DAY
@@ -902,6 +907,12 @@ class ActivityDetector:
         else:
             holding = False
 
+        # Reuse this poll's evidence. A second focus or playback query can
+        # observe a different tab and even alter pause grace mid-decision.
+        threshold = self._dwell_threshold(
+            self._last_mode, candidate, foreground_media=qualified and candidate == "watching",
+        )
+
         # New candidate — start (or restart) the dwell timer.
         if self._pending_mode != candidate:
             self._pending_mode = candidate
@@ -909,14 +920,13 @@ class ActivityDetector:
             logger.debug(
                 "Pending switch %s → %s (dwell %.0fs required)",
                 self._last_mode, candidate,
-                self._dwell_threshold(self._last_mode, candidate),
+                threshold,
             )
             if not neutral:
                 self._update_classification_hysteresis(now)
                 return self._last_mode
 
         # Same candidate as last poll — has it persisted long enough to commit?
-        threshold = self._dwell_threshold(self._last_mode, candidate)
         dwell_start = self._neutral_since if neutral else self._pending_since
         if not holding and dwell_start is not None and now - dwell_start >= threshold:
             # Mixed departure observations can release a session, but cannot
