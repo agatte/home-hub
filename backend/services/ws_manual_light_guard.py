@@ -14,7 +14,9 @@ from typing import Any, Callable
 from backend.services.light_state_calculator import ALL_LIGHT_IDS
 from backend.services.lighting_transition_boundary import settle_lighting_io
 
-logger = logging.getLogger(__name__)
+from backend.utils.sentry_privacy import MANUAL_LIGHT_LOGGER
+
+logger = logging.getLogger(MANUAL_LIGHT_LOGGER)
 
 
 _COMMAND_FIELDS = frozenset({"on", "bri", "hue", "sat", "ct"})
@@ -72,6 +74,7 @@ async def dispatch_manual_light(
         logger.info("Manual light guard denied: reason=invalid_request")
         return ManualLightDispatch("denied")
     if engine is None or hue is None:
+        logger.info("Manual light unavailable: fixture=%s reason=service_missing", light_id)
         return ManualLightDispatch("unavailable")
     boundary = getattr(engine, "lighting_transition_boundary", None)
     if (
@@ -79,6 +82,7 @@ async def dispatch_manual_light(
         or getattr(hue, "_transition_boundary", None) is not boundary
         or not getattr(hue, "connected", False)
     ):
+        logger.info("Manual light unavailable: fixture=%s reason=adapter_not_ready", light_id)
         return ManualLightDispatch("unavailable")
 
     # Ordinary callers retain their original raw lease. An explicit owner may
@@ -93,8 +97,10 @@ async def dispatch_manual_light(
     if ordered_power is not None:
         try:
             if context_valid() is not True:
+                logger.info("Manual light guard denied: fixture=%s reason=context_invalid", light_id)
                 return ManualLightDispatch("denied")
         except Exception:
+            logger.info("Manual light guard denied: fixture=%s reason=context_error", light_id)
             return ManualLightDispatch("denied")
     queue = None
     if owner_takeover:
@@ -113,24 +119,28 @@ async def dispatch_manual_light(
                 return False
             # Recheck caller context at every boundary, including the ACK lease.
             if context_valid is not None and context_valid() is not True:
+                logger.info("Manual light guard denied: fixture=%s reason=context_invalid", light_id)
                 return False
             return bool(engine.validate_lighting_lease(
                 candidate_lease, allow_manual=True,
                 manual_screen_sync_takeover=owner_takeover,
                 owner_manual_external_off_target=external_off_target,
             ))
-        except Exception as exc:
+        except Exception:
             # Missing/uncertain owner or lifecycle evidence must fail closed.
-            logger.info("Manual light guard denied: fixture=%s reason=validator_error_%s", light_id, type(exc).__name__)
+            logger.info("Manual light guard denied: fixture=%s reason=validator_error", light_id)
             return False
 
     def allowed() -> bool:
         if ordered_power is True and not accepted:
             if not engine.manual_relight_power_known():
+                logger.info("Manual light guard denied: fixture=%s reason=power_unknown", light_id)
                 return False
             with authority.publication_gate():
-                if not authority._manual_power_current(queue):
-                    return False
+                power_current = authority._manual_power_current(queue)
+            if not power_current:
+                logger.info("Manual light guard denied: fixture=%s reason=power_superseded", light_id)
+                return False
         return permitted(lease)
 
     # For the HueService loop/worker rendezvous, bind the original immutable
@@ -170,7 +180,7 @@ async def dispatch_manual_light(
         except Exception:
             # The physical result is already uncertain. A broken cache
             # reconciler must not surface a generic retryable exception.
-            logger.exception("Unable to invalidate uncertain light cache")
+            logger.warning("Unable to invalidate uncertain light cache")
 
     async def transaction() -> ManualLightDispatch:
         nonlocal lease
@@ -186,38 +196,60 @@ async def dispatch_manual_light(
             try:
                 before = await hue.get_light(light_id)
             except Exception:
+                logger.info("Manual light unavailable: fixture=%s reason=read_error", light_id)
                 return ManualLightDispatch("unavailable")
             if (
                 type(before) is not dict
                 or before.get("light_id") != light_id
                 or before.get("reachable") is not True
             ):
+                logger.info("Manual light unavailable: fixture=%s reason=fixture_not_ready", light_id)
                 return ManualLightDispatch("unavailable")
             if ordered_power is True and not await engine.recheck_manual_relight_power():
+                logger.info("Manual light guard denied: fixture=%s reason=power_recheck_failed", light_id)
                 return ManualLightDispatch("denied")
             if not allowed():
                 return ManualLightDispatch("denied")
+            attempted = False
+
+            def write():
+                nonlocal attempted
+                attempted = True
+                return hue.set_light(light_id, state, **hue_options)
+
+            def uncertain(reason: str) -> ManualLightDispatch:
+                # Entering the adapter precedes the native worker's final
+                # acceptance. Neither step establishes physical lamp state.
+                logger.info(
+                    "Manual light receipt uncertain: fixture=%s adapter_attempted=%s "
+                    "worker_accepted=%s reason=%s",
+                    light_id, attempted, accepted if context_valid is not None else "unknown", reason,
+                )
+                return ManualLightDispatch("uncertain")
+
             try:
                 hue_options = {"ct_only": True} if external_off_target and "ct" in state else {}
                 if ordered_power is False and before.get("on") is True:
                     hue_options["track_off_ack"] = True
                 ack = await boundary.run_write(
-                    lambda: hue.set_light(light_id, state, **hue_options),
+                    write,
                     validator=allowed,
                     light_ids=[light_id],
                 )
             except Exception:
                 # Even exceptions might follow a partial Hue bridge mutation.
                 forget_uncertain()
-                return ManualLightDispatch("uncertain")
+                return uncertain("adapter_error")
             if ack is not True:
                 forget_uncertain()
-                return ManualLightDispatch("uncertain")
+                if not attempted or (context_valid is not None and not accepted):
+                    return uncertain("dispatch_not_accepted")
+                return uncertain("ack_missing")
             # A stronger owner can arrive during the physical bridge call.
             # Never stamp manual over an owner that superseded this request.
             if not allowed():
                 forget_uncertain()
-                return ManualLightDispatch("uncertain")
+                return uncertain("authority_lost_after_ack")
             # A valid Hue ACK is not physical completion. Publishing our manual
             # stamp invalidates the original lease; issue a fresh evidence
             # checkpoint only AFTER the stamp to detect later owner takeover.
@@ -235,11 +267,10 @@ async def dispatch_manual_light(
                 )
                 await engine.persist_manual_light_ownership(raise_on_error=True)
             except Exception:
-                # The Hue outcome is already acknowledged, but manual
-                # durability cannot be asserted; never retry it automatically.
-                return ManualLightDispatch("uncertain")
+                # Hue acknowledged the write, but durability is uncertain.
+                return uncertain("ownership_not_saved_after_ack")
             if not permitted(stamped_lease):
-                return ManualLightDispatch("uncertain")
+                return uncertain("ownership_superseded_after_ack")
             # Prompt the existing poller to read actual state after the
             # transition. A display refresh is not part of command authority.
             request_readback = getattr(hue, "request_manual_readback", None)

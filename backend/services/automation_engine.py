@@ -6773,7 +6773,9 @@ class AutomationEngine:
             # Diagnostic only: keep the same policy, evaluation order and
             # lease validity checks. Never log credentials or command contents.
             if lease is not None and lease.producer in {"websocket_manual", "websocket_manual_ack"}:
-                logger.info(
+                from backend.services.ws_manual_light_guard import logger as manual_light_logger
+
+                manual_light_logger.info(
                     "Manual light guard denied: fixtures=%s reason=%s",
                     [lid for lid, _ in lease.light_generations], reason,
                 )
@@ -6791,6 +6793,7 @@ class AutomationEngine:
             return denied("automation_disabled")
         # The authenticated manual dispatcher may address exactly one fixture
         # while the soft latch continues to suppress automatic output.
+        dnd_blocked = False
         if self._external_off_detected and not (
             allow_manual and manual_screen_sync_takeover
             and not (allow_screen_sync or allow_scene or scene_ack)
@@ -6800,9 +6803,9 @@ class AutomationEngine:
             and len(lease.light_generations) == 1
             and lease.light_generations[0][0] == owner_manual_external_off_target
             and self.house_state in {"home", "winding_down"}
-            and not self.is_dnd_active()
+            and not (dnd_blocked := self.is_dnd_active())
         ):
-            return denied("external_off")
+            return denied("external_off_dnd" if dnd_blocked else "external_off")
         if self._away_hold:
             return denied("away_hold")
         if self._host_return_hold:
