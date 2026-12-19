@@ -2,7 +2,7 @@
 
 Covers:
 - Day-of-week → GameSlot mapping (each weekday + Sunday hour boundary).
-- Team form → dimes/jones swap (each trigger condition + None fallback).
+- Team form → energy level (each trigger condition + None fallback).
 - Pool selection (deterministic with seeded RNG).
 - Substitution placeholder integrity.
 """
@@ -17,7 +17,8 @@ import pytest
 from backend.services.kickoff_tts_picker import (
     GameSlot,
     TeamForm,
-    _is_dimes_form,
+    _POOLS,
+    _is_strong_form,
     _slot_from_timestamp,
     pick_kickoff_tts,
 )
@@ -62,10 +63,18 @@ class TestGameSlotMapping:
         ts = datetime(2026, 9, 14, 20, 15, tzinfo=ET)
         assert _slot_from_timestamp(ts) == GameSlot.MONDAY_NIGHT
 
-    def test_monday_morning_still_mnf_slot(self):
-        # Any Monday kickoff maps to MNF (slot is day-of-week, not hour-gated).
-        ts = datetime(2026, 9, 14, 11, 0, tzinfo=ET)
-        assert _slot_from_timestamp(ts) == GameSlot.MONDAY_NIGHT
+    @pytest.mark.parametrize(("day", "night_slot"), [
+        (datetime(2026, 9, 14, 11, tzinfo=ET), GameSlot.MONDAY_NIGHT),
+        (datetime(2026, 11, 26, 16, 30, tzinfo=ET), GameSlot.THURSDAY_NIGHT),
+    ])
+    def test_weekday_daytime_games_use_time_neutral_lines(self, day, night_slot):
+        assert _slot_from_timestamp(day) == GameSlot.SUNDAY_AFTERNOON
+        assert _slot_from_timestamp(day.replace(hour=18, minute=59)) == GameSlot.SUNDAY_AFTERNOON
+        assert _slot_from_timestamp(day.replace(hour=19, minute=0)) == night_slot
+        for lines in _POOLS[_slot_from_timestamp(day)].values():
+            for line in lines:
+                assert "night" not in line.lower() and "Sunday" not in line
+                assert "primetime" not in line.lower()
 
     def test_thursday_night(self):
         # 2026-09-17 = Thursday. 20:15 ET = TNF slot.
@@ -98,47 +107,47 @@ class TestGameSlotMapping:
 
 
 # ---------------------------------------------------------------------------
-# Team form heuristic — _is_dimes_form
+# Team form heuristic — _is_strong_form
 # ---------------------------------------------------------------------------
 
 class TestTeamFormHeuristic:
-    def test_last4_three_wins_triggers_dimes(self):
+    def test_last4_three_wins_triggers_hype(self):
         form = TeamForm(last4_record=(3, 1), win_streak=0, season_record=(5, 5, 0))
-        assert _is_dimes_form(form) is True
+        assert _is_strong_form(form) is True
 
-    def test_last4_four_wins_triggers_dimes(self):
+    def test_last4_four_wins_triggers_hype(self):
         form = TeamForm(last4_record=(4, 0), win_streak=4, season_record=(8, 2, 0))
-        assert _is_dimes_form(form) is True
+        assert _is_strong_form(form) is True
 
-    def test_win_streak_two_triggers_dimes(self):
+    def test_win_streak_two_triggers_hype(self):
         form = TeamForm(last4_record=(2, 2), win_streak=2, season_record=(4, 4, 0))
-        assert _is_dimes_form(form) is True
+        assert _is_strong_form(form) is True
 
-    def test_above_500_with_4plus_games_triggers_dimes(self):
+    def test_above_500_with_4plus_games_triggers_hype(self):
         form = TeamForm(last4_record=(2, 2), win_streak=0, season_record=(4, 3, 0))
-        assert _is_dimes_form(form) is True
+        assert _is_strong_form(form) is True
 
     def test_below_500_does_not_trigger(self):
         form = TeamForm(last4_record=(1, 3), win_streak=0, season_record=(2, 5, 0))
-        assert _is_dimes_form(form) is False
+        assert _is_strong_form(form) is False
 
     def test_at_500_with_4_games_does_not_trigger(self):
         form = TeamForm(last4_record=(2, 2), win_streak=0, season_record=(2, 2, 0))
-        assert _is_dimes_form(form) is False
+        assert _is_strong_form(form) is False
 
     def test_above_500_but_under_4_games_does_not_trigger(self):
         # 2-1 is above .500 but only 3 games — not enough sample.
         form = TeamForm(last4_record=(2, 1), win_streak=2, season_record=(2, 1, 0))
-        # Win streak is 2 → still triggers dimes via the streak path.
-        assert _is_dimes_form(form) is True
+        # Win streak is 2 → still triggers hype via the streak path.
+        assert _is_strong_form(form) is True
 
     def test_above_500_under_4_games_no_streak_no_last4(self):
         form = TeamForm(last4_record=(2, 1), win_streak=1, season_record=(2, 1, 0))
-        assert _is_dimes_form(form) is False
+        assert _is_strong_form(form) is False
 
     def test_one_loss_streak_no_recent_wins_does_not_trigger(self):
         form = TeamForm(last4_record=(1, 3), win_streak=0, season_record=(3, 5, 0))
-        assert _is_dimes_form(form) is False
+        assert _is_strong_form(form) is False
 
 
 # ---------------------------------------------------------------------------
@@ -151,36 +160,22 @@ class TestPickerSelection:
     def _sunday_1pm(self):
         return datetime(2026, 9, 13, 13, 0, tzinfo=ET)
 
-    def test_no_form_picks_jones(self):
-        ts = self._sunday_1pm()
-        rng = random.Random(42)
-        line = pick_kickoff_tts(kickoff_at=ts, team_form=None, rng=rng)
-        assert "Daniel Jones" in line or "Daniel" in line
-        assert "{opponent}" in line  # template still has placeholder
-
-    def test_dimes_form_picks_dimes_pool(self):
-        ts = self._sunday_1pm()
-        winning = TeamForm(last4_record=(3, 1), win_streak=2, season_record=(7, 3, 0))
-        rng = random.Random(42)
-        line = pick_kickoff_tts(kickoff_at=ts, team_form=winning, rng=rng)
-        assert "Danny Dimes" in line
-        assert "{opponent}" in line
-
-    def test_struggling_form_picks_jones_pool(self):
-        ts = self._sunday_1pm()
-        struggling = TeamForm(last4_record=(1, 3), win_streak=0, season_record=(2, 5, 0))
-        rng = random.Random(42)
-        line = pick_kickoff_tts(kickoff_at=ts, team_form=struggling, rng=rng)
-        assert "Daniel Jones" in line
-        assert "Danny Dimes" not in line
+    @pytest.mark.parametrize(("form", "tone"), [
+        (None, "measured"),
+        (TeamForm(last4_record=(3, 1), win_streak=2, season_record=(7, 3, 0)), "hype"),
+        (TeamForm(last4_record=(1, 3), win_streak=0, season_record=(2, 5, 0)), "measured"),
+    ])
+    def test_form_only_selects_tone(self, form, tone):
+        line = pick_kickoff_tts(
+            kickoff_at=self._sunday_1pm(), team_form=form, rng=random.Random(42),
+        )
+        assert line in _POOLS[GameSlot.SUNDAY_AFTERNOON][tone]
 
     def test_snf_pool_used_for_sunday_night(self):
         ts = datetime(2026, 9, 13, 20, 20, tzinfo=ET)
         rng = random.Random(42)
         line = pick_kickoff_tts(kickoff_at=ts, team_form=None, rng=rng)
-        # SNF jones pool — every variant references "Sunday Night" / "SNF" /
-        # "Primetime".
-        assert any(token in line for token in ("Sunday Night", "SNF", "Primetime"))
+        assert line in _POOLS[GameSlot.SUNDAY_NIGHT]["measured"]
 
     def test_mnf_pool_used_for_monday(self):
         ts = datetime(2026, 9, 14, 20, 15, tzinfo=ET)
@@ -223,41 +218,15 @@ class TestDeterminismAndSafety:
         assert len(line) > 0
         assert "{opponent}" in line
 
-    def test_every_pool_line_has_opponent_placeholder(self):
-        # All authored lines must format-substitute {opponent}.
-        from backend.services.kickoff_tts_picker import _POOLS
-        for slot, variants in _POOLS.items():
-            for variant_name, lines in variants.items():
-                for line in lines:
-                    assert "{opponent}" in line, (
-                        f"Line in {slot.value}/{variant_name} missing "
-                        f"{{opponent}} placeholder: {line!r}"
-                    )
-
-    def test_dimes_lines_only_in_dimes_pools(self):
-        # Sanity: "Danny Dimes" never leaks into a "jones" pool variant.
-        from backend.services.kickoff_tts_picker import _POOLS
-        for slot, variants in _POOLS.items():
-            for line in variants["jones"]:
-                assert "Danny Dimes" not in line, (
-                    f"'Danny Dimes' leaked into {slot.value}/jones: {line!r}"
-                )
-            for line in variants["dimes"]:
-                assert "Daniel Jones" not in line, (
-                    f"'Daniel Jones' leaked into {slot.value}/dimes: {line!r}"
-                )
-
-    def test_pools_have_nonempty_dimes_and_jones_variants(self):
-        # Every GameSlot must have at least one line in each variant.
-        from backend.services.kickoff_tts_picker import _POOLS
-        for slot in GameSlot:
-            assert slot in _POOLS, f"Pool missing for slot {slot}"
-            assert len(_POOLS[slot]["dimes"]) > 0, (
-                f"{slot.value} dimes pool is empty"
-            )
-            assert len(_POOLS[slot]["jones"]) > 0, (
-                f"{slot.value} jones pool is empty"
-            )
+    @pytest.mark.parametrize("slot", list(GameSlot))
+    @pytest.mark.parametrize("tone", ["measured", "hype"])
+    def test_every_kickoff_line_sticks_to_the_matchup(self, slot, tone):
+        lines = _POOLS[slot][tone]
+        assert lines
+        for line in lines:
+            assert "Colts" in line and "{opponent}" in line
+            assert "Jones" not in line and "Dimes" not in line
+            assert "welcome back" not in line.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -294,7 +263,6 @@ class TestFormatSubstitution:
         from "the opponent" to "opponent". Walk every authored line in
         every pool, substitute the bare fallback, assert no doubled
         articles slip through."""
-        from backend.services.kickoff_tts_picker import _POOLS
         for slot, variants in _POOLS.items():
             for variant_name, lines in variants.items():
                 for line in lines:

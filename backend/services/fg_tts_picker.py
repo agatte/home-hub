@@ -1,12 +1,9 @@
 """
 Field-goal TTS line picker — pure function, no I/O.
 
-Picks the field-goal TTS line based on kick distance. Two pools:
-
-- **standard** (any distance): chip shots through 49-yarders. Measured
-  acknowledgement; FG is a smaller celebration than a TD.
-- **big_kick** (≥50 yards): the energy line pool. 50+ yard kicks are
-  meaningful events that deserve more than the chip-shot opener.
+The play supplies distance, but the live scoreboard can already include
+later scores. All lines work whether the kick opens the scoring or adds
+to a lead. A missing distance gets a complete team-only call.
 
 Mirrors `kickoff_tts_picker.py` and `celebration_volume_policy.py`'s
 shape: pure module, no service deps, easy to unit-test. Caller
@@ -26,19 +23,22 @@ logger = logging.getLogger("home_hub.fg_tts")
 # routine pro kick, 50+ historically signaled "big leg" territory.
 BIG_KICK_THRESHOLD_YARDS = 50
 
-# Line pools. {kicker} and {yards} are substituted by the caller via
-# format_map. Keep templates that read fine when {kicker} falls back
-# to "the kicker" and {yards} falls back to empty string (FG events
-# may carry incomplete data on synthetic test fires).
+FG_FALLBACK_LINES = [
+    "Three points for the Colts!",
+    "Field goal, Indianapolis!",
+    "It's good! Three for Indy!",
+]
+
 _POOLS: dict[str, list[str]] = {
+    "unknown": FG_FALLBACK_LINES,
     "standard": [
         "Field goal is good! {kicker} from {yards}!",
         "{kicker} drills it from {yards} yards out!",
         "Three points Colts — {kicker} from {yards}!",
         "Good! {kicker} nails the {yards}-yarder!",
-        "Colts on the board — {kicker} from {yards}.",
+        "Right through the uprights! {kicker} from {yards}.",
         "Three points, baby. {kicker} from {yards}.",
-        "And it's good — {kicker} doesn't miss from {yards}.",
+        "And it's good! {kicker} puts it through from {yards}.",
     ],
     "big_kick": [
         "{kicker} from {yards}! What a leg!",
@@ -52,11 +52,9 @@ _POOLS: dict[str, list[str]] = {
 
 
 def _pool_key_for_distance(yards: Optional[int]) -> str:
-    """Map a kick distance to the pool key. Unknown distance defaults to
-    "standard" — measured tone is the safe fallback when ESPN didn't
-    parse the yardage cleanly."""
-    if yards is None:
-        return "standard"
+    """Keep distance claims out of calls for kicks with no usable yardage."""
+    if yards is None or yards <= 0:
+        return "unknown"
     if yards >= BIG_KICK_THRESHOLD_YARDS:
         return "big_kick"
     return "standard"
@@ -70,16 +68,13 @@ def pick_fg_tts(
     """Pick a field-goal TTS line based on kick distance.
 
     Args:
-        yards: kick distance in yards (1-65 typical NFL range). `None`
-            when the play event didn't carry a parsed yardage — picker
-            defaults to the "standard" pool.
+        yards: parsed kick distance, or `None` if unavailable.
         rng: optional `random.Random` instance for deterministic tests.
             Production callers pass `None` to use the module-level RNG.
 
     Returns:
-        TTS template string with `{kicker}` and `{yards}` placeholders
-        still in place — caller is responsible for `format_map`
-        substitution.
+        A team-only line or a template with `{kicker}` and `{yards}`
+        for the caller to substitute.
     """
     pool_key = _pool_key_for_distance(yards)
     pool = _POOLS[pool_key]

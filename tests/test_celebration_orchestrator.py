@@ -14,6 +14,7 @@ the test suite runs at night.
 from __future__ import annotations
 
 import asyncio
+import random
 import time
 from dataclasses import replace
 from types import SimpleNamespace
@@ -31,6 +32,7 @@ from backend.services.celebration_orchestrator import (
 from backend.services.lighting_transition_boundary import LightingTransitionBoundary
 from backend.services.gameday_viewer_sync import ViewerReleaseResult, ViewerSyncDecision
 from backend.services.gameday_service import (
+    GameDayService,
     GameDayState,
     GameDayStateTransition,
     PlayEvent,
@@ -54,6 +56,12 @@ def _freeze_to_afternoon(monkeypatch):
 
     monkeypatch.setattr(_orch_module, "datetime", _FrozenDatetime)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _empty_game_settings(monkeypatch):
+    """Keep kickoff tests independent of the local settings database."""
+    monkeypatch.setattr("backend.api.routes.routines.load_setting", AsyncMock(return_value={}))
 
 
 # ---------------------------------------------------------------------------
@@ -578,6 +586,62 @@ class TestTouchdown:
 
 class TestFieldGoal:
 
+    @pytest.mark.parametrize(("before", "yards"), [(0, 36), (24, 23)])
+    async def test_delayed_field_goal_uses_the_play_once(self, monkeypatch, before, yards):
+        # Seed 5 previously selected "on the board" for both kicks.
+        monkeypatch.setattr("backend.services.fg_tts_picker.random", random.Random(5))
+        viewer = _viewer_sync(ViewerReleaseResult.VISIBLE)
+        orch, _, tts, ws, gameday = _make_orchestrator(
+            score_colts=before, score_opp=0, viewer_sync=viewer,
+        )
+        gameday.celebration_eligibility.return_value = (True, "active game")
+        provider = GameDayService(MagicMock(), ws)
+        provider._current_game_id = "test-game"
+        row = {
+            "id": "kick", "team": {"id": "11"}, "scoringType": {"abbreviation": "FG"},
+            "text": f"Test Kicker {yards} Yd Field Goal",
+            "awayScore": before + 3, "homeScore": 0,
+        }
+        summary = {"scoringPlays": [row]}
+        assert provider._extract_new_plays(summary) == []  # Missing provider time.
+        row["wallclock"] = "2026-12-13T18:10:00Z"
+        play, = provider._extract_new_plays(summary)
+        gameday.current_state.return_value = replace(
+            gameday.current_state.return_value, score_colts=before + 3,
+        )
+        await orch.on_play_event(play)
+        assert provider._extract_new_plays(summary) == []  # Repeated poll.
+        tts.speak.assert_not_awaited()
+        await asyncio.gather(*orch._viewer_sync_wait_tasks)
+
+        tts.prepare.assert_awaited_once()
+        tts.speak.assert_awaited_once()
+        text = tts.speak.await_args.args[0]
+        assert text == tts.prepare.await_args.args[0]
+        assert "Test Kicker" in text and str(yards) in text
+        assert "on the board" not in text.lower()
+
+    async def test_missing_score_and_kick_details_still_give_a_complete_line(self):
+        orch, _, tts, _, gameday = _make_orchestrator()
+        gameday.current_state.return_value = None
+        await orch.on_play_event(replace(_fg_event(), kicker=None, yards=None))
+        lines = orch.SEQUENCES["field_goal"].tts_lines
+        assert tts.speak.await_args.args[0] in lines
+        for line in lines:
+            assert "{" not in line
+            assert "on the board" not in line.lower()
+
+    @pytest.mark.parametrize(("kicker", "yards", "expected"), [
+        (None, 23, "Field goal from 23 yards! Three points for the Colts!"),
+        ("", 49, "Field goal from 49 yards! Three points for the Colts!"),
+        ("  ", 50, "What a kick! Good from 50 yards for the Colts!"),
+    ])
+    async def test_known_distance_without_a_kicker(self, kicker, yards, expected):
+        orch, _, tts, _, _ = _make_orchestrator()
+        await orch.on_play_event(replace(_fg_event(yards=yards), kicker=kicker))
+        tts.speak.assert_awaited_once()
+        assert tts.speak.await_args.args[0] == expected
+
     async def test_fg_substitutes_kicker_and_yards(self):
         orch, hue, tts, ws, _ = _make_orchestrator()
         await orch.on_play_event(_fg_event(kicker="Spencer Shrader", yards=47))
@@ -600,15 +664,47 @@ class TestFieldGoal:
 
 class TestKickoff:
 
+    @pytest.mark.parametrize("missing", [
+        None, {"kickoff_utc": None}, {"opponent": None}, {"opponent": ""}, {"opponent": "  "},
+    ])
+    async def test_missing_game_uses_team_only_fallback(self, missing):
+        orch, _, tts, _, gameday = _make_orchestrator()
+        state = gameday.current_state.return_value
+        gameday.current_state.return_value = None if missing is None else replace(state, **missing)
+        await orch.on_play_event(_kickoff_event())
+        lines = orch.SEQUENCES["kickoff"].tts_lines
+        assert tts.speak.await_args.args[0] in lines
+        for line in lines:
+            assert "Colts" in line and "{" not in line
+            assert "Jones" not in line and "Dimes" not in line
+
     async def test_kickoff_substitutes_opponent(self):
-        orch, hue, tts, ws, _ = _make_orchestrator(opponent="Houston Texans")
+        orch, hue, tts, ws, _ = _make_orchestrator(opponent="  Houston Texans  ")
         await orch.on_play_event(_kickoff_event())
 
         ws.broadcast.assert_awaited_once()
         assert ws.broadcast.await_args.args[1]["sequence_key"] == "kickoff"
 
         tts.speak.assert_awaited_once()
-        assert "Houston Texans" in tts.speak.await_args.args[0]
+        text = tts.speak.await_args.args[0]
+        assert "Houston Texans" in text and "  " not in text
+
+    async def test_delayed_kickoff_keeps_the_fallback_when_the_matchup_was_missing(self):
+        viewer = _viewer_sync(ViewerReleaseResult.VISIBLE)
+        orch, _, tts, _, gameday = _make_orchestrator(opponent="  ", viewer_sync=viewer)
+        gameday.celebration_eligibility.return_value = (True, "active game")
+        transition = GameDayStateTransition(
+            from_status="pregame", to_status="in-progress", game_id="test-game",
+            timestamp=datetime(2026, 12, 13, 18, tzinfo=timezone.utc),
+        )
+        await orch.on_state_transition(transition)
+        tts.speak.assert_not_awaited()
+        gameday.current_state.return_value = replace(
+            gameday.current_state.return_value, opponent="Philadelphia Eagles",
+        )
+        await asyncio.gather(*orch._viewer_sync_wait_tasks)
+        tts.speak.assert_awaited_once()
+        assert tts.speak.await_args.args[0] in orch.SEQUENCES["kickoff"].tts_lines
 
 
 # ---------------------------------------------------------------------------
@@ -1170,144 +1266,59 @@ class TestEventLoggerWiring:
 
 
 class TestKickoffTeamFormReader:
-    """The orchestrator's `_pick_kickoff_template` reads team form from
-    `app_settings['gameday_team_form']` and passes it to the picker.
-    Valid shape → dimes/jones swap kicks in. Absent / malformed →
-    defaults to None (jones pool)."""
+    """Only trusted, current form can increase the energy of a team call."""
 
-    async def _make_orch(self):
-        orch, hue, tts, ws, gameday = _make_orchestrator()
-        # Pin gameday state so kickoff_at lands on a Sunday afternoon.
-        from datetime import datetime as _dt
-        sunday_afternoon = _dt(2026, 9, 13, 13, 0, tzinfo=timezone.utc).astimezone(
-            __import__("zoneinfo").ZoneInfo("America/Indiana/Indianapolis")
+    @pytest.mark.parametrize(("season", "record", "tone"), [
+        (2026, [7, 3, 0], "hype"),
+        (2025, [7, 3, 0], "measured"),  # Stale season.
+        (2026, [6, 4, 0], "measured"),  # Conflicting records.
+        (2026, [2, 5, 0], "measured"),  # Current, struggling team.
+    ])
+    async def test_form_changes_tone_only(self, monkeypatch, season, record, tone):
+        from backend.services.kickoff_tts_picker import GameSlot, _POOLS
+
+        orch, _, _, _, gameday = _make_orchestrator()
+        gameday.current_state.return_value = replace(
+            gameday.current_state.return_value,
+            kickoff_utc=datetime(2026, 9, 13, 17, tzinfo=timezone.utc),
         )
-        gameday.current_state = MagicMock(
-            return_value=GameDayState(
-                status="scheduled",
-                opponent="Houston Texans",
-                kickoff_utc=sunday_afternoon,
-                score_colts=0,
-                score_opp=0,
-                quarter=0,
-                clock="",
-                possession=None,
-                last_play=None,
-            )
-        )
-        return orch
-
-    async def test_no_app_setting_returns_jones_line(self, monkeypatch):
-        orch = await self._make_orch()
-
-        async def _stub_load_setting(key):
-            return {}  # no row
-
-        monkeypatch.setattr(
-            "backend.api.routes.routines.load_setting", _stub_load_setting,
-        )
-
-        line = await orch._pick_kickoff_template()
-        assert "Daniel Jones" in line
-        assert "Danny Dimes" not in line
-
-    async def test_winning_form_returns_dimes_line(self, monkeypatch):
-        orch = await self._make_orch()
-
-        async def _stub_load_setting(key):
-            if key == "gameday_playoff_state":
-                return {"record": [7, 3, 0], "season_year": 2026, "is_preseason": False}
-            assert key == "gameday_team_form"
-            return {
+        winning = record[0] > record[1]
+        settings = {
+            "gameday_playoff_state": {
+                "record": [7, 3, 0] if winning else record,
                 "season_year": 2026,
-                "last4_record": [3, 1],
-                "win_streak": 2,
-                "season_record": [7, 3, 0],
-            }
-
+                "is_preseason": False,
+            },
+            "gameday_team_form": {
+                "season_year": season,
+                "last4_record": [3, 1] if winning else [1, 3],
+                "win_streak": 2 if winning else 0,
+                "season_record": record,
+            },
+        }
         monkeypatch.setattr(
-            "backend.api.routes.routines.load_setting", _stub_load_setting,
+            "backend.api.routes.routines.load_setting", AsyncMock(side_effect=settings.get),
         )
 
         line = await orch._pick_kickoff_template()
-        assert "Danny Dimes" in line
-        assert "Daniel Jones" not in line
+        assert line in _POOLS[GameSlot.SUNDAY_AFTERNOON][tone]
 
-    async def test_stale_prior_season_form_falls_back_to_jones(self, monkeypatch):
-        orch = await self._make_orch()
+    @pytest.mark.parametrize("setting", [{}, {"last4_record": "bad"}, RuntimeError("offline")])
+    async def test_unavailable_form_uses_measured_matchup(self, monkeypatch, setting):
+        from backend.services.kickoff_tts_picker import GameSlot, _POOLS
 
-        async def _stub_load_setting(key):
-            if key == "gameday_playoff_state":
-                return {"record": [7, 3, 0], "season_year": 2026, "is_preseason": False}
-            return {
-                "season_year": 2025,
-                "last4_record": [3, 1],
-                "win_streak": 2,
-                "season_record": [7, 3, 0],
-            }
-
-        monkeypatch.setattr(
-            "backend.api.routes.routines.load_setting", _stub_load_setting,
+        orch, _, _, _, gameday = _make_orchestrator()
+        gameday.current_state.return_value = replace(
+            gameday.current_state.return_value,
+            kickoff_utc=datetime(2026, 9, 13, 17, tzinfo=timezone.utc),
         )
+        load_setting = AsyncMock(return_value=setting)
+        if isinstance(setting, Exception):
+            load_setting.side_effect = setting
+        monkeypatch.setattr("backend.api.routes.routines.load_setting", load_setting)
 
         line = await orch._pick_kickoff_template()
-        assert "Daniel Jones" in line
-        assert "Danny Dimes" not in line
-
-    async def test_struggling_form_returns_jones_line(self, monkeypatch):
-        orch = await self._make_orch()
-
-        async def _stub_load_setting(key):
-            if key == "gameday_playoff_state":
-                return {"record": [2, 5, 0], "season_year": 2026, "is_preseason": False}
-            return {
-                "season_year": 2026,
-                "last4_record": [1, 3],
-                "win_streak": 0,
-                "season_record": [2, 5, 0],
-            }
-
-        monkeypatch.setattr(
-            "backend.api.routes.routines.load_setting", _stub_load_setting,
-        )
-
-        line = await orch._pick_kickoff_template()
-        assert "Daniel Jones" in line
-        assert "Danny Dimes" not in line
-
-    async def test_malformed_app_setting_falls_back_to_jones(self, monkeypatch):
-        """A bad shape in app_settings (e.g. wrong types or missing keys)
-        must never block a kickoff — picker falls through to None form
-        and picks from the jones pool."""
-        orch = await self._make_orch()
-
-        async def _stub_load_setting(key):
-            return {"last4_record": "not-a-list", "win_streak": "also-bad"}
-
-        monkeypatch.setattr(
-            "backend.api.routes.routines.load_setting", _stub_load_setting,
-        )
-
-        line = await orch._pick_kickoff_template()
-        # Doesn't raise; gets a real line; falls back to jones.
-        assert isinstance(line, str)
-        assert "Danny Dimes" not in line
-
-    async def test_load_setting_raises_falls_back_to_jones(self, monkeypatch):
-        """If `load_setting` itself raises (DB hiccup), the kickoff still
-        fires with the measured pool."""
-        orch = await self._make_orch()
-
-        async def _stub_load_setting(key):
-            raise RuntimeError("DB unreachable")
-
-        monkeypatch.setattr(
-            "backend.api.routes.routines.load_setting", _stub_load_setting,
-        )
-
-        line = await orch._pick_kickoff_template()
-        assert isinstance(line, str)
-        assert "Danny Dimes" not in line
+        assert line in _POOLS[GameSlot.SUNDAY_AFTERNOON]["measured"]
 
 
 class TestKitchenPairRule:
