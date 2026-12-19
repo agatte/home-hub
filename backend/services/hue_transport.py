@@ -11,6 +11,7 @@ import re
 import socket
 import ssl
 import stat
+from uuid import UUID
 
 import httpx
 
@@ -23,10 +24,52 @@ _LAN = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 _TIMEOUT = 4.0
 _RESOURCE = "/clip/v2/resource"
 _STREAM = "/eventstream/clip/v2"
+STREAM_SILENCE_SECONDS = 90.0
 
 
 class HueTransportError(Exception):
     """A non-sensitive transport failure. Never attach request or response data."""
+
+
+def valid_event_stream(response: httpx.Response) -> bool:
+    """Only a complete SSE handshake can slow down the v1 safety poller."""
+    header = response.headers.get("content-type", "")
+    # HTTPX joins duplicate field values with commas. Refuse ambiguity
+    # even when the second type follows the first one's parameters.
+    return (
+        response.status_code == 200 and "," not in header
+        and header.partition(";")[0].strip().lower() == "text/event-stream"
+    )
+
+
+def validated_light_resources(payload) -> list[dict]:
+    """Require the whole CLIP light inventory to be error-free and unambiguous."""
+    if (not isinstance(payload, dict) or payload.get("errors") != []
+            or not isinstance(payload.get("data"), list)):
+        raise ValueError("Invalid Hue inventory")
+    seen = set()
+    refs = set()
+    for row in payload["data"]:
+        if not isinstance(row, dict) or row.get("type") != "light":
+            raise ValueError("Invalid Hue light")
+        rid = row.get("id")
+        if not isinstance(rid, str) or len(rid) != 36 or rid in seen:
+            raise ValueError("Invalid Hue resource")
+        try:
+            parsed = UUID(rid)
+        except ValueError:
+            raise ValueError("Invalid Hue resource") from None
+        if not parsed.int or str(parsed) != rid:
+            raise ValueError("Invalid Hue resource")
+        seen.add(rid)
+        if "id_v1" not in row:
+            continue  # Valid native-only resources still participate in UUID uniqueness.
+        ref = row["id_v1"]
+        if (not isinstance(ref, str) or not re.fullmatch(r"/lights/[1-9][0-9]{0,9}", ref)
+                or ref in refs):
+            raise ValueError("Invalid Hue reference")
+        refs.add(ref)
+    return payload["data"]
 
 
 def _identity(value: str) -> str:
@@ -183,7 +226,7 @@ class _Endpoint:
         return httpx.AsyncClient(
             base_url=self.origin if stream else self.origin + _RESOURCE,
             verify=_context(), trust_env=False, follow_redirects=False,
-            timeout=httpx.Timeout(10.0, read=None) if stream else 10.0,
+            timeout=httpx.Timeout(10.0, read=STREAM_SILENCE_SECONDS) if stream else 10.0,
             event_hooks={"request": [authorize], "response": [check]},
         )
 
@@ -221,6 +264,7 @@ class HueBridge:
     @classmethod
     def connect(
         cls, ip: str, key: str, expected: str = "", *, remember: bool = True,
+        required_power: frozenset[str] = frozenset(),
     ) -> "HueBridge":
         endpoint = _endpoint(ip, key, expected, discover=True)
         bridge = cls(endpoint, key)
@@ -230,7 +274,10 @@ class HueBridge:
             config = bridge._request("GET", "/api/config")
             if not isinstance(config, dict) or _identity(config.get("bridgeid")) != endpoint.bridge_id:
                 raise HueTransportError("Hue identity confirmation failed")
-            bridge.get_api()  # v1 authorization errors can be HTTP 200.
+            lights = bridge.get_api()["lights"]  # v1 authorization errors can be HTTP 200.
+            if any(type(lights.get(lid, {}).get("state", {}).get("on")) is not bool
+                   for lid in required_power):
+                raise HueTransportError("Hue power unavailable")
             if remember:
                 _remember_id(endpoint.bridge_id)
             return bridge

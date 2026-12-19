@@ -9,6 +9,7 @@ CLIP v2 API. This enables native scene activation (visible to Alexa) and
 dynamic light effects (candlelight, fireplace, sparkle, etc.).
 """
 import asyncio
+from contextlib import AsyncExitStack
 import json
 import logging
 import re
@@ -18,6 +19,7 @@ from uuid import UUID
 
 import httpx
 
+from backend.services.hue_transport import STREAM_SILENCE_SECONDS, valid_event_stream
 from backend.services.lighting_transition_boundary import lighting_write_validator
 
 if TYPE_CHECKING:
@@ -37,7 +39,7 @@ _STREAM_BACKOFF_MAX_SECONDS = 30.0
 # `: hi` keepalives every ~10s; quiet periods of 200+s observed in prod
 # (see digests/2026-05-17.md) indicate the TCP socket can go silent
 # without httpx detecting a disconnect. Application-level liveness probe.
-_STREAM_SILENT_RECONNECT_SECONDS = 90.0
+_STREAM_SILENT_RECONNECT_SECONDS = STREAM_SILENCE_SECONDS
 
 # Dynamic effects supported by Hue v2 API
 AVAILABLE_EFFECTS = [
@@ -88,8 +90,8 @@ class HueV2Service:
         self._client: Optional[httpx.AsyncClient] = None
         # Separate client for the EventStream. The REST client's base_url
         # points at /clip/v2/resource, but the SSE endpoint lives at
-        # /eventstream/clip/v2 (one path level up). The stream client also
-        # disables read timeout so a quiet stream isn't killed.
+        # /eventstream/clip/v2 (one path level up). The stream client allows
+        # the existing silence budget between reads, including headers.
         self._stream_client: Optional[httpx.AsyncClient] = None
         self._connected = False
         self._ack_observer = None  # Explicit injection only; never enabled at startup.
@@ -591,12 +593,17 @@ class HueV2Service:
 
         while True:
             try:
-                async with self._stream_client.stream(
-                    "GET",
-                    "/eventstream/clip/v2",
-                    headers={"Accept": "text/event-stream"},
-                ) as response:
-                    response.raise_for_status()
+                async with AsyncExitStack() as stack:
+                    # Bound the entire handshake as well as individual socket
+                    # reads. Trickle-fed headers cannot postpone recovery forever.
+                    stream = self._stream_client.stream(
+                        "GET", "/eventstream/clip/v2", headers={"Accept": "text/event-stream"},
+                    )
+                    response = await asyncio.wait_for(
+                        stack.enter_async_context(stream), timeout=_STREAM_SILENT_RECONNECT_SECONDS,
+                    )
+                    if not valid_event_stream(response):
+                        raise httpx.RemoteProtocolError("Invalid Hue EventStream handshake")
                     logger.info("v2 event stream connected")
                     backoff = _STREAM_BACKOFF_INITIAL_SECONDS
 
@@ -660,7 +667,7 @@ class HueV2Service:
             except asyncio.CancelledError:
                 logger.info("v2 event stream stopped (cancelled)")
                 raise
-            except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError):
+            except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError, asyncio.TimeoutError):
                 logger.warning(
                     "v2 event stream transport failure, backoff %.1fs",
                     backoff,
@@ -670,12 +677,12 @@ class HueV2Service:
                     "v2 event stream unexpected error, backoff %.1fs", backoff
                 )
 
-            # Signal v1 polling to resume tight cadence while the stream
-            # is down. Re-armed on the next successful connection above.
-            try:
-                hue_v1_service.set_v2_stream_active(False)
-            except AttributeError:
-                pass  # Older HueService without the flag; fail-soft.
+            finally:
+                # Also clear on cancellation during a read or dispatch.
+                try:
+                    hue_v1_service.set_v2_stream_active(False)
+                except AttributeError:
+                    pass  # Older HueService without the flag; fail-soft.
 
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, _STREAM_BACKOFF_MAX_SECONDS)

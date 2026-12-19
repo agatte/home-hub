@@ -1,5 +1,6 @@
 """Offline Hue TLS proof. Only an ephemeral loopback server sees synthetic data."""
 import asyncio
+from contextlib import asynccontextmanager
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler
 import json
@@ -12,7 +13,7 @@ from socketserver import ThreadingTCPServer
 import ssl
 import subprocess
 import sys
-from threading import Thread
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -21,6 +22,7 @@ import httpx
 import pytest
 
 from backend.services import hue_transport as transport
+from backend.services import hue_v2_service
 from backend.services.hue_service import HueService
 from backend.services.hue_v2_service import HueV2Service
 from scripts import check_hue_https as preflight
@@ -33,6 +35,10 @@ LIGHTS = f"/api/{KEY}/lights"
 V2 = "/clip/v2/resource"
 SSE = "/eventstream/clip/v2"
 SETTINGS = SimpleNamespace(HUE_BRIDGE_IP=IP, HUE_USERNAME=KEY, HUE_BRIDGE_ID="")
+
+
+def _rid(n):
+    return f"b1b10000-0000-4000-8000-{n:012x}"
 
 
 def test_only_public_hue_roots(monkeypatch):
@@ -104,7 +110,7 @@ class _BridgeHandler(BaseHTTPRequestHandler):
     def handle(self):
         try:
             super().handle()
-        except (ConnectionResetError, ssl.SSLEOFError):
+        except (ConnectionError, ssl.SSLEOFError):
             pass  # Client refused a redirect or closed its event stream early.
 
     def do_GET(self):
@@ -119,7 +125,9 @@ class _BridgeHandler(BaseHTTPRequestHandler):
         elif self.path == "/api/config":
             content = {"bridgeid": lab.reported_id}
         elif self.path == LIGHTS:
-            content = {str(n): {"state": {"on": True}} for n in range(1, 8)}
+            content = {str(n): {"state": {"on": n % 2 == 1}} for n in range(1, 8)}
+            if lab.mutate_v1:
+                lab.mutate_v1(content)
             if lab.unauthorized:
                 content = [{"error": {"type": 1, "description": "synthetic-private-error"}}]
             elif lab.missing == "v1":
@@ -129,14 +137,19 @@ class _BridgeHandler(BaseHTTPRequestHandler):
             if lab.partial:
                 content = content[:-1]
         elif self.path == V2 + "/light" and key == KEY:
-            rows = [{"id": f"uuid-{n}", "type": "light", "id_v1": f"/lights/{n}"}
+            rows = [{"id": _rid(n), "type": "light", "id_v1": f"/lights/{n}"}
                     for n in range(1, 8) if not (lab.missing == "v2" and n == 6)]
             content = {"data": rows, "errors": []}
-        elif self.path == V2 + "/light/uuid-2" and self.command == "PUT" and key == KEY:
-            content = {"data": [{"rid": "uuid-2", "rtype": "light"}], "errors": []}
+            if lab.mutate_v2:
+                lab.mutate_v2(content)
+        elif self.path == V2 + "/light/" + _rid(2) and self.command == "PUT" and key == KEY:
+            content = {"data": [{"rid": _rid(2), "rtype": "light"}], "errors": []}
         elif self.path == SSE and self.headers.get("Accept") == "text/event-stream" and key == KEY:
-            headers["Content-Type"] = "text/event-stream" if lab.missing != "sse" else "text/html"
-            content = b'data: [{"data":[{"type":"light","id":"uuid-1","on":{"on":false}}]}]\n\n'
+            code = lab.stream_status
+            if lab.stream_type is not None:
+                headers["Content-Type"] = lab.stream_type if lab.missing != "sse" else "text/html"
+            changes = [{"data": [{"type": "light", "id": _rid(1), "on": {"on": False}}]}]
+            content = f"data: {json.dumps(changes)}\n\n".encode()
         else:
             code = 404
         if not isinstance(content, bytes):
@@ -149,6 +162,8 @@ class _BridgeHandler(BaseHTTPRequestHandler):
         if lab.disconnect:
             self.send_header("Connection", "close")
         self.end_headers()
+        if self.path == SSE and lab.hold_stream is not None:
+            lab.hold_stream.wait(timeout=5)
         self.wfile.write(content)
 
     do_PUT = do_GET
@@ -163,6 +178,10 @@ class _Server(ThreadingTCPServer):
         self.reported_id = ID.upper()
         self.requests, self.names, self.attempts = [], [], []
         self.redirect = self.missing = None
+        self.mutate_v1 = self.mutate_v2 = None
+        self.stream_status = 200
+        self.stream_type = "Text/Event-Stream; charset=utf-8"
+        self.hold_stream = None
         self.disconnect = self.unauthorized = self.partial = False
         super().__init__(("127.0.0.1", 0), _BridgeHandler)
 
@@ -241,7 +260,7 @@ async def test_real_v1_v2_and_sse(lab, caplog):
         assert len([r for r in lab.requests if r[0] == "PUT"]) == 2
         await v2.connect()
         assert v2.secure and v2.bridge_id == v1.bridge_id
-        assert v2.v1_to_v2_id("2") == "uuid-2"
+        assert v2.v1_to_v2_id("2") == _rid(2)
         assert await v2.set_effect("2", "candle")
         assert lab.requests[-1][2:4] == (KEY, {"effects": {"effect": "candle"}})
         v1._inflight_until.clear()
@@ -250,6 +269,7 @@ async def test_real_v1_v2_and_sse(lab, caplog):
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(v2.event_stream_loop(ws, v1), timeout=4)
         ws.broadcast.assert_awaited_once()
+        assert not v1._v2_stream_active
         assert not v1._last_states["1"]["on"]
         assert lab.requests[-1][1:3] == (SSE, KEY)
         assert all(name == ID for name in lab.names[1:])
@@ -259,7 +279,7 @@ async def test_real_v1_v2_and_sse(lab, caplog):
         await v1.close()
     assert not v1.secure and not v2.secure
     assert v1.bridge_id is None and v2.bridge_id is None
-    for secret in (IP, KEY, ID, SSE, V2, "uuid-2"):
+    for secret in (IP, KEY, ID, SSE, V2, _rid(2)):
         assert secret not in caplog.text
 
 
@@ -376,7 +396,7 @@ async def test_redirect_and_path_escape(lab, caplog):
         assert v1.secure and v2.secure
         lab.redirect = LIGHTS + "/1/state"
         assert not await v1.set_light("1", {"on": True})
-        lab.redirect = V2 + "/light/uuid-2"
+        lab.redirect = V2 + "/light/" + _rid(2)
         assert not await v2.set_effect("2", "fire")
         lab.redirect = SSE
         with pytest.raises(transport.HueTransportError):
@@ -422,6 +442,186 @@ def test_setup_cancellation_and_resume(lab, monkeypatch):
         assert preflight.main() == 130
     assert not transport._ID_FILE.exists()
     assert preflight.main() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "kind"), [
+    (200, "text/html"), (206, "text/event-stream"), (200, None),
+    (200, "text/event-stream-bogus"), (200, "text/event-stream; charset=utf-8, text/html"),
+])
+async def test_bad_stream_never_changes_polling_or_state(lab, status, kind):
+    lab.stream_status, lab.stream_type = status, kind
+    v1, v2 = HueService(IP, KEY), HueV2Service(IP, KEY)
+    v1._last_states["1"] = {"on": True}
+    ws = AsyncMock()
+    try:
+        await v1.connect()
+        await v2.connect()
+        assert v1.secure and v2.secure
+        changes = await _one_stream(v1, v2, ws)
+        assert changes == [False]
+        assert v1._last_states["1"] == {"on": True}
+        ws.broadcast.assert_not_awaited()
+        assert not await preflight.check(SETTINGS)
+    finally:
+        await v2.close()
+        await v1.close()
+
+
+async def _one_stream(v1, v2, ws):
+    """Wait for one stream attempt to finish, then stop before the next connection."""
+    stopped = asyncio.Event()
+    states = []
+    original = v1.set_v2_stream_active
+
+    def record(value):
+        states.append(value)
+        original(value)
+        if not value:
+            stopped.set()
+
+    v1.set_v2_stream_active = record
+    task = asyncio.create_task(v2.event_stream_loop(ws, v1))
+    try:
+        await asyncio.wait_for(stopped.wait(), timeout=1.5)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    return states
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stalled", ["headers", "body"])
+async def test_stalled_stream_reverts_to_polling(monkeypatch, stalled):
+    closed = asyncio.Event()
+    never = asyncio.Event()
+
+    class StalledBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            await never.wait()
+            yield b"unreachable"
+
+    @asynccontextmanager
+    async def stream(*args, **kwargs):
+        try:
+            if stalled == "headers":
+                await never.wait()
+            yield httpx.Response(
+                200, headers={"Content-Type": "text/event-stream"}, stream=StalledBody(),
+                request=httpx.Request("GET", "https://offline.invalid/"),
+            )
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(hue_v2_service, "_STREAM_SILENT_RECONNECT_SECONDS", 0.04)
+    v1, v2, ws = HueService(IP, KEY), HueV2Service(IP, KEY), AsyncMock()
+    v2._stream_client = SimpleNamespace(stream=stream)
+    states = await _one_stream(v1, v2, ws)
+    assert states == ([False] if stalled == "headers" else [True, False])
+    assert closed.is_set() and not v1._v2_stream_active
+    ws.broadcast.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_real_reconnect_then_cancel_during_read(lab, monkeypatch):
+    monkeypatch.setattr(hue_v2_service, "_STREAM_BACKOFF_INITIAL_SECONDS", 0.01)
+    v1, v2, ws = HueService(IP, KEY), HueV2Service(IP, KEY), AsyncMock()
+    states = []
+    connected = asyncio.Event()
+    blocked = Event()
+    original = v1.set_v2_stream_active
+    lab.stream_status = 206
+
+    def record(active):
+        original(active)
+        states.append(active)
+        if active:
+            connected.set()
+        else:
+            lab.stream_status = 200
+            lab.hold_stream = blocked
+
+    v1.set_v2_stream_active = record
+    task = None
+    try:
+        await v1.connect()
+        await v2.connect()
+        assert v2._stream_client.timeout.read == transport.STREAM_SILENCE_SECONDS == 90
+        task = asyncio.create_task(v2.event_stream_loop(ws, v1))
+        await asyncio.wait_for(connected.wait(), timeout=3)
+        assert v1._v2_stream_active and not task.done()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2)
+        assert states == [False, True, False] and not v1._v2_stream_active
+        assert [r[1] for r in lab.requests].count(SSE) == 2
+        ws.broadcast.assert_not_awaited()
+    finally:
+        blocked.set()
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await v2.close()
+        await v1.close()
+
+
+@pytest.mark.parametrize("payload", [
+    None, [], {"data": []}, {"errors": [], "data": {}}, {"errors": [], "data": [None]},
+    {"errors": [], "data": [{"id": None, "type": "light"}]},
+    {"errors": [], "data": [{"id": "x" * 36, "type": "light"}]},
+])
+def test_invalid_inventory_raises_generic_value_error(payload):
+    with pytest.raises(ValueError, match="^Invalid Hue ") as error:
+        transport.validated_light_resources(payload)
+    assert type(error.value) is ValueError
+
+
+@pytest.mark.parametrize("on", [None, "true", 0, 1, "missing"])
+def test_preflight_needs_actual_power_before_v2(lab, monkeypatch, on):
+    monkeypatch.setitem(sys.modules, "backend.config", SimpleNamespace(settings=SETTINGS))
+
+    def mutate(lights):
+        lights["3"]["state"] = {} if on == "missing" else {"on": on}
+
+    lab.mutate_v1 = mutate
+    assert preflight.main() == 1
+    assert [request[1] for request in lab.requests] == ["/api/config", LIGHTS]
+    assert not transport._ID_FILE.exists()
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda body: body.update(errors=[{"type": "error"}]),
+    lambda body: body.pop("errors"),
+    lambda body: body["data"][6].update(id="malformed"),
+    lambda body: body["data"][6].update(id=_rid(7).upper()),
+    lambda body: body["data"][6].update(id="00000000-0000-0000-0000-000000000000"),
+    lambda body: body["data"][6].update(id_v1="/lights/01"),
+    lambda body: body["data"][6].update(id_v1="/lights/0"),
+    lambda body: body["data"][6].update(id_v1="/lights/7/other"),
+    lambda body: body["data"][6].update(id_v1="/lights/12345678901"),
+    lambda body: body["data"][6].update(id_v1="/lights/٣"),
+    lambda body: body["data"][6].update(id_v1=None),
+    lambda body: body["data"][6].update(id_v1="/lights/3"),
+    lambda body: body["data"][6].update(type="scene"),
+    lambda body: body["data"].append({"type": "light", "id": _rid(5)}),
+    lambda body: body["data"].extend([{"type": "light", "id": _rid(8)}] * 2),
+])
+def test_invalid_resource_anywhere_stops_preflight_before_sse(lab, monkeypatch, mutate):
+    monkeypatch.setitem(sys.modules, "backend.config", SimpleNamespace(settings=SETTINGS))
+    lab.mutate_v2 = mutate
+    assert preflight.main() == 1
+    assert lab.requests[-1][1] == V2 + "/light"
+    assert all(request[0] == "GET" for request in lab.requests)
+    assert not transport._ID_FILE.exists()
+
+
+def test_preflight_permits_distinct_v2_only_resources(lab, monkeypatch):
+    monkeypatch.setitem(sys.modules, "backend.config", SimpleNamespace(settings=SETTINGS))
+    lab.mutate_v2 = lambda body: body["data"].append({"type": "light", "id": _rid(8)})
+    assert preflight.main() == 0
+    assert lab.requests[-1][1] == SSE
+    assert not transport._ID_FILE.exists()
 
 
 def test_no_id_saved_for_failed_authorization(lab):
