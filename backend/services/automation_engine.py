@@ -5441,13 +5441,17 @@ class AutomationEngine:
 
     def mark_light_manual(
         self, light_id: str, target: Optional[dict] = None, *, acknowledged_owner_manual: bool = False,
+        individual_fixture: bool = False,
     ) -> None:
         """Mark a light as manually adjusted — protects it from automation.
 
         Per-light overrides are cleared on the next explicit mode change
         (manual override set/cleared) so automation resumes naturally.
         """
-        self._overrides.mark_manual(light_id, target, acknowledged_owner_manual=acknowledged_owner_manual)
+        self._overrides.mark_manual(
+            light_id, target, acknowledged_owner_manual=acknowledged_owner_manual,
+            individual_timeout_hours=self._override_timeout_hours if individual_fixture else None,
+        )
 
     def _clear_per_light_overrides(self) -> None:
         """Clear all per-light manual overrides."""
@@ -7157,6 +7161,7 @@ class AutomationEngine:
         scene_ack: bool = False,
         manual_screen_sync_takeover: bool = False,
         owner_manual_external_off_target: str | None = None,
+        allow_expired_transit: bool = False,
     ) -> bool:
         """Shared final-boundary currency and stronger-owner validator.
 
@@ -7222,6 +7227,20 @@ class AutomationEngine:
         if lease.whole_generation is not None:
             targets = set(ALL_LIGHT_IDS)
         transit = set(self._transit_light_overrides)
+        # This is a read-only exception for the direct owner of just one
+        # fixture. Never prune the queue's lease or unrelated transit lamps.
+        expired_target = (
+            allow_expired_transit and allow_manual and manual_screen_sync_takeover and not allow_screen_sync
+            and not allow_scene and not scene_ack
+            and owner_manual_external_off_target in ALL_LIGHT_IDS
+            and lease.producer in {"websocket_manual", "websocket_manual_ack"}
+            and lease.whole_generation is None
+            and targets == {owner_manual_external_off_target}
+            and owner_manual_external_off_target in transit
+            and self._overrides.transit_expired(owner_manual_external_off_target)
+        )
+        if expired_target:
+            transit.discard(owner_manual_external_off_target)
         # Only the current kitchen owner may update its own scheduled target.
         # Reconstruct manual, external, effect and sync protections below.
         repaint = (
@@ -7242,7 +7261,12 @@ class AutomationEngine:
                 rust_owned = getattr(self._screen_sync, "rust_owned_light_ids", None)
                 if not callable(rust_owned) or targets & set(rust_owned()):
                     return denied("screen_sync_kind_unknown_or_rust")
-            protected = self._protected_light_ids(include_manual=False, include_screen_sync=False)
+            # With manual and ordinary sync excluded the independent owners
+            # are transit and external. Keep even overlapping external claims.
+            protected = (
+                transit | external if expired_target else
+                self._protected_light_ids(include_manual=False, include_screen_sync=False)
+            )
         else:
             protected = self._protected_light_ids()
             if allow_manual:

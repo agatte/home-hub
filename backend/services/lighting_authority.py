@@ -135,6 +135,7 @@ class ManualQueueCheckpoint:
     power: bool | None = None
     off_generation: int = 0
     admitted_ns: int = 0
+    expiry_generation: int | None = 0
 
 
 class LightingAuthority:
@@ -156,6 +157,7 @@ class LightingAuthority:
         # semantic owner. Existing raw and intent-only leases are unchanged.
         self._manual_queue_global = 0
         self._manual_queue_lights: dict[str, int] = {}
+        self._override_expiries: dict[str, int] = {}
         self._manual_off_generations: dict[str, int] = {}
         self._manual_dark_cutoff_ns = 0
         # Same-Activity Gaming plans supersede only their own command leases.
@@ -217,6 +219,18 @@ class LightingAuthority:
                 normalized, intent=intent, acknowledged_owner_manual=acknowledged_owner_manual,
             )
 
+    def _record_override_expiry(self, light_id: str) -> None:
+        """Revoke leases on a due hold without superseding a waiting user.
+
+        Only a timer expiry qualifies. Renewal, release and replacement are
+        separate intent publications, even when they restore the same state.
+        An unpromoted manual request still needs every final owner check.
+        """
+        light_id = str(light_id)
+        with self.publication_gate():
+            self._invalidate_normalized({light_id}, intent=True, revoke_manual_queue=False)
+            self._override_expiries[light_id] = self._override_expiries.get(light_id, 0) + 1
+
     def record_screen_sync_continuation(self, light_id: str) -> None:
         """Publish an already-qualified same-source ordinary frame/hold refresh.
 
@@ -229,7 +243,7 @@ class LightingAuthority:
                                         revoke_manual_queue=False)
 
     def capture_manual_queue(
-        self, light_id: str, *, power: bool | None = None,
+        self, light_id: str, *, power: bool | None = None, allow_expiry: bool = False,
     ) -> ManualQueueCheckpoint:
         """Capture queue evidence and publish an explicit soft-latch Off, if supplied."""
         light_id = str(light_id)
@@ -242,6 +256,7 @@ class LightingAuthority:
                 self._instance, self._manual_queue_global, light_id,
                 self._manual_queue_lights.get(light_id, 0), power, off_generation,
                 monotonic_ns() if power is True else 0,
+                None if allow_expiry else self._override_expiries.get(light_id, 0),
             )
 
     def _record_manual_dark_edge(self, read_completed_ns: int) -> None:
@@ -269,6 +284,13 @@ class LightingAuthority:
                 self._closed or not isinstance(checkpoint, ManualQueueCheckpoint)
                 or checkpoint.instance is not self._instance
                 or checkpoint.global_generation != self._manual_queue_global
+            ):
+                return None
+            # Only verified individual Off and brightness setup can span
+            # a pure timer sweep. Linked and ordinary callers remain strict.
+            if (
+                checkpoint.expiry_generation is not None
+                and checkpoint.expiry_generation != self._override_expiries.get(checkpoint.light_id, 0)
             ):
                 return None
             if checkpoint.power is not None:
