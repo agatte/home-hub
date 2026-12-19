@@ -48,7 +48,7 @@ from backend.services.automation_constants import (
 from backend.services.light_state_calculator import lux_to_multiplier
 from backend.services.desk_visual_comfort import DESK_WATCHING_FILL, is_neutral_page
 from backend.services.lux_channel import LUX_EMA_STALE_RESET_SECONDS
-from backend.services.presence_fusion import PresenceReading
+from backend.services.presence_fusion import DEFAULT_FRESHNESS_S, PresenceFusion, PresenceReading
 from backend.services.agent_health_monitor import SUPERVISOR_SILENT_SECONDS
 
 SCHEDULE_CONFIG_KEY = "time_schedule_config"
@@ -791,6 +791,13 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
     if not engine or not sync:
         raise HTTPException(status_code=503, detail="Screen sync not initialized")
 
+    # A frame received during a lock cannot change pause ownership or
+    # become eligible while queued across natural expiry. The final lease
+    # independently checks holds that start after this frame arrives.
+    dnd = getattr(engine, "is_dnd_active", None)
+    if getattr(engine, "enabled", True) is False or (callable(dnd) and dnd() is True):
+        return {"status": "ok", "applied": False}
+
     frame_mode = engine.current_mode
     frame_game = getattr(engine, "current_game", None)
     frame_accepted_at = time.monotonic()
@@ -844,6 +851,15 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
             if (light_id == "2" or evening_desk_neutral) and desk_fill_reading is not None and not desk_fill_eligible():
                 return False
             current_presence = getattr(request.app.state, "presence", None)
+            if frame_mode == "watching" and zone == "desk" and presence is not None:
+                bound_presence = getattr(engine, "_presence_fusion", None)
+                if isinstance(bound_presence, PresenceFusion) and bound_presence is not presence:
+                    return False
+                # A fresh fill check may only tighten the original receipt.
+                if desk_context is not None and not desk_context.current():
+                    return False
+                if current_presence is not presence or current_presence.latest_zone() != "desk":
+                    return False
             if neutral_desk_page:
                 reader = getattr(current_presence, "get_source_reading", None)
                 desktop_now = reader("desktop") if callable(reader) else None
@@ -952,6 +968,11 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
         sync.fresh_owned_light_ids()
 
     # Capture after this frame's synchronous hold release, before any wait.
+    # Reserve the entire selected room before the first wait. A pause
+    # or newer frame must also supersede work on lamps not yet reached.
+    targets = _screen_sync_target_lights(report, sync)
+    reserve = getattr(sync, "reserve_pending_frames", None)
+    sequences = reserve(targets) if frame_mode == "watching" and callable(reserve) else {}
     frame_leases = {
         lid: boundary.authority.issue("screen_frame", [lid])
         for lid in sync.target_lights
@@ -972,8 +993,14 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
     # projector-safe fail-darker envelope in ScreenSyncService.
     camera = getattr(request.app.state, "camera_service", None)
     if presence is not None:
-        zone = presence.latest_zone()
-        posture = presence.latest_posture()
+        paired = getattr(type(presence), "latest_zone_posture", None)
+        if callable(paired):
+            zone, posture = paired(presence)
+        elif isinstance(presence, PresenceFusion):
+            snapshot = presence.get_status()
+            zone, posture = snapshot["zone"], snapshot["posture"]
+        else:
+            zone, posture = presence.latest_zone(), presence.latest_posture()
     else:
         zone = getattr(camera, "zone", None) if camera else None
         posture = getattr(camera, "posture", None) if camera else None
@@ -981,6 +1008,29 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
     # Time period drives the per-period cap/floor envelope so the lamps
     # dim alongside the room as evening rolls into night.
     period = engine._get_time_period()
+
+    # The ordinary Watching envelope also depends on Desk, independently
+    # of the eight-second L2 fill. A queued frame must not carry a Desk
+    # target past a source change or the original zone deadline. This
+    # receipt can only reject writes, never qualify an increased fill.
+    desk_context = None
+    if (
+        frame_mode == "watching" and report.source == "desktop" and zone == "desk"
+        and boundary is not None and isinstance(presence, PresenceFusion)
+    ):
+        from backend.services.lighting_authority import DeskAcceptanceGuard
+
+        started = time.monotonic()
+        desktop = presence.get_source_reading("desktop")
+        if desktop is not None:
+            stamp = desktop.captured_at
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            remaining = DEFAULT_FRESHNESS_S - (datetime.now(timezone.utc) - stamp).total_seconds()
+            desk_context = DeskAcceptanceGuard(
+                engine, presence, started + remaining,
+                source_readings=(("desktop", desktop),),
+            )
 
     # Bind the immutable physical publication after cap context resolution.
     if (frame_game != "rust" and zone == "desk" and period in DESK_WATCHING_FILL
@@ -1112,7 +1162,7 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
     applied: list[str] = []
     skipped: list[str] = []
     skip_reasons: dict[str, str] = {}
-    for light_id in _screen_sync_target_lights(report, sync):
+    for light_id in targets:
         if light_id in engine.manual_light_overrides:
             skipped.append(light_id)
             skip_reasons[light_id] = "manual_override"
@@ -1130,7 +1180,7 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
                 light_id,
                 period=period,
                 handoff_progress=handoff_progress,
-                physical_acceptance=desk_fill_acceptance if evening_desk_neutral else None,
+                physical_acceptance=desk_fill_acceptance if evening_desk_neutral else desk_context,
                 desk_ct_claim_current=(
                     partial(_evening_desk_ct_claim_current, request.app.state,
                             engine, presence, light_id)
@@ -1143,6 +1193,7 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
                 weather_condition=weather_condition,
                 final_guard=final_frame_guard(light_id),
                 authority_lease=frame_leases.get(light_id),
+                frame_sequence=sequences.get(light_id),
                 desk_neutral_page=neutral_desk_page,
             )
         else:
@@ -1160,9 +1211,13 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
                 weather_condition=weather_condition,
                 final_guard=final_frame_guard(light_id),
                 authority_lease=frame_leases.get(light_id),
+                frame_sequence=sequences.get(light_id),
                 desk_neutral_page=neutral_desk_page,
                 desk_diffuse_fill=light_id == "2" and desk_fill_reading is not None,
-                physical_acceptance=desk_fill_acceptance if light_id == "2" else None,
+                physical_acceptance=(
+                    desk_fill_acceptance if light_id == "2" and desk_fill_acceptance is not None
+                    else desk_context
+                ),
                 gaming_comfort=gaming_comfort if light_id == "2" else None,
             )
         if accepted is not False:

@@ -679,7 +679,11 @@ class AutomationEngine:
         # below so existing callers + test spies are honored.
         self._navigation_started_at: datetime | None = None
         self._navigation_desk_armed_at: datetime | None = None
-        self._navigation_restore: ContextVar[tuple[str, str] | None] = ContextVar(
+        self._deferred_path_owner: tuple[int, str, str] | None = None
+        self._watching_plan_at_desk: ContextVar[bool | None] = ContextVar(
+            "watching_plan_at_desk", default=None,
+        )
+        self._navigation_restore: ContextVar[tuple[str, str, int, bool] | None] = ContextVar(
             "navigation_restore", default=None,
         )
         self._applicator = LightApplicator(
@@ -3095,7 +3099,7 @@ class AutomationEngine:
         )
 
     def _refresh_desk_authority_observation(
-        self, *, source_invalidated: bool = False,
+        self, *, source_invalidated: bool = False, consume_release: bool = False,
     ) -> None:
         """Refresh Desk policy and schedule owner-scoped deadline reconciliation.
 
@@ -3116,8 +3120,23 @@ class AutomationEngine:
             self._desk_authority_next_deadline = None
             logger.exception("Desk source observation failed")
             return
-        self._desk_authority_state = decision.state
         self._desk_authority_decision = decision
+        owns_desk = self._desk_activity_owner == (
+            self._mode_transition_revision, self._current_mode, self._mode_source_key,
+        )
+        if not consume_release and decision.disposition == "released" and owns_desk:
+            # A preliminary observation may be followed by an await. Keep the
+            # due loss state and its existing deadline until the owner reconciler
+            # can re-evaluate current sources and protections synchronously.
+            return
+        # A conflict at the deadline neither proves return nor authorizes a
+        # release. Preserve the original loss start for this exact owner, but
+        # follow the conflict's fresh evidence deadline to avoid a stale timer.
+        if not (
+            owns_desk and decision.disposition == "conflict" and decision.state.selection is None
+            and self._desk_authority_state.loss_started_at is not None
+        ):
+            self._desk_authority_state = decision.state
         self._desk_authority_next_deadline = decision.next_deadline
 
         task = self._desk_authority_expiry_task
@@ -3227,7 +3246,8 @@ class AutomationEngine:
         """
         # An earlier relax evaluation may have awaited, so refresh evidence and
         # protection gates immediately before the one synchronous owner commit.
-        self._refresh_desk_authority_observation()
+        loss = self._desk_authority_state.loss_started_at or self._desk_authority_state.desk_expires_at
+        self._refresh_desk_authority_observation(consume_release=True)
         decision = self._desk_authority_decision
         owner = (
             self._mode_transition_revision, self._current_mode, self._mode_source_key,
@@ -3237,9 +3257,27 @@ class AutomationEngine:
         if released:
             # Retire the marker even when another owner already superseded it.
             # Captured Desk predicates retain their original marker and epoch.
+            restore_path = self._deferred_path_owner is self._desk_activity_owner
+            self._deferred_path_owner = None
             self._desk_activity_owner = None
             if not owns_handoff:
                 return False
+            # A desktop process heartbeat accepted independently during the
+            # loss dwell still owns this Activity, even if its key and mode
+            # did not change. Retire only the Desk predicate. The detector
+            # owns media continuity. Never mint a report or extend its clock.
+            accepted = self._last_process_semantic_by_device.get("desktop")
+            if (
+                self._current_mode in {"working", "gaming", "watching", "social"}
+                and self._mode_source == "process" and self._mode_source_key == "process:desktop"
+                and accepted is not None and accepted.device == "desktop"
+                and accepted.source == "process" and accepted.committed_mode == self._current_mode
+                and loss is not None and accepted.received_at >= loss
+                and 0 <= (self._now() - accepted.received_at).total_seconds() <= SOURCE_STALE_SECONDS
+            ):
+                if restore_path:
+                    await self._restore_after_navigation(self.current_mode)
+                return True
         latitude_handoff = (
             self._current_mode == "watching"
             and self._mode_source_key == "process:latitude"
@@ -3284,7 +3322,10 @@ class AutomationEngine:
         if not self._mode_transition_is_current(new_mode, revision):
             return False
         try:
-            await self._apply_mode(new_mode, force_resend=True)
+            if released:
+                await self._restore_after_navigation(new_mode, force_resend=True)
+            else:
+                await self._apply_mode(new_mode, force_resend=True)
         except Exception:
             logger.exception("Physical Desk Activity handoff apply failed")
         if self._mode_transition_is_current(new_mode, revision):
@@ -3335,6 +3376,8 @@ class AutomationEngine:
         """Re-render steady state once revoked physical evidence is no longer usable."""
         this_task = asyncio.current_task()
         try:
+            if not self._enabled or self.is_dnd_active():
+                return
             if self._override_source == "physical_context_relax":
                 return
             logger.debug(
@@ -3431,6 +3474,8 @@ class AutomationEngine:
                 if remaining <= 0:
                     break
                 await asyncio.sleep(remaining)
+            if not self._enabled or self.is_dnd_active():
+                return
             if self._override_source == "physical_context_relax":
                 return
             logger.debug(
@@ -3672,6 +3717,16 @@ class AutomationEngine:
         presence = self._presence_fusion
         if presence is not None:
             try:
+                from backend.services.presence_fusion import PresenceFusion
+
+                paired = getattr(type(presence), "latest_zone_posture", None)
+                if callable(paired):
+                    return paired(presence)
+                if isinstance(presence, PresenceFusion):
+                    # Existing aggregate evaluates both values under one
+                    # source gate and one clock. Retain only this pair.
+                    snapshot = presence.get_status()
+                    return snapshot["zone"], snapshot["posture"]
                 return presence.latest_zone(), presence.latest_posture()
             except Exception:
                 pass
@@ -3808,7 +3863,7 @@ class AutomationEngine:
         change.
         """
         mode = self.current_mode
-        if not mode:
+        if not mode or not self._enabled or self.is_dnd_active():
             return
         # The observation edge already applied the physical-context entry.
         # Avoid a second force-resend of the same relax palette.
@@ -4461,10 +4516,7 @@ class AutomationEngine:
         # itself invalidate the cache: two unknown games can share the exact
         # generic target, while real plan deltas naturally reach the applicator.
         transition_revision = self._mode_transition_revision
-        await self._apply_mode(
-            mode,
-            force_resend=(old_mode != mode),
-        )
+        await self._apply_mode(mode, force_resend=(old_mode != mode))
 
         # Log committed history, but only dispatch for the surviving owner.
         if old_mode != mode:
@@ -5378,17 +5430,29 @@ class AutomationEngine:
         self._capture_navigation_evaluation("deadline_tick")
         self._overrides.prune_expired_transit()
 
+    def _navigation_restore_owner(self, mode: str) -> tuple[str, str, int, bool]:
+        # A physical Desk return can precede the next desktop report.
+        at_desk = self._current_zone_posture()[0] == "desk"
+        return mode, self.get_time_period(), self._desk_owner_generation, at_desk
+
     def _lighting_output_suppressed(self) -> bool:
         if self._external_off_detected:
+            return True
+        at_desk = self._watching_plan_at_desk.get()
+        if at_desk is not None and (
+            not self._enabled or self.is_dnd_active()
+            or at_desk != (self._current_zone_posture()[0] == "desk")
+        ):
             return True
         restore = self._navigation_restore.get()
         if restore is None:
             return False
         # Only the release task and its delegated writes inherit this
         # condition. A queued night restore cannot paint after the ramp
-        # or after another composition has taken authority.
+        # or after another composition has taken authority. Returning
+        # to Desk can renew the owner without changing the mode or period.
         return (
-            restore != (self.current_mode, self.get_time_period())
+            restore != self._navigation_restore_owner(self.current_mode)
             or not self._enabled or self._away_hold or self._host_return_hold
             or self.is_dnd_active() or self.current_mode == "sleeping"
             or self._gaming_scene_transition_pending or self._gaming_scene_override is not None
@@ -5396,9 +5460,17 @@ class AutomationEngine:
         )
 
     async def _restore_after_navigation(self, mode: str, *, force_resend: bool = False) -> None:
-        token = self._navigation_restore.set((mode, self.get_time_period()))
+        token = self._navigation_restore.set(self._navigation_restore_owner(mode))
         try:
             if not self._lighting_output_suppressed():
+                if (
+                    self._desk_activity_owner is not None
+                    and self._desk_authority_state.loss_started_at is not None
+                ):
+                    # The physical Desk fence can still reject this release.
+                    # A continuing session owes a path restore only when an
+                    # actual navigation owner relinquished lamps in this dwell.
+                    self._deferred_path_owner = self._desk_activity_owner
                 await self._apply_mode(mode, force_resend=force_resend)
         finally:
             self._navigation_restore.reset(token)
@@ -6064,6 +6136,27 @@ class AutomationEngine:
         valid.effect_eligible = effect_eligible
         return valid
 
+    def _watching_context_receipts(self, at_desk: bool) -> dict:
+        """Veto stale ordinary L2 output without granting the short Desk fill."""
+        from time import monotonic
+        from backend.services.lighting_authority import DeskAcceptanceGuard
+        from backend.services.presence_fusion import DEFAULT_FRESHNESS_S, PresenceFusion
+
+        presence = self._presence_fusion
+        if not isinstance(presence, PresenceFusion):
+            return {}
+        # Only the ordinary Desk lift has an age deadline. In both directions
+        # the original source generation must survive final worker acceptance.
+        desktop = presence.get_source_reading("desktop")
+        deadline = float("inf")
+        if at_desk and desktop is not None:
+            deadline = monotonic() + DEFAULT_FRESHNESS_S - self._physical_context_reading_age(
+                desktop, self._now().astimezone(timezone.utc),
+            )
+        return {"2": DeskAcceptanceGuard(
+            self, presence, deadline, source_readings=(("desktop", desktop),),
+        )}
+
     async def _apply_mode(self, mode: str, *, force_resend: bool = False) -> None:
         """Fence delegated static-mode Hue writes to their originating owner.
 
@@ -6092,14 +6185,25 @@ class AutomationEngine:
             if physical is not None and not physical():
                 return
             gaming_token = authority.begin_gaming_apply()
+        # First activation, camera refresh and recurring heartbeats share
+        # the same context check. Never replace a stricter physical receipt.
+        watching_token = None
+        receipts = {}
+        if inherited is None and mode == "watching" and not self._manual_override:
+            at_desk = self._current_zone_posture()[0] == "desk"
+            if physical is None:
+                receipts = self._watching_context_receipts(at_desk)
+            watching_token = self._watching_plan_at_desk.set(at_desk)
         token = mode_apply_epoch.set(owner)
         physical_token = mode_physical_validator.set(physical)
-        receipt_token = mode_light_receipts.set({}) if inherited is None else None
+        receipt_token = mode_light_receipts.set(receipts) if inherited is None else None
         try:
             await self._apply_mode_under_owner(mode, force_resend=force_resend)
         finally:
             if gaming_token is not None:
                 authority.end_gaming_apply(gaming_token)
+            if watching_token is not None:
+                self._watching_plan_at_desk.reset(watching_token)
             if receipt_token is not None:
                 mode_light_receipts.reset(receipt_token)
             mode_physical_validator.reset(physical_token)
@@ -7112,6 +7216,7 @@ class AutomationEngine:
     def validate_screen_sync_lease(self, lease, light_id, mode, source) -> bool:
         return (
             mode in SCREEN_SYNC_MODES
+            and not self.is_dnd_active()
             and not (mode == "gaming" and source == "laptop")
             and self.validate_lighting_lease(
                 lease, allow_screen_sync=True, expected_mode=mode,
@@ -7867,14 +7972,13 @@ class AutomationEngine:
                                 broadcast=False,
                             )
 
-                # If no activity override and no manual override, apply time-based
-                if (
-                    not self._manual_override
-                    and self._current_mode in ("idle",)
-                ):
+                # Expired ScreenSync protection does not lift DND or re-enable
+                # automation. Keep the rest of the loop and explicit input live.
+                refresh_lighting = self._enabled and not self.is_dnd_active()
+                if refresh_lighting and not self._manual_override and self._current_mode == "idle":
                     await self._apply_mode("idle")
                 elif (
-                    not self._manual_override
+                    refresh_lighting and not self._manual_override
                     and self._current_mode not in ("idle", "social")
                 ):
                     # Re-apply activity mode to pick up day→evening→night transitions.
@@ -7883,9 +7987,8 @@ class AutomationEngine:
                     self._capture_navigation_evaluation("restoration_tick")
                     await self._apply_mode(self._current_mode)
                 elif (
-                    self._manual_override
+                    refresh_lighting and self._manual_override
                     and self._override_source == "physical_context_relax"
-                    and not self.is_dnd_active()
                 ):
                     # Couch Relax is lifecycle-backed by the override path,
                     # which ordinary periodic mode reconciliation skips.
