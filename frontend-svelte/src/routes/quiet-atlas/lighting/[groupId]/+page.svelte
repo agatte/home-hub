@@ -6,6 +6,7 @@
   import QuietAtlasGroupSheet from '$lib/components/QuietAtlasGroupSheet.svelte'
   import QuietAtlasRoomControls from '$lib/components/QuietAtlasRoomControls.svelte'
   import { buildLightingOverview } from '$lib/quietAtlas/lightingModel.js'
+  import { bedroomGradient, refreshHueFixtures } from '$lib/stores/hueFixtures.js'
   import { isKnownLightingGroup, lightingDetailOrigin } from '$lib/quietAtlas/navigation.js'
   import {
     newReadOnlySnapshot, connectionChanged, invalidateLightRead, beginLightRead,
@@ -22,7 +23,7 @@
   $: roomId = $page.params.groupId
   $: knownRoom = isKnownLightingGroup(roomId)
   $: functionalRoom = knownRoom && roomId !== 'other'
-  $: room = buildLightingOverview(snapshot.fixtures, snapshotStatus === 'recent-read')
+  $: room = buildLightingOverview(snapshot.fixtures, snapshotStatus === 'recent-read', $bedroomGradient)
     .find((item) => item.id === roomId)
   $: origin = lightingDetailOrigin($page.url.searchParams)
   $: originLabel = origin === 'home' ? 'Home' : 'Control'
@@ -177,7 +178,7 @@
           {/if}
         </div>
         <p class="freshness" role="status">{snapshotNote}</p>
-        <button type="button" class="refresh-button" on:click={refresh}>Refresh report</button>
+        <button type="button" class="refresh-button" on:click={() => { refresh(); refreshHueFixtures() }}>Refresh report</button>
 
         {#if !functionalRoom}<div class="navigation-options">
           <p class="unmapped-note" role="status">These lights are not configured for HomeHub control. They can be viewed here, but individual adjustments require a supported fixture configuration.</p>

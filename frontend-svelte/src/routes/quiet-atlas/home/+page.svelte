@@ -5,6 +5,7 @@
   import { activityTone, houseTone } from '$lib/quietAtlas/widgetTone.js'
   import { connected, deviceStatus } from '$lib/stores/connection.js'
   import { lights } from '$lib/stores/lights.js'
+  import { bedroomGradient, hueFixtures } from '$lib/stores/hueFixtures.js'
   import { homeRoomLightSummary, homeSnapshotRoomColor } from '$lib/quietAtlas/homeRoomLightSummary.js'
   import { newReadOnlySnapshot, connectionChanged as lightConnectionChanged, invalidateLightRead, beginLightRead, acceptLightRead, failLightRead } from '$lib/quietAtlas/lightSnapshot.js'
   import QuietAtlasEnvironment from '$lib/components/QuietAtlasEnvironment.svelte'
@@ -71,11 +72,17 @@
     { id: 'kitchen', name: 'Kitchen', detail: '2 lights', fixtures: ['3', '4'] },
     { id: 'plant', name: 'Plant', detail: '1 light', fixtures: ['6'] },
   ]
-  $: roomStatuses = Object.fromEntries(
-    groups.map((group) => [group.id, homeRoomLightSummary(group.fixtures, $lights, $connected)])
-  )
-
-  $: roomBackgrounds = Object.fromEntries(groups.map(group => [group.id, homeSnapshotRoomColor(group.fixtures, paletteSnapshot, contextNowMs, $lights, $connected && $deviceStatus.hue)]))
+  $: gradient = $bedroomGradient
+  $: bedroomHint = !gradient && $hueFixtures.fixtures.some(f => f.eligible && f.reachable)
+  $: bedroomLights = gradient ? { ...$lights, [gradient.light_id]: gradient } : $lights
+  $: roomStatuses = Object.fromEntries(groups.map(group => [group.id, group.id === 'bedroom' && gradient
+    ? homeRoomLightSummary([...group.fixtures, gradient.light_id], bedroomLights, $connected)
+    : homeRoomLightSummary(group.fixtures, $lights, $connected)]))
+  $: roomBackgrounds = Object.fromEntries(groups.map(group => [group.id, group.id === 'bedroom' && gradient
+    ? homeSnapshotRoomColor([...group.fixtures, gradient.light_id],
+      { ...paletteSnapshot, fixtures: { ...paletteSnapshot.fixtures, [gradient.light_id]: gradient } },
+      contextNowMs, bedroomLights, $connected && $deviceStatus.hue)
+    : homeSnapshotRoomColor(group.fixtures, paletteSnapshot, contextNowMs, $lights, $connected && $deviceStatus.hue)]))
   $: contextTone = contextDisplay.status === 'recent' ? houseTone(contextDisplay.house) : 'neutral'
 
   const examples = {
@@ -406,9 +413,9 @@
     </div>
     <div class="phone-rooms" role="group" aria-label="Browse lighting by room">
       {#each groups as group (group.id)}
-        <button type="button" id={`phone-room-${group.id}`} class="phone-room" data-tone={roomStatuses[group.id].tone} class:room-colored={!!roomBackgrounds[group.id]} style:--room-background={roomBackgrounds[group.id] || null} aria-label={`${group.name} lighting controls, last reported ${roomStatuses[group.id].label}`} aria-expanded={selectedRoom === group.id} aria-controls={`phone-reveal-${group.id}`} on:click={() => toggleRoom(group.id)}>
+        <button type="button" id={`phone-room-${group.id}`} class="phone-room" data-tone={roomStatuses[group.id].tone} class:room-colored={!!roomBackgrounds[group.id]} style:--room-background={roomBackgrounds[group.id] || null} aria-label={`${group.name} lighting controls, ${group.id === 'bedroom' && bedroomHint ? 'Gradient found, ' : ''}last reported ${roomStatuses[group.id].label}`} aria-expanded={selectedRoom === group.id} aria-controls={`phone-reveal-${group.id}`} on:click={() => toggleRoom(group.id)}>
           <span class="phone-room-icon" aria-hidden="true"></span>
-          <span class="phone-room-copy"><strong>{group.name}</strong><small>{roomStatuses[group.id].label}</small></span>
+          <span class="phone-room-copy"><strong>{group.name}</strong><small>{group.id === 'bedroom' && bedroomHint ? 'Gradient found' : roomStatuses[group.id].label}</small></span>
           <span class="phone-room-arrow" aria-hidden="true">{selectedRoom === group.id ? '−' : '+'}</span>
         </button>
         <QuietAtlasHomeLightingReveal id={`phone-reveal-${group.id}`} {group} open={selectedRoom === group.id} />
@@ -430,9 +437,9 @@
     </div>
     <div class="groups" role="group" aria-label="Browse lighting groups">
       {#each groups as group}
-        <button type="button" id={`dock-room-${group.id}`} class="group" data-tone={roomStatuses[group.id].tone} class:room-colored={!!roomBackgrounds[group.id]} style:--room-background={roomBackgrounds[group.id] || null} aria-label={`${group.name} lighting controls, last reported ${roomStatuses[group.id].label}`} aria-expanded={selectedRoom === group.id} aria-controls={`dock-reveal-${group.id}`} on:click={() => toggleRoom(group.id)}>
+        <button type="button" id={`dock-room-${group.id}`} class="group" data-tone={roomStatuses[group.id].tone} class:room-colored={!!roomBackgrounds[group.id]} style:--room-background={roomBackgrounds[group.id] || null} aria-label={`${group.name} lighting controls, ${group.id === 'bedroom' && bedroomHint ? 'Gradient found, ' : ''}last reported ${roomStatuses[group.id].label}`} aria-expanded={selectedRoom === group.id} aria-controls={`dock-reveal-${group.id}`} on:click={() => toggleRoom(group.id)}>
           <span class="group-mark" aria-hidden="true"></span>
-          <span class="group-copy"><strong>{group.name}</strong><small>{roomStatuses[group.id].label}</small></span>
+          <span class="group-copy"><strong>{group.name}</strong><small>{group.id === 'bedroom' && bedroomHint ? 'Gradient found' : roomStatuses[group.id].label}</small></span>
           <span class="group-arrow" aria-hidden="true">{selectedRoom === group.id ? '−' : '+'}</span>
         </button>
       {/each}

@@ -50,8 +50,9 @@ export function summarizeFixtureGroup(fixtures) {
 /**
  * @param {Record<string, Fixture> | null | undefined} lightsMap
  * @param {boolean} connected Whether a current HomeHub connection is established.
+ * @param {(Fixture & {light_id: string})|null} [gradient] Separately authenticated display data.
  */
-export function buildLightingOverview(lightsMap, connected = true) {
+export function buildLightingOverview(lightsMap, connected = true, gradient = null) {
   const source = lightsMap && typeof lightsMap === 'object' && !Array.isArray(lightsMap) ? lightsMap : {};
   const knownIds = new Set(LIGHTING_GROUPS.flatMap((g) => g.lightIds));
   const make = (g, fixtures) => ({
@@ -62,7 +63,12 @@ export function buildLightingOverview(lightsMap, connected = true) {
     // Even the Kitchen pair is ONLY a visual group (custom scenes can diverge).
     supportsGroupWrite: false,
   });
-  const groups = LIGHTING_GROUPS.map((g) => make(g, g.lightIds.map((id) => describeFixture(source[id], id))));
+  if (gradient) knownIds.add(gradient.light_id);
+  const groups = LIGHTING_GROUPS.map((g) => {
+    const fixtures = g.lightIds.map((id) => describeFixture(source[id], id));
+    if (gradient && g.id === 'bedroom') fixtures.push(describeFixture(gradient, gradient.light_id));
+    return make(g, fixtures);
+  });
   const extras = Object.keys(source)
     .filter((id) => !knownIds.has(id))
     .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))

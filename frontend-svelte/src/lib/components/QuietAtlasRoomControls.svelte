@@ -5,6 +5,9 @@
   import { lightCommandResults } from '$lib/stores/lightCommandResults.js'
   import { setLight } from '$lib/stores/init.js'
   import LightCard from './LightCard.svelte'
+  import { hueFixtures } from '$lib/stores/hueFixtures.js'
+  import BedroomGradient from './BedroomGradient.svelte'
+  import HueDiscovery from './HueDiscovery.svelte'
 
   /** Existing HomeHub fixture IDs, not a new actuation authority. */
   export let room
@@ -116,6 +119,15 @@
         </div>
       {/each}
     </div>
+    {/if}
+  {/if}
+  {#if room === 'bedroom' && $connected}
+    {#if $hueFixtures.lamp && !$hueFixtures.missing}
+      {#key $hueFixtures.lamp.token}
+        <BedroomGradient lamp={$hueFixtures.lamp} />
+      {/key}
+    {:else}
+      <HueDiscovery place="bedroom" />
     {/if}
   {/if}
   <details class="control-details">

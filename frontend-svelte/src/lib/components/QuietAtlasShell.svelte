@@ -7,6 +7,7 @@
     Settings, BookOpen, Brain, Building2, Trophy, Users,
   } from 'lucide-svelte'
   import { connected } from '$lib/stores/connection.js'
+  import { watchHueFixtures } from '$lib/stores/hueFixtures.js'
   import OwnerUnlock from './OwnerUnlock.svelte'
   import { rootRuntimeTargets } from '$lib/quietAtlas/runtimeRoutePolicy431.js'
   import { MORE_DESTINATIONS, activeQuietAtlasSection, isQuietAtlasReadOnlyPreview, withQuietAtlasShell, hasMoreParent } from '$lib/quietAtlas/navigation.js'
@@ -51,6 +52,8 @@
   let returnFocus = null
   let closeButton = null
   let panel = null
+
+  onMount(() => watchHueFixtures(page))
 
   /** @param {MouseEvent} event */
   async function openMore(event) {
