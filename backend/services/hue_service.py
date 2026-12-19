@@ -5,6 +5,7 @@ import asyncio
 from concurrent.futures import Future
 from dataclasses import dataclass
 from threading import Event, Lock
+from hashlib import sha256
 import logging
 import time
 from typing import Any, Optional
@@ -80,6 +81,14 @@ def _single_light_acknowledged(result: Any, light_id: int, command: dict) -> boo
     return seen == set(expected)
 
 
+def fixture_tag(light: dict) -> str | None:
+    """Stable, private match for a Zigbee endpoint in the power-only view."""
+    value = light.get("uniqueid")
+    if not isinstance(value, str) or not value.strip() or len(value) > 128:
+        return None
+    return sha256(value.encode()).hexdigest()
+
+
 class HueService:
     """
     Controls Philips Hue lights via the bridge's local API.
@@ -99,6 +108,8 @@ class HueService:
         self._power_writes = 0
         self._tracked_off_writes: dict[int, _TrackedOffWrite] = {}
         self.known_light_ids: set[str] = set()
+        self._legacy_ids: frozenset[str] | None = None
+        self._power_fixture: tuple[str, str, str] | None = None
         self._last_states: dict[str, dict] = {}
         # light_id -> monotonic deadline. While now() < deadline, the polling
         # loop skips that light so mid-transition bridge reads don't bounce
@@ -126,6 +137,30 @@ class HueService:
         self._breaker = CircuitBreaker(
             name="hue", failure_threshold=3, cooldown_seconds=30.0, call_timeout=5.0
         )
+
+    def limit_inventory(self, light_ids) -> None:
+        """Restrict all legacy reads, broadcasts, groups and writes to assigned roles."""
+        self._legacy_ids = frozenset(light_ids)
+        self.known_light_ids.intersection_update(self._legacy_ids)
+
+    def set_power_fixture(self, fixture: tuple[str, str, str] | None) -> None:
+        """Adoption alters the evidence set. An old read cannot cross this change."""
+        with self._power_lock:
+            for link in (self._power_fixture, fixture):
+                if link:
+                    self._tracked_off_writes.pop(int(link[0]), None)
+            self._power_fixture = fixture
+            self._power_generation += 1
+
+    async def discovery_inventory(self) -> dict:
+        """Private, unfiltered V1 metadata for the authenticated discovery join only."""
+        bridge = self._bridge
+        if bridge is None or not self.connected or not self.secure:
+            raise RuntimeError("Hue discovery unavailable")
+        result = await self._safe_call(bridge.get_api)
+        if self._bridge is not bridge or not self.connected:
+            raise RuntimeError("Hue connection changed")
+        return result["lights"]
 
     def set_ack_observer(self, observer) -> None:
         """Inject a bounded synchronous observer, or None to detach.
@@ -310,7 +345,18 @@ class HueService:
 
     async def observe_power(self) -> tuple[list[dict], HuePowerObservation | None]:
         """Read explicit power with provenance from the native v1 bridge call."""
-        return await self._get_light_inventory(require_explicit_power=True, observe_power=True)
+        return await self._get_light_inventory(
+            require_explicit_power=True, observe_power=True, include_fixture=True,
+        )
+
+    async def get_power_lights(self) -> list[dict]:
+        """Keep the adopted lamp in whole-home power checks only."""
+        if self._power_fixture is None:
+            return await self.get_all_lights()
+        lights, observation = await self.observe_power()
+        if observation is None or not self.power_observation_current(observation):
+            return []
+        return lights
 
     def _read_power(self, bridge):
         with self._power_lock:
@@ -336,7 +382,8 @@ class HueService:
                 and observation.generation == self._power_generation
             )
 
-    def _write_power(self, bridge, light_id, command, *, track_off_ack):
+    def begin_power_write(self, bridge, light_id, command, *, track_off_ack):
+        """Order both legacy and native v2 commands against in-flight power reads."""
         with self._power_lock:
             self._power_generation += 1
             self._power_writes += 1
@@ -351,6 +398,19 @@ class HueService:
                     tracked_off = _TrackedOffWrite(bridge, previous_off.generation)
                 if tracked_off is not None:
                     self._tracked_off_writes[light_id] = tracked_off
+        return tracked_off
+
+    def finish_power_write(self, tracked_off, acknowledged: bool) -> None:
+        with self._power_lock:
+            # Publish the receipt before a native read can see this write as finished.
+            if tracked_off is not None:
+                tracked_off.acknowledged = acknowledged
+            self._power_writes -= 1
+
+    def _write_power(self, bridge, light_id, command, *, track_off_ack):
+        tracked_off = self.begin_power_write(
+            bridge, light_id, command, track_off_ack=track_off_ack,
+        )
         acknowledged = False
         try:
             result = bridge.set_light(light_id, command)
@@ -358,21 +418,18 @@ class HueService:
                 acknowledged = _single_light_acknowledged(result, light_id, command)
             return result
         finally:
-            with self._power_lock:
-                # Publish the receipt before a native read can see this
-                # write as finished, regardless of event-loop delivery order.
-                if tracked_off is not None:
-                    tracked_off.acknowledged = acknowledged
-                self._power_writes -= 1
+            self.finish_power_write(tracked_off, acknowledged)
 
     async def _get_light_inventory(
         self, *, require_explicit_power: bool, observe_power: bool = False,
+        include_fixture: bool = False,
     ) -> tuple[list[dict], HuePowerObservation | None]:
         bridge = self._bridge
         if not self._connected or not bridge:
             return [], None
 
         observation = None
+        extra = self._power_fixture if include_fixture else None
         try:
             if observe_power:
                 api_data, observation = await self._safe_call(self._read_power, bridge)
@@ -382,7 +439,18 @@ class HueService:
                 api_data = await self._safe_call(bridge.get_api)
             lights = []
 
-            for light_id, light_data in api_data.get("lights", {}).items():
+            inventory = api_data.get("lights", {})
+            if extra is not None:
+                number, tag, bridge_id = extra
+                row = inventory.get(number, {})
+                if (self.bridge_id != bridge_id or fixture_tag(row) != tag
+                        or row.get("state", {}).get("reachable") is not True
+                        or sum(fixture_tag(r) == tag for r in inventory.values()) != 1):
+                    return [], observation
+            for light_id, light_data in inventory.items():
+                if (self._legacy_ids is not None and light_id not in self._legacy_ids
+                        and (extra is None or light_id != extra[0])):
+                    continue
                 state = light_data.get("state", {})
                 if require_explicit_power and (
                     type(light_id) is not str or not light_id.isdecimal()
@@ -404,7 +472,9 @@ class HueService:
             observed_ids = {light["light_id"] for light in lights}
             if require_explicit_power and not self.known_light_ids <= observed_ids:
                 return [], observation
-            self.known_light_ids.update(observed_ids)
+            self.known_light_ids.update(
+                observed_ids if self._legacy_ids is None else observed_ids & self._legacy_ids
+            )
             return lights, observation
         except CircuitBreakerOpen:
             # Breaker is fast-failing while the bridge is unreachable. It
@@ -447,7 +517,8 @@ class HueService:
             async with self._transition_boundary.serialized():
                 return await self.set_light(light_id, state, ct_only=ct_only, track_off_ack=track_off_ack)
 
-        if not self._connected or not self._bridge:
+        if (not self._connected or not self._bridge
+                or (self._legacy_ids is not None and light_id not in self._legacy_ids)):
             return False
 
         try:

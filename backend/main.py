@@ -29,6 +29,7 @@ from backend.api.routes.automation import router as automation_router
 from backend.api.routes.health import router as health_router
 from backend.api.routes.sleep_evidence import router as sleep_evidence_router
 from backend.api.routes.host import router as host_router
+from backend.api.routes.hue_fixtures import router as hue_fixtures_router
 from backend.api.routes.lights import router as lights_router
 from backend.api.routes.music import router as music_router
 from backend.api.routes.routines import router as routines_router
@@ -346,6 +347,7 @@ app.include_router(owner_router)
 app.include_router(apartment_walkthrough_router)
 app.include_router(apartment_motion_router)
 app.include_router(lights_router)
+app.include_router(hue_fixtures_router)
 app.include_router(scenes_router)
 app.include_router(sonos_router)
 app.include_router(automation_router)

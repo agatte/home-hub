@@ -28,7 +28,9 @@ from backend.config import PROJECT_ROOT, STATIC_DIR, TTS_DIR, read_apple_replay_
 from backend.database import init_db
 from backend.services.automation_engine import AutomationEngine
 from backend.services.event_logger import EventLogger
+from backend.services.hue_fixtures import HueFixtures
 from backend.services.hue_service import HueService
+from backend.services.light_state_calculator import ALL_LIGHT_IDS
 from backend.services.hue_v2_service import HueV2Service
 from backend.services.library_import_service import LibraryImportService
 from backend.services.mode_volume_service import ModeVolumeService
@@ -133,7 +135,9 @@ async def lifespan(app: FastAPI):
     hue = HueService(
         bridge_ip=settings.HUE_BRIDGE_IP,
         username=settings.HUE_USERNAME,
+        bridge_id=settings.HUE_BRIDGE_ID,
     )
+    hue.limit_inventory(ALL_LIGHT_IDS)
     await hue.connect()
     app.state.hue = hue
     app_logger.info(f"Hue bridge: {'connected' if hue.connected else 'NOT connected'}")
@@ -142,7 +146,9 @@ async def lifespan(app: FastAPI):
     hue_v2 = HueV2Service(
         bridge_ip=settings.HUE_BRIDGE_IP,
         username=settings.HUE_USERNAME,
+        bridge_id=hue.bridge_id or settings.HUE_BRIDGE_ID,
     )
+    hue_v2.limit_inventory(ALL_LIGHT_IDS)
     if hue.connected:
         await hue_v2.connect()
     app.state.hue_v2 = hue_v2
@@ -432,6 +438,12 @@ async def lifespan(app: FastAPI):
     sonos.attach_event_logger(event_logger, automation)
     await automation.load_scene_overrides()
     await automation.load_dnd_state()
+    # Restore the exact role before the engine considers any persisted hold.
+    app.state.hue_fixtures = HueFixtures(
+        hue, hue_v2, automation, lighting_transition_boundary,
+        load_setting=load_setting, save_setting=save_setting,
+    )
+    await app.state.hue_fixtures.restore()
     await automation.load_override_state()
     # Rehydrate the latest pending rule-suggestion across restarts. Without
     # this, a deploy mid-suggestion would drop the in-memory pointer and
@@ -1660,6 +1672,7 @@ async def lifespan(app: FastAPI):
     await _safe_shutdown("gameday_viewer_sync", gameday_viewer_sync.close)
     await _safe_shutdown("weather_service", weather_service.close)
     await _safe_shutdown("hue_v2", hue_v2.close)
+    await _safe_shutdown("hue", hue.close)
     await _safe_shutdown("rec_service", rec_service.close)
     await _safe_shutdown("gameday", gameday.close)
     notifier_inst = getattr(app.state, "notifier", None)

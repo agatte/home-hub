@@ -7,7 +7,7 @@ from typing import Literal
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from backend.api._guards import _check_hue_available
-from backend.api.auth import (require_owner_or_explicit_key, source_from_request,
+from backend.api.auth import (require_explicit_api_key, require_owner_or_explicit_key, source_from_request,
                               TUNNEL_ORIGIN_HEADER, TUNNEL_ORIGIN_VALUE)
 from backend.api.owner_session import valid_session
 from backend.api.schemas.lights import LightResponse, LightState
@@ -253,6 +253,23 @@ async def set_all_lights(state: LightState, request: Request) -> dict:
     if automation is None:
         raise HTTPException(status_code=503, detail="Lighting authority unavailable")
 
+    # Capture the assignment before inventory or any other yield. Group
+    # colors and On remain limited to the fixed rooms. Only a pure Off can
+    # also request shutdown of the adopted lamp under its own authority.
+    binding = None
+    if (state_dict.get("on") is False and not state_dict.keys() - {"on", "transitiontime"}
+            and getattr(request.app.state, "hue_fixtures", None) is not None):
+        binding = automation.bedroom_gradient_binding
+    owner_session = (
+        binding is not None
+        and request.headers.get(TUNNEL_ORIGIN_HEADER, "").strip().lower() != TUNNEL_ORIGIN_VALUE
+        and valid_session(request)
+    )
+    if binding is not None and not owner_session:
+        await require_explicit_api_key(
+            request, request.headers.get("X-API-Key"), request.headers.get("X-Skill-Token"),
+        )
+
     lights = await hue.get_all_lights()
     if not lights:
         raise HTTPException(status_code=503, detail="Lighting inventory unavailable")
@@ -296,6 +313,20 @@ async def set_all_lights(state: LightState, request: Request) -> dict:
     # Bridge enumeration can omit a configured bulb. Never report bulk success
     # when an authorized fixture was absent from the enumerated inventory.
     unavailable.extend(light_id for light_id in ALL_LIGHT_IDS if light_id not in seen)
+
+    if binding is not None:
+        def group_context_valid():
+            return (
+                not getattr(request.app.state, "travel_armed", False)
+                and automation.bedroom_gradient_binding is binding
+                and (not owner_session or valid_session(request))
+            )
+
+        result = await automation.dispatch_bedroom_gradient_off(
+            binding, state_dict, context_valid=group_context_valid,
+        )
+        bucket = {"acknowledged": updated, "denied": blocked, "unavailable": unavailable}
+        bucket.get(result.status, uncertain).append(binding.light_id)
 
     # Explicit per-fixture status rather than a false all-or-nothing ACK.
     # A partially applied action is never automatically retried/rolled back.

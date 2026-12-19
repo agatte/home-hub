@@ -13,6 +13,7 @@ import json
 import logging
 import time
 from typing import TYPE_CHECKING, Any, Optional
+from uuid import UUID
 
 import httpx
 
@@ -88,6 +89,7 @@ class HueV2Service:
         # Maps v1 light IDs ("1", "2") to v2 UUIDs and vice versa
         self._v1_to_v2: dict[str, str] = {}
         self._v2_to_v1: dict[str, str] = {}
+        self._legacy_ids: frozenset[str] | None = None
         # Scene cache (5-minute TTL)
         self._scene_cache: list[dict[str, Any]] = []
         self._scene_cache_time: float = 0
@@ -101,6 +103,13 @@ class HueV2Service:
     def connected(self) -> bool:
         """Whether the v2 API connection is active."""
         return self._connected
+
+    def limit_inventory(self, light_ids) -> None:
+        """Only the established fixtures join legacy scenes, effects and push updates."""
+        self._legacy_ids = frozenset(light_ids)
+        self._v1_to_v2 = {k: v for k, v in self._v1_to_v2.items() if k in self._legacy_ids}
+        self._v2_to_v1 = {v: k for k, v in self._v1_to_v2.items()}
+        self._scene_cache = []
 
     def set_ack_observer(self, observer) -> None:
         """Inject a bounded synchronous observer, or None to detach.
@@ -146,21 +155,48 @@ class HueV2Service:
             logger.error("Hue v2 connection failed")
             self._connected = False
 
-    async def _build_id_map(self) -> None:
-        """Build mapping between v1 integer IDs and v2 UUIDs."""
-        resp = await self._client.get("/light")
-        resp.raise_for_status()
-        data = resp.json()
+    async def light_resources(self) -> list[dict]:
+        """Read all native lights. A partial or ambiguous join is unusable."""
+        response = await self._client.get("/light")
+        response.raise_for_status()
+        data = response.json()
+        scoped = self._legacy_ids is not None
+        if (not isinstance(data, dict) or data.get("errors", None if scoped else []) != []
+                or not isinstance(data.get("data"), list)):
+            raise ValueError("Invalid Hue inventory")
+        seen = set()
+        refs = set()
+        for row in data["data"]:
+            if not isinstance(row, dict):
+                raise ValueError("Invalid Hue light")
+            rid = row.get("id")
+            if (not isinstance(rid, str) or not rid or rid in seen
+                    or (scoped and (row.get("type") != "light" or str(UUID(rid)) != rid))):
+                raise ValueError("Invalid Hue resource")
+            seen.add(rid)
+            ref = row.get("id_v1")
+            if ref is None:
+                continue  # No safe mapping to a HomeHub light.
+            number = ref.removeprefix("/lights/") if isinstance(ref, str) else ""
+            if (ref != f"/lights/{number}" or not number.isascii() or not number.isdecimal()
+                    or number.startswith("0") or len(number) > 10 or ref in refs):
+                raise ValueError("Invalid Hue reference")
+            refs.add(ref)
+        return data["data"]
 
+    async def _build_id_map(self) -> None:
+        """Build the legacy view without adding discoveries to any writers."""
         v1_to_v2: dict[str, str] = {}
         v2_to_v1: dict[str, str] = {}
-        for light in data.get("data", []):
-            v2_id = light.get("id", "")
-            v1_ref = light.get("id_v1", "")
-            if v1_ref.startswith("/lights/"):
-                v1_id = v1_ref.split("/")[-1]
-                v1_to_v2[v1_id] = v2_id
-                v2_to_v1[v2_id] = v1_id
+        for light in await self.light_resources():
+            if not light.get("id_v1"):
+                continue
+            v1_id = light["id_v1"].removeprefix("/lights/")
+            if self._legacy_ids is not None and v1_id not in self._legacy_ids:
+                continue
+            v2_id = light["id"]
+            v1_to_v2[v1_id] = v2_id
+            v2_to_v1[v2_id] = v1_id
         # Bridge inventory can change between connects. Swap only a fully
         # rebuilt pair so removed fixtures cannot leave stale reverse entries.
         self._v1_to_v2 = v1_to_v2
@@ -177,6 +213,20 @@ class HueV2Service:
     # ------------------------------------------------------------------
     # Scenes
     # ------------------------------------------------------------------
+
+    def _scene_allowed(self, scene: dict) -> bool:
+        if self._legacy_ids is None:
+            return True
+        actions = scene.get("actions")
+        return bool(
+            scene.get("type") == "scene" and isinstance(actions, list) and actions
+            and all(
+                isinstance(action, dict) and isinstance(action.get("target"), dict)
+                and action["target"].get("rtype") == "light"
+                and action["target"].get("rid") in self._v2_to_v1
+                for action in actions
+            )
+        )
 
     async def get_scenes(self, force_refresh: bool = False) -> list[dict[str, Any]]:
         """
@@ -208,6 +258,8 @@ class HueV2Service:
 
             scenes = []
             for scene in data.get("data", []):
+                if not self._scene_allowed(scene):
+                    continue
                 group_ref = scene.get("group", {}).get("rid", "")
                 scenes.append({
                     "id": scene.get("id", ""),
@@ -243,11 +295,18 @@ class HueV2Service:
             validator = lighting_write_validator.get()
             if validator is not None and not validator():
                 return False
-            # Scene manifests do not yet prove complete, fresh fixture scope.
-            # Desk-dependent autonomous recall abstains; explicit recall keeps
-            # its existing authorization path.
             if getattr(validator, "desk_dependent", False):
                 return False
+            if self._legacy_ids is not None:
+                # The list cache may predate a new lamp or an edit in the Hue app.
+                manifest = await self._client.get(f"/scene/{scene_id}")
+                manifest.raise_for_status()
+                result = manifest.json()
+                rows = result.get("data")
+                if (result.get("errors") != [] or not isinstance(rows, list) or len(rows) != 1
+                        or rows[0].get("id") != scene_id or not self._scene_allowed(rows[0])
+                        or (validator is not None and not validator())):
+                    return False
             resp = await self._client.put(
                 f"/scene/{scene_id}",
                 json={"recall": {"action": "active"}},
@@ -305,6 +364,11 @@ class HueV2Service:
                 if not isinstance(ref, str) or not ref.startswith("/lights/"):
                     return False
                 light_id = ref.removeprefix("/lights/")
+                if self._legacy_ids is not None and light_id not in self._legacy_ids:
+                    if (not light_id.isascii() or not light_id.isdecimal() or light_id.startswith("0")
+                            or row.get("id") in mapping.values()):
+                        return False
+                    continue
                 if (
                     light_id not in expected or light_id in observed
                     or row.get("id") != mapping[light_id]
