@@ -20,9 +20,11 @@ configured bridge, so use it only with permission for that host and read.
 ```
 
 A successful check returns zero after confirming the signed bridge ID,
-checking the existing key, finding lights 1 through 6 with distinct v2
-mappings and opening the authenticated event stream. Additional resources
-are allowed. The check uses GET only. It sends no light command, registers
+checking the existing key, reading explicit on/off values for lights 1
+through 6 and finding distinct v2 mappings for each. Extra lights may lack
+a v1 reference. All v2 lights must have unique, canonical, nonzero UUIDs.
+The check then opens the authenticated event stream. It uses GET only.
+It sends no light command, registers
 no application, saves no ID and prints no credentials or device data.
 It proves the bridge could serve those reads at that moment. It cannot
 prove physical light output, event delivery or the new gradient behavior.
@@ -34,6 +36,12 @@ after correcting the cause. Keep any credential or identity review local.
 Do not enable HTTP or replace a certificate to get past a failed check.
 Deployment tooling should stop before restart on a failed migration check.
 This check runs separately from `scripts/deploy.sh`.
+
+Both the preflight and runtime require HTTP 200 and the media type
+`text/event-stream`. The preflight allows ten seconds for the stream
+handshake. Runtime allows 90 seconds for the handshake and 90 seconds
+between lines. Rejected, silent or cancelled streams restore regular
+v1 polling.
 
 ## How identity is confirmed
 
