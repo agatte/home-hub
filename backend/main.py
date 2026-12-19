@@ -82,7 +82,8 @@ from backend.schemas.ws import (
     WSCommand,
 )
 from backend.services.hue_service import HueService
-from backend.services.ws_manual_light_guard import dispatch_manual_light
+from backend.services.light_state_calculator import ALL_LIGHT_IDS
+from backend.services.ws_manual_light_guard import dispatch_manual_light, logger as manual_light_logger
 from backend.services.sonos_service import SonosService
 from backend.services.tracing import (
     coerce_inbound_id,
@@ -569,6 +570,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
             # Revalidate owner identity for every actuator frame; subscriptions stay open.
             if isinstance(message, dict) and (message.get("type") in {"sonos_command", "light_command"} and not valid_session(websocket)):
+                if message["type"] == "light_command":
+                    manual_light_logger.info("Manual light guard denied: reason=frame_session_invalid")
                 data = message.get("data")
                 command_id = data.get("command_id") if isinstance(data, dict) else None
                 if message["type"] == "light_command" and type(command_id) is str and re.fullmatch(r"[A-Za-z0-9_-]{8,64}", command_id):
@@ -669,8 +672,23 @@ async def _handle_light_command(
         context_valid=direct_owner_valid if individual_owner else context_valid,
         allow_owner_manual_external_off=individual_owner,
     )
+    # Only finite categories. No command ID, session, device name or raw
+    # payload. An acknowledgement is a transport receipt, not a lamp reading.
+    if state.get("on") is False:
+        operation = "off"
+    elif state.get("on") is True:
+        operation = "on_brightness" if "bri" in state else "on"
+    else:
+        operation = "brightness" if "bri" in state else "other"
+    individual = data.intent == "individual_fixture"
+    owner_check = "verified" if individual_owner else "not_verified"
+    manual_light_logger.info(
+        "WebSocket manual light: fixture=%s operation=%s individual=%s initial_owner=%s status=%s",
+        light_id if light_id in ALL_LIGHT_IDS else "invalid", operation, individual,
+        owner_check if individual and direct_owner_valid is not None else "not_checked",
+        result.status,
+    )
     if result.status != "acknowledged":
-        app_logger.info("WebSocket manual light write not acknowledged: %s", result.status)
         return result.status
 
     # This is a bridge transport ACK, not physical readback.

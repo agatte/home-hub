@@ -16,7 +16,12 @@ from sentry_sdk.integrations.httpx import HttpxIntegration
 from sentry_sdk.transport import Transport
 
 from backend.utils.sentry_privacy import redact_http_client_breadcrumbs
-from tests.test_hue_httpx_logging_privacy import harness, local_loop, PRIVATE_URL
+from tests import test_hue_httpx_logging_privacy as privacy_fixtures
+
+# Reuse the socket-denying logging fixture, including its isolated event loop.
+harness = privacy_fixtures.harness
+local_loop = privacy_fixtures.local_loop
+PRIVATE_URL = privacy_fixtures.PRIVATE_URL
 
 ROOT = Path(__file__).resolve().parents[1]
 EMITTERS = ('httpcore.connection', 'httpcore.http11', 'httpcore.http2',
@@ -208,3 +213,33 @@ def test_missing_breadcrumbs_preserves_application_event():
     event = {'level': 'error', 'message': 'App failure'}
     result = redact_http_client_breadcrumbs(event, None)
     assert result == event and result is not event
+
+
+@pytest.mark.parametrize("use_filter", [False, True])
+def test_manual_light_diagnostics_stay_local(harness, use_filter):
+    from backend.services.ws_manual_light_guard import logger as manual_light_logger
+    from backend.utils.sentry_privacy import MANUAL_LIGHT_LOGGER
+
+    assert manual_light_logger.name == MANUAL_LIGHT_LOGGER
+    options = startup_options("production")
+    if not use_filter:
+        options.pop("before_send")
+    with sentry_sdk.isolation_scope() as scope:
+        scope.clear_breadcrumbs()
+        with sentry_sdk.Client(**options, transport=MemoryTransport) as client:
+            scope.set_client(client)
+            manual_light_logger.info("fixture=2 operation=off initial_owner=verified")
+            manual_light_logger.error("reason=fixture_only_denial")
+            sentry_sdk.capture_event({"level": "error", "message": "Unrelated failure"})
+            local = [r.getMessage() for r in harness.root_sink.records if r.name == MANUAL_LIGHT_LOGGER]
+            assert local == ["fixture=2 operation=off initial_owner=verified", "reason=fixture_only_denial"]
+            events = client.transport.events
+            unrelated = [e for e in events if e.get("message") == "Unrelated failure"]
+            assert len(unrelated) == 1
+            crumbs = unrelated[0].get("breadcrumbs", {}).get("values", [])
+            assert any(c.get("category") == MANUAL_LIGHT_LOGGER for c in crumbs) is not use_filter
+            assert any(e.get("logger") == MANUAL_LIGHT_LOGGER for e in events) is not use_filter
+            if use_filter:
+                assert len(events) == 1
+                assert "fixture_only_denial" not in str(events)
+                assert "initial_owner" not in str(events)

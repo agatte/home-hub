@@ -1356,5 +1356,197 @@ class GuardTests(unittest.IsolatedAsyncioTestCase):
         }, frames)
         self.assertEqual(self.hue.calls, [])
 
+
+async def phone_command(engine, hue, state, *, lid="2", individual=True, direct=True):
+    from backend.main import _handle_light_command
+    from backend.schemas.ws import LightCommandData
+
+    app = SimpleNamespace(state=SimpleNamespace(hue=hue, automation=engine, event_logger=None))
+    data = LightCommandData(
+        light_id=lid, intent="individual_fixture" if individual else None,
+        command_id="private-fixture-identifier", **state,
+    )
+    return await _handle_light_command(
+        app, data, None, context_valid=lambda: True, direct_owner_valid=lambda: direct,
+    )
+
+
+@pytest.mark.parametrize("state", [{"on": False}, {"bri": 35}])
+@pytest.mark.parametrize("reason", [
+    "intent", "owner", "external_off_dnd", "mode_scene_override", "effect_authority_unknown",
+    "transit", "house_state_away", "host_return_hold",
+])
+async def test_phone_denial_categories_preserve_policy(
+    soft_latched_bridge, monkeypatch, caplog, state, reason,
+):
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._current_mode = "working"
+    inventory["2"]["state"]["on"] = True
+    engine._external_off_detected = reason in {"intent", "owner", "external_off_dnd"}
+    if reason == "external_off_dnd":
+        monkeypatch.setattr(engine, "is_dnd_active", lambda: True)
+    elif reason == "mode_scene_override":
+        engine._active_scene_override_key = ("working", "night", "private-fixture-scene", "bridge")
+    elif reason == "effect_authority_unknown":
+        engine._effect_manager._tracker_known = False
+    elif reason == "transit":
+        from datetime import timedelta
+        engine._transit_light_overrides = {"2": engine._now() + timedelta(seconds=10)}
+    elif reason == "house_state_away":
+        engine._away_hold = True
+    elif reason == "host_return_hold":
+        engine._host_return_hold = True
+    with caplog.at_level(logging.INFO, logger="home_hub"):
+        status = await phone_command(engine, hue, state, individual=reason != "intent", direct=reason != "owner")
+    assert status == "denied"
+    assert not calls and not engine.manual_light_overrides
+    assert "operation=" + ("off" if "on" in state else "brightness") in caplog.text
+    assert "private-fixture" not in caplog.text
+    if reason == "intent":
+        assert "individual=False initial_owner=not_checked status=denied" in caplog.text
+    elif reason == "owner":
+        assert "individual=True initial_owner=not_verified status=denied" in caplog.text
+    else:
+        assert "reason=" + reason in caplog.text
+
+
+@pytest.mark.parametrize("failure", ["session", "adapter", "durability", "invalid"])
+async def test_unconfirmed_receipts_never_claim_success_or_log_payload(
+    soft_latched_bridge, monkeypatch, caplog, failure,
+):
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._current_mode = "working"
+    inventory["2"]["state"]["on"] = True
+    caplog.set_level(logging.INFO, logger="home_hub")
+    if failure == "session":
+        result = await send_owner_power(engine, hue, "2", False, lambda: False)
+        assert result.status == "denied"
+        assert "reason=context_invalid" in caplog.text
+        assert not calls
+    elif failure == "invalid":
+        assert await phone_command(engine, hue, {"bri": 99}, lid="private-fixture-name") == "denied"
+        assert "fixture=invalid" in caplog.text and not calls
+    else:
+        if failure == "adapter":
+            monkeypatch.setattr(hue, "set_light", AsyncMock(return_value=None))
+        else:
+            engine.persist_manual_light_ownership.side_effect = OSError("private-fixture-error")
+        assert await phone_command(engine, hue, {"on": False}) == "uncertain"
+        assert "adapter_attempted=True" in caplog.text
+        if failure == "adapter":
+            assert "reason=dispatch_not_accepted" in caplog.text and not calls
+        else:
+            assert "reason=ownership_not_saved_after_ack" in caplog.text
+            assert calls == [(2, {"on": False})]
+    assert "status=acknowledged" not in caplog.text
+    assert "private-fixture" not in caplog.text
+
+
+@pytest.mark.parametrize("suppressed", [False, True])
+@pytest.mark.parametrize("earlier", [{"on": True}, {"bri": 35}])
+async def test_concurrent_phone_intents_follow_existing_queue_policy(
+    soft_latched_bridge, suppressed, earlier,
+):
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._current_mode = "working"
+    engine._external_off_detected = suppressed
+    inventory["2"]["state"].update(on=True, bri=100)
+    async with engine.lighting_transition_boundary.serialized():
+        first = asyncio.create_task(phone_command(engine, hue, earlier))
+        await asyncio.sleep(0)
+        last = asyncio.create_task(phone_command(engine, hue, {"on": False}))
+        await asyncio.sleep(0)
+    statuses = await asyncio.gather(first, last)
+    if suppressed:
+        assert statuses[-1] == "acknowledged"
+        assert calls[-1] == (2, {"on": False})
+    else:
+        assert statuses == ["acknowledged", "denied"]
+        assert calls == [(2, earlier)]
+
+
+@pytest.mark.parametrize("later", ["general", "explicit", "automatic", "expiry", "timeout"])
+async def test_confirmed_off_and_subsequent_mode_writes_are_separate(
+    soft_latched_bridge, monkeypatch, later,
+):
+    from datetime import timedelta
+
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._current_mode = "working"
+    engine._external_off_detected = False
+    monkeypatch.setattr(engine, "_persist_override_state", AsyncMock())
+    monkeypatch.setattr(engine, "_broadcast_mode", AsyncMock())
+    monkeypatch.setattr(engine, "_get_time_period", lambda now=None: "night")
+    inventory["2"]["state"].update(on=True, bri=95)
+    assert await phone_command(engine, hue, {"on": False}) == "acknowledged"
+    assert calls == [(2, {"on": False})]
+    assert engine.current_mode == "working" and engine.house_state == "home"
+    assert inventory["2"]["state"]["on"] is False
+    if later == "explicit":
+        await engine.set_manual_override("working", source="api:fixture")
+    elif later == "automatic":
+        await engine.set_manual_override("relax", source="ambient_relax")
+    elif later == "timeout":
+        await engine.clear_override(source="timeout_4h")
+        await engine._apply_mode("working", force_resend=True)
+    elif later == "expiry":
+        stamp = engine.manual_light_overrides["2"]
+        assert not engine._overrides.expire_manual_stamps(stamp + timedelta(hours=4), 4)
+        assert engine._overrides.expire_manual_stamps(stamp + timedelta(hours=4, seconds=1), 4)
+        assert calls == [(2, {"on": False})]
+        await engine._apply_mode("working")
+    else:
+        engine._current_mode = "idle"
+        await engine._apply_mode("idle", force_resend=True)
+    relit = later in ("explicit", "expiry")
+    assert [state["on"] for lid, state in calls if lid == 2] == ([False, True] if relit else [False])
+    assert ("2" in engine.manual_light_overrides) is not relit
+
+
+@pytest.mark.parametrize("state", [{"on": False}, {"bri": 35}])
+async def test_expired_navigation_blocks_phone_until_pruned(soft_latched_bridge, state):
+    from datetime import timedelta
+
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._current_mode = "working"
+    engine._external_off_detected = False
+    inventory["1"]["state"].update(on=True, bri=100)
+    engine._transit_light_overrides = {"1": engine._now() - timedelta(seconds=120)}
+    assert await phone_command(engine, hue, state, lid="1") == "denied"
+    assert not calls
+    engine._overrides.prune_expired_transit()
+    assert await phone_command(engine, hue, state, lid="1") == "acknowledged"
+    assert calls == [(1, state)]
+    assert set(engine.manual_light_overrides) == {"1"}
+
+
+@pytest.mark.parametrize("drop", ["worker", "bridge"])
+async def test_worker_acceptance_distinguishes_dispatch_revocation_from_lost_reply(
+    soft_latched_bridge, monkeypatch, caplog, drop,
+):
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._current_mode = "working"
+    inventory["2"]["state"]["on"] = True
+    if drop == "worker":
+        monkeypatch.setattr(engine.lighting_transition_boundary, "dispatch_snapshot_valid", lambda _: False)
+    else:
+        def lose_reply(lid, command):
+            calls.append((lid, command))
+            return []
+
+        monkeypatch.setattr(hue._bridge, "set_light", lose_reply)
+    with caplog.at_level(logging.INFO, logger="home_hub"):
+        assert await phone_command(engine, hue, {"on": False}) == "uncertain"
+    assert not engine.manual_light_overrides
+    if drop == "worker":
+        assert "worker_accepted=False reason=dispatch_not_accepted" in caplog.text
+        assert not calls
+    else:
+        assert "worker_accepted=True reason=ack_missing" in caplog.text
+        assert calls == [(2, {"on": False})]
+    assert "private-fixture" not in caplog.text
+    assert "status=acknowledged" not in caplog.text
+
+
 if __name__ == "__main__":
     unittest.main()

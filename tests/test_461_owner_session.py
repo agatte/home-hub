@@ -62,7 +62,8 @@ def test_http_and_forwarded_denied(client, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_socket_owner_and_revocation(monkeypatch):
+async def test_socket_owner_and_revocation(monkeypatch, caplog):
+    caplog.set_level("INFO", logger="home_hub.automation.manual_light")
     monkeypatch.setattr(owner.settings, 'HOME_HUB_OWNER_ALLOWED_ORIGINS', 'https://hub.example')
     owner._sessions['fake-token'] = owner.time.monotonic() + 60
     manager = SimpleNamespace(connect=AsyncMock(), disconnect=Mock())
@@ -84,6 +85,8 @@ async def test_socket_owner_and_revocation(monkeypatch):
     assert sent[0]['data']['light_command_results'] is True
     assert [m['data']['status'] for m in sent if m['type'] == 'light_command_result'] == ['acknowledged', 'denied']
     light.assert_awaited_once()
+    private = [r.getMessage() for r in caplog.records if r.name == "home_hub.automation.manual_light"]
+    assert private == ["Manual light guard denied: reason=frame_session_invalid"]
 
 
 @pytest.mark.asyncio
