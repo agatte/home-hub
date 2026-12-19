@@ -336,6 +336,7 @@ async def test_broken_saved_role_never_overwrites_or_adopts(room, field, value):
     assert room.engine.bedroom_gradient_binding is None
     assert (await room.report())["status"] == "unavailable"
     assert next(iter(room.storage.values())) == record
+    assert "unlink_token" not in await room.report()
 
 
 async def test_revocation_during_discovery_or_link(room):
@@ -619,3 +620,37 @@ async def test_user_adjustment_at_cold_start_without_prior_activity(room):
     assert result.status_code == 200, result.text
     assert r.engine._effect_manager.authority_known
     assert len(r.calls) == 1 and not r.bulbs
+
+
+async def test_unlink_during_outage_is_local_and_cannot_be_promoted_to_control(room):
+    r = room
+    assert "unlink_token" not in await r.report()
+    active = await r.enroll()
+    r.v2._connected = False
+    await r.boot()
+    offline = await r.report()
+    assert offline["status"] == "unavailable" and not offline["secure"]
+    assert offline["fixtures"] == [] and offline["missing"] is False
+    proof = offline["unlink_token"]
+    assert len(proof) == 64 and active != proof and r.registry.selected(proof) is None
+    r.v2._connected = True
+    new = await r.candidate()
+    assert new["token"] != proof and "unlink_token" not in await r.report()
+    for state in ({"on": True}, {"brightness": 50}, {"resume": True}):
+        res = await r.owner.put(COMMAND, json={"token": proof, **state})
+        assert res.status_code == 409
+    assert (await r.owner.put(ASSIGN, json={"token": proof, "enabled": True})).status_code == 409
+    r.v2._connected = False
+    remove = {"token": proof, "enabled": False}
+    assert (await r.owner.put(ASSIGN, json=remove, headers={"Cookie": ""})).status_code == 403
+    assert r.engine.bedroom_gradient_binding
+    assert (await r.owner.put(ASSIGN, json=remove)).status_code == 200
+    assert not r.engine.bedroom_gradient_binding
+    assert "unlink_token" not in await r.report()
+    r.v2._connected = True
+    await r.boot()
+    assert not (await r.candidate())["role"] and not r.engine.bedroom_gradient_binding
+    replacement = await r.enroll()
+    assert (await r.owner.put(ASSIGN, json=remove)).status_code == 409
+    assert r.registry.selected(replacement)
+    assert not r.calls and not r.bulbs

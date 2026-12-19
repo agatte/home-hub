@@ -153,6 +153,11 @@ class HueFixtures:
             return self._token(item.binding("candidate").record())
         return self._token({"unassigned": item.light_id, "resource": item.light.get("id")})
 
+    def _unlink_token(self, link: GradientBinding) -> str:
+        # A local recovery handle must never authorize a light command,
+        # even after the bridge comes back online.
+        return self._token({"unlink": link.record()})
+
     def selected(self, token: str) -> GradientBinding | None:
         link = self._link
         if self._ready and link and hmac.compare_digest(token, self._token(link.record())):
@@ -200,7 +205,10 @@ class HueFixtures:
             if version is not self._key:
                 raise RuntimeError("Assignment changed")
         except Exception:
-            return {"status": "unavailable", "secure": self.secure, "fixtures": [], "missing": False}
+            unavailable = {"status": "unavailable", "secure": self.secure, "fixtures": [], "missing": False}
+            if self._ready and self._link is not None and version is self._key:
+                unavailable["unlink_token"] = self._unlink_token(self._link)
+            return unavailable
         link = self._link
         missing = link is not None
         items = []
@@ -246,7 +254,10 @@ class HueFixtures:
                 return "unavailable"
             next_link = match.binding(str(uuid4()))
         else:
-            if self.selected(token) is None:
+            if self._link is None or (
+                self.selected(token) is None
+                and not hmac.compare_digest(token, self._unlink_token(self._link))
+            ):
                 return "changed"
             next_link = None
 
