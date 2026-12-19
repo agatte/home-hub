@@ -2,7 +2,7 @@ import { derived, get, writable } from 'svelte/store'
 import { connected } from './connection.js'
 import { ownerLoginTransport } from '../quietAtlas/brightnessSuggestionReview.js'
 import { ownerLockChannelName, ownerLockEvent } from '../quietAtlas/ownerLockEvents.js'
-import { bedroomReport, readHueFixtures, validHueAction } from '../quietAtlas/gradientLights.js'
+import { bedroomReport, readHueFixtures, unavailableLink, validHueAction } from '../quietAtlas/gradientLights.js'
 
 const INVENTORY = '/api/lighting/fixtures'
 const ROLE = INVENTORY + '/bedroom-gradient'
@@ -12,11 +12,11 @@ const TIMEOUT = 8000
 
 /** @typedef {import('../quietAtlas/gradientLights.js').HueFixture} HueFixture */
 /** @typedef {{phase:string, fixtures:HueFixture[], lamp:HueFixture|null, missing:boolean,
- *    received:number, pending:boolean, note:string}} Snapshot */
+ *    recovery:{token:string}|null, received:number, pending:boolean, note:string}} Snapshot */
 
 /** @returns {Snapshot} */
 function empty(phase = 'inactive', note = '') {
-  return { phase, fixtures: [], lamp: null, missing: false, received: 0, pending: false, note }
+  return { phase, fixtures: [], lamp: null, missing: false, recovery: null, received: 0, pending: false, note }
 }
 
 const state = writable(empty())
@@ -29,7 +29,7 @@ let active = null
 
 export function refreshHueFixtures() { return active?.read() }
 
-/** @param {HueFixture} fixture @param {Record<string, unknown>} action */
+/** @param {HueFixture|{token:string}} fixture @param {Record<string, unknown>} action */
 export function changeHueFixture(fixture, action) {
   return active?.send(fixture, action)
 }
@@ -39,9 +39,10 @@ export function changeHueFixture(fixture, action) {
 export function watchHueFixtures(page) {
   let stop = null
   const unsubscribe = page.subscribe(({ url }) => {
-    const enabled = ['/', '/quiet-atlas/home', '/quiet-atlas/control', '/quiet-atlas/lighting/bedroom',
-      '/quiet-atlas/settings', '/settings'].includes(url.pathname)
-    if (enabled && !stop) stop = start()
+    const settings = ['/quiet-atlas/settings', '/settings'].includes(url.pathname)
+    const enabled = settings || ['/', '/quiet-atlas/home', '/quiet-atlas/control', '/quiet-atlas/lighting/bedroom'].includes(url.pathname)
+    if (enabled && !stop) stop = start(settings)
+    else if (enabled) active?.setSettings(settings)
     if (!enabled && stop) { stop(); stop = null }
   })
   return () => { unsubscribe(); stop?.() }
@@ -56,7 +57,7 @@ function request(path, signal, body) {
   })
 }
 
-function start() {
+function start(settings) {
   let closed = false
   let owner = false
   let locked = false
@@ -92,7 +93,14 @@ function start() {
     if (visible()) void read(interrupted ? 'Request interrupted. Check the reported state before trying again.' : '')
   }
 
-  /** @param {string} [note] @param {((lamp: HueFixture|null) => string)|null} [confirmed] */
+  function setSettings(next) {
+    if (settings === next) return
+    settings = next
+    if (!settings && get(state).recovery) state.update(s => ({ ...s, recovery: null }))
+    if (settings && get(state).phase === 'unavailable') void read()
+  }
+
+  /** @param {string} [note] @param {((lamp: HueFixture|null|undefined) => string)|null} [confirmed] */
   async function read(note = '', confirmed = null) {
     if (!visible() || controller) return
     window.clearTimeout(refreshTimer)
@@ -114,22 +122,24 @@ function start() {
       const data = response.ok && await response.json()
       if (controller !== task || !visible()) return
       const snapshot = readHueFixtures(data)
-      if (!snapshot || task.signal.aborted) {
-        clear('unavailable', confirmed ? 'Request accepted, but Hue readback is unavailable.' : note || (data?.secure === false
-          ? 'The secure Hue connection is unavailable.' : 'Hue discovery is unavailable.'))
-        return
+      const recovery = settings && response.status === 200 && !task.signal.aborted ? unavailableLink(data) : null
+      if (task.signal.aborted) throw new Error('Late inventory')
+      if (confirmed) note = confirmed(snapshot?.lamp)
+      if (!snapshot) {
+        note ||= data?.secure === false ? 'The secure Hue connection is unavailable.' : 'Hue discovery is unavailable.'
+        if (!recovery) { clear('unavailable', note); return }
       }
       interrupted = false
-      if (confirmed) note = confirmed(snapshot.lamp)
       const received = Date.now()
       window.clearTimeout(expiryTimer)
       expiryTimer = window.setTimeout(() => {
         if (get(state).received === received) state.set(empty('stale', 'The Hue report is out of date.'))
       }, MAX_AGE)
-      state.set({ ...snapshot, phase: 'ready', received, pending: false, note })
+      state.set(snapshot ? { ...snapshot, phase: 'ready', received, pending: false, note, recovery: null }
+        : { ...empty('unavailable', note), received, recovery })
     } catch {
       if (controller === task) clear('unavailable', confirmed
-        ? 'Request accepted, but Hue readback is unavailable.' : note || 'Couldn’t check Hue. Try refreshing.')
+        ? confirmed(undefined) : note || 'Couldn’t check Hue. Try refreshing.')
     } finally {
       window.clearTimeout(timer)
       if (controller === task) controller = null
@@ -143,9 +153,11 @@ function start() {
   async function send(fixture, action) {
     const current = get(state)
     const age = Date.now() - current.received
-    if (!owner || !visible() || current.phase !== 'ready' || current.pending ||
-        !current.fixtures.includes(fixture) || !validHueAction(fixture, action) ||
-        (action.enabled === true && current.lamp)) return
+    if (!owner || !visible() || current.pending) return
+    if (settings && current.phase === 'unavailable' && current.recovery && current.recovery === fixture) {
+      if (action?.enabled !== false || Object.keys(action).join(',') !== 'enabled') return
+    } else if (current.phase !== 'ready' || !current.fixtures.includes(fixture) ||
+        !validHueAction(fixture, action) || (action.enabled === true && current.lamp)) return
     if (age < 0 || age >= MAX_AGE) { check(); return }
 
     // A manual action supersedes a periodic read. Only fresh, authorized
@@ -168,6 +180,9 @@ function start() {
       if (controller !== task || !visible() || task.signal.aborted) return
       if (response.ok && result?.status === 'acknowledged') {
         confirmed = currentLamp => {
+          if (currentLamp === undefined) return linking && action.enabled === false
+            ? 'HomeHub accepted the unlink request. Hue is still unavailable.'
+            : 'Request accepted, but Hue readback is unavailable.'
           if (linking) {
             if (!action.enabled && !currentLamp) return 'Lamp unlinked. It stays paired with Hue.'
             // Binding rotates the token. Only the new owner report defines the current role.
@@ -201,7 +216,7 @@ function start() {
     }
   }
 
-  active = { read, send }
+  active = { read, send, setSettings }
   try {
     channel = new BroadcastChannel(ownerLockChannelName)
     channel.addEventListener('message', e => { if (e.data === 'locked') lock() })

@@ -194,6 +194,124 @@ describe('Hue discovery and binding', () => {
   })
 })
 
+describe('Settings recovery while Hue is unavailable', () => {
+  const token = 'ac'.repeat(32)
+  const outage = { status:'unavailable',secure:false,fixtures:[],missing:false,unlink_token:token }
+  const settings = '/quiet-atlas/settings'
+  async function openSettings() {
+    await start(settings)
+    render(Discovery, {place:'settings'})
+    await tick()
+  }
+
+  it.each([true,false])('allows only a confirmed unlink with bridge secure=%s', async secure => {
+    data = {...outage,secure}
+    deviceStatus.set({ hue:false,sonos:false,light_command_results:true })
+    onPut = () => {
+      data = {status:'unavailable',secure,fixtures:[],missing:false}
+      return success()
+    }
+    await openSettings()
+    expect(get(bedroomGradient)).toBe('unverified')
+    expect(get(hueFixtures).fixtures).toEqual([])
+    expect(get(hueFixtures).lamp).toBeNull()
+    expect(document.body.textContent).not.toContain(token)
+    expect(screen.queryByText(/Verified HTTPS|Open Bedroom controls|Add to Bedroom/)).toBeNull()
+    await click('Unlink')
+    await click('Cancel')
+    expect(writes).toEqual([])
+    await click('Unlink')
+    await click('Confirm unlink')
+    await settle()
+    expect(writes).toEqual([{path:bind,body:{token,enabled:false}}])
+    expect(get(hueFixtures).phase).toBe('unavailable')
+    expect(get(bedroomGradient)).toBe('unverified')
+    expect(screen.getByText(/accepted the unlink request/)).toBeVisible()
+    expect(screen.queryByText('Unlink')).toBeNull()
+    expect(setLight).not.toHaveBeenCalled()
+  })
+
+  it.each([{unlink_token:'a'.repeat(63)}, {unlink_token:'A'.repeat(64)}, {unlink_token:'g'.repeat(64)},
+    {unlink_token:null}, {secure:null}, {status:'ready'}, {missing:true}, {fixtures:[device]}])(
+    'ignores malformed or mixed recovery reports %j', async change => {
+      data = {...outage,...change}
+      await openSettings()
+      expect(screen.queryByText('Unlink')).toBeNull()
+      expect(writes).toEqual([])
+    })
+
+  it.each([403,409,503])('never accepts a recovery hint on HTTP %s', async code => {
+    onRead = () => result(outage,code)
+    await openSettings()
+    expect(screen.queryByText('Unlink')).toBeNull()
+    expect(JSON.stringify(get(hueFixtures))).not.toContain(token)
+  })
+
+  it.each(['lock','hide','leave','disconnect','guest','replace','restore','stale'])(
+    'revokes the original confirmation after %s', async event => {
+      data = {...outage}
+      await openSettings()
+      await click('Unlink')
+      const old = button('Confirm unlink')
+      if (event === 'hide') { hidden = true; document.dispatchEvent(new Event('visibilitychange')) }
+      if (event === 'lock') window.dispatchEvent(new Event(ownerLockEvent))
+      if (event === 'leave') page.set(route('/quiet-atlas/control'))
+      if (event === 'guest') page.set(route('/guest'))
+      if (event === 'disconnect') connected.set(false)
+      if (event === 'replace') { data.unlink_token = 'bd'.repeat(32); await refreshHueFixtures() }
+      if (event === 'restore') { data = report(lamp); await refreshHueFixtures() }
+      if (event === 'stale') vi.setSystemTime(Date.now()+30001)
+      await tick()
+      await fireEvent.click(old)
+      await settle()
+      expect(writes).toEqual([])
+      expect(screen.queryByText('Confirm unlink')).toBeNull()
+      if (event !== 'stale') expect(JSON.stringify(get(hueFixtures))).not.toContain(token)
+    })
+
+  it('never exposes the offline link in Control and requests fresh evidence on entering Settings', async () => {
+    data = {...outage}
+    await start('/quiet-atlas/control')
+    const control = render(Discovery)
+    expect(screen.queryByText('Unlink')).toBeNull()
+    expect(screen.queryByText('Bedroom Gradient')).toBeNull()
+    expect(JSON.stringify(get(hueFixtures))).not.toContain(token)
+    control.unmount()
+    page.set(route(settings))
+    render(Discovery,{place:'settings'})
+    await settle()
+    expect(button('Unlink')).toBeEnabled()
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === inventory)).toHaveLength(2)
+  })
+
+  it('requires a fresh confirmation after an uncertain response and never retries', async () => {
+    data = {...outage}
+    onPut = () => result({detail:'unconfirmed'},409)
+    await openSettings()
+    await click('Unlink')
+    await click('Confirm unlink')
+    await settle()
+    expect(screen.getByText(/uncertain/)).toBeVisible()
+    expect(screen.queryByText('Confirm unlink')).toBeNull()
+    await settle(31000)
+    expect(writes).toEqual([{path:bind,body:{token,enabled:false}}])
+  })
+
+  it('never uses an offline unlink receipt for state, opt-in, copied or superseded requests', async () => {
+    data = {...outage}
+    await openSettings()
+    const recovery = get(hueFixtures).recovery
+    if (!recovery) throw new Error('Expected recovery permission')
+    for (const action of [{on:true},{on:false},{resume:true},{brightness:18},{color:'#AB8733'},
+      {enabled:true},{enabled:false,on:false}]) await changeHueFixture(recovery,action)
+    await changeHueFixture(recovery,Object.assign(Object.create({enabled:false}),{on:true}))
+    await changeHueFixture({...recovery},{enabled:false})
+    await refreshHueFixtures()
+    await changeHueFixture(recovery,{enabled:false})
+    expect(writes).toEqual([])
+  })
+})
+
 describe('Independent lamp and gradient controls', () => {
   it.each([true,false].flatMap(on => ['pointer','keyboard'].flatMap(input =>
     ['stable','inverted','returned'].map(update => ({on,input,update})))))(
