@@ -1419,3 +1419,35 @@ def test_watching_entry_uses_only_the_classified_poll(monkeypatch, hour):
             clock.return_value = t
             assert d.detect() == expected
         second.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("browser", "title", "sessions", "should_pause"),
+    [
+        ("firefox.exe", "Episode 10 - YouTube", [("firefox.exe", "playing", "Episode 1")], False),
+        ("firefox.exe", "Episode 10 - YouTube", [("vlc.exe", "playing", "Episode 10")], False),
+        ("firefox.exe", "Episode 10 - Trailer | Netflix", [("firefox.exe", "playing", "Episode 10")], False),
+        ("firefox.exe", "Episode 10 - YouTube", [("firefox.exe", "playing", "Episode 10"),
+                                                ("firefox.exe", "paused", "Episode 10")], False),
+        ("chrome.exe", "Episode 10 - YouTube", [("308046b0af4a39cb", "playing", "Episode 10")], False),
+        ("firefox.exe", "Episode 10 - YouTube", [("308046b0af4a39cb", "playing", "Episode 10")], True),
+        ("firefox.exe", "Episode 10 - YouTube", [], False),
+        ("firefox.exe", "Watch Netflix Reviews - YouTube", [("firefox.exe", "playing", "Netflix Reviews")], False),
+        ("firefox.exe", "Fix YouTube player controls - GitHub", [("firefox.exe", "playing", "")], False),
+        ("firefox.exe", "YouTube - Google Search - Mozilla Firefox", [("firefox.exe", "playing", "")], False),
+        ("firefox.exe", "YouTube: Fix controls \u00b7 GitHub \u2014 Mozilla Firefox", [("firefox.exe", "playing", "")], False),
+        ("firefox.exe", "Prime Video: Movie", [("firefox.exe", "playing", "")], True),
+        ("firefox.exe", "Episode 10 - YouTube", [("firefox.exe", "playing", "")], True),
+    ],
+)
+def test_sleep_pause_requires_attributable_playback(monkeypatch, browser, title, sessions, should_pause):
+    monkeypatch.setattr("backend.services.pc_agent.activity_detector.get_game_processes", set)
+    d = ActivityDetector()
+    monkeypatch.setattr(d, "_get_running_process_names", lambda: {browser})
+    monkeypatch.setattr(d, "_get_foreground_process_identity", lambda: (browser, title, None))
+    monkeypatch.setattr(d, "_get_idle_seconds", lambda: 920)
+    monkeypatch.setattr(d, "_is_sleep_window", lambda: True)
+    monkeypatch.setattr(d._media_session_probe, "sessions", lambda: sessions)
+    with patch.object(d, "_pause_media") as pause:
+        assert d.detect() == ("sleeping" if should_pause else "idle")
+        assert pause.call_count == int(should_pause)
