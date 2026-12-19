@@ -299,7 +299,12 @@ class JournalService:
             return {"total": 0, "items": []}
         items = []
         for r in rows:
-            ts = r.timestamp.astimezone(TZ) if r.timestamp else None
+            ts = r.timestamp
+            # SQLite drops UTC tzinfo. A naive astimezone() would use the host zone.
+            if ts is not None:
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+                ts = ts.astimezone(TZ)
             items.append({
                 "name": r.scene_name or r.scene_id,
                 "source": r.source,

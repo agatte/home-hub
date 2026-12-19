@@ -1,19 +1,21 @@
 """
 Apartment Logbook routes — list/read/regenerate the nightly journal entries.
 
-Read endpoints are unauthenticated (the dashboard is LAN-only and the
-content is per-apartment narrative summary). The regenerate endpoint
-mutates filesystem state, so it requires the API key like other write
-routes.
+The entries and summary reads retain their existing access. Time Machine
+requires a direct, same-origin owner session.
 """
 from __future__ import annotations
 
 import logging
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from backend.api.auth import require_api_key
+from fastapi.responses import JSONResponse
+
+from backend.api.auth import TUNNEL_ORIGIN_HEADER, require_api_key
+from backend.api.owner_session import valid_same_origin_owner_read
+from backend.services.journal_history import read_history, TZ
 
 logger = logging.getLogger("home_hub.journal")
 
@@ -28,6 +30,41 @@ def _parse_date(value: str) -> date:
             status_code=400,
             detail=f"Invalid date '{value}' — expected YYYY-MM-DD",
         )
+
+
+_PRIVATE = {
+    "Cache-Control": "private, no-store",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+def _owner_read(request: Request) -> bool:
+    return (
+        TUNNEL_ORIGIN_HEADER not in request.headers
+        and request.headers.get("sec-fetch-mode") == "same-origin"
+        and request.headers.get("sec-fetch-dest") == "empty"
+        and valid_same_origin_owner_read(request)
+    )
+
+
+@router.get("/history/{entry_date}")
+async def history(entry_date: str, request: Request) -> JSONResponse:
+    if not _owner_read(request):
+        raise HTTPException(403, "Owner access required", headers=_PRIVATE)
+    now = datetime.now(timezone.utc)
+    today = now.astimezone(TZ).date()
+    try:
+        day = date.fromisoformat(entry_date)
+    except ValueError:
+        day = None
+    if not day or day.isoformat() != entry_date or not today - timedelta(days=6) <= day <= today:
+        raise HTTPException(400, "Choose a recent Journal date", headers=_PRIVATE)
+    result = await read_history(day, now)
+    # A lock can complete while the two bounded database reads are in flight.
+    if not _owner_read(request):
+        raise HTTPException(403, "Owner access required", headers=_PRIVATE)
+    return JSONResponse(result, headers=_PRIVATE)
 
 
 @router.get("/entries")

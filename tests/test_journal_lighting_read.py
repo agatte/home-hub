@@ -142,3 +142,21 @@ async def test_lighting_read_preserves_malformed_timestamp_error(db_engine, jour
     assert actual.value.args == baseline.value.args
     assert len(statements) == 2
     assert loads == []
+
+
+def test_scene_clock_converts_naive_utc_and_preserves_explicit_offsets():
+    service = journal.JournalService.__new__(journal.JournalService)
+    # Fail even on UTC hosts if a naive timestamp reaches host-local conversion.
+    class CheckedTimestamp(datetime):
+        def astimezone(self, tz=None):
+            assert self.tzinfo is not None
+            return super().astimezone(tz)
+
+    rows = [
+        SceneActivation(timestamp=CheckedTimestamp(2026, 12, 19, 4, 59), scene_name="Night"),
+        SceneActivation(timestamp=datetime.fromisoformat("2026-12-19T05:59:00+01:00"), scene_name="Night"),
+        SceneActivation(timestamp=None, scene_name="Unknown"),
+    ]
+    assert [item["time"] for item in service._summarize_scenes(rows)["items"]] == [
+        "11:59pm", "11:59pm", None,
+    ]
