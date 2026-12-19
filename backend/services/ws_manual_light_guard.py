@@ -70,7 +70,16 @@ async def dispatch_manual_light(
     persistence even if the browser disconnects. Rejected/preflight requests
     never stamp ownership. Ambiguous Hue results are never retried.
     """
-    if not _valid_request(light_id, state):
+    # Only the engine's exact, adopted transport object may use the native
+    # command schema. Discovery, a submitted ID or a client flag cannot opt in.
+    bedroom = hue is not None and hue is getattr(getattr(engine, "_bedroom_gradient", None), "fixture", None)
+    if bedroom:
+        if (
+            not callable(context_valid) or owner_takeover != allow_owner_manual_external_off
+            or not hue.valid_request(light_id, state, individual=owner_takeover)
+        ):
+            return ManualLightDispatch("denied")
+    elif not _valid_request(light_id, state):
         logger.info("Manual light guard denied: reason=invalid_request")
         return ManualLightDispatch("denied")
     if engine is None or hue is None:
@@ -160,7 +169,7 @@ async def dispatch_manual_light(
 
     def accept_command():
         nonlocal accepted
-        if accepted:
+        if accepted or (bedroom and not allowed()):
             return None
         # This callback runs on the event loop after the worker's preflight.
         # Session revocation also runs on that loop, so this synchronous check
@@ -184,6 +193,10 @@ async def dispatch_manual_light(
     def forget_uncertain(attempted, retire) -> None:
         # An unacknowledged bridge command may still have changed the bulb.
         # Drop stale dedup state, without taking ownership from ScreenSync.
+        if bedroom:
+            if attempted and accepted:
+                hue.last_command = None
+            return
         may_have_applied = attempted
         if attempted and context_valid is not None and not accepted:
             from backend.services.hue_service import HueService
@@ -227,6 +240,8 @@ async def dispatch_manual_light(
                     logger.info("Manual light guard denied: fixture=%s reason=queued_intent_superseded", light_id)
                     return ManualLightDispatch("denied")
                 allowed.dispatch_lease = lease
+            if bedroom and not await hue.ready(lease, context_valid):
+                return ManualLightDispatch("denied")
             if not permitted(lease):
                 return ManualLightDispatch("denied")
             try:
@@ -251,7 +266,7 @@ async def dispatch_manual_light(
             capture = getattr(getattr(engine, "_overrides", None), "guard_manual_receipt", None)
             retire = (
                 capture(light_id, state, individual_fixture=external_off_target is not None, preflight_on=preflight_on)
-                if callable(capture) else None
+                if callable(capture) and not bedroom else None
             )
 
             def write():
@@ -270,7 +285,7 @@ async def dispatch_manual_light(
                 return ManualLightDispatch("uncertain")
 
             try:
-                hue_options = {"ct_only": True} if external_off_target and "ct" in state else {}
+                hue_options = {"ct_only": True} if not bedroom and external_off_target and "ct" in state else {}
                 if ordered_power is False and before.get("on") is True:
                     hue_options["track_off_ack"] = True
                 ack = await boundary.run_write(
@@ -282,7 +297,7 @@ async def dispatch_manual_light(
                 # Even exceptions might follow a partial Hue bridge mutation.
                 forget_uncertain(attempted, retire)
                 return uncertain("adapter_error")
-            if ack is not True:
+            if ack is not True or (bedroom and not accepted):
                 forget_uncertain(attempted, retire)
                 if not attempted or (context_valid is not None and not accepted):
                     return uncertain("dispatch_not_accepted")
@@ -297,7 +312,9 @@ async def dispatch_manual_light(
             # checkpoint only AFTER the stamp to detect later owner takeover.
             try:
                 ack_options = {"acknowledged_owner_manual": True} if accepted and ordered_owner else {}
-                if external_off_target is not None:
+                if bedroom:
+                    hue.mark_manual(**ack_options)
+                elif external_off_target is not None:
                     engine.mark_light_manual(
                         light_id, state, individual_fixture=True, preflight_on=preflight_on, **ack_options,
                     )
@@ -309,9 +326,10 @@ async def dispatch_manual_light(
                     engine.mark_light_manual(light_id, state, **ack_options)
                 # Save acknowledged intent before the leased-write record
                 # invalidates automation's deduplication cache.
-                engine.record_leased_light_write(
-                    light_id, state, supersede_screen_sync=owner_takeover, **ack_options,
-                )
+                if not bedroom:
+                    engine.record_leased_light_write(
+                        light_id, state, supersede_screen_sync=owner_takeover, **ack_options,
+                    )
                 stamped_lease = authority.issue(
                     "websocket_manual_ack", [light_id],
                 )

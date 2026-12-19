@@ -1,0 +1,799 @@
+"""Synthetic adopted fixture beside the real lighting engine. No Hue network."""
+import asyncio
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
+
+import pytest
+
+from backend.services.automation_engine import AutomationEngine
+from backend.services.away_manager import AwayManager
+from backend.services.bedroom_gradient import ambient_state
+from backend.services.decision_clock import SystemDecisionClock
+from backend.services.light_override_manager import TZ
+from backend.services.light_state_calculator import ALL_LIGHT_IDS
+from backend.services.lighting_transition_boundary import lighting_write_validator
+from backend.services.ws_manual_light_guard import dispatch_manual_light
+from tests.conftest import MockHueService, MockHueV2Service, MockWebSocketManager
+
+
+@dataclass(frozen=True)
+class Binding:
+    light_id: str = "83"
+    resource_id: str = "lamp"
+    device_id: str = "device"
+    bridge_id: str = "bridge"
+    enrollment_id: str = "adopted"
+    max_points: int = 3
+    modes: tuple[str, ...] = ("interpolated_palette",)
+
+
+class Adapter:
+    def __init__(self, binding):
+        self.binding = binding
+        self.live = True
+        self.reading = {"id": binding.light_id, "light_id": binding.light_id,
+                        "reachable": True, "on": False, "bri": 55}
+        self.reads = 0
+        self.calls = []
+        self.before_send = self.after_send = None
+        self.accept = True
+        self.ack = True
+
+    def current(self, binding):
+        return self.live and self.binding is binding
+
+    async def get_light(self, binding):
+        self.reads += 1
+        return self.reading.copy()
+
+    async def set_light(self, binding, state, *, track_off_ack=False):
+        validator = lighting_write_validator.get()
+        assert validator is not None and validator.dispatch_lease
+        if self.before_send:
+            await self.before_send()
+        if not self.accept:
+            return True  # Bad adapter. An unaccepted ACK must not count.
+        if validator.accept_command() is None:
+            return False
+        assert validator.accept_command() is None
+        self.calls.append((binding, state.copy(), track_off_ack))
+        self.reading.update(state)
+        if self.after_send:
+            await self.after_send()
+        if isinstance(self.ack, Exception):
+            raise self.ack
+        return self.ack
+
+
+class Room:
+    def __init__(self, *, bind=True, hour=19):
+        self.now = datetime(2026, 12, 18, hour, 30, tzinfo=TZ)
+        self.hue = MockHueService()
+        self.hue.breaker_open = False
+        self.hue.known_light_ids = set(ALL_LIGHT_IDS)
+        for lid, reading in self.hue._lights.items():
+            reading["light_id"] = lid
+        self.engine = e = AutomationEngine(self.hue, MockHueV2Service(), MockWebSocketManager())
+        self.hue._transition_boundary = e.lighting_transition_boundary
+        e._effect_manager._tracker_known = True
+        e._effect_manager._startup_observation_pending = False
+        e._now = lambda: self.now
+        e._overrides._clock = SystemDecisionClock(utc_now_fn=lambda: self.now.astimezone(timezone.utc))
+        e._current_mode = "working"
+        e._persist_override_state = AsyncMock()
+        self.valid = True
+        self.binding = Binding()
+        self.adapter = Adapter(self.binding)
+        if bind:
+            e.bind_bedroom_gradient(self.binding, self.adapter)
+
+    async def send(self, state):
+        return await self.engine.dispatch_bedroom_gradient(
+            self.binding, state, context_valid=lambda: self.valid,
+        )
+
+    async def apply(self, mode):
+        self.engine._current_mode = mode
+        await self.engine._apply_mode(mode, force_resend=True)
+
+    def manual(self):
+        return self.engine.bedroom_gradient_manual(self.binding)
+
+    async def resume(self):
+        return await self.engine.resume_bedroom_gradient(self.binding, context_valid=lambda: self.valid)
+
+
+@pytest.fixture
+async def room():
+    r = Room()
+    try:
+        yield r
+    finally:
+        await r.engine.close()
+
+
+@pytest.mark.parametrize("hour,period,cap", [
+    (14, "day", 34), (19, "evening", 26), (21, "night", 15), (23, "late_night", 8),
+])
+@pytest.mark.parametrize("mode", [
+    "working", "gaming", "relax", "watching", "sleeping", "cooking", "social", "idle", "gameday", "pregameday",
+])
+async def test_static_accent_preserves_the_six_roles(room, mode, hour, period, cap):
+    control = Room(bind=False, hour=hour)
+    room.now = control.now
+    try:
+        for r in (control, room):
+            await r.apply(mode)
+        assert tuple(sorted(ALL_LIGHT_IDS)) == ("1", "2", "3", "4", "5", "6")
+        assert room.hue._lights == control.hue._lights
+        assert room.engine._last_applied_per_light == control.engine._last_applied_per_light
+        assert not control.adapter.calls
+        target = ambient_state(mode, period, 1.0)
+        assert room.adapter.calls == [(room.binding, target, False)]
+        if mode in {"watching", "sleeping"}:
+            assert target["on"] is False and set(target) == {"on", "transitiontime"}
+        if target["on"]:
+            assert 1 <= target["bri"] <= cap
+            assert ambient_state(mode, period, 1.5)["bri"] <= cap
+            if mode in {"gaming", "relax"}:
+                assert len(target["gradient"]) == 2 and "ct" not in target
+            elif period != "day":
+                assert target["ct"] >= 333
+        if mode != "sleeping":
+            await room.engine._apply_mode(mode)
+            assert len(room.adapter.calls) == 1
+    finally:
+        await control.engine.close()
+
+
+async def test_binding_alone_never_grants_a_generic_path(room):
+    e, binding, a = room.engine, room.binding, room.adapter
+    assert e.bedroom_gradient_binding is binding
+    assert not a.reads and not a.calls and not room.manual()
+    assert (await e.dispatch_bedroom_gradient(
+        replace(binding), {"on": True}, context_valid=lambda: True,
+    )).status == "denied"
+    assert (await dispatch_manual_light(e, room.hue, binding.light_id, {"on": True})).status == "denied"
+    assert (await e.dispatch_bedroom_gradient_off(
+        binding, {"on": True}, context_valid=lambda: True,
+    )).status == "denied"
+    for invalid in (
+        replace(binding, light_id="6"), replace(binding, light_id="06"), replace(binding, device_id=""),
+        replace(binding, enrollment_id=""), replace(binding, max_points=1), replace(binding, light_id="0"),
+    ):
+        with pytest.raises(ValueError):
+            e.bind_bedroom_gradient(invalid, Adapter(invalid))
+    e.bind_bedroom_gradient(None, None)
+    await room.apply("gaming")
+    assert (await room.send({"on": True})).status == "denied"
+    assert not a.reads and not a.calls
+
+
+@pytest.mark.parametrize("state", [
+    {}, {"transitiontime": 1}, {"bri": 0}, {"bri": 255}, {"bri": True}, {"on": 1},
+    {"on": True, "hue": 0}, {"color": "red"}, {"color": "#xx0066"},
+    {"ct": 370, "color": "#ff0000"}, {"ct": 152}, {"transitiontime": -1, "on": False},
+    {"gradient": ["#123456", "#000000"]}, {"gradient": ("#abcdef",)},
+    {"gradient": ("#abcdef",) * 4}, {"gradient": ("#abcdef", "#abc")},
+    {"gradient": ("#11ffff", "#ffffff"), "color": "#21078a"},
+    {"gradient": ("#11ffff", "#ffffff"), "gradient_mode": "unavailable"},
+    {"gradient_mode": "interpolated_palette", "bri": 2},
+])
+async def test_malformed_or_unsupported_native_fields_denied_before_io(room, state):
+    assert (await room.send(state)).status == "denied"
+    assert not room.adapter.calls and not room.adapter.reads
+
+
+@pytest.mark.parametrize("state", [
+    {"on": True, "bri": 4}, {"on": False}, {"bri": 1}, {"ct": 381},
+    {"color": "#2a80DF"}, {"gradient": ("#acadbc", "#123456", "#00ffff"),
+                            "gradient_mode": "interpolated_palette", "transitiontime": 21},
+])
+async def test_manual_native_ack_hold_and_resume_are_isolated(room, state):
+    e = room.engine
+    e.mark_light_manual("4", {"on": False})
+    stamp = e.manual_light_overrides["4"]
+    result = await room.send(state)
+    assert result.status == "acknowledged" and result.before["on"] is False
+    assert room.manual()
+    assert room.adapter.calls == [(room.binding, state, False)]
+    assert room.adapter.reading["on"] is state.get("on", False)
+    await room.apply("gaming")
+    assert len(room.adapter.calls) == 1
+    assert e.manual_light_overrides == {"4": stamp}
+    assert e._state.manual_light_targets == {"4": {"on": False}}
+    assert room.binding.light_id not in e._last_applied_per_light
+    assert (await room.resume()).status == "acknowledged"
+    assert not room.manual() and len(room.adapter.calls) == 1
+    assert e.manual_light_overrides == {"4": stamp}
+    await room.apply("gaming")
+    assert len(room.adapter.calls) == 2 and "gradient" in room.adapter.calls[-1][1]
+
+
+@pytest.mark.parametrize("problem", ["offline", "unreachable", "wrong_id", "wrong_light", "session", "no_accept"])
+async def test_no_claim_from_unverified_identity_session_or_adapter(room, problem):
+    a = room.adapter
+    if problem == "offline":
+        a.live = False
+    elif problem == "unreachable":
+        a.reading["reachable"] = False
+    elif problem == "wrong_id":
+        a.reading["id"] = "99"
+    elif problem == "wrong_light":
+        a.reading["light_id"] = "99"
+    elif problem == "session":
+        room.valid = False
+    elif problem == "no_accept":
+        a.accept = False
+    result = await room.send({"color": "#c08760"})
+    assert result.status == ("denied" if problem == "session" else
+                             "uncertain" if problem == "no_accept" else "unavailable")
+    assert not room.manual() and not a.calls
+    room.engine._persist_override_state.assert_not_awaited()
+
+
+@pytest.mark.parametrize("actor", ["mode", "manual"])
+@pytest.mark.parametrize("change", [
+    "disable", "away", "return", "scene", "effect", "external", "replaced", "unbind_aba", "sleeping",
+])
+@pytest.mark.parametrize("timing", ["before", "after"])
+async def test_original_binding_and_owner_survive_every_await(room, actor, change, timing):
+    e, a = room.engine, room.adapter
+    if actor == "manual":
+        assert not room.manual()
+
+    async def change_owner():
+        if change == "disable":
+            e.enabled = False
+        elif change == "away":
+            e.arm_away_suppression("test")
+        elif change == "return":
+            e.arm_host_return_suppression("test")
+        elif change == "scene":
+            e._active_scene_override_key = ("working", "night", "name", "bridge")
+        elif change == "effect":
+            e._effect_manager._active_name = "candle"
+            e._effect_manager._active_lights = [room.binding.light_id]
+        elif change == "external":
+            e._external_off_detected = True
+        elif change == "replaced":
+            replacement = replace(room.binding, enrollment_id="new")
+            e.bind_bedroom_gradient(replacement, Adapter(replacement))
+        elif change == "unbind_aba":
+            e.bind_bedroom_gradient(None, None)
+            e.bind_bedroom_gradient(room.binding, a)
+        else:
+            e._current_mode = "sleeping"
+
+    if timing == "before":
+        a.before_send = change_owner
+    else:
+        a.after_send = change_owner
+    if actor == "manual":
+        assert (await room.send({"bri": 4})).status == "uncertain"
+    else:
+        await room.apply("working")
+    assert len(a.calls) == int(timing == "after")
+    assert not room.manual()
+    fixture = e._bedroom_gradient.fixture
+    assert fixture is None or fixture.last_command is None
+    e._persist_override_state.assert_not_awaited()
+
+
+@pytest.mark.parametrize("mode", [
+    "working", "gaming", "relax", "watching", "sleeping", "cooking", "social", "gameday", "pregameday",
+])
+@pytest.mark.parametrize("startup", ["static", "effect"])
+async def test_first_activity_after_boot_keeps_the_exact_companion(room, mode, startup):
+    control = Room(bind=False)
+    try:
+        for r in (room, control):
+            effects = r.engine._effect_manager
+            effects._tracker_known = False
+            effects._startup_observation_pending = True
+            effects._hue_v2.observe_no_effects = AsyncMock(return_value=startup == "static")
+            effects._hue_v2.stop_effect_all = AsyncMock(return_value=True)
+            await r.apply(mode)
+            effects._hue_v2.observe_no_effects.assert_awaited_once_with(set(ALL_LIGHT_IDS))
+            assert effects._hue_v2.stop_effect_all.await_count == int(startup == "effect")
+            assert effects.authority_known
+        assert room.hue._lights == control.hue._lights
+        assert room.adapter.calls == [(room.binding, ambient_state(mode, "evening", 1.0), False)]
+    finally:
+        await control.engine.close()
+
+
+@pytest.mark.parametrize("change", ["none", "disable_aba", "binding_aba", "lamp", "unknown"])
+async def test_effect_handoff_cannot_renew_stale_companion(room, change):
+    e = room.engine
+    effects = e._effect_manager
+    effects._active_name = "candle"
+    effects._active_lights = ["6"]
+
+    async def stop():
+        if change == "disable_aba":
+            e.enabled = False
+            e.enabled = True
+        elif change == "binding_aba":
+            e.bind_bedroom_gradient(None, None)
+            e.bind_bedroom_gradient(room.binding, room.adapter)
+        elif change == "lamp":
+            e.lighting_transition_boundary.authority.invalidate([room.binding.light_id])
+        return change != "unknown"
+
+    effects._hue_v2.stop_effect_all = AsyncMock(side_effect=stop)
+    await room.apply("gaming")
+    effects._hue_v2.stop_effect_all.assert_awaited_once()
+    assert len(room.adapter.calls) == int(change == "none")
+
+
+async def test_revocation_before_effect_checkpoint_is_final(room, monkeypatch):
+    e = room.engine
+    effects = e._effect_manager
+    effects._tracker_known = False
+    original = effects.reconcile
+
+    async def revoke(*args, **kwargs):
+        e.lighting_transition_boundary.authority.invalidate([room.binding.light_id])
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(effects, "reconcile", revoke)
+    await room.apply("working")
+    assert effects.authority_known and not room.adapter.calls
+    await room.apply("working")
+    assert len(room.adapter.calls) == 1
+
+
+@pytest.mark.parametrize("actor", ["manual", "idle"])
+@pytest.mark.parametrize("observation", ["static", "effect", "revoked", "timeout", "partial", "stale"])
+async def test_only_complete_current_boot_read_can_establish_idle_or_manual_control(room, actor, observation):
+    e = room.engine
+    effects = e._effect_manager
+    effects._tracker_known = False
+    effects._startup_observation_pending = observation != "stale"
+    if observation == "partial":
+        effects._hue_v2.mapped_light_ids = ["1", "2", "5"]
+
+    async def observe(required):
+        assert required == set(ALL_LIGHT_IDS)
+        assert e.lighting_transition_boundary.held_by_current_task
+        if observation == "revoked":
+            e.enabled = False
+            e.enabled = True
+        if observation == "timeout":
+            raise TimeoutError()
+        return observation != "effect"
+
+    effects._hue_v2.observe_no_effects = AsyncMock(side_effect=observe)
+    effects._hue_v2.stop_effect_all = AsyncMock()
+    if actor == "idle":
+        await room.apply("idle")
+    else:
+        result = await room.send({"on": True})
+        assert result.status == ("acknowledged" if observation == "static" else "denied")
+    assert effects._hue_v2.observe_no_effects.await_count == int(observation not in {"stale", "partial"})
+    effects._hue_v2.stop_effect_all.assert_not_awaited()
+    assert effects.authority_known == (observation == "static")
+    assert len(room.adapter.calls) == int(observation == "static")
+
+
+async def test_no_boot_observation_without_adoption_or_live_user(room):
+    e = room.engine
+    effects = e._effect_manager
+    effects._tracker_known = False
+    effects._startup_observation_pending = True
+    effects._hue_v2.observe_no_effects = AsyncMock(return_value=True)
+    room.valid = False
+    assert (await room.send({"on": True})).status == "denied"
+    e.bind_bedroom_gradient(None, None)
+    await room.apply("idle")
+    effects._hue_v2.observe_no_effects.assert_not_awaited()
+    assert not room.adapter.calls
+
+
+@pytest.mark.parametrize("ack", [False, None, "partial", TimeoutError()])
+@pytest.mark.parametrize("actor", ["owner", "automatic"])
+async def test_ambiguous_or_missing_bridge_result_drops_only_dedup(room, actor, ack):
+    e = room.engine
+    await room.apply("working")
+    fixture = e._bedroom_gradient.fixture
+    assert fixture.last_command
+    room.adapter.ack = ack
+    if actor == "owner":
+        assert (await room.send({"on": False})).status == "uncertain"
+    else:
+        await room.apply("gaming")
+    assert len(room.adapter.calls) == 2
+    assert fixture.last_command is None and not room.manual()
+    e._persist_override_state.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stage", ["before", "after", "persist", "failure"])
+async def test_live_owner_required_through_actual_send_and_publication(room, stage):
+    e, a = room.engine, room.adapter
+
+    async def revoke(**kwargs):
+        room.valid = False
+
+    if stage == "before":
+        a.before_send = revoke
+    elif stage == "after":
+        a.after_send = revoke
+    else:
+        e._persist_override_state.side_effect = revoke if stage == "persist" else ValueError()
+    result = await room.send({"gradient": ("#F4C484", "#AE7482")})
+    assert result.status == "uncertain"
+    assert len(a.calls) == int(stage != "before")
+    assert room.manual() == (stage in {"persist", "failure"})
+
+
+@pytest.mark.parametrize("next_action", ["manual", "resume", "auto"])
+async def test_queued_work_cannot_borrow_an_identical_reenrollment(room, next_action):
+    e, b, a = room.engine, room.binding, room.adapter
+    if next_action == "resume":
+        await room.send({"on": True})
+        a.calls.clear()
+    async with e.lighting_transition_boundary.serialized():
+        if next_action == "auto":
+            task = asyncio.create_task(room.apply("working"))
+        else:
+            task = asyncio.create_task(room.resume() if next_action == "resume" else room.send({"bri": 20}))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        e.bind_bedroom_gradient(None, None)
+        e.bind_bedroom_gradient(b, a)
+    result = await task
+    if next_action != "auto":
+        assert result.status == "denied"
+    assert not a.calls and not room.manual()
+
+
+async def test_cancel_after_send_drains_before_owner_resume(room):
+    a = room.adapter
+    entered, proceed = asyncio.Event(), asyncio.Event()
+
+    async def delayed_reply():
+        entered.set()
+        await proceed.wait()
+
+    a.after_send = delayed_reply
+    task = asyncio.create_task(room.send({"on": True}))
+    await asyncio.wait_for(entered.wait(), 2)
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done() and not room.manual()
+    proceed.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert room.manual() and len(a.calls) == 1
+    assert (await room.resume()).status == "acknowledged"
+    assert not room.manual() and len(a.calls) == 1
+
+
+async def test_unpersisted_resume_preserves_exact_hold_without_output(room):
+    e = room.engine
+    await room.send({"on": False})
+    original = e._bedroom_gradient.hold
+    e._persist_override_state.side_effect = TimeoutError()
+    assert (await room.resume()).status == "uncertain"
+    assert e._bedroom_gradient.hold is original
+    await room.apply("gaming")
+    assert len(room.adapter.calls) == 1
+
+
+@pytest.mark.parametrize("source,mode,kept", [
+    ("ambient_relax", "relax", True), ("watching_sleep_guard", "sleeping", True),
+    ("api:test", "sleeping", False), ("api:test", "watching", False), ("api:test", "working", False),
+])
+async def test_mode_choices_and_autonomous_transitions_match_manual_hold_semantics(room, source, mode, kept):
+    e = room.engine
+    e._broadcast_mode = AsyncMock()
+    assert (await room.send({"on": True, "bri": 6})).status == "acknowledged"
+    assert await e.set_manual_override(mode, source=source)
+    assert room.manual() == kept
+    assert len(room.adapter.calls) == (1 if kept else 2)
+    if not kept:
+        assert room.adapter.calls[-1][1] == ambient_state(mode, "evening", 1.0)
+
+
+async def test_timeout_preserves_hold_and_explicit_auto_releases_it(room):
+    e = room.engine
+    e._broadcast_mode = AsyncMock()
+    await e.set_manual_override("cooking", source="api:test")
+    await room.send({"on": False})
+    await e.clear_override(source="timeout_4h")
+    assert room.manual() and len(room.adapter.calls) == 2
+    await e.clear_override(source="api:test", user_requested_auto=True)
+    assert not room.manual()
+    assert room.adapter.calls[-1][1] == ambient_state("working", "evening", 1.0)
+
+
+@pytest.mark.parametrize("month,hour", [(3, 6), (11, 5)])
+@pytest.mark.parametrize("timeout", [1, 4])
+async def test_stamp_expiry_uses_elapsed_time_only_and_no_replay(room, month, hour, timeout):
+    start = datetime(2026, month, 8 if month == 3 else 1, hour, 30, tzinfo=timezone.utc)
+    e = room.engine
+    room.now = start.astimezone(TZ)
+    e.override_timeout_hours = timeout
+    await room.send({"bri": 4})
+    deadline = start + timedelta(hours=timeout)
+    room.now = deadline.astimezone(TZ)
+    assert room.manual() and not e._bedroom_gradient.expire()
+    room.now = (deadline + timedelta(microseconds=1)).astimezone(TZ)
+    assert not room.manual() and e._bedroom_gradient.expire()
+    assert not e._bedroom_gradient.expire() and len(room.adapter.calls) == 1
+
+
+@pytest.mark.parametrize("different", [None, "bridge_id", "device_id", "resource_id", "enrollment_id", "light_id"])
+async def test_restart_matches_exact_adoption_without_replaying_a_target(room, monkeypatch, different):
+    from backend.api.routes import routines
+
+    saved = AsyncMock()
+    monkeypatch.setattr(routines, "save_setting", saved)
+    del room.engine._persist_override_state
+    assert (await room.send({"gradient": ("#112233", "#408059")})).status == "acknowledged"
+    payload = saved.await_args.args[1]
+    hold = payload["bedroom_gradient_hold"]
+    assert set(hold) == {"identity", "stamp_utc"}
+    assert len(hold["identity"]) == 64 and "#112233" not in str(payload)
+    assert room.binding.light_id not in payload["manual_light_stamps_utc"]
+    monkeypatch.setattr(routines, "load_setting", AsyncMock(return_value=payload))
+    restarted = Room(bind=False)
+    try:
+        b = replace(room.binding, **({different: "92"} if different else {}))
+        a = Adapter(b)
+        e = restarted.engine
+        e.bind_bedroom_gradient(b, a)
+        await e.load_override_state()
+        assert e.bedroom_gradient_manual(b) == (different is None)
+        assert not a.calls and not a.reads and not e.manual_light_overrides
+    finally:
+        await restarted.engine.close()
+
+
+def departure(room):
+    return AwayManager(
+        engine=room.engine, hue_getter=lambda: room.hue,
+        sonos_getter=lambda: None, tts_getter=lambda: None, notifier_getter=lambda: None,
+        save_setting=AsyncMock(), load_setting=AsyncMock(return_value=None),
+    )
+
+
+@pytest.mark.parametrize("existing", [True, False])
+@pytest.mark.parametrize("actor", ["override", "auto", "leave"])
+async def test_enrollment_during_prior_persistence_never_inherits_old_decision(room, existing, actor):
+    e = room.engine
+    if not existing:
+        e.bind_bedroom_gradient(None, None)
+    replacement = replace(room.binding, enrollment_id="next")
+    adapter = Adapter(replacement)
+    manager = departure(room)
+    e._broadcast_mode = AsyncMock()
+
+    async def enroll(*args, **kwargs):
+        e.bind_bedroom_gradient(replacement, adapter)
+
+    try:
+        if actor == "leave":
+            manager._save_setting.side_effect = enroll
+            await manager.handle_event("leave", "synthetic")
+            assert not any(lamp["on"] for lamp in room.hue._lights.values())
+        else:
+            e._persist_override_state.side_effect = enroll
+            if actor == "override":
+                await e.set_manual_override("gaming", source="api:test")
+            else:
+                await e.clear_override(source="api:test", user_requested_auto=True)
+            assert e._last_applied_per_light
+        assert not adapter.calls and not room.adapter.calls
+        assert not adapter.reads and not room.adapter.reads
+    finally:
+        await manager.close()
+
+
+@pytest.mark.parametrize("cause", ["leave", "restart"])
+@pytest.mark.parametrize("reply", ["complete", "uncertain", "offline", "replaced", "expired"])
+async def test_away_targets_only_the_original_adoption_and_retries_only_missing_off(room, cause, reply):
+    e, a, h = room.engine, room.adapter, room.hue
+    manager = departure(room)
+    assert (await room.send({"on": True})).status == "acknowledged"
+    a.calls.clear()
+    h._lights["98"] = {"light_id": "98", "on": True}
+    h.known_light_ids.update({"98", room.binding.light_id})
+    h.set_light = AsyncMock(wraps=h.set_light)
+    a.live = reply != "offline"
+    a.ack = reply == "complete"
+
+    try:
+        if cause == "leave":
+            await manager.handle_event("leave", "synthetic")
+        else:
+            manager._load_setting.return_value = {"away": True}
+            await manager.load_state()
+        assert e._external_off_detected and e._away_hold
+        assert room.manual()
+        assert set(manager.status()["off_convergence"]["target_ids"]) == set(ALL_LIGHT_IDS) | {"83"}
+        assert sorted(c.args[0] for c in h.set_light.await_args_list) == sorted(ALL_LIGHT_IDS)
+        assert h._lights["98"]["on"] is True
+        assert manager._off_outcome == ("converged" if reply == "complete" else "pending")
+        assert len(a.calls) == int(reply != "offline")
+        if reply == "replaced":
+            e.bind_bedroom_gradient(None, None)
+            e.bind_bedroom_gradient(room.binding, a)
+        if reply == "expired":
+            manager._off_deadline = 0
+        a.live = a.ack = True
+        await manager._attempt_off(manager._off_generation)
+        assert len(a.calls) == (2 if reply == "uncertain" else 1)
+        assert all(call[1] == {"on": False, "transitiontime": 30} for call in a.calls)
+        assert h.set_light.await_count == len(ALL_LIGHT_IDS)
+        assert manager._off_outcome == ("pending" if reply in {"expired", "replaced"} else "converged")
+        assert (await room.send({"on": True})).status == "denied"
+    finally:
+        await manager.close()
+
+
+@pytest.mark.parametrize("timing", ["before", "after"])
+async def test_away_late_release_never_acknowledges_or_retries_after_return(room, timing):
+    manager = departure(room)
+
+    async def superseded():
+        manager._cancel_off_convergence()
+
+    if timing == "before":
+        room.adapter.before_send = superseded
+    else:
+        room.adapter.after_send = superseded
+    try:
+        await manager.handle_event("leave", "synthetic")
+        assert len(room.adapter.calls) == int(timing == "after")
+        assert manager._off_outcome == "superseded" and room.binding.light_id not in manager._off_acknowledged
+    finally:
+        await manager.close()
+
+
+@pytest.mark.parametrize("power", ["lit", "dark", "missing", "unknown", "relinked"])
+async def test_adopted_power_is_part_of_a_complete_current_dark_room(room, power):
+    e, h = room.engine, room.hue
+    for lamp in h._lights.values():
+        lamp["on"] = False
+
+    async def read():
+        lights = await h.get_all_lights()
+        if power == "relinked":
+            e.bind_bedroom_gradient(None, None)
+            e.bind_bedroom_gradient(room.binding, room.adapter)
+        if power != "missing":
+            lights.append(dict(room.adapter.reading, on=None if power == "unknown" else power == "lit"))
+        return lights
+
+    h.get_power_lights = read
+    assert await e._check_external_off() == (power == "dark")
+    assert not room.adapter.calls
+
+
+@pytest.mark.parametrize("protection", ["none", "suppressed", "sleeping", "dnd", "return", "away"])
+async def test_group_off_and_one_authenticated_owner_never_release_other_lamps(room, protection):
+    e, b = room.engine, room.binding
+    if protection != "none":
+        e._external_off_detected = True
+    if protection == "dnd":
+        e.is_dnd_active = lambda: True
+    elif protection == "sleeping":
+        e._current_mode = "sleeping"
+    elif protection == "return":
+        e.arm_host_return_suppression("synthetic")
+    elif protection == "away":
+        e.arm_away_suppression("synthetic")
+    room.adapter.reading["on"] = True
+    initial = {k: v.copy() for k, v in room.hue._lights.items()}
+    group = await e.dispatch_bedroom_gradient_off(b, {"on": False}, context_valid=lambda: True)
+    if protection == "none":
+        assert group.status == "acknowledged" and room.manual()
+    else:
+        assert group.status == "denied" and not room.manual()
+        result = await room.send({"on": False})
+        if protection == "suppressed":
+            assert result.status == "acknowledged" and room.adapter.calls[-1][2] is True
+            assert (await room.send({"on": True, "bri": 3})).status == "acknowledged"
+            await room.apply("gaming")
+            assert len(room.adapter.calls) == 2
+        else:
+            assert result.status == "denied" and not room.adapter.calls
+        assert e._external_off_detected
+    assert room.hue._lights == initial
+
+
+@pytest.mark.parametrize("source", ["direct", "auto"])
+@pytest.mark.parametrize("initial", ["dnd", "disabled"])
+@pytest.mark.parametrize("change", ["none", "travel", "disabled_aba", "scene", "newer"])
+async def test_only_explicit_projector_off_survives_an_existing_lock(room, source, initial, change):
+    e = room.engine
+    e._broadcast_mode = AsyncMock()
+    e._current_mode = "watching"
+    await e.set_manual_override("gaming", source="api:test")
+    assert room.adapter.reading["on"] is True
+    room.adapter.calls.clear()
+    if initial == "dnd":
+        e._dnd._persist = AsyncMock()
+        e._dnd._broadcast = AsyncMock()
+        await e.enable_dnd(5)
+    else:
+        e.enabled = False
+
+    async def update():
+        if change == "travel":
+            e.arm_away_suppression("travel")
+        elif change == "disabled_aba":
+            e.enabled = not e.enabled
+            e.enabled = not e.enabled
+        elif change == "scene":
+            e._active_scene_override_key = ("watching", "evening", "new", "bridge")
+        elif change == "newer":
+            e._manual_override = True
+            e._override_mode = "cooking"
+
+    room.adapter.before_send = AsyncMock(side_effect=update)
+    if source == "direct":
+        await e.set_manual_override("watching", source="api:test")
+    else:
+        await e.clear_override(source="api:test", user_requested_auto=True)
+    room.adapter.before_send.assert_awaited_once()
+    assert [x[1] for x in room.adapter.calls] == ([{"on": False, "transitiontime": 30}] if change == "none" else [])
+    if change == "none":
+        # A later camera callback is not the original owner instruction.
+        room.adapter.calls.clear()
+        e._bedroom_gradient.fixture.last_command = None
+        await e.notify_camera_commit()
+        await e._apply_mode("watching", watching_refresh=True)
+        assert not room.adapter.calls
+
+
+@pytest.mark.parametrize("mode", ["working", "relax"])
+async def test_only_completed_scene_release_permits_projector_off(room, mode):
+    e = room.engine
+    e._broadcast_mode = AsyncMock()
+    await e.set_manual_override("gaming", source="api:test")
+    e._scene_overrides = {mode: {"evening": "scene"}}
+    await e.set_manual_override(mode, source="api:test")
+    assert e._active_scene_override_key is not None and len(room.adapter.calls) == 1
+    await e.set_manual_override("watching", source="api:test")
+    assert e._active_scene_override_key is None
+    assert [c[1]["on"] for c in room.adapter.calls] == [True, False]
+
+
+@pytest.mark.parametrize("change", ["none", "bed", "same", "aba", "expired", "period"])
+@pytest.mark.parametrize("timing", ["before", "after"])
+async def test_physical_receipt_is_never_refreshed_during_the_native_turn(room, change, timing):
+    from backend.services.presence_fusion import PresenceFusion, PresenceReading
+
+    e = room.engine
+    fusion = PresenceFusion(clock=e._overrides._clock)
+    e._presence_fusion = fusion
+    e.lighting_transition_boundary.authority.bind_source_gate(fusion.physical_source_acceptance_gate)
+
+    def publish(zone):
+        fusion.on_observation(PresenceReading(
+            "desktop", room.now.astimezone(timezone.utc), face_present=True, face_confidence=.99,
+            zone=zone, detection_source="face",
+        ))
+
+    async def changed():
+        if change in {"bed", "aba"}:
+            publish("bed")
+        if change in {"same", "aba"}:
+            publish("desk")
+        if change == "expired":
+            room.now += timedelta(seconds=8.001)
+        if change == "period":
+            room.now += timedelta(hours=2)
+
+    publish("desk")
+    if timing == "before":
+        room.adapter.before_send = changed
+    else:
+        room.adapter.after_send = changed
+    await room.apply("working")
+    assert len(room.adapter.calls) == int(change == "none" or timing == "after")
+    assert bool(e._bedroom_gradient.fixture.last_command) == (change == "none")
