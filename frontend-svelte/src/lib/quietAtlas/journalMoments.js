@@ -81,6 +81,10 @@ function sourceLabel(labels,value) {return typeof value==='string' && Object.has
 function activitySource(value) {
   if (typeof value === 'string') {
     // Request tags may contain client addresses or arbitrary header values.
+    if (value === 'guest') return 'Guest request tag'
+    if (value === 'physical_context_relax') return 'Automatic Relax'
+    if (value === 'gameday:auto' || value === 'gameday:auto:pregame') return 'Game Day schedule'
+    if (value === 'gameday:auto:synthetic:pregame') return 'Game Day test'
     if (value.startsWith('api:')) return 'API request'
     if (value.startsWith('alexa:')) return 'Alexa request tag'
     if (value.startsWith('ios_shortcut:')) return 'iOS Shortcut request tag'
@@ -95,6 +99,7 @@ function modeLabel(value) {
   if (value === 'idle') return 'Inactive'
   if (value === 'away') return 'Away'
   if (value === 'gameday') return 'Game Day'
+  if (value === 'pregameday') return 'Pre-game'
   return 'Unknown (' + safeLabel(value) + ')'
 }
 
@@ -108,10 +113,19 @@ function lightValue(value) { return typeof value === 'number' && Number.isSafeIn
 /** @typedef {{label:string,before:number|null,after:number|null}} LightField */
 /** @typedef {{at:number,subMillisecondMicros:number}} JournalInstant */
 /** @typedef {JournalInstant & {id:number}} JournalRow */
-/** @typedef {JournalInstant & {key:string,kind:string,date:string,title:string,detail:string,source:string,palette:string,settings?:LightField[]}} Moment */
+/** @typedef {JournalInstant & {key:string,kind:string,date:string,title:string,detail:string,source:string,palette:string,lightId?:string,settings?:LightField[]}} Moment */
 /** @param {JournalInstant} a @param {JournalInstant} b */
 export function compareJournalInstants(a, b) {
   return a.at - b.at || a.subMillisecondMicros - b.subMillisecondMicros
+}
+
+/** @param {unknown} timestamp */
+export function journalInstant(timestamp) {
+  const at=parseEventTimestamp(timestamp)
+  if(typeof timestamp !== 'string' || at===null)return null
+  // Keep Python's remaining fractional digits separate from Date's milliseconds.
+  const subMillisecondMicros = Number((timestamp.match(/\.\d{3}(\d{1,3})/)?.[1] ?? '').padEnd(3, '0'))
+  return { at, subMillisecondMicros }
 }
 
 /** @param {string} kind @param {unknown} body */
@@ -125,10 +139,9 @@ export function parseJournalFeed(kind,body) {
   for(const row of page.events){
     if(!row||typeof row!=='object'||Array.isArray(row)||!Number.isSafeInteger(row.id)||row.id<0||ids.has(row.id))return null
     ids.add(row.id)
-    const at=parseEventTimestamp(row.timestamp)
-    if(at===null)return null
-    // Keep Python's remaining fractional digits separate from Date's milliseconds.
-    const subMillisecondMicros = Number((row.timestamp.match(/\.\d{3}(\d{1,3})/)?.[1] ?? '').padEnd(3, '0'))
+    const instant = journalInstant(row.timestamp)
+    if (!instant) return null
+    const { at, subMillisecondMicros } = instant
     rows.push({id:row.id,at,subMillisecondMicros})
     let title='',detail='',source='',palette='neutral'
     /** @type {LightField[]|undefined} */ let settings
@@ -159,7 +172,10 @@ export function parseJournalFeed(kind,body) {
       detail = [safeLabel(row.favorite_title), volume].filter(Boolean).join(' · ')
       source=sourceLabel(musicSources,row.triggered_by);palette='cinema'
     }else return null
-    items.push({key:kind+':'+row.id,kind,at,subMillisecondMicros,date:journalLocalDate(at),title,detail,source,palette,settings})
+    items.push({
+      key:kind+':'+row.id,kind,at,subMillisecondMicros,date:journalLocalDate(at),
+      title,detail,source,palette,settings,...(kind==='lights' ? {lightId:row.light_id} : {}),
+    })
   }
   return {total:page.total,limit:page.limit,offset:page.offset,rows,items}
 }
