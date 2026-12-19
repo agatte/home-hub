@@ -99,7 +99,10 @@ class Engine:
     async def recheck_manual_relight_power(self):
         return True
 
-    def mark_light_manual(self, lid, state, *, acknowledged_owner_manual=False):
+    def mark_light_manual(
+        self, lid, state, *, acknowledged_owner_manual=False,
+        individual_fixture=False, linked_owner_request=False, preflight_on=False,
+    ):
         assert self._transition_boundary.held_by_current_task
         self.stamps.append((lid, dict(state)))
         self.manual_light_overrides.add(lid)
@@ -1504,7 +1507,7 @@ async def test_confirmed_off_and_subsequent_mode_writes_are_separate(
 
 
 @pytest.mark.parametrize("state", [{"on": False}, {"bri": 35}])
-async def test_expired_navigation_blocks_phone_until_pruned(soft_latched_bridge, state):
+async def test_expired_navigation_yields_to_only_the_acknowledged_phone_target(soft_latched_bridge, state):
     from datetime import timedelta
 
     engine, hue, inventory, calls = soft_latched_bridge
@@ -1512,10 +1515,9 @@ async def test_expired_navigation_blocks_phone_until_pruned(soft_latched_bridge,
     engine._external_off_detected = False
     inventory["1"]["state"].update(on=True, bri=100)
     engine._transit_light_overrides = {"1": engine._now() - timedelta(seconds=120)}
-    assert await phone_command(engine, hue, state, lid="1") == "denied"
-    assert not calls
-    engine._overrides.prune_expired_transit()
     assert await phone_command(engine, hue, state, lid="1") == "acknowledged"
+    assert "1" not in engine._transit_light_overrides
+    assert not await engine.apply_transit_override({"1": {"on": True, "bri": 120}})
     assert calls == [(1, state)]
     assert set(engine.manual_light_overrides) == {"1"}
 
@@ -1546,6 +1548,862 @@ async def test_worker_acceptance_distinguishes_dispatch_revocation_from_lost_rep
         assert calls == [(2, {"on": False})]
     assert "private-fixture" not in caplog.text
     assert "status=acknowledged" not in caplog.text
+
+
+@pytest.mark.parametrize("cached", [
+    {"on": False}, {"on": True, "ct": 250, "bri": 180}, {"on": True, "hue": 1200, "sat": 50},
+])
+@pytest.mark.parametrize("sequence,expected", [
+    ([{"bri": 4}], {"bri": 4}),
+    ([{"ct": 390}], {"ct": 390}),
+    ([{"hue": 45000, "sat": 0}], {"hue": 45000, "sat": 0}),
+    ([{"on": False}, {"bri": 4}], {"on": False, "bri": 4}),
+    ([{"on": True}, {"bri": 4}], {"on": True, "bri": 4}),
+    ([{"ct": 300}, {"hue": 0}], {"hue": 0}),
+    ([{"hue": 0, "sat": 0}, {"ct": 300}], {"ct": 300}),
+])
+@pytest.mark.parametrize("actual", [False, True])
+async def test_phone_effect_restore_uses_only_explicit_manual_state(
+    soft_latched_bridge, cached, sequence, expected, actual,
+):
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._external_off_detected = False
+    engine._current_mode = "gaming"
+    engine._last_applied_per_light["5"] = dict(cached)
+    lamp = inventory["5"]["state"]
+    lamp.update(on=actual, bri=180)
+    for state in sequence:
+        result = await dispatch_manual_light(
+            engine, hue, "5", state, owner_takeover=True,
+            context_valid=lambda: True, allow_owner_manual_external_off=True,
+        )
+        assert result.status == "acknowledged"
+    assert engine._state.manual_light_targets["5"] == expected
+    assert lamp["on"] is expected.get("on", actual)
+    # A later outside power change may also contradict preflight.
+    lamp["on"] = not actual
+    async with engine.lighting_transition_boundary.serialized():
+        restore = await engine._applicator.establish_effect_release(
+            {"5": {"on": True, "bri": 111}}, None, {"5"},
+        )
+    assert restore.successful == {"5"}
+    assert lamp["on"] is expected.get("on", not actual)
+    assert len(calls) == len(sequence) + 1
+    assert calls[-1] == (5, {"sat": 0, **expected} if "ct" in expected else expected)
+
+
+@pytest.mark.parametrize("change", [
+    "due", "active", "renewed", "aba", "session", "no_ack", "persistence", "external", "other_caller",
+])
+async def test_individual_expiry_does_not_prune_or_renew_queued_intent(soft_latched_bridge, change):
+    from datetime import datetime, timedelta, timezone
+    from backend.services.decision_clock import SystemDecisionClock
+
+    engine, hue, _, calls = soft_latched_bridge
+    engine._external_off_detected = False
+    engine._current_mode = "working"
+    now = datetime(2026, 12, 19, 10, 30, tzinfo=timezone.utc)
+    engine._overrides._clock = SystemDecisionClock(utc_now_fn=lambda: now)
+    st = engine._state
+    for lid in ("3", "4"):
+        st.transit_light_overrides[lid] = now
+        st.transit_light_targets[lid] = {"on": True, "bri": 80}
+        st.last_applied_per_light[lid] = {"on": True, "bri": 80}
+        engine._overrides._transit_owners[lid] = "transit"
+    boundary = engine.lighting_transition_boundary
+    sibling = boundary.authority.issue("other", ["4"])
+    sibling_target = st.transit_light_targets["4"]
+    sibling_cache = st.last_applied_per_light["4"]
+    if change == "active":
+        st.transit_light_overrides["3"] += timedelta(microseconds=1)
+    elif change == "persistence":
+        engine.persist_manual_light_ownership.side_effect = RuntimeError()
+    elif change == "no_ack":
+        hue._bridge.set_light = lambda lid, cmd: calls.append((lid, cmd)) or []
+    elif change == "external":
+        engine._applicator.external_owned_light_ids = lambda: {"3"}
+    valid = True
+    async with boundary.serialized():
+        task = asyncio.create_task(dispatch_manual_light(
+            engine, hue, "3", {"on": False}, owner_takeover=True,
+            context_valid=lambda: valid, allow_owner_manual_external_off=change != "other_caller",
+        ))
+        await asyncio.sleep(0)
+        assert not task.done()
+        if change in {"renewed", "aba"}:
+            st.transit_light_overrides["3"] = now + timedelta(seconds=60)
+            engine._overrides._notify_authority(["3"])
+            if change == "aba":
+                st.transit_light_overrides["3"] = now
+                engine._overrides._notify_authority(["3"])
+        if change == "session":
+            valid = False
+    result = await task
+    stamped = change in {"due", "persistence"}
+    attempted = stamped or change == "no_ack"
+    expected = "acknowledged" if change == "due" else "uncertain" if attempted else "denied"
+    assert result.status == expected
+    assert calls == ([(3, {"on": False})] if attempted else [])
+    assert ("3" in st.manual_light_overrides) == stamped
+    assert ("3" in st.transit_light_overrides) != stamped
+    assert ("3" in st.transit_light_targets) != stamped
+    assert ("3" in engine._overrides._transit_owners) != stamped
+    assert st.transit_light_overrides["4"] == now
+    assert st.transit_light_targets["4"] is sibling_target
+    assert st.last_applied_per_light["4"] is sibling_cache
+    async with boundary.serialized():
+        assert boundary.authority.valid(sibling)
+
+
+@pytest.mark.parametrize("hours", [1, 4, 7])
+@pytest.mark.parametrize("power", [True, False])
+@pytest.mark.parametrize("age", ["active", "due", "expired", "future"])
+@pytest.mark.parametrize("lit", [True, False])
+async def test_individual_receipt_extends_only_live_intent(soft_latched_bridge, hours, power, age, lit):
+    from datetime import datetime, timedelta, timezone
+    from backend.services.decision_clock import SystemDecisionClock
+
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._external_off_detected = False
+    engine._current_mode = "working"
+    engine.override_timeout_hours = hours
+    now = datetime(2026, 12, 19, 10, 30, tzinfo=timezone.utc)
+    engine._overrides._clock = SystemDecisionClock(utc_now_fn=lambda: now)
+    assert (await send_owner_power(engine, hue, "5", power)).status == "acknowledged"
+    cutoff = timedelta(hours=hours)
+    delta = timedelta(microseconds=1)
+    now += {
+        "active": cutoff - delta, "due": cutoff, "expired": cutoff + delta, "future": -delta,
+    }[age]
+    engine.manual_light_overrides["6"] = now - cutoff - delta
+    lamp = inventory["5"]["state"]
+    lamp["on"] = lit
+    result = await dispatch_manual_light(
+        engine, hue, "5", {"bri": 4}, owner_takeover=True,
+        context_valid=lambda: True, allow_owner_manual_external_off=True,
+    )
+    assert result.status == "acknowledged"
+    assert "6" in engine.manual_light_overrides
+    async with engine.lighting_transition_boundary.serialized():
+        await engine._applicator.establish_effect_release({}, None, {"5"})
+    carry = age in {"active", "due"} and (not power or lit)
+    assert calls[-1] == (5, {"bri": 4, "on": power} if carry else {"bri": 4})
+    assert lamp["on"] is (power if carry else lit)
+
+
+@pytest.mark.parametrize("source", [
+    "scene_readback", "service", "plain", "context_only", "takeover_only", "linked", "individual",
+])
+@pytest.mark.parametrize("power", [True, False])
+@pytest.mark.parametrize("edit", [{"bri": 4}, {"hue": 48300, "sat": 209}])
+async def test_individual_edit_inherits_only_acknowledged_owner_requests(
+    soft_latched_bridge, source, power, edit,
+):
+    from backend.api.routes.scenes import _snapshot_target
+
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._current_mode = "working"
+    engine._external_off_detected = False
+    lid = "3"
+    lamp = inventory[lid]["state"]
+    boundary = engine.lighting_transition_boundary
+    old = {"on": power, "bri": 180, "ct": 251}
+    # An unrelated mark must also retire an earlier, equal-valued owner request.
+    assert await phone_command(engine, hue, old, lid=lid) == "acknowledged"
+    if source in {"scene_readback", "service"}:
+        target = _snapshot_target({"light_id": lid, **old, "colormode": "ct"}, 0)
+        async with boundary.serialized():
+            if source == "scene_readback":
+                engine.record_leased_light_write(lid, target, supersede_screen_sync=True)
+            engine.mark_light_manual(lid, target)
+    elif source in {"linked", "individual"}:
+        assert await phone_command(engine, hue, old, lid=lid, individual=source == "individual") == "acknowledged"
+    else:
+        result = await dispatch_manual_light(
+            engine, hue, lid, old, owner_takeover=source == "takeover_only",
+            context_valid=(lambda: True) if source == "context_only" else None,
+        )
+        assert result.status == "acknowledged"
+    assert engine._state.manual_light_targets[lid] == old
+    lamp["on"] = not power
+    calls.clear()
+    assert await phone_command(engine, hue, edit, lid=lid) == "acknowledged"
+    assert len(calls) == 1 and lamp["on"] is not power
+    owner = source in {"linked", "individual"}
+    expected = {**old, **edit} if owner else edit.copy()
+    if power:
+        expected.pop("on", None)  # Current preflight is dark.
+    if "hue" in edit:
+        expected.pop("ct", None)
+    assert engine._state.manual_light_targets[lid] == expected
+    async with boundary.serialized():
+        restored = await engine._applicator.establish_effect_release({}, None, {lid})
+    assert restored.successful == {lid}
+    assert lamp["on"] is expected.get("on", not power)
+    if "on" not in expected:
+        assert "on" not in calls[-1][1]
+
+
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("reply", ["ack", "missing", "revoked", "worker_denied", "renewed"])
+@pytest.mark.parametrize("lit", [False, True])
+async def test_dark_preflight_does_not_replay_old_on_after_attempt(
+    soft_latched_bridge, monkeypatch, linked, reply, lit,
+):
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._current_mode = "working"
+    engine._external_off_detected = False
+    lid = "5"
+    lamp = inventory[lid]["state"]
+    boundary = engine.lighting_transition_boundary
+    st = engine._state
+    assert await phone_command(engine, hue, {"on": True}, lid=lid, individual=not linked) == "acknowledged"
+    assert await phone_command(engine, hue, {"bri": 100}, lid=lid) == "acknowledged"
+    stamp = st.manual_light_overrides[lid]
+    original = st.manual_light_targets[lid]
+    assert original == {"on": True, "bri": 100}
+    lamp["on"] = lit
+    calls.clear()
+    valid = True
+    with monkeypatch.context() as patch:
+        if reply == "worker_denied":
+            patch.setattr(boundary, "dispatch_snapshot_valid", lambda _: False)
+        elif reply in {"revoked", "renewed"}:
+            entered, release = hold_native_ack(hue, lambda _: True)
+        elif reply == "missing":
+            native = hue._bridge.set_light
+            patch.setattr(hue._bridge, "set_light", lambda i, cmd: native(i, cmd) and [])
+        task = asyncio.create_task(dispatch_manual_light(
+            engine, hue, lid, {"bri": 4}, owner_takeover=True,
+            context_valid=lambda: valid, allow_owner_manual_external_off=True,
+        ))
+        if reply in {"revoked", "renewed"}:
+            try:
+                await asyncio.wait_for(entered.wait(), 3)
+                if reply == "renewed":
+                    engine.mark_light_manual(lid, original, individual_fixture=True)
+                    replacement = st.manual_light_targets[lid]
+                else:
+                    valid = False
+            finally:
+                release.set()
+        result = await task
+    assert result.status == ("acknowledged" if reply == "ack" else "uncertain")
+    assert calls == ([] if reply == "worker_denied" else [(5, {"bri": 4})])
+    if reply in {"worker_denied", "renewed"}:
+        assert st.manual_light_targets[lid] is (original if reply == "worker_denied" else replacement)
+        assert st.manual_light_targets[lid] == {"on": True, "bri": 100}
+        return
+    if reply != "ack":
+        assert st.manual_light_overrides[lid] is stamp
+    assert lid in st.manual_light_overrides
+    power = {"on": True} if lit else {}
+    target = {**power, "bri": 4} if reply == "ack" else power or None
+    assert st.manual_light_targets.get(lid) == target
+    async with boundary.serialized():
+        restored = await engine._applicator.establish_effect_release({}, None, {lid})
+    assert lamp["on"] is lit
+    assert (lid in restored.successful) == bool(target)
+    # A later positive reading cannot resurrect the discarded On either.
+    lamp["on"] = True
+    assert await phone_command(engine, hue, {"bri": 68}, lid=lid) == "acknowledged"
+    assert st.manual_light_targets[lid] == {**power, "bri": 68}
+    lamp["on"] = False
+    assert await phone_command(engine, hue, {"on": True, "bri": 22}, lid=lid) == "acknowledged"
+    assert lamp["on"] is True and st.manual_light_targets[lid] == {"on": True, "bri": 22}
+
+
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("lit", [False, True])
+@pytest.mark.parametrize("reply", ["on_error", "missing"])
+@pytest.mark.parametrize("command", [{"on": True}, {"on": True, "bri": 25}])
+async def test_uncertain_individual_on_cannot_restore_an_old_on_from_dark(
+    soft_latched_bridge, monkeypatch, linked, lit, reply, command,
+):
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._current_mode = "working"
+    engine._external_off_detected = False
+    lid = "5"
+    lamp = inventory[lid]["state"]
+    st = engine._state
+    assert await phone_command(engine, hue, {"on": True}, lid=lid, individual=not linked) == "acknowledged"
+    assert await phone_command(engine, hue, {"bri": 100}, lid=lid) == "acknowledged"
+    stamp = st.manual_light_overrides[lid]
+    lamp["on"] = lit
+    calls.clear()
+
+    def reject_power(light, state):
+        calls.append((light, state))
+        if reply == "missing":
+            return []
+        path = f"/lights/{light}/state"
+        response = [{"error": {"type": 7, "address": f"{path}/on", "description": "On rejected"}}]
+        if "bri" in state:
+            lamp["bri"] = state["bri"]
+            response.append({"success": {f"{path}/bri": state["bri"]}})
+        return [response]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hue._bridge, "set_light", reject_power)
+        assert await phone_command(engine, hue, command, lid=lid) == "uncertain"
+    assert calls == [(5, command)]
+    assert st.manual_light_overrides[lid] is stamp
+    assert lamp["bri"] == (25 if reply == "on_error" and "bri" in command else 100)
+    calls.clear()
+    async with engine.lighting_transition_boundary.serialized():
+        await engine._applicator.establish_effect_release({}, None, {lid})
+    assert lamp["on"] is lit
+    expected = {} if "bri" in command else {"bri": 100}
+    if lit:
+        expected["on"] = True
+    assert st.manual_light_targets.get(lid) == (expected or None)
+    assert calls == ([(5, expected)] if expected else [])
+
+    # Only a fresh user command can establish the unconfirmed On.
+    calls.clear()
+    assert await phone_command(engine, hue, command, lid=lid) == "acknowledged"
+    assert calls == [(5, command)] and lamp["on"] is True
+    assert st.manual_light_targets[lid] == {**expected, **command}
+
+
+@pytest.mark.parametrize("first", [{"bri": 16}, {"on": False}, {"on": True}, {"hue": 0, "sat": 112}])
+@pytest.mark.parametrize("mode", ["working", "gaming", "watching", "idle", "relax", "social"])
+async def test_individual_does_not_inherit_automation_power_from_linked_adjustment(
+    soft_latched_bridge, first, mode,
+):
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._current_mode = mode
+    engine._external_off_detected = False
+    for lid in ("3", "4"):
+        engine._last_applied_per_light[lid] = {"on": True, "bri": 140, "ct": 250}
+        inventory[lid]["state"].update(on=True, bri=140)
+        assert await phone_command(engine, hue, first, lid=lid, individual=False) == "acknowledged"
+    linked = engine._state.manual_light_targets["3"].copy()
+    assert await phone_command(engine, hue, {"bri": 4}, lid="4") == "acknowledged"
+    assert engine._state.manual_light_targets["3"] == linked
+    assert engine._state.manual_light_targets["4"] == {**first, "bri": 4}
+    inventory["4"]["state"]["on"] = False
+    async with engine.lighting_transition_boundary.serialized():
+        await engine._applicator.establish_effect_release({}, None, {"4"})
+    assert calls[-1] == (4, {**first, "bri": 4})
+    assert inventory["4"]["state"]["on"] is first.get("on", False)
+
+
+@pytest.mark.parametrize("month,day,hour", [(3, 8, 6), (11, 1, 5)])
+@pytest.mark.parametrize("us", [-1, 0, 1])
+@pytest.mark.parametrize("hours", [1, 4])
+@pytest.mark.parametrize("reading", [True, False, None, 1])
+async def test_manual_reuse_and_sweep_share_elapsed_timeout_across_clock_changes(
+    soft_latched_bridge, month, day, hour, us, hours, reading,
+):
+    from datetime import datetime, timedelta, timezone
+    from backend.services.decision_clock import SystemDecisionClock
+    from backend.services.light_override_manager import TZ
+
+    engine, hue, inventory, _ = soft_latched_bridge
+    engine._external_off_detected = False
+    engine._current_mode = "working"
+    engine.override_timeout_hours = hours
+    now = datetime(2026, month, day, hour, 30, tzinfo=timezone.utc)
+    engine._overrides._clock = SystemDecisionClock(utc_now_fn=lambda: now)
+    for lid in ("2", "5"):
+        assert (await send_owner_power(engine, hue, lid, True)).status == "acknowledged"
+    now += timedelta(hours=hours, microseconds=us)
+    if reading is None:
+        inventory["5"]["state"].pop("on")
+    else:
+        inventory["5"]["state"]["on"] = reading
+    assert await phone_command(engine, hue, {"bri": 4}, lid="5") == "acknowledged"
+    carry = us <= 0 and reading is True
+    assert engine._state.manual_light_targets["5"] == ({"on": True, "bri": 4} if carry else {"bri": 4})
+    assert engine._overrides.expire_manual_stamps(now.astimezone(TZ), hours) == (us > 0)
+    assert ("2" in engine.manual_light_overrides) == (us <= 0)
+    assert "5" in engine.manual_light_overrides
+
+
+@pytest.mark.parametrize("month,day,hour", [(3, 8, 7), (11, 1, 6)])
+async def test_individual_off_waits_exactly_600_real_seconds_for_transit(
+    soft_latched_bridge, month, day, hour,
+):
+    from datetime import datetime, timedelta, timezone
+    from backend.services.decision_clock import SystemDecisionClock
+    from backend.services.light_override_manager import TZ
+
+    engine, hue, _, calls = soft_latched_bridge
+    engine._external_off_detected = False
+    engine._current_mode = "working"
+    start = datetime(2026, month, day, hour, tzinfo=timezone.utc) - timedelta(seconds=300)
+    now = start
+    engine._now = lambda: now.astimezone(TZ)
+    engine._overrides._clock = SystemDecisionClock(utc_now_fn=lambda: now)
+    assert await engine.apply_transit_override({"1": {"on": True, "bri": 100}}) == {"1"}
+    now = start + timedelta(seconds=600, microseconds=-1)
+    assert (await send_owner_power(engine, hue, "1", False)).status == "denied"
+    now += timedelta(microseconds=1)
+    assert (await send_owner_power(engine, hue, "1", False)).status == "acknowledged"
+    assert [cmd["on"] for _, cmd in calls] == [True, False]
+
+
+@pytest.mark.parametrize("lid", ["4", "5"])
+@pytest.mark.parametrize("loss", ["no_reply", "linked", "error", "authority", "worker", "replacement"])
+@pytest.mark.parametrize("prior,attempt,later,retained", [
+    ({"on": True, "bri": 180}, {"bri": 4}, {"hue": 32000, "sat": 195}, {"on": True}),
+    ({"on": True}, {"on": False}, {"bri": 4}, {}),
+    ({"on": False}, {"on": True}, {"bri": 4}, {}),
+    ({"on": True, "bri": 14, "ct": 300}, {"hue": 30, "sat": 45}, {"bri": 4}, {"on": True, "bri": 14}),
+    ({"on": False, "hue": 0, "sat": 20}, {"ct": 360}, {"bri": 4}, {"on": False}),
+    ({"on": True, "bri": 12}, {"on": True, "bri": 4}, {"ct": 360}, {"on": True}),
+])
+async def test_ambiguous_phone_write_retires_only_contradicted_receipt_fields(
+    soft_latched_bridge, monkeypatch, prior, attempt, later, retained, loss, lid,
+):
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._current_mode = "working"
+    engine._external_off_detected = False
+    st = engine._state
+    assert await phone_command(engine, hue, prior, lid=lid) == "acknowledged"
+    assert await phone_command(engine, hue, {"on": False}, lid="3") == "acknowledged"
+    sibling = st.manual_light_targets["3"]
+    previous = st.manual_light_overrides[lid]
+    original = st.manual_light_targets[lid]
+    calls.clear()
+    native = hue._bridge.set_light
+    boundary = engine.lighting_transition_boundary
+
+    def uncertain(lid, command):
+        native(lid, command)
+        if loss == "error":
+            raise TimeoutError()
+        return []
+
+    with monkeypatch.context() as patch:
+        if loss == "worker":
+            patch.setattr(boundary, "dispatch_snapshot_valid", lambda _: False)
+        elif loss in {"authority", "replacement"}:
+            entered, release = hold_native_ack(hue, lambda _: True)
+        else:
+            patch.setattr(hue._bridge, "set_light", uncertain)
+        task = asyncio.create_task(phone_command(engine, hue, attempt, lid=lid, individual=loss != "linked"))
+        if loss in {"authority", "replacement"}:
+            try:
+                await asyncio.wait_for(entered.wait(), 3)
+                if loss == "replacement":
+                    # Equal-valued receipt from a newer owner must survive.
+                    engine.mark_light_manual(lid, prior, individual_fixture=True)
+                    replacement = st.manual_light_targets[lid]
+                    st.last_applied_per_light[lid] = replacement.copy()
+                else:
+                    boundary.authority.invalidate([lid])
+            finally:
+                release.set()
+        assert await task == "uncertain"
+    hue._bridge.set_light = native
+    assert st.manual_light_targets["3"] is sibling
+    assert len(calls) == int(loss != "worker")
+    if loss == "replacement":
+        assert st.manual_light_targets[lid] is replacement and replacement is not original
+        assert st.last_applied_per_light[lid] == prior
+        return
+    assert st.manual_light_overrides[lid] is previous
+    expected = prior if loss == "worker" else retained
+    if loss == "linked":
+        assert st.manual_light_targets.get(lid) is original
+    else:
+        assert st.manual_light_targets.get(lid) == (expected or None)
+    if not expected and loss != "linked":
+        async with boundary.serialized():
+            unresolved = await engine._applicator.establish_effect_release(
+                {lid: {"on": True, "bri": 180}}, None, {lid},
+            )
+        assert lid not in unresolved.successful
+        assert len(calls) == 1
+    assert await phone_command(engine, hue, later, lid=lid) == "acknowledged"
+    assert st.manual_light_targets[lid] == {**expected, **later}
+    before = inventory[lid]["state"].copy()
+    async with boundary.serialized():
+        result = await engine._applicator.establish_effect_release(
+            {lid: {"on": False, "bri": 180}}, None, {lid},
+        )
+    assert result.successful == {lid}
+    assert inventory[lid]["state"]["on"] == before["on"]
+    assert inventory[lid]["state"].get("bri") == before.get("bri")
+
+
+@pytest.mark.parametrize("kind", ["transit", "manual"])
+@pytest.mark.parametrize("month,day,hour", [(3, 8, 7), (11, 1, 6)])
+@pytest.mark.parametrize("change", ["pure", "renewed", "aba", "session", "scene", "mode", "unrelated"])
+async def test_expiry_ahead_of_queued_owner_keeps_only_uncontested_setup(
+    soft_latched_bridge, kind, month, day, hour, change,
+):
+    from datetime import datetime, timedelta, timezone
+    from backend.services.decision_clock import SystemDecisionClock
+    from backend.services.light_override_manager import TZ
+
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._current_mode = "working"
+    engine._external_off_detected = False
+    st = engine._state
+    now = datetime(2026, month, day, hour, tzinfo=timezone.utc) - timedelta(seconds=300)
+    engine._now = lambda: now.astimezone(TZ)
+    engine._overrides._clock = SystemDecisionClock(utc_now_fn=lambda: now)
+    if kind == "manual":
+        assert await phone_command(engine, hue, {"on": True}, lid="3") == "acknowledged"
+        deadline = now + timedelta(hours=4, microseconds=1)
+    else:
+        assert await engine.apply_transit_override({"3": {"on": True, "bri": 80}}) == {"3"}
+        deadline = now + timedelta(seconds=600)
+    calls.clear()
+    st.last_applied_per_light["6"] = {"on": True, "bri": 50}
+    boundary = engine.lighting_transition_boundary
+    authority = boundary.authority
+    valid = True
+    now = deadline - timedelta(microseconds=1)
+
+    async def prior_work():
+        async with boundary.serialized():
+            if kind == "manual":
+                assert engine._overrides.expire_manual_stamps(engine._now(), 4)
+            else:
+                await engine._applicator.apply_per_light({"6": {"on": True, "bri": 50}})
+            assert not calls
+            assert "3" not in st.transit_light_overrides and "3" not in st.manual_light_overrides
+            assert all(not authority.valid(lease) for lease in original)
+            assert authority.valid(sibling)
+            if change in {"renewed", "aba"}:
+                engine.mark_light_manual("3", {"on": True}, individual_fixture=True)
+                if change == "aba":
+                    engine._clear_per_light_overrides()
+            elif change == "scene":
+                engine._active_scene_override_key = ("working", "night", "new", "bridge")
+            elif change == "mode":
+                authority.invalidate()
+            elif change == "unrelated":
+                engine.mark_light_manual("5", {"on": False}, individual_fixture=True)
+
+    async with boundary.serialized():
+        original = [
+            authority.issue("older", ids, intent_only=only)
+            for ids in (["3"], None) for only in (False, True)
+        ]
+        sibling = authority.issue("sibling", ["4"])
+        refresh = asyncio.create_task(prior_work())
+        await asyncio.sleep(0)
+        request = asyncio.create_task(dispatch_manual_light(
+            engine, hue, "3", {"on": False}, owner_takeover=True,
+            context_valid=lambda: valid, allow_owner_manual_external_off=True,
+        ))
+        await asyncio.sleep(0)
+        assert not refresh.done() and not request.done()
+        now = deadline
+        valid = change != "session"
+    await refresh
+    result = await request
+    ok = change in {"pure", "unrelated"}
+    assert result.status == ("acknowledged" if ok else "denied")
+    assert calls == ([(3, {"on": False})] if ok else [])
+    assert inventory["3"]["state"]["on"] is not ok
+    if ok:
+        assert st.manual_light_targets["3"] == {"on": False}
+
+
+
+@pytest.mark.parametrize("reply", [False, True])
+@pytest.mark.parametrize("successor", ["none", "new_cache", "new_receipt", "new_stamp_old_cache"])
+async def test_expired_receipt_cannot_resurrect_pre_off_cache(
+    soft_latched_bridge, reply, successor,
+):
+    from datetime import timedelta
+
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._external_off_detected = False
+    engine._current_mode = "working"
+    st = engine._state
+    prior = {"on": True, "bri": 180}
+    assert await phone_command(engine, hue, prior, lid="4") == "acknowledged"
+    async with engine.lighting_transition_boundary.serialized():
+        result = await engine._applicator.establish_effect_release(None, None, {"4"})
+    assert result.successful == {"4"}
+    cache = st.last_applied_per_light["4"]
+    sibling = st.last_applied_per_light["3"] = prior.copy()
+    stamp = st.manual_light_overrides["4"]
+    native = hue._bridge.set_light
+    loop = asyncio.get_running_loop()
+    applied, release = asyncio.Event(), Event()
+
+    def delayed(lid, command):
+        response = native(lid, command)
+        loop.call_soon_threadsafe(applied.set)
+        assert release.wait(3)
+        return response if reply else []
+
+    hue._bridge.set_light = delayed
+    task = asyncio.create_task(phone_command(engine, hue, {"on": False}, lid="4"))
+    try:
+        await asyncio.wait_for(applied.wait(), 3)
+        assert inventory["4"]["state"]["on"] is False
+        assert engine._overrides.expire_manual_stamps(stamp + timedelta(hours=5), 4)
+        if successor == "new_cache":
+            cache = st.last_applied_per_light["4"] = cache.copy()
+        if successor == "new_receipt":
+            engine.mark_light_manual("4", prior, individual_fixture=True)
+            replacement = st.manual_light_targets["4"]
+        if successor == "new_stamp_old_cache":
+            engine.mark_light_manual("4", {"on": False}, individual_fixture=True)
+            replacement = st.manual_light_targets["4"]
+            assert st.last_applied_per_light["4"] is cache
+    finally:
+        release.set()
+    assert await task == "uncertain"
+    hue._bridge.set_light = native
+    assert st.last_applied_per_light["3"] is sibling
+    if successor == "new_receipt":
+        assert st.manual_light_targets["4"] is replacement
+        return
+    if successor == "new_stamp_old_cache":
+        assert st.manual_light_targets["4"] is replacement and replacement == {"on": False}
+        assert engine._overrides.expire_manual_stamps(st.manual_light_overrides["4"] + timedelta(hours=5), 4)
+    assert "4" not in st.manual_light_overrides
+    if successor == "new_cache":
+        assert st.last_applied_per_light["4"] is cache
+        return
+    calls.clear()
+    async with engine.lighting_transition_boundary.serialized():
+        result = await engine._applicator.establish_effect_release(None, None, {"4"})
+    assert not result.successful and not calls
+    assert "4" not in st.last_applied_per_light
+    assert inventory["4"]["state"]["on"] is False
+
+
+@pytest.mark.parametrize("offset", [7.9, 8, 8.7, 14])
+@pytest.mark.parametrize("before", ["pending", "pruned", "transit"])
+async def test_owner_off_before_next_pause_refresh_needs_only_one_request(
+    soft_latched_bridge, monkeypatch, offset, before,
+):
+    from datetime import datetime, timedelta, timezone
+
+    from backend.services import screen_sync
+
+    engine, hue, _, calls = soft_latched_bridge
+    engine._current_mode = "watching"
+    engine._external_off_detected = False
+    start = now = datetime.now(timezone.utc)
+
+    class Wall(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(screen_sync, "datetime", Wall)
+    sync = screen_sync.ScreenSyncService(hue, ["2", "5"])
+    sync.set_lighting_authority_validator(engine.lighting_transition_boundary, engine.validate_screen_sync_lease)
+    engine._screen_sync = sync
+    for lid in ("2", "5"):
+        assert await sync.apply_color(lid, 255, 180, 80, "watching", source="desktop", period="night")
+    for seconds in (2, 4, 6):
+        now = start + timedelta(seconds=seconds)
+        sync.refresh_watching_hold("desktop", ["2", "5"])
+    now = start + timedelta(seconds=offset)
+    if before == "pruned":
+        sync.fresh_owned_light_ids()
+    if before == "transit":
+        engine._transit_light_overrides["2"] = engine._now() + timedelta(minutes=1)
+    calls.clear()
+    read = AsyncMock(wraps=hue.get_light)
+    monkeypatch.setattr(hue, "get_light", read)
+    result = await phone_command(engine, hue, {"on": False})
+    # Genuine release/expiry while a request is queued still revokes it.
+    permitted = before == "pruned" or (before == "pending" and offset < 14)
+    assert result == ("acknowledged" if permitted else "denied")
+    assert read.await_count == int(permitted)
+    assert calls == ([(2, {"on": False})] if permitted else [])
+    if permitted and offset < 14:
+        assert sync.held_owned_light_ids() == {"5"}
+        assert engine._state.manual_light_targets["2"] == {"on": False}
+
+
+@pytest.mark.parametrize("kind", ["transit", "manual", "transit_unswept"])
+@pytest.mark.parametrize("caller", ["individual", "linked", "generic"])
+@pytest.mark.parametrize("command,adjustment", [
+    ({"on": False}, True),
+    ({"bri": 33}, True),
+    ({"on": True, "bri": 33}, True),
+    ({"on": True}, False),
+    ({"ct": 380}, False),
+    ({"hue": 0, "sat": 0}, False),
+    ({"hue": 0, "bri": 33}, False),
+    ({"on": False, "bri": 33}, False),
+])
+async def test_only_verified_individual_adjustments_survive_hold_expiry(
+    soft_latched_bridge, kind, caller, command, adjustment,
+):
+    """Exercise the WS route with a valid session even when the direct-owner check fails."""
+    from datetime import datetime, timedelta, timezone
+    from backend.services.decision_clock import SystemDecisionClock
+    from backend.services.light_override_manager import TZ
+
+    engine, hue, _, calls = soft_latched_bridge
+    engine._current_mode = "working"
+    engine._external_off_detected = False
+    now = datetime(2026, 12, 19, 10, 30, tzinfo=timezone.utc)
+    engine._overrides._clock = SystemDecisionClock(utc_now_fn=lambda: now)
+    engine._now = lambda: now.astimezone(TZ)
+    before = timedelta(microseconds=1)
+    if kind == "manual":
+        assert await phone_command(engine, hue, {"on": True}, lid="3") == "acknowledged"
+        due = now + timedelta(hours=4) + before
+    else:
+        assert await engine.apply_transit_override({"3": {"on": True, "bri": 80}}) == {"3"}
+        due = now + timedelta(seconds=600)
+    calls.clear()
+    boundary = engine.lighting_transition_boundary
+    engine._last_applied_per_light["6"] = {"on": True, "bri": 50}
+
+    async def sweep():
+        async with boundary.serialized():
+            if kind == "manual":
+                assert engine._overrides.expire_manual_stamps(engine._now(), 4)
+            elif kind == "transit":
+                await engine._applicator.apply_per_light({"6": {"on": True, "bri": 50}})
+                assert "3" not in engine._transit_light_overrides
+            assert not calls
+
+    now = due - before
+    request = {**command, "transitiontime": 2}
+    async with boundary.serialized():
+        prior = asyncio.create_task(sweep())
+        await asyncio.sleep(0)
+        pending = asyncio.create_task(phone_command(
+            engine, hue, request, lid="3",
+            individual=caller != "linked", direct=caller != "generic",
+        ))
+        await asyncio.sleep(0)
+        assert not prior.done() and not pending.done()
+        now = due
+    await prior
+    allowed = caller == "individual" and adjustment
+    assert await pending == ("acknowledged" if allowed else "denied")
+    assert calls == ([(3, request)] if allowed else [])
+    assert ("3" in engine.manual_light_overrides) == allowed
+    assert ("3" in engine._transit_light_overrides) == (kind == "transit_unswept" and not allowed)
+    if allowed:
+        assert engine._state.manual_light_targets["3"] == command
+
+
+@pytest.mark.parametrize("origin", ["linked", "generic", "bulk", "individual"])
+@pytest.mark.parametrize("interrupt", ["missing", "cancel", "replacement", "renewal"])
+@pytest.mark.parametrize("initial", [True, False])
+async def test_lost_reply_changes_only_the_matching_individual_restore_evidence(
+    soft_latched_bridge, origin, interrupt, initial,
+):
+    engine, hue, inventory, calls = soft_latched_bridge
+    engine._current_mode = "working"
+    engine._external_off_detected = False
+    st = engine._state
+    prior = {"on": initial, "bri": 180}
+    assert await phone_command(engine, hue, prior, lid="4") == "acknowledged"
+    stamp = st.manual_light_overrides["4"]
+    target = st.manual_light_targets["4"]
+    boundary = engine.lighting_transition_boundary
+    async with boundary.serialized():
+        await engine._applicator.establish_effect_release({}, None, {"4"})
+    calls.clear()
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), Event()
+    original = hue._bridge.set_light
+
+    def applied_no_reply(lid, command):
+        original(lid, command)
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(3)
+        return []
+
+    command = {"on": not initial}
+    hue._bridge.set_light = applied_no_reply
+    if origin == "bulk":
+        request = dispatch_manual_light(engine, hue, "4", command)
+    else:
+        request = phone_command(
+            engine, hue, command, lid="4", individual=origin != "linked", direct=origin != "generic",
+        )
+    task = asyncio.create_task(request)
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        if interrupt == "cancel":
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        elif interrupt in {"replacement", "renewal"}:
+            engine.mark_light_manual(
+                "4", prior if interrupt == "renewal" else {"on": initial}, individual_fixture=True,
+            )
+            assert st.manual_light_targets["4"] is not target
+            stamp = st.manual_light_overrides["4"]
+            target = st.manual_light_targets["4"]
+    finally:
+        release.set()
+    if interrupt == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        result = await task
+        assert (result.status if origin == "bulk" else result) == "uncertain"
+    hue._bridge.set_light = original
+    assert calls == [(4, command)] and inventory["4"]["state"]["on"] is not initial
+    assert st.manual_light_overrides["4"] is stamp
+    replaced = interrupt in {"replacement", "renewal"}
+    if origin != "individual" or replaced:
+        assert st.manual_light_targets["4"] is target
+    else:
+        assert st.manual_light_targets["4"] == {"bri": 180}
+    assert "4" not in st.last_applied_per_light
+    assert await phone_command(engine, hue, {"bri": 4}, lid="4") == "acknowledged"
+    # A later independent edit sees the opposite power. A replacement
+    # Off still wins, but an earlier On no longer has a lit preflight.
+    expected = {"on": False, "bri": 4} if replaced and not initial else {"bri": 4}
+    assert st.manual_light_targets["4"] == expected
+    async with boundary.serialized():
+        await engine._applicator.establish_effect_release({}, None, {"4"})
+    assert calls[-1] == (4, expected)
+    assert inventory["4"]["state"]["on"] is expected.get("on", not initial)
+
+
+@pytest.mark.parametrize("month,day,hour", [(3, 8, 6), (11, 1, 5)])
+@pytest.mark.parametrize("elapsed_us", [-1, 0, 1])
+async def test_individual_clock_is_scoped_to_its_exact_hold_even_without_a_target(
+    soft_latched_bridge, month, day, hour, elapsed_us,
+):
+    from datetime import datetime, timedelta, timezone
+    from backend.services.decision_clock import SystemDecisionClock
+    from backend.services.light_override_manager import TZ
+
+    engine, hue, _, _ = soft_latched_bridge
+    engine._current_mode = "working"
+    engine._external_off_detected = False
+    now = datetime(2026, month, day, hour, 30, tzinfo=timezone.utc)
+    engine._overrides._clock = SystemDecisionClock(utc_now_fn=lambda: now)
+    for lid in ("1", "2", "5"):
+        assert await phone_command(engine, hue, {"on": True}, lid=lid) == "acknowledged"
+    for lid in ("1", "3", "4"):
+        # L1 replaces an earlier individual hold with a linked one.
+        assert await phone_command(engine, hue, {"on": True}, lid=lid, individual=False) == "acknowledged"
+    engine.mark_light_manual("6")
+    original = hue._bridge.set_light
+    hue._bridge.set_light = lambda lid, cmd: original(lid, cmd) and []
+    assert await phone_command(engine, hue, {"on": False}, lid="5") == "uncertain"
+    hue._bridge.set_light = original
+    assert "5" in engine.manual_light_overrides and "5" not in engine._state.manual_light_targets
+    cutoff = timedelta(hours=4)
+    wall_start = now.astimezone(TZ)
+    now += cutoff + timedelta(microseconds=elapsed_us)
+    wall_live = now.astimezone(TZ) - wall_start <= cutoff
+    # The individual reader must also exclude an unswept wall-clock
+    # expiration or a linked receipt older than the configured duration.
+    assert await phone_command(engine, hue, {"bri": 4}, lid="4") == "acknowledged"
+    assert ("on" in engine._state.manual_light_targets["4"]) == (wall_live and elapsed_us <= 0)
+    engine._overrides.expire_manual_stamps(now.astimezone(TZ), 4)
+    assert set(engine.manual_light_overrides) == (
+        {"4"} | ({"2", "5"} if elapsed_us <= 0 else set()) | ({"1", "3", "6"} if wall_live else set())
+    )
 
 
 if __name__ == "__main__":

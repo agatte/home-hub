@@ -92,6 +92,14 @@ async def dispatch_manual_light(
     external_off_target = (
         light_id if allow_owner_manual_external_off and owner_takeover and context_valid is not None else None
     )
+    # A timer sweep may clear an obsolete blocker for an individual
+    # Off or brightness adjustment, never a linked or generic request.
+    fields = state.keys() - {"transitiontime"}
+    allow_expiry = external_off_target is not None and (
+        (fields == {"on"} and state["on"] is False)
+        or fields == {"bri"}
+        or (fields == {"on", "bri"} and state["on"] is True)
+    )
     ordered_owner = external_off_target is not None and engine._external_off_detected
     ordered_power = state.get("on") if ordered_owner else None
     if ordered_power is not None:
@@ -105,6 +113,8 @@ async def dispatch_manual_light(
     queue = None
     if owner_takeover:
         power_options = {"power": ordered_power} if ordered_power is not None else {}
+        if allow_expiry:
+            power_options["allow_expiry"] = True
         queue = authority.capture_manual_queue(light_id, **power_options)
     lease = None if owner_takeover else authority.issue("websocket_manual", [light_id])
     accepted = False
@@ -125,6 +135,7 @@ async def dispatch_manual_light(
                 candidate_lease, allow_manual=True,
                 manual_screen_sync_takeover=owner_takeover,
                 owner_manual_external_off_target=external_off_target,
+                allow_expired_transit=allow_expiry,
             ))
         except Exception:
             # Missing/uncertain owner or lifecycle evidence must fail closed.
@@ -170,10 +181,24 @@ async def dispatch_manual_light(
     if context_valid is not None:
         allowed.accept_command = accept_command
 
-    def forget_uncertain() -> None:
+    def forget_uncertain(attempted, retire) -> None:
         # An unacknowledged bridge command may still have changed the bulb.
         # Drop stale dedup state, without taking ownership from ScreenSync.
+        may_have_applied = attempted
+        if attempted and context_valid is not None and not accepted:
+            from backend.services.hue_service import HueService
+            # Only the native worker guarantees acceptance precedes mutation.
+            if (
+                type(hue) is HueService
+                and getattr(hue.set_light, "__func__", None) is HueService.set_light
+                and getattr(hue._safe_call, "__func__", None) is HueService._safe_call
+            ):
+                may_have_applied = False
         try:
+            if not may_have_applied and external_off_target is not None:
+                return
+            if may_have_applied and retire is not None and not retire():
+                return
             engine.forget_ambiguous_light_write(
                 [light_id], preserve_screen_sync=True,
             )
@@ -186,6 +211,17 @@ async def dispatch_manual_light(
         nonlocal lease
         async with boundary.serialized():
             if queue is not None:
+                # Publish lazy ScreenSync expiry before promoting the trusted
+                # owner checkpoint to a raw lease. Only a continuous hold
+                # preserves the checkpoint. This consults no physical device.
+                if allow_expiry:
+                    fresh = getattr(getattr(engine, "_screen_sync", None), "fresh_owned_light_ids", None)
+                    if callable(fresh):
+                        try:
+                            fresh()
+                        except Exception:
+                            logger.info("Manual light guard denied: fixture=%s reason=validator_error", light_id)
+                            return ManualLightDispatch("denied")
                 lease = authority.promote_manual_queue(queue)
                 if lease is None:
                     logger.info("Manual light guard denied: fixture=%s reason=queued_intent_superseded", light_id)
@@ -205,12 +241,18 @@ async def dispatch_manual_light(
             ):
                 logger.info("Manual light unavailable: fixture=%s reason=fixture_not_ready", light_id)
                 return ManualLightDispatch("unavailable")
+            preflight_on = before.get("on") is True
             if ordered_power is True and not await engine.recheck_manual_relight_power():
                 logger.info("Manual light guard denied: fixture=%s reason=power_recheck_failed", light_id)
                 return ManualLightDispatch("denied")
             if not allowed():
                 return ManualLightDispatch("denied")
             attempted = False
+            capture = getattr(getattr(engine, "_overrides", None), "guard_manual_receipt", None)
+            retire = (
+                capture(light_id, state, individual_fixture=external_off_target is not None, preflight_on=preflight_on)
+                if callable(capture) else None
+            )
 
             def write():
                 nonlocal attempted
@@ -238,27 +280,35 @@ async def dispatch_manual_light(
                 )
             except Exception:
                 # Even exceptions might follow a partial Hue bridge mutation.
-                forget_uncertain()
+                forget_uncertain(attempted, retire)
                 return uncertain("adapter_error")
             if ack is not True:
-                forget_uncertain()
+                forget_uncertain(attempted, retire)
                 if not attempted or (context_valid is not None and not accepted):
                     return uncertain("dispatch_not_accepted")
                 return uncertain("ack_missing")
             # A stronger owner can arrive during the physical bridge call.
             # Never stamp manual over an owner that superseded this request.
             if not allowed():
-                forget_uncertain()
+                forget_uncertain(attempted, retire)
                 return uncertain("authority_lost_after_ack")
             # A valid Hue ACK is not physical completion. Publishing our manual
             # stamp invalidates the original lease; issue a fresh evidence
             # checkpoint only AFTER the stamp to detect later owner takeover.
             try:
                 ack_options = {"acknowledged_owner_manual": True} if accepted and ordered_owner else {}
-                engine.mark_light_manual(light_id, state, **ack_options)
-                # Marking first retains the existing target base. The later
-                # canonical leased-write record evicts stale automation dedup
-                # so a mode reconciliation after manual expiry cannot skip.
+                if external_off_target is not None:
+                    engine.mark_light_manual(
+                        light_id, state, individual_fixture=True, preflight_on=preflight_on, **ack_options,
+                    )
+                elif owner_takeover and context_valid is not None:
+                    # A linked owner's explicit fields can inform a later
+                    # individual edit, without gaining individual authority.
+                    engine.mark_light_manual(light_id, state, linked_owner_request=True)
+                else:
+                    engine.mark_light_manual(light_id, state, **ack_options)
+                # Save acknowledged intent before the leased-write record
+                # invalidates automation's deduplication cache.
                 engine.record_leased_light_write(
                     light_id, state, supersede_screen_sync=owner_takeover, **ack_options,
                 )

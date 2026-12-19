@@ -25,6 +25,7 @@ tests) are untouched.
 """
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional
 
@@ -34,6 +35,16 @@ from backend.services.engine_state import EngineState
 
 # Same logger name as the engine so journald output is unchanged.
 logger = logging.getLogger("home_hub.automation")
+
+
+@dataclass(frozen=True)
+class _ManualReceipt:
+    """Process-local evidence only. The persisted manual stamp is unchanged."""
+
+    stamp: datetime
+    target: dict | None
+    explicit: dict
+    individual: bool
 
 
 class LightOverrideManager:
@@ -71,6 +82,9 @@ class LightOverrideManager:
         # only, so no new field crosses the replay or persistence boundary.
         self._transit_owners: dict[str, str] = {}
         self._last_navigation_attempt: dict[str, datetime] = {}
+        # Track only explicit fields alongside the exact current receipt.
+        # Linked callers can still use their composed target for restoration.
+        self._manual_requests: dict[str, _ManualReceipt] = {}
 
     def set_navigation_incident_capture(self, capture: object | None) -> None:
         """Attach/detach the passive navigation recorder."""
@@ -93,14 +107,25 @@ class LightOverrideManager:
 
     def mark_manual(
         self, light_id: str, target: Optional[dict] = None, *, acknowledged_owner_manual: bool = False,
+        individual_timeout_hours: int | None = None, linked_owner_request: bool = False,
+        preflight_on: bool = False,
     ) -> None:
         """Mark a light as manually adjusted — protects it from automation.
 
         Per-light overrides are cleared on the next explicit mode change
         (manual override set/cleared) so automation resumes naturally.
         """
+        prior_stamp = self._st.manual_light_overrides.get(light_id)
+        prior_request = self._manual_requests.pop(light_id, None)
         self._notify_authority([light_id], acknowledged_owner_manual=acknowledged_owner_manual)
-        self._st.manual_light_overrides[light_id] = self._clock.utc_now().astimezone(TZ)
+        now = self._clock.utc_now().astimezone(TZ)
+        if individual_timeout_hours is not None and self.transit_expired(light_id, now):
+            # Publish retirement together with the manual stamp. Pruning
+            # earlier would revoke in-flight intent, including sibling lamps.
+            self._st.transit_light_overrides.pop(light_id)
+            self._st.transit_light_targets.pop(light_id, None)
+            self._transit_owners.pop(light_id, None)
+        self._st.manual_light_overrides[light_id] = now
         if target is not None:
             normalized = {
                 key: value
@@ -108,9 +133,97 @@ class LightOverrideManager:
                 if key in {"on", "bri", "hue", "sat", "ct"}
                 and value is not None
             }
-            base = self._st.last_applied_per_light.get(light_id, {})
-            self._st.manual_light_targets[light_id] = {**base, **normalized}
+            if individual_timeout_hours is not None:
+                # Only acknowledged manual intent is replayable. Neither
+                # automation's cache nor a preflight read grants power.
+                base = {}
+                if (
+                    prior_request is not None and prior_request.stamp is prior_stamp
+                    and prior_request.target is self._st.manual_light_targets.get(light_id)
+                ):
+                    elapsed = now.astimezone(timezone.utc) - prior_stamp.astimezone(timezone.utc)
+                    cutoff = timedelta(hours=individual_timeout_hours)
+                    if timedelta(0) <= elapsed <= cutoff and (
+                        prior_request.individual or now - prior_stamp <= cutoff
+                    ):
+                        base.update(prior_request.explicit)
+                        # A power-free edit cannot revive an earlier On when
+                        # this lamp was dark or unconfirmed at preflight.
+                        # Explicit power in the new command still wins below.
+                        if base.get("on") is True and not preflight_on:
+                            base.pop("on")
+                if "ct" in normalized:
+                    base.pop("hue", None)
+                    base.pop("sat", None)
+                elif "hue" in normalized or "sat" in normalized:
+                    base.pop("ct", None)
+            else:
+                base = self._st.last_applied_per_light.get(light_id, {})
+            saved = {**base, **normalized}
+            self._st.manual_light_targets[light_id] = saved
+            # A scene snapshot, service mark or bulk write protects its own
+            # target but is not an owner request for the next individual edit.
+            individual = individual_timeout_hours is not None
+            if individual or linked_owner_request:
+                explicit = saved.copy() if individual else normalized
+                self._manual_requests[light_id] = _ManualReceipt(now, saved, explicit, individual)
         logger.info(f"Light {light_id} marked as manually overridden")
+
+    def guard_manual_receipt(
+        self, light_id: str, command: dict, *, individual_fixture: bool, preflight_on: bool,
+    ) -> Callable[[], bool]:
+        """Capture exactly which receipt and cache a failed write could contradict."""
+        state = self._st
+        stamp = state.manual_light_overrides.get(light_id)
+        target = state.manual_light_targets.get(light_id)
+        request = self._manual_requests.get(light_id)
+        cache = state.last_applied_per_light.get(light_id)
+
+        def retire_uncertain_fields() -> bool:
+            same_receipt = (
+                state.manual_light_overrides.get(light_id) is stamp
+                and state.manual_light_targets.get(light_id) is target
+                and self._manual_requests.get(light_id) is request
+            )
+            if same_receipt and target:
+                disputed = {key for key in target if key in command and target[key] != command[key]}
+                # An uncertain On cannot confirm a prior On contradicted by
+                # preflight, even if the bridge acknowledged other fields.
+                if individual_fixture and not preflight_on and target.get("on") is True:
+                    disputed.add("on")
+                if "ct" in command:
+                    disputed.update({"hue", "sat"} & target.keys())
+                elif "hue" in command or "sat" in command:
+                    disputed.update({"ct"} & target.keys())
+                if disputed:
+                    # Bulk, linked and generic writes keep their existing
+                    # targets. Only subsequent individual edits consult the
+                    # private record of still-confirmed explicit fields.
+                    saved = target
+                    if individual_fixture:
+                        saved = {k: v for k, v in target.items() if k not in disputed}
+                        if saved:
+                            state.manual_light_targets[light_id] = saved
+                        else:
+                            # A targetless stamp remains protected from restore.
+                            state.manual_light_targets.pop(light_id)
+                    if request is not None and request.stamp is stamp and request.target is target:
+                        explicit = {k: v for k, v in request.explicit.items() if k not in disputed}
+                        self._manual_requests[light_id] = _ManualReceipt(
+                            stamp, saved or None, explicit, request.individual,
+                        )
+            if not individual_fixture:
+                return True  # Preserve ordinary ambiguous-write cache handling.
+            if same_receipt:
+                return state.last_applied_per_light.get(light_id) is cache
+            # Expiry or a new stamp can retire the receipt while leaving
+            # its old cache behind. Drop only the exact pre-write cache,
+            # without invalidating the new owner or any replacement cache.
+            if cache is not None and state.last_applied_per_light.get(light_id) is cache:
+                state.last_applied_per_light.pop(light_id)
+            return False
+
+        return retire_uncertain_fields
 
     def clear_manual_stamps(self) -> None:
         """Clear all per-light manual overrides."""
@@ -121,6 +234,7 @@ class LightOverrideManager:
             )
             self._st.manual_light_overrides.clear()
             self._st.manual_light_targets.clear()
+            self._manual_requests.clear()
 
     def expire_manual_stamps(self, now: datetime, timeout_hours: int) -> bool:
         """Expire stale per-light overrides (same window as the mode-level
@@ -130,14 +244,24 @@ class LightOverrideManager:
         if not self._st.manual_light_overrides:
             return False
         cutoff = timedelta(hours=timeout_hours)
-        expired = [
-            lid for lid, ts in self._st.manual_light_overrides.items()
-            if now - ts > cutoff
-        ]
+        now_utc = now.astimezone(timezone.utc)
+        expired = []
+        for lid, stamp in self._st.manual_light_overrides.items():
+            receipt = self._manual_requests.get(lid)
+            # Resolve elapsed time only for this exact individual hold,
+            # including one that lost its replay target on an uncertain ACK.
+            if receipt is not None and receipt.individual and receipt.stamp is stamp:
+                age = now_utc - stamp.astimezone(timezone.utc)
+            else:
+                age = now - stamp
+            if age > cutoff:
+                expired.append(lid)
         for lid in expired:
-            self._notify_authority([lid])
+            if self._transition_boundary is not None:
+                self._transition_boundary.authority._record_override_expiry(lid)
             del self._st.manual_light_overrides[lid]
             self._st.manual_light_targets.pop(lid, None)
+            self._manual_requests.pop(lid, None)
             logger.info(
                 f"Per-light override on light {lid} expired "
                 f"after {timeout_hours}h"
@@ -176,6 +300,11 @@ class LightOverrideManager:
 
     # ── Transit / desk-exit / corridor lifecycle ────────────────────────
 
+    def transit_expired(self, light_id: str, now: datetime | None = None) -> bool:
+        """Inspect a single hold without publishing any generation change."""
+        deadline = self._st.transit_light_overrides.get(light_id)
+        return deadline is not None and deadline <= (now.astimezone(timezone.utc) if now else self._clock.utc_now())
+
     def prune_expired_transit(self) -> None:
         """Remove transit overrides whose deadline has passed.
 
@@ -190,7 +319,8 @@ class LightOverrideManager:
             if deadline <= now
         ]
         for lid in expired:
-            self._notify_authority([lid])
+            if self._transition_boundary is not None:
+                self._transition_boundary.authority._record_override_expiry(lid)
             del self._st.transit_light_overrides[lid]
             self._transit_owners.pop(lid, None)
             self._st.transit_light_targets.pop(lid, None)

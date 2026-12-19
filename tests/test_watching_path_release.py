@@ -764,7 +764,7 @@ async def test_phone_off_queued_across_a_continuous_pause(trip, monkeypatch, cha
     assert calls == ([(2, {"on": False})] if change == "same" else [])
     if change == "same":
         assert sync.held_owned_light_ids() == {"5"}
-        assert engine._state.manual_light_targets["2"]["on"] is False
+        assert engine._state.manual_light_targets["2"] == {"on": False}
 
 
 @pytest.mark.parametrize("reports", [2, 3])
