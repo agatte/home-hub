@@ -45,9 +45,10 @@ test('actual drag handlers preview motion and cancel without sending', () => {
   const result = runInNewContext(`
     let light = { light_id: '3', reachable: true, on: true, bri: 50 };
     let commandPending = false, controlUnavailable = false, dragging = false, activePointerId = null;
-    let dragStartX = 0, didDrag = false, dragPowerRequested = false, pendingBri = null, optimisticBri = null;
+    let dragStartX = 0, didDrag = false, dragOrigin = null, pendingBri = null, optimisticBri = null;
     let throttleTimer = null, pendingState = null, writes = 0;
     const DRAG_THRESHOLD_PX = 4;
+    const individualFixture = true, linkedIds = [];
     const cardEl = { setPointerCapture(){}, releasePointerCapture(){}, getBoundingClientRect(){ return {left:0,width:100} } };
     function clampedBriFromX(x) { return Math.round(x * 2) }
     function flushBrightness() { writes++ }

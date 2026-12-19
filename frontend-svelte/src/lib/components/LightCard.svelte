@@ -140,12 +140,23 @@
   let activePointerId = null
   let dragStartX = 0
   let didDrag = false
-  let dragPowerRequested = false
+  /** @type {{ lightId: string, on: boolean } | null} */
+  let dragOrigin = null
   /** @type {number | null} */
   let pendingBri = null
   /** @type {number | null} */
   let optimisticBri = null
   const DRAG_THRESHOLD_PX = 4
+
+  // A dimming gesture must never become a request to switch a light back on.
+  // Cancel as soon as the original individual control changes, even if it returns.
+  $: if (dragOrigin && activePointerId !== null && (
+    !individualFixture || linkedIds.length > 0 || !light.reachable ||
+    commandPending || controlUnavailable ||
+    light.light_id !== dragOrigin.lightId || light.on !== dragOrigin.on
+  )) {
+    onPointerCancel({ pointerId: activePointerId })
+  }
 
   /** @param {number} clientX */
   function clampedBriFromX(clientX) {
@@ -167,7 +178,9 @@
     activePointerId = e.pointerId
     dragging = true
     didDrag = false
-    dragPowerRequested = false
+    dragOrigin = individualFixture && linkedIds.length === 0
+      ? { lightId: light.light_id, on: light.on }
+      : null
     dragStartX = e.clientX
     pendingBri = clampedBriFromX(e.clientX)
     optimisticBri = pendingBri
@@ -193,6 +206,7 @@
     const wasDrag = didDrag
     dragging = false
     activePointerId = null
+    dragOrigin = null
     didDrag = false
     pendingBri = null
     if (wasDrag && finalBri != null) {
@@ -202,7 +216,7 @@
     setTimeout(() => { optimisticBri = null }, 50)
   }
 
-  /** @param {PointerEvent} e */
+  /** @param {{pointerId: number}} e */
   function onPointerCancel(e) {
     if (!dragging || e.pointerId !== activePointerId) return
     try { cardEl?.releasePointerCapture(e.pointerId) } catch { /* ignore */ }
@@ -215,7 +229,7 @@
     dragging = false
     activePointerId = null
     didDrag = false
-    dragPowerRequested = false
+    dragOrigin = null
     pendingBri = null
     optimisticBri = null
   }

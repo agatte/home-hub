@@ -22,6 +22,69 @@ beforeEach(() => {
   lightCommandResults.set({})
 })
 
+describe('Individual brightness gestures', () => {
+  function report(on) {
+    lights.update(prev => ({ ...prev, '2': fixture('2', on) }))
+  }
+
+  function startDrag() {
+    const surface = screen.getByRole('button', { name: /Fixture 2 \(/ })
+    surface.setPointerCapture = vi.fn()
+    surface.releasePointerCapture = vi.fn()
+    surface.getBoundingClientRect = () => new DOMRect(0, 0, 253, 40)
+    const touch = (type, clientX) => surface.dispatchEvent(Object.assign(
+      new Event(type, { bubbles: true, cancelable: true }),
+      { pointerId: 8, pointerType: 'touch', clientX },
+    ))
+    touch('pointerdown', 175)
+    touch('pointermove', 3)
+    expect(setLight).not.toHaveBeenCalled()
+    return () => touch('pointerup', 3)
+  }
+
+  it('cancels a dim if the light turns off and allows a fresh drag from off', async () => {
+    report(true)
+    render(RoomControls, { room: 'bedroom', id: 'individual-dim' })
+    const release = startDrag()
+    report(false)
+    await tick()
+    release()
+    expect(setLight).not.toHaveBeenCalled()
+
+    const releaseFresh = startDrag()
+    releaseFresh()
+    expect(vi.mocked(setLight).mock.calls).toEqual([
+      ['2', { on: true, bri: 4 }, { optimistic: false, individualFixture: true }],
+    ])
+  })
+
+  it.each(['power', 'pending'])('does not revive a drag after a temporary %s change', async change => {
+    report(true)
+    render(RoomControls, { room: 'bedroom', id: 'interrupted-dim' })
+    const release = startDrag()
+    if (change === 'power') report(false)
+    else lightCommandResults.set({ '2': { status: 'pending', commandId: 'other' } })
+    await tick()
+    report(true)
+    lightCommandResults.set({})
+    await tick()
+    release()
+    expect(setLight).not.toHaveBeenCalled()
+  })
+
+  it('sends only brightness if the light stays on across status updates', async () => {
+    report(true)
+    render(RoomControls, { room: 'bedroom', id: 'stable-dim' })
+    const release = startDrag()
+    lights.update(prev => ({ ...prev, '2': { ...prev['2'], bri: 61 } }))
+    await tick()
+    release()
+    expect(vi.mocked(setLight).mock.calls).toEqual([
+      ['2', { bri: 4 }, { optimistic: false, individualFixture: true }],
+    ])
+  })
+})
+
 describe('Kitchen pair power', () => {
   it('sends exactly two separately guarded requests only on deliberate action', async () => {
     render(RoomControls, { room: 'kitchen', id: 'test-kitchen' })

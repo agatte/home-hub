@@ -14,7 +14,7 @@ function simulateCancel({ queued = false } = {}) {
     let dragging = true
     let activePointerId = 7
     let didDrag = true
-    let dragPowerRequested = true
+    let dragOrigin = { lightId: '3', on: false }
     let pendingBri = 210
     let optimisticBri = 210
     let pendingState = ${queued ? '{ bri: 210 }' : 'null'}
@@ -25,7 +25,7 @@ function simulateCancel({ queued = false } = {}) {
     function fanout() { writes++ }
     ${fn}
     onPointerCancel({ pointerId: 7 });
-    ({ dragging, activePointerId, didDrag, dragPowerRequested,
+    ({ dragging, activePointerId, didDrag, dragOrigin,
        pendingBri, optimisticBri, pendingState, throttleTimer, canceledTimers, writes })
   `)
 }
@@ -36,6 +36,7 @@ test('cancelled dragged inline slider discards preview without a light write', (
   const x = simulateCancel()
   assert.equal(x.writes, 0)
   assert.equal(x.dragging, false)
+  assert.equal(x.dragOrigin, null)
   assert.equal(x.activePointerId, null)
   assert.equal(x.pendingBri, null)
   assert.equal(x.optimisticBri, null)
