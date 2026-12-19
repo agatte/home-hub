@@ -241,6 +241,7 @@ async def dispatch_manual_light(
             ):
                 logger.info("Manual light unavailable: fixture=%s reason=fixture_not_ready", light_id)
                 return ManualLightDispatch("unavailable")
+            preflight_on = before.get("on") is True
             if ordered_power is True and not await engine.recheck_manual_relight_power():
                 logger.info("Manual light guard denied: fixture=%s reason=power_recheck_failed", light_id)
                 return ManualLightDispatch("denied")
@@ -249,7 +250,7 @@ async def dispatch_manual_light(
             attempted = False
             capture = getattr(getattr(engine, "_overrides", None), "guard_manual_receipt", None)
             retire = (
-                capture(light_id, state, individual_fixture=external_off_target is not None)
+                capture(light_id, state, individual_fixture=external_off_target is not None, preflight_on=preflight_on)
                 if callable(capture) else None
             )
 
@@ -297,7 +298,9 @@ async def dispatch_manual_light(
             try:
                 ack_options = {"acknowledged_owner_manual": True} if accepted and ordered_owner else {}
                 if external_off_target is not None:
-                    engine.mark_light_manual(light_id, state, individual_fixture=True, **ack_options)
+                    engine.mark_light_manual(
+                        light_id, state, individual_fixture=True, preflight_on=preflight_on, **ack_options,
+                    )
                 elif owner_takeover and context_valid is not None:
                     # A linked owner's explicit fields can inform a later
                     # individual edit, without gaining individual authority.

@@ -5441,7 +5441,7 @@ class AutomationEngine:
 
     def mark_light_manual(
         self, light_id: str, target: Optional[dict] = None, *, acknowledged_owner_manual: bool = False,
-        individual_fixture: bool = False, linked_owner_request: bool = False,
+        individual_fixture: bool = False, linked_owner_request: bool = False, preflight_on: bool = False,
     ) -> None:
         """Mark a light as manually adjusted — protects it from automation.
 
@@ -5451,7 +5451,7 @@ class AutomationEngine:
         self._overrides.mark_manual(
             light_id, target, acknowledged_owner_manual=acknowledged_owner_manual,
             individual_timeout_hours=self._override_timeout_hours if individual_fixture else None,
-            linked_owner_request=linked_owner_request,
+            linked_owner_request=linked_owner_request, preflight_on=preflight_on,
         )
 
     def _clear_per_light_overrides(self) -> None:

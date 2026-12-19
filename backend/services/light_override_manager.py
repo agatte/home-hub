@@ -108,6 +108,7 @@ class LightOverrideManager:
     def mark_manual(
         self, light_id: str, target: Optional[dict] = None, *, acknowledged_owner_manual: bool = False,
         individual_timeout_hours: int | None = None, linked_owner_request: bool = False,
+        preflight_on: bool = False,
     ) -> None:
         """Mark a light as manually adjusted — protects it from automation.
 
@@ -146,6 +147,11 @@ class LightOverrideManager:
                         prior_request.individual or now - prior_stamp <= cutoff
                     ):
                         base.update(prior_request.explicit)
+                        # A power-free edit cannot revive an earlier On when
+                        # this lamp was dark or unconfirmed at preflight.
+                        # Explicit power in the new command still wins below.
+                        if base.get("on") is True and not preflight_on:
+                            base.pop("on")
                 if "ct" in normalized:
                     base.pop("hue", None)
                     base.pop("sat", None)
@@ -164,7 +170,7 @@ class LightOverrideManager:
         logger.info(f"Light {light_id} marked as manually overridden")
 
     def guard_manual_receipt(
-        self, light_id: str, command: dict, *, individual_fixture: bool,
+        self, light_id: str, command: dict, *, individual_fixture: bool, preflight_on: bool,
     ) -> Callable[[], bool]:
         """Capture exactly which receipt and cache a failed write could contradict."""
         state = self._st
@@ -181,6 +187,10 @@ class LightOverrideManager:
             )
             if same_receipt and target:
                 disputed = {key for key in target if key in command and target[key] != command[key]}
+                # The adapter may have applied a power-free request despite
+                # losing the reply. Do not leave its contradicted On replayable.
+                if individual_fixture and not preflight_on and "on" not in command and target.get("on") is True:
+                    disputed.add("on")
                 if "ct" in command:
                     disputed.update({"hue", "sat"} & target.keys())
                 elif "hue" in command or "sat" in command:
