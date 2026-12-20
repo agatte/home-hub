@@ -10,6 +10,15 @@ export const hexColor = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.
 export const usableColor = value => hexColor(value) && value !== '#000000'
 export const validLevel = value => Number.isInteger(value) && value >= 1 && value <= 100
 
+// An unavailable bridge never supplies discovery or control authority. This
+// distinct receipt is good only for releasing an existing HomeHub assignment.
+export function unavailableLink(report) {
+  return report?.status === 'unavailable' && typeof report.secure === 'boolean' && report.missing === false &&
+    Array.isArray(report.fixtures) && !report.fixtures.length &&
+    typeof report.unlink_token === 'string' && /^[a-f0-9]{64}$/.test(report.unlink_token)
+    ? { token: report.unlink_token } : null
+}
+
 /** @param {HueFixture} fixture */
 export const stopLimit = fixture => Math.min(5, fixture.max_points)
 
