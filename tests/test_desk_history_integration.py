@@ -36,15 +36,20 @@ async def test_game_day_history_without_an_open_monitor(rig, monkeypatch, tmp_pa
     start = datetime.now(timezone.utc) - timedelta(seconds=1)
     recorder = DeskHistory(app.state, path=tmp_path / "history.sqlite3")
     app.state.desk_history = recorder
+    # The new SQLite file can exist before its first schema transaction commits.
+    saved_once = asyncio.Event()
+    save = recorder._save
+
+    async def signal_save(engine, snapshot):
+        await save(engine, snapshot)
+        saved_once.set()
+
+    monkeypatch.setattr(recorder, "_save", signal_save)
     task = asyncio.create_task(recorder.run(app.state))
     try:
-        async with asyncio.timeout(8):
-            while True:
-                end = datetime.now(timezone.utc)
-                rows = await recorder.history(start, end, 1)
-                if rows:
-                    break
-                await asyncio.sleep(.05)
+        await asyncio.wait_for(saved_once.wait(), timeout=8)
+        end = datetime.now(timezone.utc)
+        assert await recorder.history(start, end, 1)
         transport = httpx.ASGITransport(app=app)
         route = "/api/diagnostics/desk/"
         async with httpx.AsyncClient(transport=transport, base_url="https://192.0.2.1:8443",

@@ -81,7 +81,7 @@ async def test_qualified_desk_power_then_color_only(desk, mode, hour, ceiling, l
     lamp, color, _ = desk.adapter.calls[-1]
     assert lamp is desk.binding and "on" not in color
     assert color["gradient"] == ("#D16629", "#8C3822", "#4B37D2")
-    assert low <= color["bri"] <= high
+    assert (107 if mode == "gaming" and hour == 14 else low) <= color["bri"] <= high
     assert before == desk.engine._last_applied_per_light
     assert desk.binding.light_id not in ALL_LIGHT_IDS
     assert capture(desk) is None  # No rapid second submission.
@@ -453,10 +453,13 @@ async def test_stale_handback_cannot_dark_new_owner(desk, owner):
 @pytest.mark.parametrize("period,low,high", [
     ("day", 89, 140), ("evening", 51, 89), ("night", 30, 56), ("late_night", 20, 38),
 ])
-def test_media_bounds_respect_dimming_and_dark_scenes(period, low, high):
-    bounds = _media_bounds(period, 1)
-    assert bounds == (low, high) == _media_bounds(period, 1.5)
-    assert _media_bounds(period, .5) == (round(low / 2), round(high / 2))
+@pytest.mark.parametrize("mode", ["gaming", "watching"])
+def test_media_bounds_respect_dimming_and_dark_scenes(period, low, high, mode):
+    if period == "day" and mode == "gaming":
+        low = 107
+    bounds = _media_bounds(period, 1, mode=mode)
+    assert bounds == (low, high) == _media_bounds(period, 1.5, mode=mode)
+    assert _media_bounds(period, .5, mode=mode) == (round(low / 2), round(high / 2))
     for channel, expected in [(0, low), (255, high)]:
         bands = ((channel,) * 3,) * 5
         state = _palette(bands, 5, bounds, {})

@@ -96,7 +96,9 @@ async def test_schedule_keeps_room_and_only_borrows_desk(game, mode, title, sche
     result = await receive_screen_color(frame(mode), game.request)
     assert result["applied"] and result["gradient_applied"]
     color = game.adapter.calls[-1][1]
-    assert "on" not in color and "gradient" in color and 89 <= color["bri"] <= 140
+    assert "on" not in color and "gradient" in color
+    # First frame ramps from the quiet baseline to the active daytime floor.
+    assert color["bri"] == (107 if mode == "gaming" else 89)
     game.hue.set_light.assert_not_awaited()
     # Frame loss is independent of media/Desk loss. Settle without replaying power.
     role = engine._bedroom_gradient
