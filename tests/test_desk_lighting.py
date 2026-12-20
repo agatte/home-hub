@@ -80,7 +80,8 @@ async def test_qualified_desk_power_then_color_only(desk, mode, hour, ceiling, l
     assert len(desk.adapter.calls) == 2
     lamp, color, _ = desk.adapter.calls[-1]
     assert lamp is desk.binding and "on" not in color
-    assert color["gradient"] == ("#D16629", "#8C3822", "#4B37D2")
+    expected = ("#D15915", "#8C2B12", "#2D15D2") if mode == "gaming" else ("#D16629", "#8C3822", "#4B37D2")
+    assert color["gradient"] == expected
     if mode == "gaming":
         low, high = {14: (107, 140), 19: (81, 114)}.get(hour, (low, high))
     assert low <= color["bri"] <= high
@@ -488,3 +489,20 @@ async def test_sunday_desk_support_through_dark_frame(desk, mode, hour, shade, g
     assert await capture(desk, bands=((0, 0, 0),) * 3)()
     state = desk.engine._last_applied_per_light
     assert (state["2"]["bri"], state["5"]["bri"]) == (shade, glass)
+
+
+def test_gaming_color_gain_by_band_preserves_dimmer_and_smoothing():
+    bands = ((160, 120, 200), (100, 150, 200), (100, 200, 150), (200, 150, 100))
+    video = _palette(bands, 5, (81, 114), {})
+    game = _palette(bands, 5, (81, 114), {}, gaming=True)
+    assert game["gradient"] == ("#C88E55", "#3CC882", "#3C82C8", "#8C50C8")
+    assert game["bri"] == video["bri"]
+    assert _palette(bands, 5, (81, 114), game, gaming=True) == game
+    fade = _palette(bands[::-1], 5, (81, 114), game, gaming=True)
+    for old, new in zip(game["gradient"], fade["gradient"]):
+        assert max(abs(a - b) for a, b in zip(bytes.fromhex(old[1:]), bytes.fromhex(new[1:]))) <= 56
+
+
+def test_gaming_color_leaves_neutrals_vivid_and_near_black_alone():
+    bands = ((255, 255, 255), (205, 211, 225), (0, 0, 255), (8, 17, 0), (24, 28, 21))
+    assert _palette(bands, 5, (81, 114), {}, gaming=True) == _palette(bands, 5, (81, 114), {})
