@@ -748,6 +748,8 @@ async def set_override(override: ManualOverride, request: Request) -> dict:
     remote = getattr(request.client, "host", None) or "unknown"
     caller = source_from_request(request, fallback=f"api:{remote}")
     if override.mode == "auto":
+        # Keep the original enrollment through the later Home reapply.
+        accent_epoch = engine.bedroom_gradient_epoch if hasattr(type(engine), "bedroom_gradient_epoch") else None
         await engine.clear_override(
             source=caller,
             user_requested_auto=True,
@@ -758,7 +760,8 @@ async def set_override(override: ManualOverride, request: Request) -> dict:
         away_manager = getattr(request.app.state, "away_manager", None)
         if away_manager is not None:
             try:
-                await away_manager.reacquire_home_after_auto(source=caller)
+                lighting = {"accent_epoch": accent_epoch} if accent_epoch is not None else {}
+                await away_manager.reacquire_home_after_auto(source=caller, **lighting)
             except Exception:
                 logger.exception(
                     "Auto override cleared but Home reacquisition check failed"
