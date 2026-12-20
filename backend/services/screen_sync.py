@@ -445,9 +445,9 @@ def _leased_frame(method):
         light_id = bound.arguments["light_id"]
         if light_id not in self._targets:
             return False
-        evening_ct = (method.__name__ == "apply_watching_daylight"
-                      and bound.arguments.get("period") == "evening")
-        if (evening_ct and self._authority_validator is not None
+        desk_ct = (method.__name__ == "apply_watching_daylight"
+                      and bound.arguments.get("period") in DESK_WATCHING_FILL)
+        if (desk_ct and self._authority_validator is not None
             and (physical_acceptance is None or not callable(desk_ct_claim_current))):
             return False
         if sequence is None:
@@ -543,7 +543,7 @@ def _leased_frame(method):
                 nonlocal lease
                 lease = authority.issue("screen_sync_ack", [light_id])
 
-            desk_target_guard = desk_ct_claim_current if evening_ct else None
+            desk_target_guard = desk_ct_claim_current if desk_ct else None
             token = self._frame_guard.set((
                 eligible, refresh_lease, method.__name__, desk_neutral_page,
                 gaming_comfort, desk_target_guard,
@@ -1385,7 +1385,7 @@ class ScreenSyncService:
         base_bri = int(base.get("bri", 70))
         if light_id == "2" and zone == "desk":
             base_bri = max(base_bri, WATCHING_DAYLIGHT_DESK_L2_BASE if period == "day"
-                           else DESK_WATCHING_FILL["evening"])
+                           else DESK_WATCHING_FILL[period])
 
         weather_mult = get_functional_weather_multiplier(
             "watching", period, weather_condition,
@@ -1407,8 +1407,8 @@ class ScreenSyncService:
             "watching", light_id, zone=zone, posture=posture, period=period,
             lux_multiplier=1.0, weather_condition=None,
         )
-        if period == "evening" and light_id == "2":
-            floor = max(floor, DESK_WATCHING_FILL["evening"])
+        if period in DESK_WATCHING_FILL and light_id == "2":
+            floor = max(floor, DESK_WATCHING_FILL[period])
         # Explicit ceilings outrank comfort floors, including when they cross.
         bri = min(cap, max(floor, bri))
 
@@ -1427,17 +1427,19 @@ class ScreenSyncService:
         weather_condition: Optional[str] = None,
         handoff_progress: Optional[float] = None,
     ) -> bool:
-        """Apply daytime or physically qualified evening Desk Watching in CT.
+        """Apply daytime or physically qualified Desk Watching in CT.
 
         Daytime video should not repaint the desk lamps from screen RGB.  The
         canonical Watching/day CT remains the visual anchor while bedroom lux
         and functional weather determine useful brightness.  L2 (fabric shade)
         may lift in a dim room; L5 (clear housing) may dim in bright daylight
-        but never lifts above its canonical period level. Qualified evening
+        but never lifts above its canonical period level. Qualified after-dark
         Desk uses the authored warm CT and existing diffuse fill floor; the
         route supplies the same immutable physical receipt for both lamps.
         """
-        if period not in {"day", "evening"} or (period == "evening" and (source != "desktop" or zone != "desk")):
+        if period != "day" and (
+            period not in DESK_WATCHING_FILL or source != "desktop" or zone != "desk"
+        ):
             return False
         if light_id not in self._targets:
             return False

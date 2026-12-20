@@ -67,6 +67,7 @@ GAME_PROCESSES: set[str] = {
     "planetzoo.exe",
     # Rust (Facepunch Studios) — via Steam
     "rustclient.exe",
+    "valheim.exe",
     # Epic / launchers (only count if a game is also running)
     # Not included: epicgameslauncher.exe, steam.exe (launcher != gaming)
 }
@@ -302,6 +303,8 @@ WORK_PROCESSES: set[str] = {
     "wsl.exe",           # Windows Subsystem for Linux
     "code.exe",          # VS Code
     "cursor.exe",        # Cursor IDE
+    "chatgpt.exe",
+    "codex.exe",
     "claude.exe",        # Claude Code
     "devenv.exe",        # Visual Studio
     "sublime_text.exe",
