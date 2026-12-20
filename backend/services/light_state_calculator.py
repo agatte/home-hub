@@ -1933,6 +1933,10 @@ def get_fixture_comfort_brightness_ceiling(
         desk_cap = DESK_L5_COMFORT_CEILING.get(period)
         if desk_cap is not None:
             ceilings.append(desk_cap)
+        # Reduce wall wash from the glass lamp during bright Gaming periods.
+        # The shaded lamp keeps the room usable through dark scenes.
+        if mode == "gaming" and period in ("day", "evening"):
+            ceilings.append(56 if period == "day" else 46)
 
     if mode == "watching" and period == "day":
         canonical = ACTIVITY_LIGHT_STATES["watching"]["day"]["5"].get("bri")

@@ -162,7 +162,7 @@ async def test_monitor_report_to_linked_gradient(desk_fill_rig, mode):
         assert result.get("gradient_applied") is True, result
         assert len(adapter.calls) == start + 1
         command = adapter.calls[-1][1]
-        assert "on" not in command and 0 < command["bri"] <= 38
+        assert "on" not in command and 30 <= command["bri"] <= 56
         lower, upper = [bytes.fromhex(c[1:]) for c in command["gradient"]]
         assert lower[0] > lower[2] and upper[2] > upper[0]
         for lid in ("2", "5"):

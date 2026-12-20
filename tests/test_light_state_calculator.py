@@ -182,7 +182,7 @@ class TestDeskFixtureComfortInvariant:
         out = enforce_fixture_comfort_invariants(
             resolved.state, "gaming", "day", "desk",
         )
-        assert out["5"]["bri"] == 90
+        assert out["5"]["bri"] == 56
         assert out["2"]["bri"] == resolved.state["2"]["bri"]
 
 

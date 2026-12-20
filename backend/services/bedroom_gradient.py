@@ -89,6 +89,18 @@ def _desk_ceiling(period, multiplier):
     return max(1, min(ceiling, round(ceiling * multiplier)))
 
 
+# Only fresh media gets the wider range. Static activation, Working and
+# stale-frame fallback retain the quiet Desk levels. Percentages on 1..254
+# are 35–55, 20–35, 12–22 and 8–15 in schedule order.
+_MEDIA_BOUNDS = ((89, 140), (51, 89), (30, 56), (20, 38))
+
+
+def _media_bounds(period, multiplier):
+    low, high = _MEDIA_BOUNDS[_PERIODS[period]]
+    scale = max(0, min(1, multiplier))
+    return max(1, round(low * scale)), max(1, round(high * scale))
+
+
 def _valid_bands(bands):
     return type(bands) is tuple and 2 <= len(bands) <= 5 and all(
         type(rgb) is tuple and len(rgb) == 3
@@ -97,7 +109,7 @@ def _valid_bands(bands):
     )
 
 
-def _palette(bands, capacity, ceiling, prior):
+def _palette(bands, capacity, bounds, prior):
     """Fit top-down screen bands to the actual lamp. Its last stop is upper."""
     count = min(len(bands), capacity)
     stops = []
@@ -114,11 +126,12 @@ def _palette(bands, capacity, ceiling, prior):
             color = tuple(a + max(-56, min(56, round((b - a) * .45))) for a, b in zip(old, color))
         stops.append("#%02X%02X%02X" % color)
 
-    goal = round(ceiling * (.6 + .4 * luminance / (count * 255)))
+    floor, ceiling = bounds
+    goal = round(floor + (ceiling - floor) * luminance / (count * 255))
     baseline = prior.get("bri", goal)
-    level = max(1, min(ceiling, baseline + max(-4, min(4, goal - baseline))))
+    level = max(floor, min(ceiling, baseline + max(-4, min(4, goal - baseline))))
     if ("on" not in prior and len(previous) == count and abs(level - baseline) <= 1
-            and baseline <= ceiling and all(
+            and floor <= baseline <= ceiling and all(
                 abs(a - b) < 8 for x, y in zip(previous, stops)
                 for a, b in zip(bytes.fromhex(x[1:]), bytes.fromhex(y[1:]))
             )):
@@ -513,16 +526,16 @@ class BedroomGradient:
         guard = self._bounded_guard(physical, period, accepted_at)
         lid = fixture.binding.light_id
         lease = self.boundary.authority.issue("bedroom_gradient_frame", [lid])
-        ceiling = _desk_ceiling(period, engine._mode_brightness.get(mode, 1.0))
+        bounds = _media_bounds(period, engine._mode_brightness.get(mode, 1.0))
         prior = previous.command if not previous.release_only and previous.period == period else {}
-        state = _palette(bands, fixture.binding.max_points, ceiling, prior)
+        state = _palette(bands, fixture.binding.max_points, bounds, prior)
         used = False
 
         def allowed():
             return (
                 accepted_at <= time.monotonic() < cutoff and fixture.pending is ticket
                 and owner == self._owner() and engine._get_time_period() == period
-                and ceiling == _desk_ceiling(period, engine._mode_brightness.get(mode, 1.0))
+                and bounds == _media_bounds(period, engine._mode_brightness.get(mode, 1.0))
                 and _trusted(context_valid) and physical() and self._frame_allowed(fixture, mode)
                 and engine.validate_lighting_lease(lease, expected_mode=mode)
             )
@@ -595,6 +608,9 @@ class BedroomGradient:
         if state["on"]:
             state.pop("on")
             state["bri"] = min(state["bri"], receipt.command["bri"])
+            if receipt.frame_at is not None and desk:
+                # Fade back from daylight levels as gently as a media frame.
+                state["transitiontime"] = max(15, state["transitiontime"])
 
         def allowed():
             return (

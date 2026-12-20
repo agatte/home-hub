@@ -8,7 +8,7 @@ import pytest
 
 from backend.services.automation_constants import SCREEN_SYNC_FRESH_SECONDS
 from backend.services.automation_engine import ProcessSemanticEvidence
-from backend.services.bedroom_gradient import _palette, ambient_state
+from backend.services.bedroom_gradient import _media_bounds, _palette, ambient_state
 from backend.services.light_state_calculator import (
     ACTIVITY_LIGHT_STATES,
     ALL_LIGHT_IDS,
@@ -60,8 +60,10 @@ async def desk():
 
 
 @pytest.mark.parametrize("mode", ["working", "gaming", "watching"])
-@pytest.mark.parametrize("hour,ceiling", [(14, 38), (19, 38), (21, 30), (23, 22)])
-async def test_qualified_desk_power_then_color_only(desk, mode, hour, ceiling):
+@pytest.mark.parametrize("hour,ceiling,low,high", [
+    (14, 38, 89, 140), (19, 38, 51, 89), (21, 30, 30, 56), (23, 22, 20, 38),
+])
+async def test_qualified_desk_power_then_color_only(desk, mode, hour, ceiling, low, high):
     desk.now = desk.now.replace(hour=hour)
     observe(desk)
     report(desk, mode)
@@ -79,7 +81,7 @@ async def test_qualified_desk_power_then_color_only(desk, mode, hour, ceiling):
     lamp, color, _ = desk.adapter.calls[-1]
     assert lamp is desk.binding and "on" not in color
     assert color["gradient"] == ("#D16629", "#8C3822", "#4B37D2")
-    assert 1 <= color["bri"] <= ceiling
+    assert low <= color["bri"] <= high
     assert before == desk.engine._last_applied_per_light
     assert desk.binding.light_id not in ALL_LIGHT_IDS
     assert capture(desk) is None  # No rapid second submission.
@@ -196,11 +198,11 @@ async def test_rejected_frame_preserves_exact_release_not_color(desk, late, hand
 @pytest.mark.parametrize("capacity", range(2, 6))
 def test_fit_to_reported_stops_and_soften_bright_flashes(count, capacity):
     bands = tuple((20 * i, 40, 60) for i in range(1, count + 1))
-    dark = _palette(bands, capacity, 38, {})
+    dark = _palette(bands, capacity, (20, 38), {})
     assert len(dark["gradient"]) == min(count, capacity)
     assert dark["gradient"][0] == "#%02X283C" % (20 * count)
     assert dark["gradient"][-1] == "#14283C"
-    bright = _palette(((255, 255, 255),) * count, capacity, 38, dark)
+    bright = _palette(((255, 255, 255),) * count, capacity, (20, 38), dark)
     assert bright["bri"] - dark["bri"] <= 4
     assert "on" not in bright and 0 < bright["transitiontime"] < 20
     for old, new in zip(dark["gradient"], bright["gradient"]):
@@ -273,6 +275,7 @@ async def test_expired_color_hands_back_at_most_once(desk, monkeypatch, mode, re
     assert len(desk.adapter.calls) == 3
     assert "on" not in desk.adapter.calls[-1][1]
     assert desk.adapter.calls[-1][1]["bri"] <= desk.adapter.calls[-2][1]["bri"]
+    assert desk.adapter.calls[-1][1]["transitiontime"] >= 15
     if result == "success":
         assert role._desk.frame_at is None and role._desk.activated
         assert len(wakes) == 1 and wakes[0] > 0
@@ -400,3 +403,36 @@ async def test_stale_handback_cannot_dark_new_owner(desk, owner):
     observe(desk, "bed")
     await role._settle_desk(retired)
     assert len(desk.adapter.calls) == observed and desk.adapter.reading["on"]
+
+
+@pytest.mark.parametrize("period,low,high", [
+    ("day", 89, 140), ("evening", 51, 89), ("night", 30, 56), ("late_night", 20, 38),
+])
+def test_media_bounds_respect_dimming_and_dark_scenes(period, low, high):
+    bounds = _media_bounds(period, 1)
+    assert bounds == (low, high) == _media_bounds(period, 1.5)
+    assert _media_bounds(period, .5) == (round(low / 2), round(high / 2))
+    for channel, expected in [(0, low), (255, high)]:
+        bands = ((channel,) * 3,) * 5
+        state = _palette(bands, 5, bounds, {})
+        assert state["bri"] == expected
+        assert "on" not in state
+        # Deduplication may not retain an out-of-range prior level.
+        stale = dict(state, bri=expected + (1 if channel else -1))
+        assert _palette(bands, 5, bounds, stale) == state
+
+
+@pytest.mark.parametrize("mode,hour,shade,glass", [
+    ("gaming", 10, 210, 56), ("gaming", 18, 205, 46),
+    ("gaming", 22, 105, 34), ("gaming", 1, 80, 22),
+    ("watching", 10, 160, 70), ("watching", 18, 110, 15),
+    ("watching", 22, 90, 12), ("watching", 1, 70, 12),
+])
+async def test_sunday_desk_support_through_dark_frame(desk, mode, hour, shade, glass):
+    desk.now = desk.now.replace(day=20, hour=hour)
+    observe(desk)
+    report(desk, mode)
+    await desk.apply(mode)
+    assert await capture(desk, bands=((0, 0, 0),) * 3)()
+    state = desk.engine._last_applied_per_light
+    assert (state["2"]["bri"], state["5"]["bri"]) == (shade, glass)
