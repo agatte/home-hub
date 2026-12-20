@@ -1513,3 +1513,94 @@ async def test_dark_observation_forgets_only_the_exact_contradicted_accent_targe
     a.calls.clear()
     await e._check_external_off()
     assert fixture.last_command is current and not a.calls and not room.manual()
+
+
+async def _sleep_room(room, initial, held, source, change="none", timing="submit"):
+    from unittest.mock import patch
+
+    e, a = room.engine, room.adapter
+    e._broadcast_mode = AsyncMock()
+    e._dnd._persist = AsyncMock()
+    e._dnd._broadcast = AsyncMock()
+    await room.apply("working")
+    if held:
+        assert (await room.send({"on": True, "bri": 45})).status == "acknowledged"
+    assert a.reading["on"] is True
+    a.calls.clear()
+    if initial == "dnd":
+        await e.enable_dnd(5)
+    elif initial == "disabled":
+        e.enabled = False
+
+    async def invalidate():
+        if change == "disabled_aba":
+            e.enabled = not e.enabled
+            e.enabled = not e.enabled
+        elif change == "dnd":
+            await e.enable_dnd(10)
+        elif change == "travel":
+            e.arm_away_suppression("travel")
+        elif change == "newer":
+            e._override_mode = "working"
+        elif change == "scene":
+            e._active_scene_override_key = ("sleeping", "evening", "scene", "bridge")
+        elif change == "manual":
+            e._bedroom_gradient.fixture.mark_manual()
+        elif change == "relink":
+            e.bind_bedroom_gradient(None, None)
+            e.bind_bedroom_gradient(room.binding, a)
+
+    check = AsyncMock(side_effect=invalidate)
+    if change != "none":
+        if timing == "persistence":
+            e._persist_override_state = check
+        elif timing == "receipt":
+            a.after_send = check
+        else:
+            a.before_send = check
+    # Run the existing six-lamp sleep fade to completion without a real delay.
+    real_sleep = asyncio.sleep
+
+    async def fast_wait(_):
+        await real_sleep(0)
+
+    with patch("backend.services.automation_engine.asyncio.sleep", fast_wait):
+        await e.set_manual_override("sleeping", source=source)
+        if e._sleep_fade_task is not None:
+            await e._sleep_fade_task
+    if change != "none":
+        check.assert_awaited_once()
+
+
+@pytest.mark.parametrize("initial", ["dnd", "disabled", "none"])
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("source", ["api:test", "watching_sleep_guard"])
+async def test_explicit_sleep_matches_the_six_without_extending_lock_permission(room, initial, held, source):
+    await _sleep_room(room, initial, held, source)
+    explicit = source == "api:test"
+    off = explicit or (initial == "none" and not held)
+    assert room.manual() == (held and not explicit)
+    assert [c[1] for c in room.adapter.calls] == ([{"on": False, "transitiontime": 50}] if off else [])
+    assert room.adapter.reading["on"] is not off
+    if explicit:
+        assert room.engine.current_mode == "sleeping"
+        assert not any(light["on"] for light in room.hue._lights.values())
+        if initial != "none":
+            # The next ordinary composition has no permission from this action.
+            room.adapter.calls.clear()
+            room.engine._bedroom_gradient.fixture.last_command = None
+            await room.engine._apply_mode("sleeping")
+            assert not room.adapter.calls
+
+
+@pytest.mark.parametrize("timing", ["persistence", "submit", "receipt"])
+@pytest.mark.parametrize("initial", ["dnd", "disabled", "none"])
+@pytest.mark.parametrize("change", ["disabled_aba", "dnd", "travel", "newer", "scene", "manual", "relink"])
+async def test_later_owner_or_lock_still_revokes_explicit_sleep(room, timing, initial, change):
+    await _sleep_room(room, initial, False, "api:test", change, timing)
+    # A command already submitted may finish, but a stale reply cannot
+    # establish a deduplication target or take over a manual receipt.
+    assert len(room.adapter.calls) == int(timing == "receipt")
+    if timing == "receipt":
+        assert room.engine._bedroom_gradient.fixture.last_command is None
+    assert room.manual() == (change == "manual")

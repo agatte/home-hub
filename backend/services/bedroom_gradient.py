@@ -349,7 +349,7 @@ class BedroomGradient:
 
         return await settle_lighting_io(release())
 
-    def plan(self, mode, period, physical, *, owner_projection_off=False):
+    def plan(self, mode, period, physical, *, owner_accent_off=False):
         """Capture once before asynchronous room composition. Never adopt a newer fixture."""
         # Independent tasks can inherit context but own their own decision.
         origin = self._decision.get()
@@ -361,7 +361,7 @@ class BedroomGradient:
         state = ambient_state(mode, period, engine._mode_brightness.get(mode, 1.0))
         if state is None:
             return None
-        explicit_off = owner_projection_off and mode == "watching" and state["on"] is False
+        explicit_off = owner_accent_off and mode in {"sleeping", "watching"} and state["on"] is False
 
         def suppressed():
             return engine._lighting_output_suppressed() or (
@@ -371,11 +371,11 @@ class BedroomGradient:
         if suppressed():
             return None
         owner = (engine._mode_transition_revision, engine.current_mode)
-        lease = self.boundary.authority.issue(
-            "bedroom_gradient_owner_projection_off" if explicit_off else
-            "bedroom_gradient_sleep" if mode == "sleeping" else "bedroom_gradient_mode",
-            [fixture.binding.light_id], gaming_apply=True,
-        )
+        if mode == "sleeping":
+            producer = "bedroom_gradient_owner_sleep_off" if explicit_off else "bedroom_gradient_sleep"
+        else:
+            producer = "bedroom_gradient_owner_projection_off" if explicit_off else "bedroom_gradient_mode"
+        lease = self.boundary.authority.issue(producer, [fixture.binding.light_id], gaming_apply=True)
 
         mode_accent_lease.set(lease)
 
