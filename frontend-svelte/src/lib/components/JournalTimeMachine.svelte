@@ -1,5 +1,6 @@
 <script>
   import { onMount } from 'svelte'
+  import JournalDeskLighting from './JournalDeskLighting.svelte'
   import { History, ChevronDown, SkipBack, SkipForward } from 'lucide-svelte'
   import { ownerLockChannelName, ownerLockEvent } from '$lib/quietAtlas/ownerLockEvents.js'
   import { JOURNAL_FEEDS, journalLocalDate, journalMomentTime } from '$lib/quietAtlas/journalMoments.js'
@@ -178,6 +179,9 @@
       </div>
       {#if status}<p class="notice" role="status">{status}</p>{/if}
       {#if warnings.length}<p class="notice">{warnings.join(' · ')}</p>{/if}
+      {#if extra}
+        <JournalDeskLighting {date} {cursor} onDenied={lock}/>
+      {/if}
       {#if count > 1}<p>Same timestamp. Order and cause are unknown.</p>{/if}
 
       {#each [moment.selected, moment.earlier] as groups, index}

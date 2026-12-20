@@ -510,6 +510,7 @@ async def report_activity(report: ActivityReport, request: Request) -> dict:
     if result.get("observed_source") == "process:desktop":
         monitor_for(request.app.state).activity(
             engine, result.get("observation_revision"), _factor_value(report.factors, "foreground_kind"),
+            _factor_value(report.factors, "foreground"),
         )
     await _handle_latitude_streaming_side_effects(report, request, result)
 

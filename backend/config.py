@@ -28,6 +28,7 @@ class Settings(BaseSettings):
 
     # App
     APP_ENV: str = "development"
+    HOME_HUB_DESK_HISTORY_ENABLED: bool = False
     HOME_HUB_SERVER_TLS_CERTFILE: Optional[str] = None
     HOME_HUB_SERVER_TLS_KEYFILE: Optional[str] = None
     HOME_HUB_SERVER_TLS_HOST: str = "127.0.0.1"
@@ -118,6 +119,7 @@ class Settings(BaseSettings):
     HOME_HUB_API_KEY: Optional[str] = None
     HOME_HUB_OWNER_PASSWORD_VERIFIER: Optional[str] = None
     HOME_HUB_OWNER_ALLOWED_ORIGINS: str = ""
+    HOME_HUB_DESK_READ_SHA256: str = ""
     # Comma-separated additional IPs that bypass X-API-Key. Private/LAN
     # addresses are already covered by require_api_key()'s ordinary bypass.
     TRUSTED_LAN_IPS: str = ""
