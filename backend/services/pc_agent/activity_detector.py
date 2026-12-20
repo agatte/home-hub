@@ -114,6 +114,7 @@ SLEEP_IDLE_THRESHOLD = 900  # 15 minutes
 # commits to it. Prevents quick alt-tabs (e.g. peeking at Slack mid-video,
 # running a one-line command mid-YouTube) from churning the lights/music.
 DWELL_DEFAULT = 60.0           # Ordinary transitions need 60s of sustained evidence
+DWELL_ENTER_FOREGROUND_GAME = 10.0
 DWELL_ENTER_WATCHING_PLAYBACK = 10.0  # Strong foreground playback is high-confidence intent
 DWELL_LEAVE_WATCHING_DAY = 90.0   # Loss of playback is weaker evidence; absorb normal pause/tab work
 DWELL_LEAVE_WATCHING_NIGHT = 300.0  # Sticky watching at night (5 min) — no lights flip when running a quick command in bed
@@ -141,6 +142,13 @@ WORKING_BROWSER_TITLE_KEYWORDS: tuple[str, ...] = (
 # Gaming authority requires a foreground game window. A merely-running game
 # is context only; normal detector dwell already provides bounded alt-tab grace.
 # This prevents unrelated browser input from indefinitely refreshing Gaming.
+
+# Steam discovery can include clients and bundled runtimes. These keep
+# their existing classification but never get expedited game entry.
+GAME_ENTRY_EXCLUSIONS = BROWSER_PROCESSES | MEDIA_PROCESSES | WORK_PROCESSES | {
+    "leagueclient.exe", "steam.exe", "steamwebhelper.exe",
+    "riotclientservices.exe", "java.exe", "javaw.exe",
+}
 
 RUNELITE_JAVA_WINDOW_TITLE_RE = re.compile(
     r"^runelite(?:\s*[-–—]\s*.+)?$", re.IGNORECASE
@@ -278,6 +286,8 @@ class _Classification:
     active_game: Optional[str]
     browser_video_title: bool
     browser_playback_status: str
+    # Local dwell identity only. Never include a PID or window title in reports.
+    game_entry_key: Optional[tuple[str, Optional[int]]] = None
     classified_mode: Optional[str] = None
     pending_mode: Optional[str] = None
     pending_dwell_age: Optional[float] = None
@@ -632,6 +642,8 @@ class ActivityDetector:
             mode: str,
             reason: str,
             gaming_qualification: Optional[str] = None,
+            *,
+            gameplay: bool = False,
         ) -> str:
             self._last_classification = _Classification(
                 candidate_mode=mode,
@@ -648,6 +660,7 @@ class ActivityDetector:
                 active_game=self._resolve_active_game(fg_proc, processes),
                 browser_video_title=browser_video_title,
                 browser_playback_status=browser_playback_value,
+                game_entry_key=(fg_proc, fg_pid) if gameplay and fg_proc else None,
             )
             return mode
 
@@ -690,10 +703,14 @@ class ActivityDetector:
         # are context only; committed-mode dwell preserves a brief alt-tab
         # without letting unrelated browser input renew Gaming indefinitely.
         if self._is_foreground_runelite_java(fg_proc, fg_title, fg_pid):
-            return classified("gaming", "foreground_game", "foreground_runelite_java")
+            return classified(
+                "gaming", "foreground_game", "foreground_runelite_java", gameplay=True,
+            )
 
         if fg_proc in game_processes:
-            return classified("gaming", "foreground_game", "foreground_game")
+            # A generic JVM qualifies only through the RuneLite check above.
+            gameplay = "launcher" not in fg_proc and fg_proc not in GAME_ENTRY_EXCLUSIONS
+            return classified("gaming", "foreground_game", "foreground_game", gameplay=gameplay)
 
         has_regular_game = bool(processes & game_processes)
         has_background_runelite_java = running_runelite_java_pid is not None
@@ -831,9 +848,10 @@ class ActivityDetector:
         """
         Return the currently committed mode, applying hysteresis to the raw read.
 
-        A candidate mode must persist for the dwell threshold (see
-        ``_dwell_threshold``) before it becomes the reported mode.
+        The normal dwell and session hold apply unless a single eligible
+        foreground game has earned its own shorter entry dwell.
         """
+        previous = self._last_classification
         candidate = self._classify()
         now = time.monotonic()
         classification = self._last_classification
@@ -909,18 +927,30 @@ class ActivityDetector:
 
         # Reuse this poll's evidence. A second focus or playback query can
         # observe a different tab and even alter pause grace mid-decision.
+        game_key = (
+            classification.game_entry_key
+            if classification and candidate == "gaming"
+            and self._last_mode in {"watching", "working", "idle"}
+            else None
+        )
         threshold = self._dwell_threshold(
             self._last_mode, candidate, foreground_media=qualified and candidate == "watching",
         )
+        # Shorten only the specific game's dwell. A single game poll cannot
+        # use earlier neutral time to release Watching after a gap.
+        entry_threshold = DWELL_ENTER_FOREGROUND_GAME if game_key is not None else threshold
 
-        # New candidate — start (or restart) the dwell timer.
-        if self._pending_mode != candidate:
+        # Switching games or leaving a launcher starts a new foreground dwell
+        # even when the broad candidate mode is still Gaming.
+        if self._pending_mode != candidate or (
+            game_key is not None and (previous is None or previous.game_entry_key != game_key)
+        ):
             self._pending_mode = candidate
             self._pending_since = now
             logger.debug(
                 "Pending switch %s → %s (dwell %.0fs required)",
                 self._last_mode, candidate,
-                threshold,
+                entry_threshold,
             )
             if not neutral:
                 self._update_classification_hysteresis(now)
@@ -928,15 +958,18 @@ class ActivityDetector:
 
         # Same candidate as last poll — has it persisted long enough to commit?
         dwell_start = self._neutral_since if neutral else self._pending_since
-        if not holding and dwell_start is not None and now - dwell_start >= threshold:
-            # Mixed departure observations can release a session, but cannot
-            # lend their dwell to a newly observed specific activity.
-            specific_ready = (self._pending_since is not None and
-                              now - self._pending_since >= threshold)
+        specific_ready = (
+            self._pending_since is not None and now - self._pending_since >= entry_threshold
+        )
+        # Only the game's own continuous dwell can interrupt established
+        # Watching. Mixed departure time still only releases the old session.
+        if (game_key is not None and specific_ready) or (
+            not holding and dwell_start is not None and now - dwell_start >= threshold
+        ):
             replacement = candidate if not neutral or specific_ready else "idle"
             logger.info(
                 "Mode committed: %s → %s (dwelled %.0fs)",
-                self._last_mode, replacement, threshold,
+                self._last_mode, replacement, entry_threshold if replacement == candidate else threshold,
             )
             self._last_mode = replacement
             self._last_session_intent_at = now if qualified and replacement == candidate else None

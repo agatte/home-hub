@@ -408,16 +408,54 @@ def _build_color_payload(
     }
 
 
+def _overlay_bounds():
+    """Look up just our pinned panel, without enumerating desktop windows."""
+    if sys.platform != "win32":
+        return None
+    api = ctypes.windll.user32
+    handle = api.FindWindowW(None, "HomeHub Desk Monitor")
+    if not handle or not api.IsWindowVisible(handle):
+        return None
+    rect = ctypes.wintypes.RECT()
+    if not api.GetWindowRect(handle, ctypes.byref(rect)):
+        raise OSError("Cannot locate desk monitor")
+    return rect.left, rect.top, rect.right, rect.bottom
+
+
+def _without_overlay(frame, monitor, bounds):
+    """Replace HUD pixels with adjacent scene pixels before *any* sampler runs."""
+    if bounds is None:
+        return frame
+    left, top, right, bottom = bounds
+    h, w = frame.shape[:2]
+    x, y = monitor["left"], monitor["top"]
+    x0, y0 = max(0, left - x), max(0, top - y)
+    x1, y1 = min(w, right - x), min(h, bottom - y)
+    if x0 >= x1 or y0 >= y1:
+        return frame
+    if x1 >= w or x1 - x0 > w // 2 or y1 - y0 > h // 2:
+        return None
+    # Keep the original monitor coordinates for matching the foreground window.
+    # Use the same rows to retain sky/ground bands and avoid artificial black bars.
+    result = frame.copy()
+    width = min(x1 - x0, w - x1)
+    cols = x1 + np.arange(x1 - x0)[::-1] % width
+    result[y0:y1, x0:x1] = frame[y0:y1, cols]
+    return result
+
+
 def _grab_array(sct: "mss.mss") -> Optional["np.ndarray"]:
     """Grab the primary monitor as an ``(h, w, 3)`` uint8 RGB array.
 
     Takes an existing ``mss`` instance so the fast loop reuses one grabber
     instead of constructing one per tick. Returns None on failure."""
     try:
+        before = _overlay_bounds()
         shot = sct.grab(sct.monitors[1])
-        return np.frombuffer(shot.rgb, dtype=np.uint8).reshape(
-            shot.height, shot.width, 3
-        )
+        if before != _overlay_bounds():
+            return None  # Skip a frame spanning show, move or close.
+        frame = np.frombuffer(shot.rgb, dtype=np.uint8).reshape(shot.height, shot.width, 3)
+        return _without_overlay(frame, sct.monitors[1], before)
     except Exception as e:
         logger.error(f"Screen grab error: {e}")
         return None
