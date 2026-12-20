@@ -1159,6 +1159,8 @@ class CelebrationOrchestrator:
         if not bypass_cooldown:
             self._last_celebration_at = now
         self._sequence_active = True
+        reserve = getattr(type(self._automation), "begin_scheduled_desk_celebration", None)
+        release_desk = reserve(self._automation) if reserve is not None else None
         successful_lights: set[str] = set()
         try:
             logger.info("celebration: firing %s sequence", key)
@@ -1204,13 +1206,14 @@ class CelebrationOrchestrator:
                 successful_lights = results[0]
         finally:
             self._sequence_active = False
+            desk_epoch = release_desk() if release_desk is not None else None
 
         # Celebration writes bypass AutomationEngine by design so pulses may
         # exceed ordinary steady-state fixture ceilings. Once the transient
         # writer is finished, hand authority back to the normal compositor.
         # force_resend is required because direct Hue writes do not update the
         # engine's dedup cache.
-        await self._reconcile_steady_state(key, successful_lights)
+        await self._reconcile_steady_state(key, successful_lights, desk_epoch=desk_epoch)
 
     async def _run_light_steps_serialized(
         self,
@@ -1235,9 +1238,9 @@ class CelebrationOrchestrator:
             )
 
     async def _reconcile_steady_state(
-        self, sequence_key: str, successful_lights: set[str],
+        self, sequence_key: str, successful_lights: set[str], *, desk_epoch=None,
     ) -> None:
-        if not successful_lights:
+        if not successful_lights and desk_epoch is None:
             return
         automation = self._automation
         # Never revoke ScreenSync here. A new Watching/Gaming frame may have
@@ -1249,7 +1252,8 @@ class CelebrationOrchestrator:
         if not callable(reapply):
             return
         try:
-            await reapply(force_resend=True)
+            options = {"accent_epoch": desk_epoch} if desk_epoch is not None else {}
+            await reapply(force_resend=bool(successful_lights), **options)
         except asyncio.CancelledError:
             raise
         except Exception:
