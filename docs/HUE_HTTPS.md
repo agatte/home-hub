@@ -24,7 +24,8 @@ checking the existing key, reading explicit on/off values for lights 1
 through 6 and finding distinct v2 mappings for each. Extra lights may lack
 a v1 reference. All v2 lights must have unique, canonical, nonzero UUIDs.
 The check then opens the authenticated event stream. It uses GET only.
-It sends no light command, registers no application, saves no ID and prints no credentials or device data.
+It sends no light command, registers no application, saves no ID and
+prints no credentials or device data.
 It proves the bridge could serve those reads at that moment. It cannot
 prove physical light output, event delivery or the new gradient behavior.
 
@@ -35,6 +36,12 @@ after correcting the cause. Keep any credential or identity review local.
 Do not enable HTTP or replace a certificate to get past a failed check.
 Deployment tooling should stop before restart on a failed migration check.
 This check runs separately from `scripts/deploy.sh`.
+
+If the service starts without a verified connection, lamp discovery
+remains unavailable. Dashboard **Refresh** reads from an established
+connection. It cannot complete startup for the service. Correct the cause
+and rerun the read-only preflight before an approved service restart.
+A temporary outage after a successful start can recover on later reads.
 
 Both the preflight and runtime require HTTP 200 and the media type
 `text/event-stream`. The preflight allows ten seconds for the stream
