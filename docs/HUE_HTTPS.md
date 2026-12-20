@@ -102,3 +102,64 @@ The certificate fixtures use the OpenSSL 3 command-line tool only in tests.
 ```sh
 python -B -m pytest --noconftest -q tests/test_hue_https.py tests/test_hue_logging_privacy.py tests/test_hue_httpx_logging_privacy.py tests/test_hue_sentry_telemetry_privacy.py
 ```
+
+
+## Bedroom Gradient
+
+Pair the lamp with the existing Bridge in Hue. On the direct HomeHub owner
+page, open **Control** or **Settings → Overview → Hue lights**. HomeHub
+checks for newly paired lights when the screen opens, on reconnect and
+every 15 seconds while visible. **Refresh** requests another read.
+
+1. Select **Add to Bedroom** beside the intended lamp. If several names
+   match, compare the displayed Hue numbers. A name alone never grants
+   control. There is one Bedroom Gradient role.
+2. Open **Bedroom → Colors**. Pick **Solid** or **Gradient**. For a gradient,
+   choose a palette or edit the numbered colors with the picker or a
+   six-digit hex value. Use **Reverse** to change direction. The editor
+   accepts two to five stops within the lamp's advertised limit and shows
+   the blend modes supported by both HomeHub and the lamp.
+3. Apply to send one native command. Power and brightness have separate
+   controls. Color and brightness edits leave power alone. The preview
+   approximates the color within the lamp's gamut. Readback comes from Hue.
+   An accepted command alone cannot establish physical light output.
+4. **Resume Auto** releases the current manual hold without forcing a light
+   change. The next eligible room decision sets the light. The configured
+   manual timeout also applies. A restart keeps the role and any valid
+   matching hold. It does not replay the last color or power request.
+
+**Unlink** in Settings releases local control and preserves the Hue pairing
+and current light setting. The direct owner can also unlink an existing
+assignment if the Bridge is down. An unavailable inventory can only supply
+a local unlink action. An unreadable assignment stays protected. A new
+device with an old light number or name needs a fresh owner choice.
+
+### What participates in lighting
+
+Only a verified assignment participates. Discovery itself is read-only.
+An eligible lamp needs matching v1 and v2 records, a device owner, a unique
+endpoint, a usable gamut and an advertised gradient with at least two points
+and interpolated blending. Other discoveries stay outside HomeHub writers.
+A changed identity or capability prevents commands to that assignment.
+The owner session never receives a Bridge key, serial number or hardware UUID.
+
+Room automation starts with low indirect whites and static color pairs in
+Relax and Gaming. Its maximum levels are 34, 26, 15 and 8 on the 254-step
+scale for day, evening, night and late night. These are initial comfort
+limits. Confirm stop order and glare from the seated and lying positions
+before increasing them. Watching and Sleeping request Off subject to room
+ownership and manual holds. Keep projection dark until contrast is checked.
+
+An authorized whole-home Off includes the linked lamp as its own result.
+Away and Travel use the existing departure shutdown. Grouped On, desk
+sliders, ScreenSync, guest presets, effect operations and learned targets
+keep their original fixture sets. A native bridge scene is eligible only
+when all of its declared targets belong to the fixed set.
+
+Bridge and network changes can race the last verification. If a request
+is unconfirmed, check its state before taking another action. HomeHub
+does not replay an uncertain adjustment. The existing bounded Away
+convergence can retry an outstanding Off only for the original assignment.
+After rollout, verify polling and event delivery before reviewing the
+Bridge's insecure connection warning. Other applications may still need
+migration. HomeHub never changes the Bridge's connection policy.

@@ -1084,7 +1084,8 @@ appropriate—not to maximize automation for its own sake.
 
 ### Lighting
 
-- Full Philips Hue control via dual APIs (v1/phue2 for basic control + 0.5s polling, CLIP v2 for native scenes, dynamic effects, and server-sent EventStream push). v2 EventStream delivers on/brightness changes from the Hue app + wall dimmers in ~150ms; while the stream is healthy, v1 polling demotes to 5s and covers color/CT plus bridge reachability.
+- HomeHub uses [verified local Hue HTTPS](HUE_HTTPS.md) for basic v1 light control, CLIP v2 scenes, effects, native gradients and EventStream. The six assigned lights use 0.5 s polling or 5 s while the stream is healthy. Pairing another light in Hue makes it discoverable without granting any writer access.
+- **Bedroom Gradient** is an optional side-wall accent. The authenticated owner selects an eligible light from the current inventory without entering an ID. Its binding verifies the bridge, device, Zigbee endpoint, light resource and reported gradient capability. The lamp has its own manual hold, power, brightness and color controls. Watching and Sleeping request Off. ScreenSync, guest scenes, generic effects, linked desk changes, grouped On, raw light commands and learning keep their existing targets. See [linking, use and recovery](HUE_HTTPS.md#bedroom-gradient).
 - **Installed fixture inventory:** L1 living-room shaded lamp; L2/L5 bedroom desk lamps; L3/L4 paired kitchen pendants; and L6 / **Plant Wash**, a Hue Play Light Bar with stable Hue/v1 ID `6`. Plant Wash is horizontal on the back edge of the rear/taller living-room plant stand, aimed upward with a slight left bias toward the couch/plant mass. Partial housing visibility is accepted because the stand frame is thin and open; couch, kitchen/island, and entry glare tests passed. Real-room calibration disproved the original 10–20% assumption: teal/blue-violet at approximately 70–75% is the successful architectural reference, saturated deep blue is too dominant for ordinary scenes, and amber/burgundy is accepted after dark. L1 remains the warm anchor in colorful scenes.
 - **Color temperature (CT/mirek) support** — first-class parameter alongside HSB for precise Kelvin control (2000K–6500K)
 - Time-based automation: wake, daytime, evening, night periods with separate weekday/weekend schedules
@@ -1098,7 +1099,7 @@ appropriate—not to maximize automation for its own sake.
 - **Scene drift** — subtle random perturbation (±15 bri, ±1500 hue) every 30min during long sessions with 10s imperceptible transitions. **Relax-only**: drift is aesthetic variation and would make paired lights in functional modes look randomly unequal, so it's gated to relax.
 - **Effect reconciliation** — `_reconcile_effect` helper applies state FIRST, then stops/starts v2 effects with a 0.5s bridge-processing guard. Order matters: stopping an effect before the new brightness target is on the bridge produces a brightness pop to 100% (the old mode-switch "flash" bug).
 - **Polling in-flight window** — `hue_service` tracks per-light deadlines; the polling loop skips broadcasting `light_update` for a light that was just written until its transition + 0.5s buffer elapses. Prevents the UI from bouncing back to stale mid-transition reads. A 3s max-age clamp inside the poll loop force-clears any deadline that ends up further in the future than that — covers the "bridge ack'd the write but the bulb is unreachable so it never transitioned" case, which otherwise would mute polling on that light until the natural deadline expired. The same inflight check is honored by the v2 EventStream dispatcher so a stream echo from the user's own slider drag doesn't snap the UI back mid-drag.
-- **v2 EventStream push** — `HueV2Service.event_stream_loop` subscribes to `/eventstream/clip/v2` (a separate `httpx.AsyncClient` with `read=None` timeout) and dispatches `type=="light"` events back through the existing `light_update` WebSocket path. Merges `on` + `bri` (scaled from v2's 0-100 float to v1's 1-254 int) into the v1 cached dict so the frontend store needs zero changes; color (CIE xy) and CT changes are intentionally NOT translated because the codebase has no gamut-aware xy→hue/sat converter. Color/CT ride the 5s v1 polling fallback. Reconnect loop with 1s→30s exponential backoff handles the bridge's ~24h SSE drops + firmware reboots. Gated on `hue_v2.connected` + non-empty `_v2_to_v1` at boot; otherwise the task isn't spawned and the system runs Phase 1 behavior (0.5s polling).
+- **v2 EventStream push** — `HueV2Service.event_stream_loop` subscribes to `/eventstream/clip/v2` through its own verified HTTPS pool. An authenticated 200 event stream moves polling to the slower cadence. Light power and level updates use the existing `light_update` path. Color and color temperature use polling. The 90 s handshake and silence limits restore normal polling on a stalled connection. Bedroom Gradient uses the separate owner-only readback path.
 - **Mode → scene overrides** — any mode+time slot can be mapped to a Hue bridge scene or curated preset via `mode_scene_overrides` table, checked before hardcoded ACTIVITY_LIGHT_STATES
 - **20 curated scenes** across 7 categories (functional, cozy, moody, vibrant, nature, entertainment, social) using color harmony theory. Existing L1–L5 values remain unchanged; L6 has an explicit conservative off target until individual presets receive real-room calibration. This explicit target also keeps effect release resolvable after a clean restart.
 - **Custom scene CRUD** — user-created scenes persisted to SQLite with category and optional paired effect
@@ -1288,7 +1289,7 @@ Browser / Phone (PWA)
         |  WebSocket + REST
         v
    FastAPI Backend (port 8000, async)
-   ├── HueService (v1/phue2) ──────> Hue Bridge (basic control, 0.5s polling; 5s when v2 stream active)
+   ├── HueService (v1 HTTPS) ──────> Hue Bridge (basic control, 0.5s polling; 5s when v2 stream active)
    ├── HueV2Service (CLIP v2) ─────> Hue Bridge (native scenes, effects, SSE EventStream push)
    ├── SonosService (SoCo/UPnP) ──> Sonos Era 100 (2s polling)
    ├── TTSService (edge-tts) ──────> generates MP3 → Sonos plays URL
@@ -1461,8 +1462,8 @@ External APIs (cloud):
 | Backend | Python 3.8+, FastAPI, uvicorn, async/await |
 | Database | SQLite via aiosqlite + SQLAlchemy 2.0 async ORM |
 | Frontend | SvelteKit 2 + Svelte 4, Threlte 7 (Three.js), Vite 5, Svelte writable stores, Lucide icons, simplex-noise |
-| Hue (v1) | phue2 library (imports as `from phue import Bridge`) |
-| Hue (v2) | CLIP API via httpx (self-signed cert, `verify=False`) |
+| Hue (v1) | HTTPX over verified local HTTPS for basic controls and polling |
+| Hue (v2) | CLIP via HTTPX, with the same confirmed bridge identity and Hue CA roots for REST and SSE |
 | Sonos | SoCo library (UPnP, zero-auth, SSDP discovery) |
 | TTS | edge-tts (Microsoft neural voices), gTTS fallback |
 | Screen Sync | mss (screen capture), RGB→HSB conversion |
@@ -1858,10 +1859,13 @@ All messages are JSON with `type` + `data` fields.
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/lights` | All light states |
+| GET | `/api/lights` | The fixed light inventory |
 | GET | `/api/lights/{id}` | Single light state |
 | PUT | `/api/lights/{id}` | Set light state (`on, bri, hue, sat, ct, transitiontime`) |
-| POST | `/api/lights/all` | Set all lights to same state |
+| POST | `/api/lights/all` | Per-light results for the fixed inventory. A pure Off with optional transition also includes a linked Bedroom Gradient. |
+| GET | `/api/lighting/fixtures` | Direct owner discovery and observed state. Pairing, listing and refreshing make no light changes. |
+| PUT | `/api/lighting/fixtures/bedroom-gradient` | Link or unlink one eligible fixture by the returned opaque token. No Bridge write. |
+| PUT | `/api/lighting/fixtures/bedroom-gradient/state` | Power, level, one color, a multi-stop gradient or explicit release of the manual hold. Requires the current owner session and binding. |
 
 #### Scenes & Effects — `/api/scenes/`
 
@@ -2093,7 +2097,7 @@ Raw Apple Health calibration rows retain for 30 days from first HomeHub receipt,
 ### Service Interfaces
 
 #### HueService
-Controls lights via phue2 (v1 API). Polls bridge every 0.5s (or 5s when the v2 EventStream is delivering pushes), broadcasts changes via WebSocket.
+Uses the local HTTPS v1 adapter for the fixed light inventory. Polls every 0.5 s, or every 5 s when the v2 EventStream is open, and broadcasts changes via WebSocket. Whole-home power observation also checks the exact linked Bedroom Gradient endpoint.
 
 | Method | Signature | Purpose |
 |--------|-----------|---------|
@@ -2106,7 +2110,7 @@ Controls lights via phue2 (v1 API). Polls bridge every 0.5s (or 5s when the v2 E
 | `poll_state_loop` | `(ws_manager) → None` | Background polling coroutine |
 
 #### HueV2Service
-Native scenes, dynamic effects, and EventStream push via CLIP API v2. Maintains v1↔v2 UUID mapping cache. Uses two `httpx.AsyncClient` instances: one for REST (`/clip/v2/resource/*`, 10s timeout) and a second for SSE (`/eventstream/clip/v2`, no read timeout).
+Native scenes, effects and EventStream push use CLIP API v2. The fixed v1↔v2 mapping excludes new discoveries. A separate owner inventory joins current v1 and v2 reports for Bedroom Gradient. HTTPX clients use the same verified bridge identity for REST and SSE.
 
 | Method | Signature | Purpose |
 |--------|-----------|---------|
@@ -3103,7 +3107,7 @@ this document.
 
 ## Technical Limitations & Constraints
 
-- **Hue bridge self-signed SSL** — httpx calls require `verify=False`. Cannot be changed.
+- **Hue bridge identity** — a missing trust chain or conflicting retained ID stops Hue access. Use the [read-only migration check](HUE_HTTPS.md) before a rollout.
 - **Sonos UPnP** — No authentication, but also no encryption. LAN-only by design.
 - **SoCo Apple Music support** — Can play individual tracks and queue cloud favorites via `add_to_queue` (v0.26.0+). Apple Music *shortcut* favorites (artist/station containers) have no static URI and cannot be queued via SoCo — those are flagged in the mode→playlist mapper UI. Cannot browse the Apple Music catalog; that requires the $99/year Apple Music API. Now Playing metadata for plain HTTP streams (iTunes previews, TTS MP3s) is populated via DIDL-Lite envelope (shipped Phase A, 2026-05-12).
 - **SQLite concurrency** — Single-writer. Fine for one user, but event logging at high frequency (every light poll) may need batching or a write queue.
