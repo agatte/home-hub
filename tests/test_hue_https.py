@@ -66,14 +66,21 @@ def certs(tmp_path_factory):
     if not exe:
         pytest.skip("OpenSSL 3 CLI required for the loopback TLS proof")
     root = tmp_path_factory.mktemp("hue-local-tls")
-    config = root / "test.cnf"
-    config.write_text("[req]\ndistinguished_name=dn\n[dn]\n", encoding="ascii")
-
     def issue(name, cn, ca=None, san=None):
+        # A previous test may have initialized subprocess instrumentation.
+        # Keep even synthetic identities out of its command breadcrumbs.
+        config = root / f"{name}.cnf"
+        options = "[req]\nprompt=no\ndistinguished_name=dn\n"
+        if san:
+            options += "x509_extensions=names\n"
+        options += f"[dn]\nCN={cn}\n"
+        if san:
+            options += f"[names]\nsubjectAltName=DNS:{san}\n"
+        config.write_text(options, encoding="ascii")
         args = [
             exe, "req", "-config", str(config), "-new", "-x509", "-nodes",
             "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-days", "2",
-            "-subj", f"/CN={cn}", "-out", f"{name}.pem", "-keyout", f"{name}.key",
+            "-out", f"{name}.pem", "-keyout", f"{name}.key",
         ]
         if ca:
             args += ["-CA", f"{ca}.pem", "-CAkey", f"{ca}.key",
@@ -82,8 +89,6 @@ def certs(tmp_path_factory):
         else:
             args += ["-addext", "basicConstraints=critical,CA:TRUE",
                      "-addext", "keyUsage=critical,keyCertSign,cRLSign"]
-        if san:
-            args += ["-addext", f"subjectAltName=DNS:{san}"]
         subprocess.run(
             args, cwd=root, check=True, timeout=10, capture_output=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
