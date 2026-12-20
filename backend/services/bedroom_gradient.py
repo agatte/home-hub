@@ -99,6 +99,8 @@ def _media_bounds(period, multiplier, *, mode):
     low, high = _MEDIA_BOUNDS[_PERIODS[period]]
     if mode == "gaming" and period == "day":
         low = 107  # 42% before owner dimming. Watching keeps its 35% floor.
+    elif mode == "gaming" and period == "evening":
+        low, high = 81, 114  # 32-45% before owner dimming.
     scale = max(0, min(1, multiplier))
     return max(1, round(low * scale)), max(1, round(high * scale))
 

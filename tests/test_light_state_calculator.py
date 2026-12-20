@@ -1843,7 +1843,7 @@ def test_generic_gaming_twilight_keeps_functional_white(schedule_type, game):
     middle = compose_generic_gaming_twilight(day, eve, 0.5)
     end = compose_generic_gaming_twilight(day, eve, 1)
     assert end == eve
-    assert [eve[lid]["bri"] for lid in ("1", "2", "3", "4")] == [145, 205, 100, 100]
+    assert [eve[lid]["bri"] for lid in ("1", "2", "3", "4")] == [145, 178, 100, 100]
     for lid in ("1", "2", "3", "4"):
         assert start[lid] == day[lid]
         assert eve[lid]["bri"] <= middle[lid]["bri"] <= day[lid]["bri"]

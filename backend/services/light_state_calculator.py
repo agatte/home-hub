@@ -496,7 +496,7 @@ ACTIVITY_LIGHT_STATES: dict[str, dict[str, Any]] = {
             # white while active; L5 shares the bedroom warmth, L6 retains the accent.
             # Candidate values require lived calibration, not photometry.
             "1": {"on": True, "bri": 145, "ct": 370},
-            "2": {"on": True, "bri": 205, "ct": 370},
+            "2": {"on": True, "bri": 178, "ct": 370},
             "3": {"on": True, "bri": 100, "ct": 370},
             "4": {"on": True, "bri": 100, "ct": 370},
             "5": {"on": True, "bri": 75,  "ct": 370},
