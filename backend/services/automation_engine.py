@@ -4677,7 +4677,10 @@ class AutomationEngine:
                 fusion, zone_posture_rule, etc.) pass their own short label
                 so journalctl shows who flipped the override and from where.
         """
-        apply_mode = self._capture_mode_apply(owner_action=source.startswith("api:"), skip_accent=skip_accent)
+        apply_mode = self._capture_mode_apply(
+            owner_off_mode=mode if source.startswith("api:") and mode in {"watching", "sleeping"} else None,
+            skip_accent=skip_accent,
+        )
         # A sporting schedule is not presence or wake evidence. Admission
         # must happen here, before the first await or any mutation, rather
         # than in the polling caller (which cannot own this boundary).
@@ -4862,7 +4865,9 @@ class AutomationEngine:
             user_requested_auto: True only for the explicit user Auto action.
                 Internal timeout/recovery callers must leave this False.
         """
-        apply_mode = self._capture_mode_apply(owner_action=user_requested_auto or source.startswith("api:"))
+        apply_mode = self._capture_mode_apply(
+            owner_off_mode="watching" if user_requested_auto or source.startswith("api:") else None,
+        )
         # Delayed Game Day clears own only the matching schedule override.
         # Never clear a subsequently chosen manual or lifecycle mode.
         if source in GAMEDAY_SCHEDULE_TARGETS and (
@@ -6293,22 +6298,22 @@ class AutomationEngine:
             self, presence, deadline, source_readings=(("desktop", desktop),),
         )}
 
-    def _capture_mode_apply(self, *, owner_action=False, skip_accent=False):
+    def _capture_mode_apply(self, *, owner_off_mode=None, skip_accent=False):
         """Never apply a pending intent to a subsequently enrolled lamp."""
         fixture = self._bedroom_gradient.fixture
 
         async def apply(mode, **options):
             if skip_accent or fixture is not self._bedroom_gradient.fixture:
                 options["skip_accent"] = True
-            elif fixture is not None and owner_action and mode == "watching":
-                options["owner_projection_off"] = True
+            elif fixture is not None and owner_off_mode is not None and mode == owner_off_mode:
+                options["owner_accent_off"] = True
             await self._apply_mode(mode, **options)
 
         return apply
 
     async def _apply_mode(
         self, mode: str, *, force_resend: bool = False, watching_refresh: bool | None = None,
-        skip_accent: bool = False, owner_projection_off: bool = False,
+        skip_accent: bool = False, owner_accent_off: bool = False,
     ) -> None:
         """Fence delegated static-mode Hue writes to their originating owner.
 
@@ -6363,7 +6368,7 @@ class AutomationEngine:
         try:
             await self._apply_mode_under_owner(
                 mode, force_resend=force_resend, desk_lift_guard=desk_lift_guard,
-                skip_accent=skip_accent, owner_projection_off=owner_projection_off,
+                skip_accent=skip_accent, owner_accent_off=owner_accent_off,
             )
         finally:
             if gaming_token is not None:
@@ -6378,7 +6383,7 @@ class AutomationEngine:
 
     async def _apply_mode_under_owner(
         self, mode: str, *, force_resend: bool = False, desk_lift_guard=None,
-        skip_accent=False, owner_projection_off=False,
+        skip_accent=False, owner_accent_off=False,
     ) -> None:
         """Apply light state for a given mode.
 
@@ -6456,7 +6461,7 @@ class AutomationEngine:
         def plan_accent():
             if not skip_accent:
                 return self._bedroom_gradient.plan(
-                    mode, original_period, physical, owner_projection_off=owner_projection_off,
+                    mode, original_period, physical, owner_accent_off=owner_accent_off,
                 )
 
         # Determine what effect should be active for this mode+period.
@@ -7325,13 +7330,17 @@ class AutomationEngine:
             binding is not None and lease.whole_generation is None
             and len(lease.light_generations) == 1 and lease.light_generations[0][0] == binding.light_id
         )
-        # A direct Watching choice can darken the projection wall while
-        # automation is already disabled. Its lease still fences later locks.
+        # An explicit room choice may darken only the matching projection
+        # or sleep lamp under an existing lock. Later locks revoke the lease.
         projection_off = (
             bedside_lease and expected_mode == "watching"
             and lease.producer == "bedroom_gradient_owner_projection_off"
         )
-        if not self._enabled and not scene_ack and not projection_off:
+        sleep_off = (
+            bedside_lease and expected_mode == "sleeping"
+            and lease.producer == "bedroom_gradient_owner_sleep_off"
+        )
+        if not self._enabled and not scene_ack and not (projection_off or sleep_off):
             return denied("automation_disabled")
         # The authenticated manual dispatcher may address exactly one fixture
         # while the soft latch continues to suppress automatic output.
@@ -7353,7 +7362,7 @@ class AutomationEngine:
         if self._host_return_hold:
             return denied("host_return_hold")
         if self.current_mode == "sleeping" and not scene_ack and not (
-            bedside_lease and expected_mode == "sleeping" and lease.producer == "bedroom_gradient_sleep"
+            sleep_off or (bedside_lease and expected_mode == "sleeping" and lease.producer == "bedroom_gradient_sleep")
         ):
             return denied("sleeping")
         if expected_mode is not None and self.current_mode != expected_mode:
@@ -8967,6 +8976,7 @@ class AutomationEngine:
         self._external_off_poll = None
         self._external_off_lit_snapshot = None
         bedside = self._bedroom_gradient.fixture
+        previous = bedside.last_command if bedside is not None else None
         read_power = getattr(hue, "get_power_lights", None)
         lights = await (read_power() if callable(read_power) else hue.get_all_lights())
         if bedside is not self._bedroom_gradient.fixture:
@@ -8988,6 +8998,17 @@ class AutomationEngine:
         all_off = all(not light.get("on", False) for light in lights)
 
         if all_off and not self._external_off_detected:
+            # A complete dark inventory contradicts the earlier On receipt.
+            # Never evict a newer command or alter a manual hold on detection.
+            if (
+                bedside is not None and previous is not None and previous.get("on") is True
+                and bedside.last_command is previous and self._hue is hue and hue.connected
+                and len(lights) == len(ALL_LIGHT_IDS) + 1
+                and all(type(light.get("light_id")) is str and light.get("reachable") is True
+                        and light.get("on") is False for light in lights)
+                and {light.get("light_id") for light in lights} == {*ALL_LIGHT_IDS, bedside.binding.light_id}
+            ):
+                bedside.last_command = None
             self._overnight_awake_at = None
             self._external_off_detected = True
             self._invalidate_external_light_owners("external_off")

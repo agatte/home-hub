@@ -1435,3 +1435,172 @@ async def test_camera_return_obeys_the_original_enrollment(room, monkeypatch, so
         assert [c[1] for c in room.adapter.calls] == [ambient_state("idle", "evening", 1.0)]
     finally:
         await manager.close()
+
+
+@pytest.mark.parametrize("held", [False, True])
+async def test_confirmed_dark_return_does_not_deduplicate_an_old_working_on(room, held):
+    from backend.services.presence_fusion import PresenceFusion, PresenceReading
+
+    e, h, a = room.engine, room.hue, room.adapter
+    fusion = PresenceFusion(clock=e._overrides._clock)
+    manager = departure(room)
+    manager._presence_getter = lambda: fusion
+    e._presence_fusion = fusion
+    e.lighting_transition_boundary.authority.bind_source_gate(fusion.physical_source_acceptance_gate)
+    try:
+        await room.apply("working")
+        assert a.calls[-1][1] == ambient_state("working", "evening", 1.0)
+        if held:
+            assert (await room.send({"on": False})).status == "acknowledged"
+        hold = e._bedroom_gradient.hold
+        for lamp in h._lights.values():
+            lamp["on"] = False
+        a.reading["on"] = False
+        h.get_power_lights = AsyncMock(return_value=[*h._lights.values(), a.reading.copy()])
+        a.calls.clear()
+        assert await e._check_external_off()
+        assert not a.calls and not any(lamp["on"] for lamp in h._lights.values())
+        assert e._bedroom_gradient.hold is hold
+        captured = room.now.astimezone(timezone.utc)
+        fusion.on_observation(PresenceReading("desktop", captured - timedelta(seconds=2), face_present=False))
+        reading = PresenceReading(
+            "desktop", captured, face_present=True, face_confidence=.99, zone="desk", detection_source="face",
+        )
+        fusion.on_observation(reading)
+        result = await manager.handle_presence_observation(reading)
+        assert result["output_reapplied"] and not e._external_off_detected and e.current_mode == "working"
+        assert e._bedroom_gradient.hold is hold
+        await e._apply_mode("working")
+        assert room.manual() is held and a.reading["on"] is not held
+        assert set(e._last_applied_per_light) == set(ALL_LIGHT_IDS)
+        expected = [] if held else [ambient_state("working", "evening", 1.0)]
+        assert [command for _, command, _ in a.calls] == expected
+    finally:
+        await manager.close()
+
+
+@pytest.mark.parametrize("variant", [
+    "missing", "unreachable", "partial", "unknown", "duplicate", "lit", "new_receipt", "relink",
+])
+async def test_dark_observation_forgets_only_the_exact_contradicted_accent_target(room, variant):
+    e, h, a = room.engine, room.hue, room.adapter
+    await room.apply("working")
+    fixture = e._bedroom_gradient.fixture
+    original = fixture.last_command
+    assert original["on"] is True
+    current = original.copy() if variant == "new_receipt" else original
+
+    async def read():
+        rows = [dict(lamp, on=False) for lamp in h._lights.values()]
+        if variant == "missing":
+            return rows
+        if variant == "partial":
+            rows.pop()
+        elif variant == "duplicate":
+            rows[1] = rows[0].copy()
+        elif variant == "new_receipt":
+            # A newer ACK may have identical values but a different receipt.
+            fixture.last_command = current
+        elif variant == "relink":
+            e.bind_bedroom_gradient(None, None)
+            e.bind_bedroom_gradient(room.binding, a)
+        rows.append(dict(
+            a.reading, reachable=variant != "unreachable", on=None if variant == "unknown" else variant == "lit",
+        ))
+        return rows
+
+    h.get_power_lights = read
+    a.calls.clear()
+    await e._check_external_off()
+    assert fixture.last_command is current and not a.calls and not room.manual()
+
+
+async def _sleep_room(room, initial, held, source, change="none", timing="submit"):
+    from unittest.mock import patch
+
+    e, a = room.engine, room.adapter
+    e._broadcast_mode = AsyncMock()
+    e._dnd._persist = AsyncMock()
+    e._dnd._broadcast = AsyncMock()
+    await room.apply("working")
+    if held:
+        assert (await room.send({"on": True, "bri": 45})).status == "acknowledged"
+    assert a.reading["on"] is True
+    a.calls.clear()
+    if initial == "dnd":
+        await e.enable_dnd(5)
+    elif initial == "disabled":
+        e.enabled = False
+
+    async def invalidate():
+        if change == "disabled_aba":
+            e.enabled = not e.enabled
+            e.enabled = not e.enabled
+        elif change == "dnd":
+            await e.enable_dnd(10)
+        elif change == "travel":
+            e.arm_away_suppression("travel")
+        elif change == "newer":
+            e._override_mode = "working"
+        elif change == "scene":
+            e._active_scene_override_key = ("sleeping", "evening", "scene", "bridge")
+        elif change == "manual":
+            e._bedroom_gradient.fixture.mark_manual()
+        elif change == "relink":
+            e.bind_bedroom_gradient(None, None)
+            e.bind_bedroom_gradient(room.binding, a)
+
+    check = AsyncMock(side_effect=invalidate)
+    if change != "none":
+        if timing == "persistence":
+            e._persist_override_state = check
+        elif timing == "receipt":
+            a.after_send = check
+        else:
+            a.before_send = check
+    # Run the existing six-lamp sleep fade to completion without a real delay.
+    real_sleep = asyncio.sleep
+
+    async def fast_wait(_):
+        await real_sleep(0)
+
+    with patch("backend.services.automation_engine.asyncio.sleep", fast_wait):
+        await e.set_manual_override("sleeping", source=source)
+        if e._sleep_fade_task is not None:
+            await e._sleep_fade_task
+    if change != "none":
+        check.assert_awaited_once()
+
+
+@pytest.mark.parametrize("initial", ["dnd", "disabled", "none"])
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("source", ["api:test", "watching_sleep_guard"])
+async def test_explicit_sleep_matches_the_six_without_extending_lock_permission(room, initial, held, source):
+    await _sleep_room(room, initial, held, source)
+    explicit = source == "api:test"
+    off = explicit or (initial == "none" and not held)
+    assert room.manual() == (held and not explicit)
+    assert [c[1] for c in room.adapter.calls] == ([{"on": False, "transitiontime": 50}] if off else [])
+    assert room.adapter.reading["on"] is not off
+    if explicit:
+        assert room.engine.current_mode == "sleeping"
+        assert not any(light["on"] for light in room.hue._lights.values())
+        if initial != "none":
+            # The next ordinary composition has no permission from this action.
+            room.adapter.calls.clear()
+            room.engine._bedroom_gradient.fixture.last_command = None
+            await room.engine._apply_mode("sleeping")
+            assert not room.adapter.calls
+
+
+@pytest.mark.parametrize("timing", ["persistence", "submit", "receipt"])
+@pytest.mark.parametrize("initial", ["dnd", "disabled", "none"])
+@pytest.mark.parametrize("change", ["disabled_aba", "dnd", "travel", "newer", "scene", "manual", "relink"])
+async def test_later_owner_or_lock_still_revokes_explicit_sleep(room, timing, initial, change):
+    await _sleep_room(room, initial, False, "api:test", change, timing)
+    # A command already submitted may finish, but a stale reply cannot
+    # establish a deduplication target or take over a manual receipt.
+    assert len(room.adapter.calls) == int(timing == "receipt")
+    if timing == "receipt":
+        assert room.engine._bedroom_gradient.fixture.last_command is None
+    assert room.manual() == (change == "manual")
