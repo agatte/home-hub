@@ -7,8 +7,9 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from backend.api.routes.automation import _capture_desk_frame, receive_screen_color
-from backend.api.schemas.automation import ScreenColorReport
+from backend.api.routes.automation import _capture_desk_frame, receive_screen_color, report_activity
+from backend.api.schemas.automation import ActivityReport, ScreenColorReport
+from backend.services.light_state_calculator import ALL_LIGHT_IDS
 from backend.services.pc_agent import screen_sync_agent as agent
 from tests.test_bedroom_gradient import Adapter, Binding
 from tests import test_screen_sync_route as fixtures
@@ -127,6 +128,59 @@ async def test_linked_desk_keeps_both_supporting_lamps_steady(desk_fill_rig, per
     assert len(hue.calls) == count
     presence.invalidate_source("desktop")
     assert not sync.fresh_owned_light_ids()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change_weather", [False, True], ids=["first", "recompose"])
+async def test_day_gaming_publication_keeps_independent_desk_activation(desk_fill_rig, change_weather):
+    req, engine, sync, _, hue = desk_fill_rig
+    engine._get_time_period = lambda now=None: "day"
+    hue.connected = True
+    engine._manual_override = False
+    engine._override_mode = None
+    engine._current_mode = "working"
+    engine._effect_manager._startup_observation_pending = False
+    binding = Binding()
+    adapter = Adapter(binding)
+    engine.bind_bedroom_gradient(binding, adapter)
+    report = ActivityReport(mode="gaming", source="process", factors=[{"key": "device", "value": "desktop"}])
+    try:
+        if change_weather:
+            # Start with an acknowledged quiet lamp before the ordinary
+            # targets change. No previous frame or preseeded replay cache.
+            await report_activity(report, req)
+            await report_activity(report, req)
+            assert adapter.reading["on"] and adapter.reading["bri"] == 30
+        engine._get_current_weather_condition = lambda: "clouds"
+        assert (await report_activity(report, req))["accepted_mode"] == "gaming"
+        assert [hue.last_for(lid)["bri"] for lid in ("2", "5")] == [231, 56]
+        assert len(adapter.calls) == 1
+        assert adapter.reading["on"] and adapter.reading["bri"] == 30
+        result = await receive_screen_color(frame("gaming"), req)
+        assert result.get("gradient_applied") is True
+        assert len(adapter.calls) == 2
+        command = adapter.calls[-1][1]
+        assert "on" not in command and 89 <= command["bri"] <= 140
+        assert [hue.last_for(lid)["bri"] for lid in ("2", "5")] == [231, 56]
+    finally:
+        await engine.close()
+
+
+@pytest.mark.asyncio
+async def test_gaming_publication_still_revokes_all_ordinary_and_room_leases(desk_fill_rig):
+    _, engine, sync, _, _ = desk_fill_rig
+    boundary = engine.lighting_transition_boundary
+    authority = boundary.authority
+    scopes = [None, *([lid] for lid in ALL_LIGHT_IDS)]
+    try:
+        async with boundary.serialized():
+            leases = [authority.issue("test", ids, intent_only=intent)
+                      for ids in scopes for intent in (True, False)]
+            assert all(authority.valid(lease) for lease in leases)
+            sync.publish_accepted_gaming_state(fixtures.resolve_activity_state("gaming", "day"))
+            assert not any(authority.valid(lease) for lease in leases)
+    finally:
+        await engine.close()
 
 
 @pytest.mark.asyncio

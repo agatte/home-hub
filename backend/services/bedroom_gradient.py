@@ -444,6 +444,8 @@ class BedroomGradient:
         """Independently require a live desktop Activity and its real camera."""
         engine = self.engine
         presence = engine._presence_fusion
+        if engine._scheduled_game_lighting():
+            return mode is not None and engine.scheduled_desk_mode() == mode
         if (mode not in {"watching", "gaming", "working"} or engine.current_mode != mode
                 or engine.mode_source != "process" or engine._mode_source_key != "process:desktop"
                 or presence is None or presence.latest_zone(max_age_s=8) != "desk"):
@@ -470,7 +472,9 @@ class BedroomGradient:
 
     def _owner(self):
         engine = self.engine
-        return (engine._mode_transition_revision, engine.current_mode, engine.current_game)
+        # A scheduled Desk has its own media intent under the room owner.
+        mode = engine.scheduled_desk_mode() if engine._scheduled_game_lighting() else engine.current_mode
+        return (engine._mode_transition_revision, mode, engine.current_game, engine.current_mode)
 
     def _receipt(self, fixture, *, release=False):
         """An acknowledged accent is never a new grant to power the lamp."""
@@ -498,7 +502,7 @@ class BedroomGradient:
         """Reserve one desktop observation before any other lamp can await IO."""
         fixture = self.fixture
         if (fixture is None or source != "desktop" or mode not in {"watching", "gaming"}
-                or self.engine.current_mode != mode or type(accepted_at) not in (int, float)
+                or self._owner()[1] != mode or type(accepted_at) not in (int, float)
                 or not 0 <= time.monotonic() - accepted_at < SCREEN_SYNC_FRESH_SECONDS
                 or accepted_at < fixture.latest_at):
             return None
@@ -519,7 +523,7 @@ class BedroomGradient:
         engine = self.engine
         owner = self._owner()
         period = engine._get_time_period()
-        physical = engine._capture_desk_physical_validator()
+        physical = engine._capture_desk_physical_validator(manual_comfort=engine._scheduled_game_lighting())
         if not physical or not physical() or physical.acceptance_guard is None:
             return None
         cutoff = accepted_at + SCREEN_SYNC_FRESH_SECONDS
@@ -537,7 +541,7 @@ class BedroomGradient:
                 and owner == self._owner() and engine._get_time_period() == period
                 and bounds == _media_bounds(period, engine._mode_brightness.get(mode, 1.0))
                 and _trusted(context_valid) and physical() and self._frame_allowed(fixture, mode)
-                and engine.validate_lighting_lease(lease, expected_mode=mode)
+                and engine.validate_lighting_lease(lease, expected_mode=owner[3])
             )
 
         async def submit():
@@ -590,7 +594,9 @@ class BedroomGradient:
         period = engine._get_time_period()
         desk = self._desktop_desk(mode)
         now = time.monotonic()
-        physical = engine._capture_desk_physical_validator() if desk else None
+        physical = engine._capture_desk_physical_validator(
+            manual_comfort=engine._scheduled_game_lighting(),
+        ) if desk else None
         if desk:
             if not physical or not physical() or physical.acceptance_guard is None:
                 return
@@ -619,7 +625,7 @@ class BedroomGradient:
                 and not engine._lighting_output_suppressed() and not engine._active_effect_name
                 and not self.is_manual(fixture.binding) and self._desktop_desk(mode) == desk
                 and (not desk or physical())
-                and engine.validate_lighting_lease(receipt.lease, expected_mode=mode)
+                and engine.validate_lighting_lease(receipt.lease, expected_mode=receipt.owner[3])
             )
 
         await self._write(
@@ -795,6 +801,20 @@ class BedroomGradient:
                     return True
                 finally:
                     if accepted and not published:
+                        # Only a handback spends the original frame's lease.
+                        # A Desk refresh during its ACK can keep the prior
+                        # activation for a *new* frame, never the stale color.
+                        keep_gaming = (
+                            ack is True and desk is not None and desk[2] is None
+                            and previous is not None and previous is self._desk
+                            and previous.lease is lease and previous.activated
+                            and previous.owner[1] == "gaming"
+                            and _trusted(lambda: (
+                                previous.owner == self._owner()
+                                and self.engine._get_time_period() == desk[1]
+                                and self._frame_allowed(fixture, "gaming")
+                            ))
+                        )
                         # A preflight rejection leaves the old timer intact.
                         # Any possible native mutation retires that exact cache.
                         with authority.publication_gate():
@@ -819,10 +839,9 @@ class BedroomGradient:
                                         *desk, state, lease, activated=False, release_only=True,
                                     )
                                 elif (desk is not None and ack is True and previous is not None
-                                      and previous.owner[1] == "watching"):
-                                    # Quiet CT physically succeeded during a camera
-                                    # change. Consume that transition, but keep the
-                                    # existing projection Off under its own lease.
+                                      and (previous.owner[1] == "watching" or keep_gaming)):
+                                    # Consume the confirmed transition without
+                                    # replay. Watching still owes its projector Off.
                                     self._desk = replace(
                                         previous, frame_at=None, release_only=True,
                                         command={"bri": state["bri"]},
