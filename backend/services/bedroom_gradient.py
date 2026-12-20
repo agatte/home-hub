@@ -6,10 +6,12 @@ Only an exact, still-current ACK advances a command cache or a user hold.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
 import re
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -194,12 +196,32 @@ class _Fixture:
         )
 
 
+def pin_gradient_enrollment(engine) -> Token | None:
+    """Limit delegated lighting in this task to the enrollment at decision entry."""
+    role = getattr(engine, "_bedroom_gradient", None)
+    if type(role) is not BedroomGradient:
+        return None
+    task = asyncio.current_task()
+    origin = role._decision.get()
+    if origin is not None and origin[0] is task:
+        return None  # A nested call cannot refresh an earlier decision.
+    return role._decision.set((task, role.epoch))
+
+
+def release_gradient_enrollment(token: Token | None) -> None:
+    if token is not None:
+        token.var.reset(token)
+
+
 class BedroomGradient:
     def __init__(self, engine):
         self.engine = engine
         self.boundary = engine.lighting_transition_boundary
         self.fixture: _Fixture | None = None
         self.epoch = object()
+        self._decision: ContextVar[tuple[asyncio.Task, object] | None] = ContextVar(
+            "bedroom_gradient_decision", default=None,
+        )
         self.hold: _Hold | None = None
 
     def now(self):
@@ -329,6 +351,10 @@ class BedroomGradient:
 
     def plan(self, mode, period, physical, *, owner_projection_off=False):
         """Capture once before asynchronous room composition. Never adopt a newer fixture."""
+        # Independent tasks can inherit context but own their own decision.
+        origin = self._decision.get()
+        if origin is not None and origin[0] is asyncio.current_task() and origin[1] is not self.epoch:
+            return None
         engine, fixture = self.engine, self.fixture
         if fixture is None or not fixture.connected or self.is_manual(fixture.binding):
             return None

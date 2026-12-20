@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 from backend.config import settings
-from backend.services.bedroom_gradient import BedroomGradient
+from backend.services.bedroom_gradient import BedroomGradient, pin_gradient_enrollment, release_gradient_enrollment
 
 # Mode priority, autonomous-source sets, schedule dataclasses, time rules, and
 # tuning constants live in automation_constants.py (step 1 of the GH#86
@@ -8009,6 +8009,7 @@ class AutomationEngine:
             )
 
         while True:
+            enrollment = pin_gradient_enrollment(self)
             try:
                 if self._heartbeat is not None:
                     self._heartbeat.tick("automation")
@@ -8446,6 +8447,8 @@ class AutomationEngine:
             except Exception as e:
                 logger.error(f"Automation engine error: {e}", exc_info=True)
                 await asyncio.sleep(60)
+            finally:
+                release_gradient_enrollment(enrollment)
 
     async def _evaluate_zone_posture_rule(self, now: datetime) -> None:
         """Zone+posture → relax actuation rule.
