@@ -95,6 +95,8 @@ async def activate_home_reconciliation(
     if away_manager is None:
         raise HTTPException(status_code=503, detail="Away manager not ready")
     source = source_from_request(request, fallback="return_home:hostctl")
+    capture = getattr(type(away_manager), "home_lighting_epoch", None)
+    accent_epoch = away_manager.home_lighting_epoch(reconciliation_id) if callable(capture) else None
     try:
         result = await away_manager.activate_home_reconciliation(
             source=source,
@@ -115,6 +117,7 @@ async def activate_home_reconciliation(
             away_manager.run_arrival_effects,
             source=source,
             away_minutes=result.pop("away_minutes"),
+            accent_epoch=accent_epoch,
         )
     else:
         result.pop("away_minutes")

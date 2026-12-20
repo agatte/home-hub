@@ -2345,8 +2345,22 @@ class AutomationEngine:
     async def dispatch_bedroom_gradient(self, binding, state, *, context_valid):
         return await self._bedroom_gradient.dispatch(binding, state, context_valid)
 
-    async def dispatch_bedroom_gradient_off(self, binding, state, *, context_valid):
-        return await self._bedroom_gradient.dispatch(binding, state, context_valid, group=True)
+    def capture_bedroom_gradient_off(self, binding):
+        """Pin this lamp's group Off before the caller waits on inventory."""
+        fixture = self._bedroom_gradient.fixture
+        if fixture is None or fixture.binding is not binding or not fixture.connected:
+            return None
+        authority = self._transition_boundary.authority
+        with authority.publication_gate():
+            if fixture is not self._bedroom_gradient.fixture:
+                return None
+            lease = authority.issue("websocket_manual", [binding.light_id])
+            return lease if authority._valid_raw(lease) else None
+
+    async def dispatch_bedroom_gradient_off(self, binding, state, *, context_valid, entry_lease=None):
+        return await self._bedroom_gradient.dispatch(
+            binding, state, context_valid, group=True, entry_lease=entry_lease,
+        )
 
     async def resume_bedroom_gradient(self, binding, *, context_valid):
         return await self._bedroom_gradient.resume(binding, context_valid)
@@ -2383,7 +2397,12 @@ class AutomationEngine:
             else:
                 supersede(str(light_id))
 
-    async def reapply_current_mode(self, *, force_resend: bool = True) -> None:
+    @property
+    def bedroom_gradient_epoch(self):
+        """Opaque enrollment identity, including the absence of an enrollment."""
+        return self._bedroom_gradient.epoch
+
+    async def reapply_current_mode(self, *, force_resend: bool = True, accent_epoch=None) -> None:
         """Re-apply the current effective mode's lighting on demand.
 
         Public surface for the AwayManager's welcome-home sequence (and
@@ -2394,7 +2413,11 @@ class AutomationEngine:
         ``_current_mode`` field (see feedback_current_mode_field_footgun).
         """
         self._capture_navigation_evaluation("restoration_tick")
-        await self._apply_mode(self.current_mode, force_resend=force_resend)
+        # League, celebration and camera overlays restore the original six.
+        # Only a genuine Home decision carries its original enrollment here.
+        await self._apply_mode(
+            self.current_mode, force_resend=force_resend, **self._accent_filter(accent_epoch),
+        )
 
     def is_recent_process_working(
         self, window_seconds: int = RECENT_PROCESS_WORKING_SECONDS,
@@ -2832,6 +2855,7 @@ class AutomationEngine:
         observation: ProcessObservation,
         retracted_semantic: Optional[ProcessSemanticEvidence],
         replacement: Optional[ProcessSemanticEvidence],
+        apply_mode,
     ) -> bool:
         """Release ownerless Latitude Watching after accepted media retraction.
 
@@ -2908,7 +2932,7 @@ class AutomationEngine:
         )
         if old_mode != new_mode:
             transition_revision = self._mode_transition_revision
-            await self._apply_mode(new_mode, force_resend=True)
+            await apply_mode(new_mode, force_resend=True)
             await self._dispatch_mode_change_if_current(new_mode, transition_revision)
             if self._event_logger:
                 await self._event_logger.log_mode_change(
@@ -2928,6 +2952,7 @@ class AutomationEngine:
         disposition: str,
         reason: str,
         agent_factors: Optional[list[dict]],
+        retraction_apply=None,
     ) -> dict[str, Any]:
         """Log a decided observation; retract current evidence before any await."""
         included_in_fusion = False
@@ -2953,6 +2978,7 @@ class AutomationEngine:
                 observation=observation,
                 retracted_semantic=retracted_semantic,
                 replacement=self._derived_process_semantic(),
+                apply_mode=retraction_apply or self._apply_mode,
             )
         elif disposition == "retracted":
             disposition = "abstaining"
@@ -3229,6 +3255,7 @@ class AutomationEngine:
                 if deadline is None:
                     return
                 seconds = max(0.0, (deadline - self._now()).total_seconds())
+                accent_epoch = self.bedroom_gradient_epoch
                 self._desk_authority_wakeup.clear()
                 try:
                     await asyncio.wait_for(
@@ -3237,7 +3264,7 @@ class AutomationEngine:
                 except asyncio.TimeoutError:
                     # Re-evaluate only the owner accepted by the Desk handoff;
                     # the deadline itself grants no new Activity authority.
-                    await self._reconcile_desk_activity_from_physical_source()
+                    await self._reconcile_desk_activity_from_physical_source(**self._accent_filter(accent_epoch))
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -3309,13 +3336,20 @@ class AutomationEngine:
         except Exception:
             logger.exception("Desk handoff camera owner refresh failed")
 
-    async def _reconcile_desk_activity_from_physical_source(self) -> bool:
+    def _accent_filter(self, epoch) -> dict[str, bool]:
+        """Carry only a veto across an await, never a grant for the new fixture."""
+        if self.bedroom_gradient_binding is not None and epoch is not self.bedroom_gradient_epoch:
+            return {"skip_accent": True}
+        return {}
+
+    async def _reconcile_desk_activity_from_physical_source(self, *, skip_accent=False) -> bool:
         """Accept physical Desk, then reconcile expiry only for its surviving owner.
 
         This is an autonomous Activity handoff, not a new light writer. It
         suppresses music/other semantic callbacks. Only an already-registered
         CameraService callback receives a bounded refresh of capture ownership.
         """
+        accent_epoch = None if skip_accent else self.bedroom_gradient_epoch
         # An earlier relax evaluation may have awaited, so refresh evidence and
         # protection gates immediately before the one synchronous owner commit.
         loss = self._desk_authority_state.loss_started_at or self._desk_authority_state.desk_expires_at
@@ -3395,9 +3429,9 @@ class AutomationEngine:
             return False
         try:
             if released:
-                await self._restore_after_navigation(new_mode, force_resend=True)
+                await self._restore_after_navigation(new_mode, force_resend=True, accent_epoch=accent_epoch)
             else:
-                await self._apply_mode(new_mode, force_resend=True)
+                await self._apply_mode(new_mode, force_resend=True, **self._accent_filter(accent_epoch))
         except Exception:
             logger.exception("Physical Desk Activity handoff apply failed")
         if self._mode_transition_is_current(new_mode, revision):
@@ -3406,13 +3440,14 @@ class AutomationEngine:
 
     async def notify_presence_observation(self, reading: Any) -> None:
         """Evaluate physical context and maintain fixture-comfort expiry."""
+        accent_epoch = self.bedroom_gradient_epoch
         source = getattr(reading, "source", "unknown")
         self._refresh_desk_authority_observation()
         await self._evaluate_physical_context_relax(
             trigger=f"presence:{source}",
         )
         # Physical source geometry outranks Latitude media, not manual scenes.
-        await self._reconcile_desk_activity_from_physical_source()
+        await self._reconcile_desk_activity_from_physical_source(**self._accent_filter(accent_epoch))
         self._refresh_fixture_comfort_expiry_task()
 
     def _cancel_fixture_comfort_expiry_task(self) -> None:
@@ -3947,10 +3982,13 @@ class AutomationEngine:
         )
         # The user may own the Activity. This particular refresh still
         # originates at the camera and cannot outlive its physical context.
+        # This second callback for the same observation updates only the
+        # six physical overlays. The static accent has no camera overlay.
+        options = self._accent_filter(None)
         if mode == "watching" and self._manual_override:
-            await self._apply_mode(mode, force_resend=True, watching_refresh=True)
+            await self._apply_mode(mode, force_resend=True, watching_refresh=True, **options)
         else:
-            await self._apply_mode(mode, force_resend=True)
+            await self._apply_mode(mode, force_resend=True, **options)
 
     def _mode_transition_is_current(self, mode: str, revision: int) -> bool:
         """Check a committed owner epoch, including same-mode owner ABA."""
@@ -4103,6 +4141,7 @@ class AutomationEngine:
                 disposition="retracted",
                 reason="latitude_media_intent_retracted",
                 agent_factors=factors,
+                retraction_apply=apply_mode,
             )
 
         # Continuous Latitude playback is truthful media/process evidence,
@@ -4626,7 +4665,9 @@ class AutomationEngine:
             "included_in_fusion": False,
         }
 
-    async def set_manual_override(self, mode: str, source: str = "internal") -> bool:
+    async def set_manual_override(
+        self, mode: str, source: str = "internal", *, skip_accent: bool = False,
+    ) -> bool:
         """Set a mode override; return whether this owner survived admission.
 
         Args:
@@ -4636,7 +4677,7 @@ class AutomationEngine:
                 fusion, zone_posture_rule, etc.) pass their own short label
                 so journalctl shows who flipped the override and from where.
         """
-        apply_mode = self._capture_mode_apply(owner_action=source.startswith("api:"))
+        apply_mode = self._capture_mode_apply(owner_action=source.startswith("api:"), skip_accent=skip_accent)
         # A sporting schedule is not presence or wake evidence. Admission
         # must happen here, before the first await or any mutation, rather
         # than in the polling caller (which cannot own this boundary).
@@ -5552,7 +5593,9 @@ class AutomationEngine:
             or self._active_scene_override_key is not None
         )
 
-    async def _restore_after_navigation(self, mode: str, *, force_resend: bool = False) -> None:
+    async def _restore_after_navigation(
+        self, mode: str, *, force_resend: bool = False, accent_epoch=None,
+    ) -> None:
         token = self._navigation_restore.set(self._navigation_restore_owner(mode))
         try:
             if not self._lighting_output_suppressed():
@@ -5564,7 +5607,7 @@ class AutomationEngine:
                     # A continuing session owes a path restore only when an
                     # actual navigation owner relinquished lamps in this dwell.
                     self._deferred_path_owner = self._desk_activity_owner
-                await self._apply_mode(mode, force_resend=force_resend)
+                await self._apply_mode(mode, force_resend=force_resend, **self._accent_filter(accent_epoch))
         finally:
             self._navigation_restore.reset(token)
 
@@ -6250,12 +6293,12 @@ class AutomationEngine:
             self, presence, deadline, source_readings=(("desktop", desktop),),
         )}
 
-    def _capture_mode_apply(self, *, owner_action=False):
+    def _capture_mode_apply(self, *, owner_action=False, skip_accent=False):
         """Never apply a pending intent to a subsequently enrolled lamp."""
         fixture = self._bedroom_gradient.fixture
 
         async def apply(mode, **options):
-            if fixture is not self._bedroom_gradient.fixture:
+            if skip_accent or fixture is not self._bedroom_gradient.fixture:
                 options["skip_accent"] = True
             elif fixture is not None and owner_action and mode == "watching":
                 options["owner_projection_off"] = True
@@ -7973,6 +8016,7 @@ class AutomationEngine:
                     await asyncio.sleep(60)
                     continue
 
+                apply_mode = self._capture_mode_apply()
                 now = datetime.now(tz=TZ)
                 self._capture_navigation_evaluation("engine_tick")
 
@@ -8165,7 +8209,7 @@ class AutomationEngine:
                 # automation. Keep the rest of the loop and explicit input live.
                 refresh_lighting = self._enabled and not self.is_dnd_active()
                 if refresh_lighting and not self._manual_override and self._current_mode == "idle":
-                    await self._apply_mode("idle")
+                    await apply_mode("idle")
                 elif (
                     refresh_lighting and not self._manual_override
                     and self._current_mode not in ("idle", "social")
@@ -8174,7 +8218,7 @@ class AutomationEngine:
                     # force_resend=False so dedup in _last_applied_per_light makes
                     # this a true no-op when nothing changed (the common case).
                     self._capture_navigation_evaluation("restoration_tick")
-                    await self._apply_mode(self._current_mode)
+                    await apply_mode(self._current_mode)
                 elif (
                     refresh_lighting and self._manual_override
                     and self._override_source == "physical_context_relax"
@@ -8184,7 +8228,7 @@ class AutomationEngine:
                     # Re-enter the normal pipeline so period changes and the
                     # single 30-minute evolution become eligible; per-light
                     # dedup keeps unchanged ticks writer-free.
-                    await self._apply_mode("relax")
+                    await apply_mode("relax")
 
                 # Scene drift — subtle variety during long sessions
                 if not self._manual_override:
@@ -8577,6 +8621,7 @@ class AutomationEngine:
         # instead of letting the rule re-fire on every dwell window.
         self._zone_posture_last_fired_at = now
         self._zone_posture_reclined_since = None
+        accent_epoch = self.bedroom_gradient_epoch
         await self._persist_override_state()
 
         # Source attribution (Commit 3 of multi-camera fusion). Stamped
@@ -8596,7 +8641,7 @@ class AutomationEngine:
                 "Zone+posture rule firing: %s + %s held %.0fs → relax",
                 zone, posture, elapsed,
             )
-            await self.set_manual_override("relax", source="zone_posture_rule")
+            await self.set_manual_override("relax", source="zone_posture_rule", **self._accent_filter(accent_epoch))
         else:
             logger.info(
                 "Zone+posture rule would fire (shadow): %s + %s held %.0fs",
@@ -8765,6 +8810,7 @@ class AutomationEngine:
         # if the override raises, the stamp prevents re-fire on every tick.
         self._watching_sleep_guard_last_fired_at = now
         self._watching_sleep_dwell_since = None
+        accent_epoch = self.bedroom_gradient_epoch
         await self._persist_override_state()
 
         factors = {
@@ -8790,7 +8836,7 @@ class AutomationEngine:
             elapsed / 60,
         )
         await self.set_manual_override(
-            "sleeping", source="watching_sleep_guard",
+            "sleeping", source="watching_sleep_guard", **self._accent_filter(accent_epoch),
         )
 
         ml_logger = getattr(self, "_ml_logger", None)

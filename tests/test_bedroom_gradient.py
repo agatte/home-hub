@@ -797,3 +797,362 @@ async def test_physical_receipt_is_never_refreshed_during_the_native_turn(room, 
     await room.apply("working")
     assert len(room.adapter.calls) == int(change == "none" or timing == "after")
     assert bool(e._bedroom_gradient.fixture.last_command) == (change == "none")
+
+
+@pytest.mark.parametrize("departure", [False, True])
+@pytest.mark.parametrize("change", ["same", "enroll", "replace", "relink"])
+async def test_desk_handoff_keeps_original_enrollment_across_camera_refresh(room, departure, change):
+    from types import SimpleNamespace
+
+    from backend.services.presence_fusion import PresenceFusion, PresenceReading
+
+    e = room.engine
+    e._broadcast_mode = AsyncMock()
+    e._current_mode = "watching"
+    e._mode_source = "process"
+    e._mode_source_key = "process:latitude"
+    presence = PresenceFusion(clock=e._overrides._clock)
+    e._presence_fusion = presence
+    e.lighting_transition_boundary.authority.bind_source_gate(presence.physical_source_acceptance_gate)
+    presence.on_observation(PresenceReading(
+        "desktop", room.now.astimezone(timezone.utc), face_present=True, zone="desk", detection_source="face",
+    ))
+    if departure:
+        assert await e._reconcile_desk_activity_from_physical_source()
+        room.now += timedelta(seconds=2)
+        presence.on_observation(PresenceReading(
+            "desktop", room.now.astimezone(timezone.utc), face_present=False,
+        ))
+        assert not await e._reconcile_desk_activity_from_physical_source()
+        room.now += timedelta(seconds=30.001)
+        # The original static state is no longer deduplicated at release.
+        e._bedroom_gradient.fixture.last_command = None
+
+    binding, adapter = room.binding, room.adapter
+    if change == "enroll":
+        e.bind_bedroom_gradient(None, None)
+    if change in {"enroll", "replace"}:
+        binding = replace(room.binding, light_id="28", enrollment_id="next")
+        adapter = Adapter(binding)
+    room.adapter.calls.clear()
+    waiting, resume = asyncio.Event(), asyncio.Event()
+
+    async def on_mode_change(mode, *, owner_is_current):
+        assert mode == "idle" and owner_is_current()
+        waiting.set()
+        await resume.wait()
+
+    e.set_camera_service(SimpleNamespace(on_mode_change=on_mode_change))
+    e.register_on_mode_change(on_mode_change, with_owner_guard=True)
+    task = asyncio.create_task(e._reconcile_desk_activity_from_physical_source())
+    try:
+        await asyncio.wait_for(waiting.wait(), 2)
+        if change == "relink":
+            e.bind_bedroom_gradient(None, None)
+        e.bind_bedroom_gradient(binding, adapter)
+    finally:
+        resume.set()
+    assert await task
+    assert (e.current_mode, e._mode_source_key) == ("idle", "time")
+    # The same Desktop POST next asks for a camera overlay refresh.
+    await e.notify_camera_commit()
+    assert set(e._last_applied_per_light) == set(ALL_LIGHT_IDS)
+    assert len(adapter.calls) == int(change == "same")
+    if adapter is not room.adapter:
+        assert not room.adapter.calls
+    await e._apply_mode(e.current_mode)
+    assert [c[1] for c in adapter.calls] == [ambient_state("idle", "evening", 1.0)]
+
+
+@pytest.mark.parametrize("path", ["arrive", "presence", "auto", "prepare", "activate", "background"])
+@pytest.mark.parametrize("change", ["same", "enroll", "replace", "relink"])
+async def test_home_reapply_never_transfers_an_older_decision_to_another_lamp(room, path, change):
+    from types import SimpleNamespace
+
+    from fastapi import BackgroundTasks
+    from starlette.requests import Request
+
+    from backend.api.routes.automation import ManualOverride, set_override
+    from backend.api.routes.presence import activate_home_reconciliation
+    from backend.services.presence_fusion import PresenceFusion, PresenceReading
+
+    e = room.engine
+    e._broadcast_mode = AsyncMock()
+    if change == "enroll":
+        e.bind_bedroom_gradient(None, None)
+    binding, adapter = room.binding, room.adapter
+    if change in {"enroll", "replace"}:
+        binding = replace(binding, light_id="28", enrollment_id="other")
+        adapter = Adapter(binding)
+    manager = departure(room)
+    request = Request({
+        "type": "http", "method": "POST", "path": "/api/automation/override", "headers": [],
+        "client": ("127.0.0.1", 12345), "server": ("localhost", 8000), "scheme": "http", "query_string": b"",
+        "app": SimpleNamespace(state=SimpleNamespace(automation=e, away_manager=manager, limiter=None)),
+    })
+    saved = {}
+
+    def bind():
+        if change == "relink":
+            e.bind_bedroom_gradient(None, None)
+        e.bind_bedroom_gradient(binding, adapter)
+
+    async def save(key, payload):
+        if path in {"arrive", "presence", "prepare"} and payload.get("away") is False:
+            bind()
+        saved[key] = payload.copy()
+
+    async def load(key, *args, **kwargs):
+        if path == "activate" and saved.pop("activating", False):
+            bind()
+        return saved.get(key)
+
+    manager._save_setting = save
+    manager._load_setting = load
+    manager._notify = AsyncMock()
+    try:
+        if path != "auto":
+            await manager.handle_event("leave", "synthetic")
+            room.adapter.calls.clear()
+        if path == "arrive":
+            assert (await manager.handle_event("arrive", "synthetic"))["changed"]
+        elif path in {"auto", "presence"}:
+            presence = PresenceFusion(clock=e._overrides._clock)
+            manager._presence_getter = lambda: presence
+            reading = PresenceReading(
+                "desktop", room.now.astimezone(timezone.utc), face_present=True,
+                face_confidence=.99, zone="desk", detection_source="face",
+            )
+            presence.on_observation(reading)
+            if path == "auto":
+                e._external_off_detected = True
+                e._persist_override_state.side_effect = lambda **kwargs: bind()
+                await set_override.__wrapped__(ManualOverride(mode="auto"), request)
+            else:
+                manager._since = reading.captured_at - timedelta(seconds=1)
+                assert (await manager.handle_presence_observation(reading))["changed"]
+        else:
+            e.arm_host_return_suppression("test")
+            await manager.reconcile_home(source="return_home:test", reconciliation_id="test-1")
+            saved["activating"] = True
+            tasks = BackgroundTasks()
+            result = await activate_home_reconciliation("test-1", request, tasks)
+            assert result["activated"] and "accent_epoch" not in result and len(tasks.tasks) == 1
+            if path == "background":
+                bind()
+            await tasks()
+        assert not e._external_off_detected and not manager.away
+        assert set(e._last_applied_per_light) == set(ALL_LIGHT_IDS)
+        assert len(adapter.calls) == int(change == "same")
+        if adapter is not room.adapter:
+            assert not room.adapter.calls
+        await e._apply_mode(e.current_mode)
+        assert [c[1] for c in adapter.calls] == [ambient_state("working", "evening", 1.0)]
+    finally:
+        await manager.close()
+
+
+@pytest.mark.parametrize("new_enrollment", [False, True])
+@pytest.mark.parametrize("mode", ["relax", "sleeping", "idle"])
+async def test_delegated_decision_cannot_pick_up_a_new_fixture(room, mode, new_enrollment):
+    from types import SimpleNamespace
+
+    e = room.engine
+    room.now = room.now.replace(hour=2 if mode == "sleeping" else 20)
+    e._current_mode = "watching" if mode == "sleeping" else "idle"
+    e._broadcast_mode = AsyncMock()
+    if new_enrollment:
+        e.bind_bedroom_gradient(None, None)
+    factors = [{"key": "device", "value": "latitude"}]
+    if mode == "idle":
+        await e.report_activity("watching", "process", factors)
+        assert e._mode_source_key == "process:latitude"
+        room.adapter.calls.clear()
+        room.now += timedelta(seconds=1)
+    else:
+        e.set_camera_service(SimpleNamespace(zone="bed", posture="reclined"))
+
+    async def enroll_during_wait(**kwargs):
+        await asyncio.sleep(0)
+        e.bind_bedroom_gradient(room.binding, room.adapter)
+
+    if mode == "idle":
+        e._evaluate_physical_context_relax = enroll_during_wait
+        await e.report_activity("idle", "process", factors)
+    else:
+        # The dwell was committed before awaiting the refractory stamp.
+        e._persist_override_state = enroll_during_wait
+        if mode == "relax":
+            e._zone_posture_reclined_since = room.now - timedelta(minutes=6)
+            await e._evaluate_zone_posture_rule(room.now)
+        else:
+            e._watching_sleep_dwell_since = room.now - timedelta(minutes=91)
+            await e._evaluate_watching_sleep_guard(room.now)
+    assert e.current_mode == mode
+    assert e.bedroom_gradient_binding is room.binding
+    assert len(room.adapter.calls) == int(not new_enrollment)
+
+
+@pytest.mark.parametrize("path", ["league", "transit", "steady"])
+@pytest.mark.parametrize("enrolled", [False, True])
+async def test_six_lamp_releases_cannot_activate_the_accent(room, path, enrolled):
+    from backend.services.lol_champion_service import LoLChampionService
+
+    e = room.engine
+    e._broadcast_mode = AsyncMock()
+    if not enrolled:
+        e.bind_bedroom_gradient(None, None)
+    if path == "league":
+        e._current_mode = "gaming"
+        champ = LoLChampionService(room.hue, e)
+        e.register_external_light_owner(champ)
+        e.register_on_mode_change(champ.on_mode_change)
+        await champ.apply("Ashe")
+        assert champ.active_lights() == {"2", "5"}
+
+        async def enroll():
+            await asyncio.sleep(0)
+            e.bind_bedroom_gradient(room.binding, room.adapter)
+
+        e._persist_override_state = enroll
+        assert await e.set_manual_override("working", source="api:test")
+        assert not champ.active_lights()
+    elif path == "transit":
+        assert await e.apply_transit_override({"1": {"on": True, "bri": 80, "ct": 400}}) == {"1"}
+        e.bind_bedroom_gradient(room.binding, room.adapter)
+        await e.clear_transit_override(["1"])
+        assert room.hue._lights["1"]["bri"] == 100
+    else:
+        e.bind_bedroom_gradient(room.binding, room.adapter)
+        await e.reapply_current_mode()
+    assert set(e._last_applied_per_light) == set(ALL_LIGHT_IDS)
+    assert len(room.adapter.calls) == int(path == "league" and enrolled)
+    await e._apply_mode("working")
+    assert [c[1] for c in room.adapter.calls] == [ambient_state("working", "evening", 1.0)]
+
+
+@pytest.mark.parametrize("change", ["unchanged", "other_light", "manual", "rebind", "global", "session"])
+async def test_group_off_pins_the_original_gradient_before_inventory(room, change):
+    e, b, a = room.engine, room.binding, room.adapter
+    authority = e.lighting_transition_boundary.authority
+    capture = e.capture_bedroom_gradient_off(b)
+    assert capture is not None and capture == authority.issue("websocket_manual", [b.light_id])
+    # Inventory awaits after this capture. Only later intent for this lamp
+    # or the whole room can supersede the original lighting lease.
+    if change == "manual":
+        assert (await room.send({"on": True, "bri": 40})).status == "acknowledged"
+    elif change == "other_light":
+        authority.invalidate(["3"])
+    elif change == "global":
+        authority.invalidate(None)
+    elif change == "rebind":
+        e.bind_bedroom_gradient(None, None)
+        e.bind_bedroom_gradient(b, a)
+    elif change == "session":
+        room.valid = False
+    seen = []
+
+    async def observe():
+        seen.append(lighting_write_validator.get().dispatch_lease)
+
+    a.before_send = observe
+    reads, sent = a.reads, len(a.calls)
+    result = await e.dispatch_bedroom_gradient_off(
+        b, {"on": False, "transitiontime": 3}, context_valid=lambda: room.valid, entry_lease=capture,
+    )
+    if change in {"unchanged", "other_light"}:
+        assert result.status == "acknowledged" and room.manual()
+        assert len(seen) == 1 and seen[0] is capture
+        assert a.calls == [(b, {"on": False, "transitiontime": 3}, False)]
+    else:
+        assert result.status == "denied" and not seen
+        assert (a.reads, len(a.calls)) == (reads, sent)
+        assert room.manual() == (change == "manual")
+        if change == "manual":
+            assert a.reading["on"] is True and a.reading["bri"] == 40
+            new = e.capture_bedroom_gradient_off(b)
+            assert new and new != capture
+            result = await e.dispatch_bedroom_gradient_off(
+                b, {"on": False}, context_valid=lambda: True, entry_lease=new,
+            )
+            assert result.status == "acknowledged" and a.reading["on"] is False
+            assert len(seen) == 1 and seen[0] is new
+
+
+async def test_group_entry_is_only_for_one_exact_current_enrollment(room):
+    e, b, a = room.engine, room.binding, room.adapter
+    capture = e.capture_bedroom_gradient_off(b)
+    assert capture and not a.reads and not a.calls
+    assert e.capture_bedroom_gradient_off(replace(b)) is None
+    a.live = False
+    assert e.capture_bedroom_gradient_off(b) is None
+    a.live = True
+    assert (await e.dispatch_bedroom_gradient_off(
+        replace(b), {"on": False}, context_valid=lambda: True, entry_lease=capture,
+    )).status == "denied"
+    e.bind_bedroom_gradient(None, None)
+    assert e.capture_bedroom_gradient_off(b) is None
+    replacement = replace(b, enrollment_id="replacement")
+    other = Adapter(replacement)
+    e.bind_bedroom_gradient(replacement, other)
+    assert (await e.dispatch_bedroom_gradient_off(
+        replacement, {"on": False}, context_valid=lambda: True, entry_lease=capture,
+    )).status == "denied"
+    assert not a.reads and not other.reads and not a.calls and not other.calls
+
+
+async def test_only_an_exact_group_off_lease_can_enter_the_existing_dispatcher(room):
+    e, b, a = room.engine, room.binding, room.adapter
+    authority = e.lighting_transition_boundary.authority
+    lease = e.capture_bedroom_gradient_off(b)
+    assert lease is not None
+    off = {"on": False}
+    for invalid in (
+        object(), replace(lease, instance=object()), replace(lease, producer="mode"),
+        replace(lease, gaming_generation=0), replace(lease, light_generations=((),)),
+        authority.issue("websocket_manual", [b.light_id], intent_only=True),
+        authority.issue("websocket_manual", None), authority.issue("websocket_manual", []),
+        authority.issue("websocket_manual", ["3", b.light_id]), authority.issue("websocket_manual", ["3"]),
+    ):
+        assert (await e.dispatch_bedroom_gradient_off(
+            b, off, context_valid=lambda: True, entry_lease=invalid,
+        )).status == "denied"
+    for invalid_state in ({"on": True}, {"bri": 5}, {"on": False, "bri": 5}):
+        assert (await e.dispatch_bedroom_gradient_off(
+            b, invalid_state, context_valid=lambda: True, entry_lease=lease,
+        )).status == "denied"
+    assert (await e._bedroom_gradient.dispatch(b, off, lambda: True, entry_lease=lease)).status == "denied"
+    assert (await dispatch_manual_light(
+        e, room.hue, "3", off, context_valid=lambda: True, entry_lease=authority.issue("websocket_manual", ["3"]),
+    )).status == "denied"
+    assert not a.reads and not a.calls and not room.manual()
+
+
+@pytest.mark.parametrize("checkpoint", ["preflight", "submit", "ack"])
+async def test_early_group_off_still_checks_the_original_lease_through_ack(room, checkpoint):
+    e, b, a = room.engine, room.binding, room.adapter
+    capture = e.capture_bedroom_gradient_off(b)
+    assert capture is not None
+
+    async def revoke():
+        e.lighting_transition_boundary.authority.invalidate([b.light_id])
+
+    if checkpoint == "preflight":
+        read = a.get_light
+
+        async def superseded(binding):
+            result = await read(binding)
+            await revoke()
+            return result
+
+        a.get_light = superseded
+    elif checkpoint == "submit":
+        a.before_send = revoke
+    else:
+        a.after_send = revoke
+    result = await e.dispatch_bedroom_gradient_off(
+        b, {"on": False}, context_valid=lambda: True, entry_lease=capture,
+    )
+    assert result.status == ("denied" if checkpoint == "preflight" else "uncertain")
+    assert a.reads == 1 and len(a.calls) == int(checkpoint == "ack")
+    assert not room.manual()

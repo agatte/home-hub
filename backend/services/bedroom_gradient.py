@@ -199,6 +199,7 @@ class BedroomGradient:
         self.engine = engine
         self.boundary = engine.lighting_transition_boundary
         self.fixture: _Fixture | None = None
+        self.epoch = object()
         self.hold: _Hold | None = None
 
     def now(self):
@@ -219,6 +220,7 @@ class BedroomGradient:
         authority = self.boundary.authority
         with authority.publication_gate():
             self.fixture = replacement
+            self.epoch = object()
             if self.hold and (replacement is None or self.hold.identity != replacement.identity):
                 self.hold = None
             if changed:
@@ -278,13 +280,13 @@ class BedroomGradient:
         if hold.stamp <= self.now() and not self.expired(hold):
             self.hold = hold
 
-    async def dispatch(self, binding, state, context_valid, *, group=False):
+    async def dispatch(self, binding, state, context_valid, *, group=False, entry_lease=None):
         if not _trusted(context_valid) or not self.active(binding) or type(state) is not dict:
             return ManualLightDispatch("denied")
         return await dispatch_manual_light(
             self.engine, self.fixture, binding.light_id, state.copy(),
             context_valid=context_valid, owner_takeover=not group,
-            allow_owner_manual_external_off=not group,
+            allow_owner_manual_external_off=not group, entry_lease=entry_lease,
         )
 
     async def resume(self, binding, context_valid):

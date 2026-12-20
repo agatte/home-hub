@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from backend.services.light_state_calculator import ALL_LIGHT_IDS
+from backend.services.lighting_authority import LightingLease
 from backend.services.lighting_transition_boundary import settle_lighting_io
 
 from backend.utils.sentry_privacy import MANUAL_LIGHT_LOGGER
@@ -57,6 +58,7 @@ async def dispatch_manual_light(
     context_valid: Callable[[], bool] | None = None,
     owner_takeover: bool = False,
     allow_owner_manual_external_off: bool = False,
+    entry_lease: LightingLease | None = None,
 ) -> ManualLightDispatch:
     """Issue a scoped authority lease before queuing, then revalidate at Hue dispatch.
 
@@ -73,6 +75,21 @@ async def dispatch_manual_light(
     # Only the engine's exact, adopted transport object may use the native
     # command schema. Discovery, a submitted ID or a client flag cannot opt in.
     bedroom = hue is not None and hue is getattr(getattr(engine, "_bedroom_gradient", None), "fixture", None)
+    if entry_lease is not None:
+        # Only adopted group Off may arrive with an earlier raw lease. A
+        # stale one must fail at the usual gates, never be issued anew.
+        if (
+            not bedroom or owner_takeover or type(entry_lease) is not LightingLease
+            or entry_lease.producer != "websocket_manual" or entry_lease.intent_only is not False
+            or entry_lease.whole_generation is not None or entry_lease.gaming_generation is not None
+        ):
+            return ManualLightDispatch("denied")
+        scope = entry_lease.light_generations
+        if not (
+            type(scope) is tuple and len(scope) == 1 and type(scope[0]) is tuple
+            and len(scope[0]) == 2 and scope[0][0] == light_id
+        ):
+            return ManualLightDispatch("denied")
     if bedroom:
         if (
             not callable(context_valid) or owner_takeover != allow_owner_manual_external_off
@@ -125,7 +142,9 @@ async def dispatch_manual_light(
         if allow_expiry:
             power_options["allow_expiry"] = True
         queue = authority.capture_manual_queue(light_id, **power_options)
-    lease = None if owner_takeover else authority.issue("websocket_manual", [light_id])
+    lease = entry_lease
+    if lease is None and not owner_takeover:
+        lease = authority.issue("websocket_manual", [light_id])
     accepted = False
 
     def permitted(candidate_lease) -> bool:

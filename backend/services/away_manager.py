@@ -115,7 +115,7 @@ class AwayManager:
         self._since: Optional[datetime] = None
         self._last_event_source: Optional[str] = None
         self._last_home_reconciliation_id: Optional[str] = None
-        self._pending_home_effects: dict[str, tuple[bool, Optional[int]]] = {}
+        self._pending_home_effects: dict[str, tuple[bool, Optional[int], object]] = {}
         self._arrival_effect_tasks: set[asyncio.Task] = set()
         self._event_lock = asyncio.Lock()
         self._off_generation = 0
@@ -324,10 +324,23 @@ class AwayManager:
         )
         return released, "released" if released else "release_rejected"
 
-    async def _reapply_home_output(self, *, source: str) -> bool:
+    def home_lighting_epoch(self, reconciliation_id: str | None = None):
+        """The pending Home decision may veto, never enroll, an extra lamp."""
+        if reconciliation_id is not None:
+            pending = self._pending_home_effects.get(reconciliation_id)
+            return pending[2] if pending is not None else None
+        if hasattr(type(self._engine), "bedroom_gradient_epoch"):
+            return self._engine.bedroom_gradient_epoch
+        return None
+
+    async def _restore_lights(self, accent_epoch):
+        options = {"accent_epoch": accent_epoch} if accent_epoch is not None else {}
+        await self._engine.reapply_current_mode(force_resend=True, **options)
+
+    async def _reapply_home_output(self, *, source: str, accent_epoch) -> bool:
         """Best-effort deterministic relight after accepted Home reacquisition."""
         try:
-            await self._engine.reapply_current_mode(force_resend=True)
+            await self._restore_lights(accent_epoch)
             logger.info("HOME output reacquired (source=%s)", source)
             return True
         except Exception as exc:
@@ -337,15 +350,17 @@ class AwayManager:
             )
             return False
 
-    async def reacquire_home_after_auto(self, *, source: str) -> dict[str, Any]:
+    async def reacquire_home_after_auto(self, *, source: str, accent_epoch=None) -> dict[str, Any]:
         """Complete an explicit Auto reacquisition when fresh presence permits."""
+        if accent_epoch is None:
+            accent_epoch = self.home_lighting_epoch()
         async with self._event_lock:
             released, reason = await self._release_soft_home_suppression_locked(
                 source=f"auto:{source}", require_presence=True,
             )
         reapplied = False
         if released:
-            reapplied = await self._reapply_home_output(source=f"auto:{source}")
+            reapplied = await self._reapply_home_output(source=f"auto:{source}", accent_epoch=accent_epoch)
         logger.info(
             "Auto Home reacquisition source=%s released=%s reapplied=%s reason=%s",
             source, released, reapplied, reason,
@@ -432,6 +447,7 @@ class AwayManager:
         self, *, source: str, reconciliation_id: str,
     ) -> dict[str, Any]:
         """Prepare durable Home while the host-owned RETURNING_HOME hold remains."""
+        accent_epoch = self.home_lighting_epoch()
         async with self._event_lock:
             try:
                 saved = await self._load_setting(AWAY_STATE_KEY)
@@ -481,7 +497,7 @@ class AwayManager:
             self._since = None
             self._last_event_source = source
             self._last_home_reconciliation_id = reconciliation_id
-            self._pending_home_effects[reconciliation_id] = (was_away, away_minutes)
+            self._pending_home_effects[reconciliation_id] = (was_away, away_minutes, accent_epoch)
             proof = await self.reconciliation_status(reconciliation_id)
             if not proof["resolved"]:
                 raise HomeReconciliationIndeterminate(
@@ -507,8 +523,8 @@ class AwayManager:
                 f"home_reconciliation:{source}",
                 release_away=not superseded,
             )
-            changed, away_minutes = self._pending_home_effects.pop(
-                reconciliation_id, (False, None)
+            changed, away_minutes, _ = self._pending_home_effects.pop(
+                reconciliation_id, (False, None, None)
             )
             runtime = self.status()
             if runtime["host_return_hold"]:
@@ -550,6 +566,7 @@ class AwayManager:
     async def handle_event(self, event: str, source: str) -> dict[str, Any]:
         """Process a geofence event. ``event`` is ``leave`` or ``arrive``."""
         bedside = self._capture_departure_accent() if event == "leave" else None
+        accent_epoch = self.home_lighting_epoch() if event == "arrive" else None
         manual_revision = (
             self._audio_ownership.capture_manual_intent()
             if self._audio_ownership is not None else 0
@@ -596,7 +613,7 @@ class AwayManager:
 
         if changed:
             await self.run_arrival_effects(
-                source=source, away_minutes=arrival_minutes,
+                source=source, away_minutes=arrival_minutes, accent_epoch=accent_epoch,
             )
         return {"status": "ok", "away": False, "changed": changed}
 
@@ -641,6 +658,7 @@ class AwayManager:
         release_reason = "not_needed"
         away_minutes: Optional[int] = None
         state_source = f"camera:{evidence.source}"
+        accent_epoch = self.home_lighting_epoch()
         async with self._event_lock:
             if getattr(self._engine, "host_return_hold_active", False):
                 return {
@@ -690,7 +708,7 @@ class AwayManager:
             # A physical reconciliation is not necessarily an arrival (Anthony
             # may have left while a guest stayed), so restore current authority
             # without welcome TTS, staged vibe, or arrival notification.
-            output_reapplied = await self._reapply_home_output(source=state_source)
+            output_reapplied = await self._reapply_home_output(source=state_source, accent_epoch=accent_epoch)
 
         return {
             "status": "ok",
@@ -866,6 +884,7 @@ class AwayManager:
         *,
         source: str,
         away_minutes: Optional[int],
+        accent_epoch=None,
     ) -> None:
         """Run best-effort welcome effects; a newer LEAVE cancels this task."""
         task = asyncio.current_task()
@@ -881,6 +900,7 @@ class AwayManager:
             await self._run_arrival_effects_unlocked(
                 source=source,
                 away_minutes=away_minutes,
+                accent_epoch=accent_epoch,
             )
         except asyncio.CancelledError:
             logger.info(
@@ -897,10 +917,11 @@ class AwayManager:
         *,
         source: str,
         away_minutes: Optional[int],
+        accent_epoch,
     ) -> None:
         """Run welcome effects without owning the occupancy event lock."""
         try:
-            await self._engine.reapply_current_mode(force_resend=True)
+            await self._restore_lights(accent_epoch)
         except Exception as e:
             logger.error("ARRIVE — light reapply failed: %s", e, exc_info=True)
         if self._away:
