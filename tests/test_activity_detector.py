@@ -1193,6 +1193,202 @@ def test_steam_library_manifest_skips_redistributable_apps(tmp_path):
     assert _steam_game_processes_from_library(tmp_path) == set()
 
 
+@pytest.fixture
+def game_poll(monkeypatch):
+    """Run the classifier with one synthetic foreground snapshot per poll."""
+    from backend.services.pc_agent import activity_detector as agent
+
+    monkeypatch.setenv("HOME_HUB_AGENT_DEVICE", "desktop")
+    monkeypatch.setattr(agent, "get_game_processes", lambda: GAME_PROCESSES | {
+        "newgame.exe", "gamelauncher.exe",
+    })
+    detector = _make_detector(
+        processes={"vlc.exe", "code.exe", "valheim.exe", "rustclient.exe"}, fg_proc=None,
+    )
+    with patch.object(agent, "time") as clock, patch.object(agent, "datetime") as wall:
+        def poll(second, process, *, hour=14, pid=42, idle=0):
+            clock.monotonic.return_value = second
+            wall.now.return_value = datetime(2026, 12, 20, hour)
+            title = "RuneLite" if process == "javaw.exe" else "Synthetic"
+            detector._get_foreground_process_identity = lambda: (process, title, pid)
+            detector._get_idle_seconds = lambda: idle
+            return detector.detect()
+
+        yield detector, poll
+
+
+@pytest.mark.parametrize("hour", [14, 23])
+@pytest.mark.parametrize(("start", "mode"), [
+    ("vlc.exe", "watching"), ("code.exe", "working"), ("explorer.exe", "idle"),
+])
+def test_sustained_foreground_game_takes_over_after_ten_seconds(game_poll, hour, start, mode):
+    detector, poll = game_poll
+    assert poll(0, start, hour=hour) == mode
+    for second in (5, 10, 14.99):
+        assert poll(second, "valheim.exe", hour=hour) == mode
+        assert detector._last_classification.pending_mode == "gaming"
+    assert poll(15, "valheim.exe", hour=hour) == "gaming"
+    factors = {f["key"]: f["value"] for f in detector.build_factors()}
+    assert factors["matched_game_process"] == "valheim.exe"
+    assert factors["classified_mode"] == "gaming"
+    assert "pending_mode" not in factors
+    assert "game" not in factors  # No profile borrowed from background Rust.
+
+
+@pytest.mark.parametrize("interruption", [
+    "code.exe", "explorer.exe", None, "leagueclient.exe", "minecraftlauncher.exe",
+    "gamelauncher.exe", "rustclient.exe", "valheim.exe",
+])
+def test_game_entry_cannot_borrow_a_different_foreground_or_process(game_poll, interruption):
+    _, poll = game_poll
+    assert poll(0, "vlc.exe") == "watching"
+    assert poll(5, "valheim.exe") == "watching"
+    assert poll(10, interruption, pid=77) == "watching"
+    assert poll(15, "valheim.exe") == "watching"
+    assert poll(20, "valheim.exe") == "watching"
+    assert poll(25, "valheim.exe") == "gaming"
+
+
+@pytest.mark.parametrize("launcher", [
+    "leagueclient.exe", "minecraftlauncher.exe", "gamelauncher.exe",
+    "steam.exe", "epicgameslauncher.exe",
+])
+def test_launcher_has_no_expedited_game_entry(game_poll, launcher):
+    _, poll = game_poll
+    assert poll(0, "code.exe") == "working"
+    for second in range(5, 46, 5):
+        assert poll(second, launcher) == "working"
+
+
+@pytest.mark.parametrize("helper", [
+    "javaw.exe", "steam.exe", "steamwebhelper.exe", "riotclientservices.exe",
+    "firefox.exe", "vlc.exe", "code.exe",
+])
+def test_game_entry_cannot_accelerate_a_known_helper_found_by_steam(game_poll, monkeypatch, helper):
+    from backend.services.pc_agent import activity_detector as agent
+
+    detector, poll = game_poll
+    monkeypatch.setattr(agent, "get_game_processes", lambda: GAME_PROCESSES | {helper})
+    monkeypatch.setattr(detector, "_pid_has_runelite_client_marker", lambda pid: False)
+    assert poll(0, "explorer.exe") == "idle"
+    for second in (5, 10, 15):
+        assert poll(second, helper) == "idle"
+
+
+@pytest.mark.parametrize("hour", [14, 23])
+def test_game_entry_cannot_shorten_mixed_departure_after_a_long_gap(game_poll, hour):
+    _, poll = game_poll
+    assert poll(0, "vlc.exe", hour=hour) == "watching"
+    for second in (400, 405):
+        assert poll(second, "code.exe", hour=hour) == "watching"
+    for second in (410, 415):
+        assert poll(second, "valheim.exe", hour=hour) == "watching"
+    assert poll(420, "valheim.exe", hour=hour) == "gaming"
+
+
+def test_game_entry_does_not_inherit_departure_at_the_watching_release_boundary(game_poll):
+    _, poll = game_poll
+    assert poll(0, "vlc.exe") == "watching"
+    for second in range(5, 180, 5):
+        assert poll(second, "code.exe") == "watching"
+    assert poll(180, "valheim.exe") == "idle"
+    assert poll(185, "valheim.exe") == "idle"
+    assert poll(190, "valheim.exe") == "gaming"
+
+
+def test_game_entry_restarts_after_an_observation_gap(game_poll):
+    _, poll = game_poll
+    assert poll(0, "vlc.exe") == "watching"
+    assert poll(5, "valheim.exe") == "watching"
+    assert poll(21, "valheim.exe") == "watching"
+    assert poll(26, "valheim.exe") == "watching"
+    assert poll(31, "valheim.exe") == "gaming"
+
+
+@pytest.mark.parametrize("process", ["newgame.exe", "javaw.exe", "rustclient.exe"])
+def test_game_takeover_preserves_exit_hold(game_poll, monkeypatch, process):
+    detector, poll = game_poll
+    monkeypatch.setattr(detector, "_pid_has_runelite_client_marker", lambda pid: pid == 42)
+    assert poll(0, "vlc.exe") == "watching"
+    assert poll(5, process) == "watching"
+    assert poll(10, process) == "watching"
+    assert poll(15, process) == "gaming"
+    for second in range(20, 195, 5):
+        assert poll(second, "vlc.exe") == "gaming"
+    assert poll(195, "vlc.exe") == "watching"
+
+
+def test_game_fast_entry_neither_bypasses_input_idle_nor_accelerates_sleep_exit(game_poll):
+    detector, poll = game_poll
+    detector._is_sleep_window = lambda: True
+    with patch.object(detector, "_pause_media") as pause:
+        assert poll(0, "vlc.exe", hour=23, idle=920) == "sleeping"
+        pause.assert_called_once()
+        for second in (5, 10, 15):
+            assert poll(second, "valheim.exe", hour=23, idle=920) == "sleeping"
+            assert detector._last_classification.candidate_reason == "global_input_idle"
+        for second in range(20, 80, 5):
+            assert poll(second, "valheim.exe", hour=23) == "sleeping"
+        assert poll(80, "valheim.exe", hour=23) == "gaming"
+
+
+@pytest.mark.parametrize("first_game", [5, 10, 15])
+def test_game_commit_reports_immediately_between_heartbeats(monkeypatch, first_game):
+    """Use the real detector and report loop, with no OS probes or HTTP."""
+    from unittest.mock import Mock
+    from backend.services.pc_agent import activity_detector as agent
+
+    second = 0
+    reports = []
+    callbacks = []
+
+    def advance(interval):
+        nonlocal second
+        second += interval
+
+    def post(endpoint, *, json):
+        factors = {f["key"]: f["value"] for f in json["factors"]}
+        reports.append((second, json["mode"], factors, json["source"], endpoint))
+        response = Mock(status_code=200)
+        response.json.return_value = {"authoritative_mode": "gameday"}
+        return response
+
+    detector = _make_detector(processes={"vlc.exe", "valheim.exe"}, fg_proc=None)
+    detector._get_foreground_process_identity = lambda: (
+        "vlc.exe" if second < first_game else "valheim.exe", "Synthetic", 42,
+    )
+    monkeypatch.setenv("HOME_HUB_AGENT_DEVICE", "desktop")
+    monkeypatch.setattr(agent, "get_game_processes", lambda: GAME_PROCESSES)
+    monkeypatch.setattr(agent, "ActivityDetector", lambda **kwargs: detector)
+    monkeypatch.setattr(agent, "TrustedWakeInputTracker", Mock())
+    monkeypatch.setattr(agent.httpx, "Client", Mock(return_value=Mock(post=post)))
+    monkeypatch.setattr(agent, "time", Mock(monotonic=lambda: second, time=lambda: second))
+    commit = first_game + 10
+    stop = Mock(is_set=lambda: second > commit + 15, wait=advance)
+    agent.run_agent(
+        "http://synthetic.invalid", stop_event=stop,
+        activity_report_callback=lambda mode, reply: callbacks.append((mode, reply)),
+    )
+    expected = [(0, "watching")]
+    if commit > 15:
+        expected.append((15, "watching"))
+        pending = reports[1][2]
+        assert pending["pending_mode"] == "gaming"
+        assert pending["pending_dwell_age"] == 15 - first_game
+    expected.extend([(commit, "gaming"), (commit + 15, "gaming")])
+    assert [(t, mode) for t, mode, *_ in reports] == expected
+    assert all(source == "process" and url == "http://synthetic.invalid/api/automation/activity"
+               for _, _, _, source, url in reports)
+    committed = reports[-2][2]
+    assert committed["device"] == "desktop"
+    assert committed["trusted_input_valid"] is False
+    assert committed["classified_mode"] == "gaming"
+    assert committed["gaming_qualification"] == "foreground_game"
+    assert committed["foreground"] == "valheim.exe"
+    assert "pending_mode" not in committed
+    assert callbacks[-2] == ("gaming", {"authoritative_mode": "gameday"})
+
+
 def test_gaming_alt_tab_grace_is_bounded_before_foreground_playback_wins():
     d = _make_detector(
         processes={"rustclient.exe", "firefox.exe"},
@@ -1285,7 +1481,7 @@ def test_watching_return_night_release_and_pause_do_not_renew(monkeypatch):
     monkeypatch.setattr("backend.services.pc_agent.activity_detector.time.monotonic", lambda: clock[0])
     foreground = ["firefox.exe", "Video - YouTube - Mozilla Firefox"]
     playback = ["playing"]
-    d = _make_detector(processes={"firefox.exe", "rustclient.exe"}, fg_proc=None)
+    d = _make_detector(processes={"firefox.exe", "code.exe"}, fg_proc=None)
     d._get_foreground_process_identity = lambda: (*foreground, None)
     d._get_foreground_window = lambda: tuple(foreground)
     d._browser_playback_status = lambda *_: playback[0]
@@ -1295,21 +1491,21 @@ def test_watching_return_night_release_and_pause_do_not_renew(monkeypatch):
         for t in range(5, 371, 5):
             clock[0] = t
             if t < 30:
-                foreground[:] = ["rustclient.exe", ""]
+                foreground[:] = ["code.exe", ""]
             elif t == 30:
                 foreground[:] = ["firefox.exe", "Video - YouTube - Mozilla Firefox"]
             elif t < 60:
                 playback[0] = "pause_grace"
             else:
-                foreground[:] = ["rustclient.exe", ""]
+                foreground[:] = ["code.exe", ""]
             result = d.detect()
             if t < 330:
                 assert result == "watching"
             if t >= 345:
                 # Releasing the old session must not erase the independently
-                # sustained game evidence or impose another full fresh dwell.
-                assert result == "gaming"
-        assert result == "gaming"
+                # sustained work evidence or impose another full fresh dwell.
+                assert result == "working"
+        assert result == "working"
 
 
 def test_clock_gap_and_safety_evidence(monkeypatch):

@@ -13,7 +13,12 @@ from functools import partial
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from backend.api.auth import require_api_key, require_owner_or_explicit_key, source_from_request
+from fastapi.responses import JSONResponse
+
+from backend.api.auth import (
+    TUNNEL_ORIGIN_HEADER, require_api_key, require_owner_or_explicit_key, source_from_request,
+)
+from backend.api.routes import host
 from backend.config import settings
 from backend.rate_limit import limiter
 
@@ -46,6 +51,7 @@ from backend.services.automation_constants import (
     ScheduleConfig,
 )
 from backend.services.light_state_calculator import lux_to_multiplier
+from backend.services.desk_monitor import ScreenSample, monitor_for
 from backend.services.desk_visual_comfort import DESK_WATCHING_FILL, is_neutral_page
 from backend.services.lux_channel import LUX_EMA_STALE_RESET_SECONDS
 from backend.services.presence_fusion import DEFAULT_FRESHNESS_S, PresenceFusion, PresenceReading
@@ -501,6 +507,10 @@ async def report_activity(report: ActivityReport, request: Request) -> dict:
         "authoritative_mode": getattr(engine, "current_mode", report.mode),
         "included_in_fusion": False,
     }
+    if result.get("observed_source") == "process:desktop":
+        monitor_for(request.app.state).activity(
+            engine, result.get("observation_revision"), _factor_value(report.factors, "foreground_kind"),
+        )
     await _handle_latitude_streaming_side_effects(report, request, result)
 
     # Fan the report to the LoL champion service so a champion factor (set
@@ -520,6 +530,45 @@ async def report_activity(report: ActivityReport, request: Request) -> dict:
         "accepted_mode": result.get("semantic_mode"),
         **result,
     }
+
+
+_MONITOR_HEADERS = {
+    "Cache-Control": "private, no-store",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+async def _require_monitor_read(request: Request):
+    if any(header in request.headers for header in (
+        TUNNEL_ORIGIN_HEADER, "forwarded", "x-forwarded-host", "x-forwarded-proto",
+        "x-forwarded-for", "x-real-ip",
+    )):
+        raise HTTPException(403, "Direct connection required", headers=_MONITOR_HEADERS)
+    await require_owner_or_explicit_key(request, request.headers.get("x-api-key"), None)
+    state = request.app.state
+    if (getattr(state, "travel_armed", False)
+            or getattr(getattr(state, "automation", None), "host_return_hold_active", False)
+            or host.STATE_FILE.exists() or host.RETURNING_HOME_STATE_FILE.exists()):
+        raise HTTPException(403, "Monitor unavailable", headers=_MONITOR_HEADERS)
+
+
+@router.get("/desk-monitor", dependencies=[Depends(_require_monitor_read)])
+async def get_desk_monitor(request: Request) -> JSONResponse:
+    """One private view of the current Desk activity, frame and Bridge readings."""
+    state = request.app.state
+    engine = getattr(state, "automation", None)
+    if engine is None:
+        raise HTTPException(503, "Monitor unavailable", headers=_MONITOR_HEADERS)
+    monitor = monitor_for(state)
+    hue = await monitor.read_hue(state)
+    # The owner may have signed out or started Travel while Hue responded.
+    await _require_monitor_read(request)
+    if state.automation is not engine:
+        raise HTTPException(503, "Monitor unavailable", headers=_MONITOR_HEADERS)
+    presence = getattr(state, "presence", None)
+    qualified = _qualified_desktop_desk(presence) if presence is not None else None
+    return JSONResponse(monitor.snapshot(engine, qualified, hue), headers=_MONITOR_HEADERS)
 
 
 @router.get("/activity")
@@ -823,6 +872,20 @@ async def _finish_desk_frame(response, submit):
 
 @router.post("/screen-color", dependencies=[Depends(require_api_key)])
 async def receive_screen_color(report: ScreenColorReport, request: Request) -> dict:
+    """Apply the existing ScreenSync decision and retain only the latest desktop result."""
+    if report.source != "desktop":
+        return await _apply_screen_color(report, request)
+    sample = monitor_for(request.app.state).begin(report)
+    try:
+        result = await _apply_screen_color(report, request, sample)
+    except (Exception, asyncio.CancelledError):
+        sample.outcome, sample.reason = "unconfirmed", "interrupted"
+        raise
+    sample.finish(result, report.foreground_media)
+    return result
+
+
+async def _apply_screen_color(report: ScreenColorReport, request: Request, sample: ScreenSample | None = None):
     """
     Receive a screen color sample from the desktop pc_agent or laptop loopback.
 
@@ -847,9 +910,13 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
     # independently checks holds that start after this frame arrives.
     dnd = getattr(engine, "is_dnd_active", None)
     if getattr(engine, "enabled", True) is False or (callable(dnd) and dnd() is True):
+        if sample:
+            sample.reason = "protected"
         return {"status": "ok", "applied": False}
 
     frame_mode = engine.current_mode
+    if sample and frame_mode in SCREEN_SYNC_MODES:
+        sample.target = frame_mode
     frame_game = getattr(engine, "current_game", None)
     frame_accepted_at = time.monotonic()
     boundary = getattr(engine, "lighting_transition_boundary", None)
@@ -943,6 +1010,8 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
         if frame_mode in {"pregameday", "gameday"} and report.source == "desktop":
             media = engine.scheduled_desk_mode()
             if media in {"gaming", "watching"}:
+                if sample:
+                    sample.target = media
                 state = request.app.state
                 submit = _capture_desk_frame(
                     state, engine, getattr(state, "presence", None), report,
@@ -955,6 +1024,8 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
     # after a departure — while the apartment is suppressed, accept the
     # report but never re-light the sync target lamps with it.
     if getattr(engine, "_external_off_detected", False):
+        if sample:
+            sample.reason = "protected"
         return {"status": "ok", "applied": False}
 
     # Laptop frames originate solely from the Latitude loopback, whose valid

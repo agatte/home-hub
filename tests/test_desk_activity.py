@@ -34,9 +34,11 @@ def poll(monkeypatch, request):
 @pytest.mark.parametrize("work", ["chatgpt.exe", "codex.exe"])
 def test_foreground_work_then_sustained_game(poll, work):
     assert poll(0, work) == "working"
-    for t in range(5, 65, 5):
+    for t in (5, 10):
         assert poll(t, "valheim.exe", work) == "working"
-    assert poll(65, "valheim.exe", work) == "gaming"
+    # Ten seconds after the first foreground sample, then stable through 65s.
+    for t in range(15, 70, 5):
+        assert poll(t, "valheim.exe", work) == "gaming"
 
 
 @pytest.mark.parametrize("destination", ["chatgpt.exe", "codex.exe", "firefox.exe"])
