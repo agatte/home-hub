@@ -279,8 +279,8 @@ async def test_expired_color_hands_back_at_most_once(desk, monkeypatch, mode, re
     if result == "success":
         assert role._desk.frame_at is None and role._desk.activated
         assert len(wakes) == 1 and wakes[0] > 0
-    elif mode == "watching" and result == "late":
-        assert role._desk.release_only and role._desk.frame_at is None
+    elif result == "late":
+        assert role._desk is not None and role._desk.release_only and role._desk.frame_at is None
         assert role.fixture.last_command is None
     else:
         assert not wakes and role._desk is None
@@ -289,10 +289,55 @@ async def test_expired_color_hands_back_at_most_once(desk, monkeypatch, mode, re
     assert len(desk.adapter.calls) == 3
 
 
+@pytest.mark.parametrize("change", ["desk", "bed", "lost", "disabled", "dnd", "new_owner", "manual_off"])
+async def test_confirmed_quiet_gaming_can_resume_only_from_prior_desk_activation(desk, change):
+    desk.now = desk.now.replace(hour=14)
+    observe(desk)
+    report(desk, "gaming")
+    await desk.apply("gaming")
+    assert await capture(desk)()
+    engine = desk.engine
+    role = engine._bedroom_gradient
+    expired = time.monotonic() - SCREEN_SYNC_FRESH_SECONDS
+    role._desk = replace(role._desk, frame_at=expired)
+    role.fixture.attempt_at = expired
+    prior = role._desk
+
+    async def during_handback():
+        observe(desk, {"bed": "bed", "lost": None}.get(change, "desk"))
+        if change == "disabled":
+            engine._enabled = False
+        elif change == "dnd":
+            engine.is_dnd_active = lambda: True
+        elif change == "new_owner":
+            engine.lighting_transition_boundary.authority.invalidate([desk.binding.light_id])
+
+    desk.adapter.after_send = during_handback
+    await role._settle_desk()
+    desk.adapter.after_send = None
+    assert len(desk.adapter.calls) == 3
+    assert desk.adapter.reading["bri"] == 30
+    assert role.fixture.last_command is None
+    if change == "manual_off":
+        assert (await desk.send({"on": False})).status == "acknowledged"
+        assert not desk.adapter.reading["on"]
+    await role._settle_desk()
+    assert len(desk.adapter.calls) == 3 + (change == "manual_off")
+    if change == "desk":
+        assert role._desk.lease is prior.lease and role._desk.activated
+        assert await capture(desk)()
+        command = desk.adapter.calls[-1][1]
+        assert "on" not in command and 89 <= command["bri"] <= 140
+    else:
+        assert role._receipt(role.fixture, release=True) is None
+        assert capture(desk) is None
+
+
+@pytest.mark.parametrize("mode", ["gaming", "watching"])
 @pytest.mark.parametrize("stage", ["before", "after"])
 @pytest.mark.parametrize("ack", [False, None, True])
-async def test_activation_requires_current_confirmed_static_on(desk, stage, ack):
-    report(desk, "watching")
+async def test_activation_requires_current_confirmed_static_on(desk, mode, stage, ack):
+    report(desk, mode)
     adapter = desk.adapter
     adapter.ack = ack
 
@@ -303,7 +348,7 @@ async def test_activation_requires_current_confirmed_static_on(desk, stage, ack)
         adapter.before_send = refresh
     else:
         adapter.after_send = refresh
-    await desk.apply("watching")
+    await desk.apply(mode)
     assert capture(desk) is None
     adapter.ack = True
     adapter.before_send = adapter.after_send = None

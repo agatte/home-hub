@@ -795,6 +795,20 @@ class BedroomGradient:
                     return True
                 finally:
                     if accepted and not published:
+                        # Only a handback spends the original frame's lease.
+                        # A Desk refresh during its ACK can keep the prior
+                        # activation for a *new* frame, never the stale color.
+                        keep_gaming = (
+                            ack is True and desk is not None and desk[2] is None
+                            and previous is not None and previous is self._desk
+                            and previous.lease is lease and previous.activated
+                            and previous.owner[1] == "gaming"
+                            and _trusted(lambda: (
+                                previous.owner == self._owner()
+                                and self.engine._get_time_period() == desk[1]
+                                and self._frame_allowed(fixture, "gaming")
+                            ))
+                        )
                         # A preflight rejection leaves the old timer intact.
                         # Any possible native mutation retires that exact cache.
                         with authority.publication_gate():
@@ -819,10 +833,9 @@ class BedroomGradient:
                                         *desk, state, lease, activated=False, release_only=True,
                                     )
                                 elif (desk is not None and ack is True and previous is not None
-                                      and previous.owner[1] == "watching"):
-                                    # Quiet CT physically succeeded during a camera
-                                    # change. Consume that transition, but keep the
-                                    # existing projection Off under its own lease.
+                                      and (previous.owner[1] == "watching" or keep_gaming)):
+                                    # Consume the confirmed transition without
+                                    # replay. Watching still owes its projector Off.
                                     self._desk = replace(
                                         previous, frame_at=None, release_only=True,
                                         command={"bri": state["bri"]},
