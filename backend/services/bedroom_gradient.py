@@ -7,6 +7,7 @@ Only an exact, still-current ACK advances a command cache or a user hold.
 from __future__ import annotations
 
 import asyncio
+import colorsys
 import hashlib
 import json
 import logging
@@ -113,7 +114,27 @@ def _valid_bands(bands):
     )
 
 
-def _palette(bands, capacity, bounds, prior):
+def _gaming_color(rgb):
+    """Increase saturation at fixed hue and peak, before temporal smoothing."""
+    peak = max(rgb)
+    spread = peak - min(rgb)
+    if peak < 18 or spread <= 8:
+        return rgb
+    hue, saturation, _ = colorsys.rgb_to_hsv(*(channel / 255 for channel in rgb))
+    if saturation <= 0.12 or saturation >= 0.90:
+        return rgb
+
+    # Blend the gain at hue boundaries so small scene changes stay quiet.
+    degrees = hue * 360
+    cool = max(0, min(1, (degrees - 55) / 35, (345 - degrees) / 35))
+    violet = max(0, min(1, (degrees - 240) / 20, (320 - degrees) / 20))
+    gain = 0.15 + 0.25 * cool + 0.10 * violet
+    weight = min(1, (saturation - 0.12) / 0.13, (spread - 8) / 12)
+    scale = min(1 + gain * weight, 0.90 / saturation)
+    return tuple(round(peak - (peak - channel) * scale) for channel in rgb)
+
+
+def _palette(bands, capacity, bounds, prior, *, gaming=False):
     """Fit top-down screen bands to the actual lamp. Its last stop is upper."""
     count = min(len(bands), capacity)
     stops = []
@@ -124,7 +145,11 @@ def _palette(bands, capacity, bounds, prior):
         luminance += (3 * r + 6 * g + b) / 10
         # The lamp has a single dimmer. Avoid black chromaticity and keep
         # dark bands softly warm instead of amplifying near-black noise.
-        color = (88, 66, 48) if max(r, g, b) < 18 else (r, g, b)
+        color = (r, g, b)
+        if max(color) < 18:
+            color = (88, 66, 48)
+        elif gaming:
+            color = _gaming_color(color)
         if len(previous) == count:
             old = bytes.fromhex(previous[i][1:])
             color = tuple(a + max(-56, min(56, round((b - a) * .45))) for a, b in zip(old, color))
@@ -536,7 +561,7 @@ class BedroomGradient:
         lease = self.boundary.authority.issue("bedroom_gradient_frame", [lid])
         bounds = _media_bounds(period, engine._mode_brightness.get(mode, 1.0), mode=mode)
         prior = previous.command if not previous.release_only and previous.period == period else {}
-        state = _palette(bands, fixture.binding.max_points, bounds, prior)
+        state = _palette(bands, fixture.binding.max_points, bounds, prior, gaming=mode == "gaming")
         used = False
 
         def allowed():
