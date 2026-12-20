@@ -95,8 +95,10 @@ def _desk_ceiling(period, multiplier):
 _MEDIA_BOUNDS = ((89, 140), (51, 89), (30, 56), (20, 38))
 
 
-def _media_bounds(period, multiplier):
+def _media_bounds(period, multiplier, *, mode):
     low, high = _MEDIA_BOUNDS[_PERIODS[period]]
+    if mode == "gaming" and period == "day":
+        low = 107  # 42% before owner dimming. Watching keeps its 35% floor.
     scale = max(0, min(1, multiplier))
     return max(1, round(low * scale)), max(1, round(high * scale))
 
@@ -530,7 +532,7 @@ class BedroomGradient:
         guard = self._bounded_guard(physical, period, accepted_at)
         lid = fixture.binding.light_id
         lease = self.boundary.authority.issue("bedroom_gradient_frame", [lid])
-        bounds = _media_bounds(period, engine._mode_brightness.get(mode, 1.0))
+        bounds = _media_bounds(period, engine._mode_brightness.get(mode, 1.0), mode=mode)
         prior = previous.command if not previous.release_only and previous.period == period else {}
         state = _palette(bands, fixture.binding.max_points, bounds, prior)
         used = False
@@ -539,7 +541,7 @@ class BedroomGradient:
             return (
                 accepted_at <= time.monotonic() < cutoff and fixture.pending is ticket
                 and owner == self._owner() and engine._get_time_period() == period
-                and bounds == _media_bounds(period, engine._mode_brightness.get(mode, 1.0))
+                and bounds == _media_bounds(period, engine._mode_brightness.get(mode, 1.0), mode=mode)
                 and _trusted(context_valid) and physical() and self._frame_allowed(fixture, mode)
                 and engine.validate_lighting_lease(lease, expected_mode=owner[3])
             )
