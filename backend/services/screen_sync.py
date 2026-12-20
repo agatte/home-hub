@@ -52,6 +52,7 @@ from backend.services.color_utils import (
     rgb_to_hue_hsb,
 )
 from backend.services.light_state_calculator import (
+    ALL_LIGHT_IDS,
     get_fixture_comfort_brightness_ceiling,
     get_functional_weather_multiplier,
     lux_to_multiplier,
@@ -1297,7 +1298,10 @@ class ScreenSyncService:
             if isinstance(target, dict):
                 accepted[light_id] = target.copy()
         if self._accepted_gaming_targets != accepted:
-            self._transition_boundary.authority.invalidate()
+            # Revoke room and ordinary lamp plans, including every replay
+            # target. The linked Desk lamp has a separate lease captured
+            # before this publication in the same Gaming composition.
+            self._transition_boundary.authority.invalidate((*ALL_LIGHT_IDS, *self._targets))
         self._accepted_gaming_targets = accepted
 
     def suspend_changed_gaming_targets(
