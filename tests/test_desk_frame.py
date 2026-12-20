@@ -133,6 +133,8 @@ async def test_linked_desk_keeps_both_supporting_lamps_steady(desk_fill_rig, per
 @pytest.mark.parametrize("mode", ["watching", "gaming"])
 async def test_monitor_report_to_linked_gradient(desk_fill_rig, mode):
     req, engine, sync, presence, hue = desk_fill_rig
+    engine._get_time_period = lambda now=None: "night"
+    hue.connected = True
     engine._manual_override = False
     engine._override_mode = None
     engine._current_mode = mode
@@ -144,7 +146,6 @@ async def test_monitor_report_to_linked_gradient(desk_fill_rig, mode):
         sync.publish_accepted_gaming_state(fixtures.resolve_activity_state("gaming", "night"))
     binding = Binding(max_points=5)
     adapter = Adapter(binding)
-    adapter.reading["on"] = True
     engine.bind_bedroom_gradient(binding, adapter)
     try:
         device = [{"key": "device", "value": "desktop"}]
@@ -152,16 +153,21 @@ async def test_monitor_report_to_linked_gradient(desk_fill_rig, mode):
         await receive_screen_color(frame(mode), req)
         assert not adapter.calls
         engine._record_process_semantic(mode, device)
+        await receive_screen_color(frame(mode), req)
+        assert not adapter.calls  # A frame cannot preempt initial Desk activation.
+        await engine._apply_mode(mode, force_resend=True)
+        assert adapter.calls[-1][1].get("on") is True
+        start = len(adapter.calls)
         result = await receive_screen_color(frame(mode), req)
         assert result.get("gradient_applied") is True, result
-        assert len(adapter.calls) == 1
-        command = adapter.calls[0][1]
+        assert len(adapter.calls) == start + 1
+        command = adapter.calls[-1][1]
         assert "on" not in command and 0 < command["bri"] <= 38
         lower, upper = [bytes.fromhex(c[1:]) for c in command["gradient"]]
         assert lower[0] > lower[2] and upper[2] > upper[0]
         for lid in ("2", "5"):
             assert "ct" in hue.last_for(lid)
         await receive_screen_color(ScreenColorReport(r=30, g=0, b=220, foreground_media=False), req)
-        assert len(adapter.calls) == 1
+        assert len(adapter.calls) == start + 1
     finally:
         await engine.close()
