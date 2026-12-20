@@ -260,6 +260,9 @@ async def set_all_lights(state: LightState, request: Request) -> dict:
     if (state_dict.get("on") is False and not state_dict.keys() - {"on", "transitiontime"}
             and getattr(request.app.state, "hue_fixtures", None) is not None):
         binding = automation.bedroom_gradient_binding
+    # A later individual adjustment can win while the original six settle.
+    # Keep that ordering even if the lamp has the same ID and role on return.
+    group_lease = automation.capture_bedroom_gradient_off(binding) if binding else None
     owner_session = (
         binding is not None
         and request.headers.get(TUNNEL_ORIGIN_HEADER, "").strip().lower() != TUNNEL_ORIGIN_VALUE
@@ -314,7 +317,9 @@ async def set_all_lights(state: LightState, request: Request) -> dict:
     # when an authorized fixture was absent from the enumerated inventory.
     unavailable.extend(light_id for light_id in ALL_LIGHT_IDS if light_id not in seen)
 
-    if binding is not None:
+    if binding is not None and group_lease is None:
+        blocked.append(binding.light_id)
+    elif binding is not None:
         def group_context_valid():
             return (
                 not getattr(request.app.state, "travel_armed", False)
@@ -323,7 +328,7 @@ async def set_all_lights(state: LightState, request: Request) -> dict:
             )
 
         result = await automation.dispatch_bedroom_gradient_off(
-            binding, state_dict, context_valid=group_context_valid,
+            binding, state_dict, context_valid=group_context_valid, entry_lease=group_lease,
         )
         bucket = {"acknowledged": updated, "denied": blocked, "unavailable": unavailable}
         bucket.get(result.status, uncertain).append(binding.light_id)

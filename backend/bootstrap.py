@@ -442,6 +442,7 @@ async def lifespan(app: FastAPI):
     app.state.hue_fixtures = HueFixtures(
         hue, hue_v2, automation, lighting_transition_boundary,
         load_setting=load_setting, save_setting=save_setting,
+        travel_armed=lambda: getattr(app.state, "travel_armed", False),
     )
     await app.state.hue_fixtures.restore()
     await automation.load_override_state()

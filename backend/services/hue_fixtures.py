@@ -103,13 +103,16 @@ class HueFixtures:
     generation token, never a bridge key, hardware serial or writable address.
     """
 
-    def __init__(self, hue, v2, engine, boundary, *, load_setting, save_setting) -> None:
+    def __init__(
+        self, hue, v2, engine, boundary, *, load_setting, save_setting, travel_armed: Callable[[], bool],
+    ) -> None:
         self._hue = hue
         self._v2 = v2
         self._engine = engine
         self._boundary = boundary
         self._load = load_setting
         self._save = save_setting
+        self._travel_armed = travel_armed
         self._ready = False
         self._key = secrets.token_bytes(32)
         self._link: GradientBinding | None = None
@@ -315,14 +318,23 @@ class HueFixtures:
         boundary = self._boundary
         if not callable(accept) or not boundary.held_by_current_task or not self.current(binding):
             return False
+        # Travel can be armed before Away finishes saving. Only a shutdown
+        # command may pass in that gap, even for a previously planned mode.
+        def permitted():
+            return self.current(binding) and (
+                state.get("on") is False or self._travel_armed() is False
+            )
+
         try:
+            if not permitted():
+                return False
             item = await self._target(binding)
             if not item:
                 return False
             payload = clip_payload(state, item.light)
             allowed, snapshot = boundary.validate_dispatch(guard)
             if (not allowed or not boundary.dispatch_snapshot_valid(snapshot)
-                    or not self.current(binding) or accept() is None):
+                    or not permitted() or accept() is None):
                 return False
             power = "on" in state
             tracked = None
@@ -336,7 +348,7 @@ class HueFixtures:
                 acknowledged = reply.status_code == 200 and _write_acknowledged(
                     reply.json(), binding.resource_id, "light",
                 )
-                return acknowledged and self.current(binding)
+                return acknowledged and permitted()
             finally:
                 if power:
                     self._hue.finish_power_write(tracked, acknowledged)

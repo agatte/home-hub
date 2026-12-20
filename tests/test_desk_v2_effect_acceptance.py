@@ -63,7 +63,7 @@ else:
             'errors': [], 'data': [{'rid': resource_id, 'rtype': kind}]})
 
     V2 = loader['selected']('hue_v2_service', {'HueV2Service': {
-        'set_effect', 'set_effect_all', 'stop_effect', 'stop_effect_all',
+        'set_effect', 'set_effect_all', '_put_effect', '_targets_current', 'stop_effect', 'stop_effect_all',
         'activate_scene', 'v1_to_v2_id', 'mapped_light_ids', 'connected'}},
         dict(asyncio=asyncio, _write_acknowledged=_write_acknowledged,
              _resource_id=reply_ns['_resource_id'], lighting_write_validator=lighting_write_validator,
@@ -235,7 +235,8 @@ else:
                             entered.set()
                             # Thread publication must finish during the HTTP await.
                             thread = Thread(target=lambda: self.revoke(cause, e, fusion, manager))
-                            thread.start(); thread.join(2)
+                            thread.start()
+                            thread.join(2)
                             self.assertFalse(thread.is_alive())
                             await release.wait()
                             acked.append(path)

@@ -453,6 +453,11 @@ class HueService:
 
             inventory = api_data.get("lights", {})
             if extra is not None:
+                # Discovery can restore the assignment before the first poll
+                # has populated known_light_ids. Require every established
+                # role for a whole-home power observation in that window.
+                if self._legacy_ids is not None and not self._legacy_ids <= inventory.keys():
+                    return [], observation
                 number, tag, bridge_id = extra
                 row = inventory.get(number, {})
                 if (self.bridge_id != bridge_id or fixture_tag(row) != tag

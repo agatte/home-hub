@@ -204,6 +204,25 @@ class HueV2Service:
     # Scenes
     # ------------------------------------------------------------------
 
+    async def _targets_current(self, targets: dict[str, str]) -> bool:
+        """Confirm the original v1-to-v2 join before writing a stored resource."""
+        if self._legacy_ids is None:
+            return True
+        client = self._client
+        try:
+            rows = await self.light_resources()
+        except Exception:
+            return False
+        refs = {row["id"]: row.get("id_v1") for row in rows}
+        return bool(
+            targets and self._connected and self._client is client
+            and all(
+                lid in self._legacy_ids and refs.get(rid) == f"/lights/{lid}"
+                and self._v2_to_v1.get(rid) == lid and self._v1_to_v2.get(lid) == rid
+                for lid, rid in targets.items()
+            )
+        )
+
     def _scene_allowed(self, scene: dict) -> bool:
         if self._legacy_ids is None:
             return True
@@ -291,13 +310,19 @@ class HueV2Service:
                 return False
             if self._legacy_ids is not None:
                 # The list cache may predate a new lamp or an edit in the Hue app.
-                manifest = await self._client.get(f"/scene/{scene_id}")
+                client = self._client
+                manifest = await client.get(f"/scene/{scene_id}")
                 manifest.raise_for_status()
                 result = manifest.json()
                 rows = result.get("data")
                 if (manifest.status_code != 200 or result.get("errors") != []
                         or not isinstance(rows, list) or len(rows) != 1
                         or rows[0].get("id") != scene_id or not self._scene_allowed(rows[0])
+                        or client is not self._client):
+                    return False
+                resources = [action["target"]["rid"] for action in rows[0]["actions"]]
+                targets = {self._v2_to_v1[rid]: rid for rid in resources}
+                if (not await self._targets_current(targets)
                         or (validator is not None and not validator())):
                     return False
             resp = await self._client.put(
@@ -417,6 +442,16 @@ class HueV2Service:
             logger.error("Hue effect write skipped: resource mapping unavailable")
             return False
 
+        client = self._client
+        if not await self._targets_current({v1_light_id: v2_id}):
+            return False
+        return await self._put_effect(client, v1_light_id, v2_id, effect)
+
+    async def _put_effect(self, client, v1_light_id, v2_id, effect):
+        # Keep the per-lamp validator and receipt adjacent to each actual PUT.
+        if (not self._connected or self._client is not client or not _resource_id(v2_id)
+                or self.v1_to_v2_id(v1_light_id) != v2_id):
+            return False
         try:
             path = f"/light/{v2_id}"
             payload = {"effects": {"effect": effect}}
@@ -469,11 +504,18 @@ class HueV2Service:
 
     async def set_effect_all(self, effect: str) -> bool:
         """Apply a dynamic effect to all mapped lights (parallel)."""
-        if not self._v1_to_v2:
+        client = self._client
+        targets = self._v1_to_v2.copy()
+        # Never certify a whole-room effect from an incomplete startup map.
+        # Individual commands and scenes retain their own, narrower targets.
+        if self._legacy_ids is not None and targets.keys() != self._legacy_ids:
+            return False
+        if not self._connected or not client or not targets or not await self._targets_current(targets):
             return False
 
+        # One inventory read for the batch. Each lamp still accepts separately.
         results = await asyncio.gather(
-            *(self.set_effect(v1_id, effect) for v1_id in self._v1_to_v2)
+            *(self._put_effect(client, lid, rid, effect) for lid, rid in targets.items())
         )
         return all(result is True for result in results)
 
@@ -698,7 +740,7 @@ class HueV2Service:
                 if not v2_id:
                     continue
                 v1_id = self._v2_to_v1.get(v2_id)
-                if not v1_id:
+                if not v1_id or update.get("id_v1", f"/lights/{v1_id}") != f"/lights/{v1_id}":
                     logger.debug("v2 stream: resource mapping unavailable")
                     continue
 

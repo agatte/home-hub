@@ -103,3 +103,87 @@ async def test_partial_http_responses_never_confirm_success(lab, path):
     finally:
         await v2.close()
         await v1.close()
+
+
+@pytest.mark.asyncio
+async def test_link_hold_and_all_off_survive_restart_without_replaying_a_command(lab, room, monkeypatch):
+    """Join the real settings store, dispatcher, owner routes and both HTTPS pools."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from backend.api.routes import routines
+    from backend.models import AppSetting
+    from backend.services.automation_engine import AutomationEngine
+    from backend.services.hue_fixtures import HueFixtures
+
+    db = create_async_engine("sqlite+aiosqlite:///:memory:")
+    monkeypatch.setattr(routines, "async_session", async_sessionmaker(db, expire_on_commit=False))
+
+    def populate(rows):
+        for item in rows.values():
+            item["state"].update(reachable=True, bri=36)
+        _inventory(rows)
+
+    lab.mutate_v1, lab.mutate_v2 = populate, _native
+    v1, v2 = HueService(https.IP, https.KEY), HueV2Service(https.IP, https.KEY)
+    v1.limit_inventory(ALL_LIGHT_IDS)
+    v2.limit_inventory(ALL_LIGHT_IDS)
+    state = room.app.state
+    state.hue = v1
+
+    async def startup():
+        await state.automation.close()
+        await v1.connect()
+        await v2.connect()
+        assert v1.secure and v2.secure and v1.bridge_id == v2.bridge_id == https.ID
+        engine = state.automation = AutomationEngine(v1, v2, None)
+        engine._current_mode = "working"
+        boundary = engine.lighting_transition_boundary
+        v1.set_transition_boundary(boundary)
+        state.hue_fixtures = HueFixtures(
+            v1, v2, engine, boundary, load_setting=routines.load_setting, save_setting=routines.save_setting,
+            travel_armed=lambda: getattr(state, "travel_armed", False),
+        )
+        await state.hue_fixtures.restore()
+        await engine.load_override_state()
+        report = await room.report()
+        item, = report["fixtures"]
+        return item
+
+    def writes():
+        return [(path, data) for method, path, _, data, _ in lab.requests if method == "PUT"]
+
+    try:
+        async with db.begin() as connection:
+            await connection.run_sync(AppSetting.__table__.create)
+        new = await startup()
+        assert new["eligible"] and not new["role"] and not writes()
+        selected = await room.owner.put(owner.ASSIGN, json={"token": new["token"], "enabled": True})
+        assert selected.status_code == 200 and not writes()
+        linked, = (await room.report())["fixtures"]
+        token = linked["token"]
+        reply = await room.owner.put(owner.COMMAND, json={"token": token, "points": ["#A84448", "#5744D9"]})
+        assert reply.status_code == 200 and len(writes()) == 1
+        restored = await startup()
+        assert restored["role"] == owner.ROLE and restored["manual"] and restored["token"] != token
+        stale = await room.owner.put(owner.COMMAND, json={"token": token, "on": True})
+        assert stale.status_code == 409 and len(writes()) == 1
+        released = await room.owner.put(owner.COMMAND, json={"token": restored["token"], "resume": True})
+        assert released.status_code == 200 and len(writes()) == 1
+        result = await room.owner.post("/api/lights/all", json={"on": False})
+        assert result.status_code == 200 and result.json()["status"] == "ok", result.text
+        assert set(result.json()["updated"]) == {*ALL_LIGHT_IDS, "7"}
+        off = writes()[1:]
+        assert len(off) == 7
+        assert {path for path, data in off if data["on"] is False} == {
+            https.LIGHTS + f"/{lid}/state" for lid in ALL_LIGHT_IDS
+        }
+        assert off[-1] == (https.V2 + "/light/" + https._rid(7), {"on": {"on": False}})
+        final = await startup()
+        # The bridge fake deliberately keeps reporting On after accepting Off.
+        assert final["on"] is True and final["manual"] and len(writes()) == 8
+        assert set(state.automation._manual_light_overrides) == set(ALL_LIGHT_IDS)
+    finally:
+        await state.automation.close()
+        await v2.close()
+        await v1.close()
+        await db.dispose()

@@ -137,8 +137,9 @@ class _BridgeHandler(BaseHTTPRequestHandler):
                 content = [{"error": {"type": 1, "description": "synthetic-private-error"}}]
             elif lab.missing == "v1":
                 content.pop("5")
-        elif self.path == LIGHTS + "/1/state" and self.command == "PUT":
-            content = [{"success": {f"/lights/1/state/{k}": v}} for k, v in data.items()]
+        elif self.path in {f"{LIGHTS}/{i}/state" for i in range(1, 7)} and self.command == "PUT":
+            number = self.path.split("/")[-2]
+            content = [{"success": {f"/lights/{number}/state/{k}": v}} for k, v in data.items()]
             if lab.partial:
                 content = content[:-1]
         elif self.path == V2 + "/light" and key == KEY:

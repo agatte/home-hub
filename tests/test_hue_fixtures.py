@@ -140,6 +140,7 @@ class Room:
         self.v1.set_transition_boundary(self.boundary)
         self.registry = HueFixtures(
             self.v1, self.v2, engine, self.boundary, load_setting=self.load, save_setting=self.save,
+            travel_armed=lambda: getattr(self.app.state, "travel_armed", False),
         )
         self.app.state.hue_fixtures = self.registry
         self.app.state.hue = self.v1
@@ -653,4 +654,209 @@ async def test_unlink_during_outage_is_local_and_cannot_be_promoted_to_control(r
     replacement = await r.enroll()
     assert (await r.owner.put(ASSIGN, json=remove)).status_code == 409
     assert r.registry.selected(replacement)
+    assert not r.calls and not r.bulbs
+
+
+@pytest.mark.parametrize("operation", ["scene", "effect", "release"])
+@pytest.mark.parametrize("change", ["same", "renumbered", "moved", "missing", "cancelled"])
+async def test_legacy_v2_commands_recheck_the_exact_targets(room, change, operation):
+    r = room
+    await r.enroll()
+    scene = uid(501)
+    r.scenes = [{"type": "scene", "id": scene, "actions": [
+        {"target": {"rtype": "light", "rid": uid(1)}},
+        {"target": {"rtype": "light", "rid": uid(2)}},
+    ]}]
+    assert len(await r.v2.get_scenes()) == 1
+    valid = True
+
+    async def newer_decision():
+        nonlocal valid
+        valid = False
+
+    if change == "renumbered":
+        r.inventory["29"] = r.inventory.pop("2")
+        r.rows[1]["id_v1"] = "/lights/29"
+    elif change == "moved":
+        r.rows[1]["id"], r.rows[-1]["id"] = r.rows[-1]["id"], r.rows[1]["id"]
+    elif change == "missing":
+        r.rows.pop(1)
+    elif change == "cancelled":
+        r.on_scan = newer_decision
+
+    def send():
+        if operation == "scene":
+            return r.v2.activate_scene(scene)
+        if operation == "release":
+            return r.v2.stop_effect("2")
+        return r.v2.set_effect("2", "candle")
+
+    async with r.boundary.serialized():
+        sent = await r.boundary.run_write(send, validator=lambda: valid)
+    assert sent is (change == "same")
+    assert len(r.calls) == int(change == "same")
+    if r.calls:
+        assert r.calls[0][0] == ("/scene/" + scene if operation == "scene" else "/light/" + uid(2))
+
+
+@pytest.mark.parametrize("interrupt", ["none", "power", "level", "relink", "revoked"])
+async def test_delayed_all_off_never_overwrites_a_later_owner_decision(room, interrupt):
+    r = room
+    token = await r.enroll()
+    inventory = r.v1.get_all_lights
+    paused, resume = asyncio.Event(), asyncio.Event()
+
+    async def delayed_inventory(*args, **kwargs):
+        paused.set()
+        await resume.wait()
+        return await inventory(*args, **kwargs)
+
+    r.v1.get_all_lights = delayed_inventory
+    group = asyncio.create_task(r.owner.post("/api/lights/all", json={"on": False}))
+    await asyncio.wait_for(paused.wait(), 2)
+    r.v1.get_all_lights = inventory
+    try:
+        if interrupt in ("power", "level"):
+            action = {"brightness": 52}
+            if interrupt == "power":
+                action["on"] = True
+            assert (await r.owner.put(COMMAND, json={"token": token, **action})).status_code == 200
+        elif interrupt == "relink":
+            response = await r.owner.put(ASSIGN, json={"token": token, "enabled": False})
+            assert response.status_code == 200
+            await r.enroll()
+        elif interrupt == "revoked":
+            owner_session._sessions["owner"] = 0
+    finally:
+        resume.set()
+        response = await asyncio.wait_for(group, 5)
+
+    result = response.json()
+    assert response.status_code == 200 and len(r.bulbs) == 6
+    assert set(result["updated"]) & set(ALL_LIGHT_IDS) == set(ALL_LIGHT_IDS)
+    if interrupt == "none":
+        assert result["status"] == "ok" and NUMBER in result["updated"]
+        assert r.calls == [("/light/" + uid(28), {"on": {"on": False}})]
+    else:
+        assert result["status"] == "partial_failure" and NUMBER in result["blocked"]
+        assert not any(command.get("on") == {"on": False} for _, command in r.calls)
+        assert len(r.calls) == int(interrupt in ("level", "power"))
+
+
+@pytest.mark.parametrize("change", ["same", "moved", "missing", "cancelled"])
+@pytest.mark.parametrize("release", [True, False])
+async def test_group_effects_share_one_live_inventory_without_adding_lamps(room, change, release):
+    r = room
+    await r.enroll()
+    reads = 0
+    current = True
+
+    async def checkpoint():
+        nonlocal reads, current
+        reads += 1
+        if change == "cancelled":
+            current = False
+
+    r.on_scan = checkpoint
+    if change == "moved":
+        r.rows[1]["id_v1"] = "/lights/26"
+    if change == "missing":
+        r.rows.pop(0)
+    operation = r.v2.stop_effect_all if release else lambda: r.v2.set_effect_all("candle")
+    async with r.boundary.serialized():
+        sent = await r.boundary.run_write(operation, validator=lambda: current)
+    assert reads == 1
+    assert sent is (change == "same")
+    expected = {"/light/" + uid(i) for i in range(1, 7)} if sent else set()
+    assert {path for path, _ in r.calls} == expected
+    assert len(r.calls) == len(expected)
+
+
+async def test_stream_cannot_attribute_an_unassigned_lamp_to_the_old_desk_mapping(room):
+    ws = AsyncMock()
+    room.v1._last_states["2"] = {"light_id": "2", "on": False}
+    update = {"type": "light", "id": uid(2), "id_v1": "/lights/29", "on": {"on": True}}
+    await room.v2._dispatch_stream_events([{"data": [update]}], ws, room.v1)
+    assert not room.v1._last_states["2"]["on"] and not ws.broadcast.called
+    update["id_v1"] = "/lights/2"
+    await room.v2._dispatch_stream_events([{"data": [update]}], ws, room.v1)
+    assert room.v1._last_states["2"]["on"]
+    ws.broadcast.assert_awaited_once()
+
+
+@pytest.mark.parametrize("when", ["normal", "scheduled", "inventory", "ack"])
+async def test_travel_during_regular_room_apply_keeps_shutdown_dark(room, monkeypatch, when):
+    """The detached host helper is armed before Away finishes saving."""
+    r = room
+    await r.enroll()
+    monkeypatch.setattr(host, "_schedule_travel", lambda: "synthetic-test")
+    r.app.state.away_manager = SimpleNamespace(handle_event=AsyncMock(return_value={"changed": False}))
+
+    async def arm():
+        out = await host.enter_travel(SimpleNamespace(app=r.app))
+        assert out["status"] == "arming" and r.app.state.travel_armed
+
+    if when == "scheduled":
+        await arm()
+    elif when == "inventory":
+        r.on_scan = arm
+    elif when == "ack":
+        r.on_write = arm
+    await r.engine._apply_mode("working", force_resend=True)
+    assert len(r.calls) == int(when in {"normal", "ack"})
+    if r.calls:
+        assert r.calls[0][1]["on"] == {"on": True}
+    assert bool(r.engine._bedroom_gradient.fixture.last_command) is (when == "normal")
+    # Even after Travel arms, the established departure owner can darken it.
+    r.on_scan = r.on_write = None
+    r.engine.arm_away_suppression("synthetic-test")
+    lamp, send = r.engine.capture_bedroom_gradient_departure()
+    assert lamp == NUMBER
+    assert await send(3, still_away=lambda: True)
+    assert r.calls[-1][1]["on"] == {"on": False}
+
+
+@pytest.mark.parametrize("start_missing", [False, True])
+@pytest.mark.parametrize("reappears", [False, True])
+@pytest.mark.parametrize("action", ["group", "release", "transition", "individual"])
+async def test_fixed_effect_group_needs_all_six_at_start_and_dispatch(
+    room, start_missing, reappears, action,
+):
+    r = room
+    absent = r.rows.pop(5)
+    if not start_missing:
+        r.rows.append(absent)
+    await r.v2._build_id_map()
+    if start_missing and reappears:
+        r.rows.append(absent)
+    elif not start_missing and not reappears:
+        r.rows.pop()
+    expected = action == "individual" or (not start_missing and reappears)
+    if action == "transition":
+        manager = r.engine._effect_manager
+        ok = await manager.reconcile("candle", establish_safety=AsyncMock(return_value=True))
+        assert manager.authority_known is expected
+    elif action == "group":
+        ok = await r.v2.set_effect_all("candle")
+    elif action == "release":
+        ok = await r.v2.stop_effect_all()
+    else:
+        ok = await r.v2.set_effect("2", "candle")
+    assert ok is expected
+    assert len(r.calls) == ({"transition": 12, "individual": 1}.get(action, 6) if expected else 0)
+    assert all(path in {"/light/" + uid(n) for n in range(1, 7)} for path, _ in r.calls)
+
+
+@pytest.mark.parametrize("absent", [None, *ALL_LIGHT_IDS, NUMBER, "15"])
+async def test_first_linked_power_read_needs_complete_room_even_before_polling(room, absent):
+    r = room
+    await r.enroll()
+    await r.boot()
+    assert not r.v1.known_light_ids
+    for data in r.inventory.values():
+        data["state"]["on"] = False
+    if absent:
+        r.inventory.pop(absent)
+    # A missing role is unknown. An unassigned discovery is irrelevant.
+    assert await r.engine._check_external_off() is (absent in {None, "15"})
     assert not r.calls and not r.bulbs
