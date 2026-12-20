@@ -8967,6 +8967,7 @@ class AutomationEngine:
         self._external_off_poll = None
         self._external_off_lit_snapshot = None
         bedside = self._bedroom_gradient.fixture
+        previous = bedside.last_command if bedside is not None else None
         read_power = getattr(hue, "get_power_lights", None)
         lights = await (read_power() if callable(read_power) else hue.get_all_lights())
         if bedside is not self._bedroom_gradient.fixture:
@@ -8988,6 +8989,17 @@ class AutomationEngine:
         all_off = all(not light.get("on", False) for light in lights)
 
         if all_off and not self._external_off_detected:
+            # A complete dark inventory contradicts the earlier On receipt.
+            # Never evict a newer command or alter a manual hold on detection.
+            if (
+                bedside is not None and previous is not None and previous.get("on") is True
+                and bedside.last_command is previous and self._hue is hue and hue.connected
+                and len(lights) == len(ALL_LIGHT_IDS) + 1
+                and all(type(light.get("light_id")) is str and light.get("reachable") is True
+                        and light.get("on") is False for light in lights)
+                and {light.get("light_id") for light in lights} == {*ALL_LIGHT_IDS, bedside.binding.light_id}
+            ):
+                bedside.last_command = None
             self._overnight_awake_at = None
             self._external_off_detected = True
             self._invalidate_external_light_owners("external_off")
