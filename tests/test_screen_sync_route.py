@@ -2177,6 +2177,8 @@ async def test_gaming_frame_comfort_never_dims_authored_target(desk_fill_rig, ct
 async def test_evening_desk_watching_comfort_370(desk_fill_rig, rgb):
     req, engine, sync, presence, hue = desk_fill_rig
     engine._get_time_period = lambda now=None: "evening"
+    # Assert settled evening levels even when CI runs during the sunset fade.
+    engine._evening_start = lambda now: now - timedelta(hours=1)
     result = await receive_screen_color(ScreenColorReport(r=rgb[0], g=rgb[1], b=rgb[2], foreground_media=True), req)
     assert result["applied"]
     l2, l5 = hue.last_for("2"), hue.last_for("5")
