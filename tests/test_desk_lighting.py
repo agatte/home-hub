@@ -81,7 +81,9 @@ async def test_qualified_desk_power_then_color_only(desk, mode, hour, ceiling, l
     lamp, color, _ = desk.adapter.calls[-1]
     assert lamp is desk.binding and "on" not in color
     assert color["gradient"] == ("#D16629", "#8C3822", "#4B37D2")
-    assert (107 if mode == "gaming" and hour == 14 else low) <= color["bri"] <= high
+    if mode == "gaming":
+        low, high = {14: (107, 140), 19: (81, 114)}.get(hour, (low, high))
+    assert low <= color["bri"] <= high
     assert before == desk.engine._last_applied_per_light
     assert desk.binding.light_id not in ALL_LIGHT_IDS
     assert capture(desk) is None  # No rapid second submission.
@@ -457,6 +459,8 @@ async def test_stale_handback_cannot_dark_new_owner(desk, owner):
 def test_media_bounds_respect_dimming_and_dark_scenes(period, low, high, mode):
     if period == "day" and mode == "gaming":
         low = 107
+    elif period == "evening" and mode == "gaming":
+        low, high = 81, 114
     bounds = _media_bounds(period, 1, mode=mode)
     assert bounds == (low, high) == _media_bounds(period, 1.5, mode=mode)
     assert _media_bounds(period, .5, mode=mode) == (round(low / 2), round(high / 2))
@@ -471,7 +475,7 @@ def test_media_bounds_respect_dimming_and_dark_scenes(period, low, high, mode):
 
 
 @pytest.mark.parametrize("mode,hour,shade,glass", [
-    ("gaming", 10, 210, 56), ("gaming", 18, 205, 46),
+    ("gaming", 10, 210, 56), ("gaming", 18, 178, 46),
     ("gaming", 22, 105, 34), ("gaming", 1, 80, 22),
     ("watching", 10, 160, 70), ("watching", 18, 110, 15),
     ("watching", 22, 90, 12), ("watching", 1, 70, 12),

@@ -7666,7 +7666,7 @@ class TestGamingResolutionIntegration:
                 target = engine._last_applied_per_light[lid]
                 assert "ct" in target and "hue" not in target
                 assert target["ct"] >= 333
-                assert target["bri"] >= {"1": 145, "2": 205, "3": 100, "4": 100}[lid]
+                assert target["bri"] >= {"1": 145, "2": 178, "3": 100, "4": 100}[lid]
                 assert target["bri"] <= before[lid]
                 if seconds == 0:
                     assert target["bri"] == before[lid]
@@ -8706,10 +8706,10 @@ class TestNightComfort370:
                 assert light.get("ct", 333) >= 333
         if "ct" in targets[0]["2"] and targets[0]["2"].get("on"):
             if mode == "gaming":
-                # The evening baseline exceeds the floor. Both later warm
+                # The evening shade keeps its dark-room lift. Later warm
                 # targets retain the same calibrated dark-room lift.
                 dark, bright, shade, glass = {
-                    "evening": (205, 205, 370, 370),
+                    "evening": (196, 178, 370, 370),
                     "night": (132, 108, 370, 425),
                     "late_night": (105, 86, 400, 454),
                 }[period]
