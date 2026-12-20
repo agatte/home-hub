@@ -133,6 +133,7 @@ async def set_light(
         automation, hue, light_id, state_dict, owner_takeover=owner_context,
         context_valid=owner_still_valid if owner_context else None,
         allow_owner_manual_external_off=owner_context and intent == "individual_fixture",
+        direct_power=owner_context and intent == "individual_fixture",
     )
     if result.status == "denied":
         raise HTTPException(status_code=409, detail="Lighting owner or lifecycle conflict")
@@ -264,10 +265,21 @@ async def set_all_lights(state: LightState, request: Request) -> dict:
     # Keep that ordering even if the lamp has the same ID and role on return.
     group_lease = automation.capture_bedroom_gradient_off(binding) if binding else None
     owner_session = (
-        binding is not None
-        and request.headers.get(TUNNEL_ORIGIN_HEADER, "").strip().lower() != TUNNEL_ORIGIN_VALUE
+        request.headers.get(TUNNEL_ORIGIN_HEADER, "").strip().lower() != TUNNEL_ORIGIN_VALUE
         and valid_session(request)
     )
+    # Freeze each target before inventory. A later individual decision must
+    # never be overwritten by an older group press waiting on a sibling.
+    def power_context():
+        return not getattr(request.app.state, "travel_armed", False) and valid_session(request)
+
+    power_queues = {}
+    if owner_session and state_dict.keys() - {"transitiontime"} == {"on"}:
+        authority = automation.lighting_transition_boundary.authority
+        power_queues = {
+            lid: authority.capture_manual_queue(lid, allow_expiry=True, direct_power=True)
+            for lid in ALL_LIGHT_IDS
+        }
     if binding is not None and not owner_session:
         await require_explicit_api_key(
             request, request.headers.get("X-API-Key"), request.headers.get("X-Skill-Token"),
@@ -294,6 +306,9 @@ async def set_all_lights(state: LightState, request: Request) -> dict:
             continue
         result = await dispatch_manual_light(
             automation, hue, light_id, state_dict,
+            owner_takeover=bool(power_queues), direct_power=bool(power_queues),
+            context_valid=power_context if power_queues else None,
+            power_queue=power_queues.get(light_id),
         )
         if result.status != "acknowledged":
             if result.status == "denied":

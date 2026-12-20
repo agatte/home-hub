@@ -1460,12 +1460,15 @@ async def test_concurrent_phone_intents_follow_existing_queue_policy(
         last = asyncio.create_task(phone_command(engine, hue, {"on": False}))
         await asyncio.sleep(0)
     statuses = await asyncio.gather(first, last)
-    if suppressed:
-        assert statuses[-1] == "acknowledged"
-        assert calls[-1] == (2, {"on": False})
-    else:
-        assert statuses == ["acknowledged", "denied"]
-        assert calls == [(2, earlier)]
+    assert statuses[-1] == "acknowledged"
+    assert calls[-1] == (2, {"on": False})
+    if not suppressed:
+        if "on" in earlier:
+            assert statuses[0] == "denied"
+            assert len(calls) == 1
+        else:
+            assert statuses[0] == "acknowledged"
+            assert calls[0] == (2, earlier)
 
 
 @pytest.mark.parametrize("later", ["general", "explicit", "automatic", "expiry", "timeout"])
@@ -2280,13 +2283,17 @@ async def test_only_verified_individual_adjustments_survive_hold_expiry(
         assert not prior.done() and not pending.done()
         now = due
     await prior
-    allowed = caller == "individual" and adjustment
+    power = command.keys() == {"on"} and caller in {"individual", "linked"}
+    allowed = power or (caller == "individual" and adjustment)
     assert await pending == ("acknowledged" if allowed else "denied")
     assert calls == ([(3, request)] if allowed else [])
     assert ("3" in engine.manual_light_overrides) == allowed
     assert ("3" in engine._transit_light_overrides) == (kind == "transit_unswept" and not allowed)
     if allowed:
-        assert engine._state.manual_light_targets["3"] == command
+        target = engine._state.manual_light_targets["3"]
+        assert all(target[key] == value for key, value in command.items())
+        if caller == "individual":
+            assert target == command
 
 
 @pytest.mark.parametrize("origin", ["linked", "generic", "bulk", "individual"])
@@ -2408,3 +2415,18 @@ async def test_individual_clock_is_scoped_to_its_exact_hold_even_without_a_targe
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@pytest.mark.parametrize("individual,lid", [(True, "1"), (True, "3"), (False, "3")])
+@pytest.mark.parametrize("on", [True, False])
+async def test_direct_phone_power_supersedes_navigation(soft_latched_bridge, individual, lid, on):
+    engine, hue, _, calls = soft_latched_bridge
+    engine._current_mode = "relax"
+    engine._external_off_detected = False
+    states = {n: {"on": True, "bri": 90} for n in ("1", "3", "4")}
+    assert await engine.apply_transit_override(states) == set(states)
+    calls.clear()
+    assert await phone_command(engine, hue, {"on": on}, lid=lid, individual=individual) == "acknowledged"
+    assert calls == [(int(lid), {"on": on})]
+    assert set(engine._transit_light_overrides) == set(states) - {lid}
+    assert engine._state.manual_light_targets[lid]["on"] is on

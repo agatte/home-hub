@@ -732,8 +732,13 @@ async def test_delayed_all_off_never_overwrites_a_later_owner_decision(room, int
         response = await asyncio.wait_for(group, 5)
 
     result = response.json()
-    assert response.status_code == 200 and len(r.bulbs) == 6
-    assert set(result["updated"]) & set(ALL_LIGHT_IDS) == set(ALL_LIGHT_IDS)
+    assert response.status_code == 200
+    if interrupt == "revoked":
+        assert not r.bulbs and not result["updated"]
+        assert set(result["blocked"]) == set(ALL_LIGHT_IDS) | {NUMBER}
+    else:
+        assert len(r.bulbs) == 6
+        assert set(result["updated"]) & set(ALL_LIGHT_IDS) == set(ALL_LIGHT_IDS)
     if interrupt == "none":
         assert result["status"] == "ok" and NUMBER in result["updated"]
         assert r.calls == [("/light/" + uid(28), {"on": {"on": False}})]
@@ -860,3 +865,46 @@ async def test_first_linked_power_read_needs_complete_room_even_before_polling(r
     # A missing role is unknown. An unassigned discovery is irrelevant.
     assert await r.engine._check_external_off() is (absent in {None, "15"})
     assert not r.calls and not r.bulbs
+
+
+@pytest.mark.parametrize("interruption", ["navigation", "later_press"])
+async def test_owner_off_during_navigation_receipt(room, interruption):
+    r = room
+    await r.enroll()
+    inventory = r.v1.get_all_lights
+    engine = r.engine
+
+    async def delayed_inventory():
+        r.v1.get_all_lights = inventory
+        lights = await inventory()
+        targets = {lid: {"on": True, "bri": 90} for lid in ("1", "3", "4")}
+        assert await engine.apply_transit_override(targets) == set(targets)
+        if interruption == "later_press":
+            newer = await r.owner.put("/api/lights/3?intent=individual_fixture", json={"on": True})
+            assert newer.status_code == 200
+        return lights
+
+    r.v1.get_all_lights = delayed_inventory
+    result = (await r.owner.post("/api/lights/all", json={"on": False})).json()
+    expected = {"3"} if interruption == "later_press" else set()
+    assert set(result["blocked"]) == expected
+    assert set(result["updated"]) == (set(ALL_LIGHT_IDS) | {NUMBER}) - expected
+    assert not engine._transit_light_overrides
+    assert {lid for lid in ALL_LIGHT_IDS if r.inventory[lid]["state"]["on"]} == expected
+
+
+@pytest.mark.parametrize("first", [True, False])
+async def test_latest_group_press_wins_before_inventory(room, first):
+    inventory = room.v1.get_all_lights
+
+    async def delay():
+        room.v1.get_all_lights = inventory
+        newer = await room.owner.post("/api/lights/all", json={"on": not first})
+        assert newer.json()["status"] == "ok"
+        return await inventory()
+
+    room.v1.get_all_lights = delay
+    result = await room.owner.post("/api/lights/all", json={"on": first})
+    assert set(result.json()["blocked"]) == set(ALL_LIGHT_IDS)
+    assert len(room.bulbs) == len(ALL_LIGHT_IDS)
+    assert all(state["on"] is not first for _, state in room.bulbs)

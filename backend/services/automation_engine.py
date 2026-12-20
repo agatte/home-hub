@@ -5544,6 +5544,7 @@ class AutomationEngine:
     def mark_light_manual(
         self, light_id: str, target: Optional[dict] = None, *, acknowledged_owner_manual: bool = False,
         individual_fixture: bool = False, linked_owner_request: bool = False, preflight_on: bool = False,
+        take_over_path: bool = False,
     ) -> None:
         """Mark a light as manually adjusted — protects it from automation.
 
@@ -5553,7 +5554,7 @@ class AutomationEngine:
         self._overrides.mark_manual(
             light_id, target, acknowledged_owner_manual=acknowledged_owner_manual,
             individual_timeout_hours=self._override_timeout_hours if individual_fixture else None,
-            linked_owner_request=linked_owner_request, preflight_on=preflight_on,
+            linked_owner_request=linked_owner_request, preflight_on=preflight_on, take_over_path=take_over_path,
         )
 
     def _clear_per_light_overrides(self) -> None:
@@ -7308,6 +7309,7 @@ class AutomationEngine:
         manual_screen_sync_takeover: bool = False,
         owner_manual_external_off_target: str | None = None,
         allow_expired_transit: bool = False,
+        owner_power_target: str | None = None,
     ) -> bool:
         """Shared final-boundary currency and stronger-owner validator.
 
@@ -7402,7 +7404,18 @@ class AutomationEngine:
             and owner_manual_external_off_target in transit
             and self._overrides.transit_expired(owner_manual_external_off_target)
         )
-        if expired_target:
+        # Direct owner power supersedes navigation only on this lease.
+        # Keep the hold intact until the bridge acknowledges the command.
+        path_takeover = (
+            owner_power_target in ALL_LIGHT_IDS and owner_power_target in transit
+            and allow_manual and manual_screen_sync_takeover and not allow_screen_sync
+            and not allow_scene and not scene_ack and lease.whole_generation is None
+            and lease.producer in {"websocket_manual", "websocket_manual_ack"}
+            and targets == {owner_power_target} and self._overrides.path_owned(owner_power_target)
+        )
+        if path_takeover:
+            transit.discard(owner_power_target)
+        elif expired_target:
             transit.discard(owner_manual_external_off_target)
         # Only the current kitchen owner may update its own scheduled target.
         # Reconstruct manual, external, effect and sync protections below.
@@ -7427,7 +7440,7 @@ class AutomationEngine:
             # With manual and ordinary sync excluded the independent owners
             # are transit and external. Keep even overlapping external claims.
             protected = (
-                transit | external if expired_target else
+                transit | external if expired_target or path_takeover else
                 self._protected_light_ids(include_manual=False, include_screen_sync=False)
             )
         else:

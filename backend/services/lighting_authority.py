@@ -136,6 +136,7 @@ class ManualQueueCheckpoint:
     off_generation: int = 0
     admitted_ns: int = 0
     expiry_generation: int | None = 0
+    direct_generation: int | None = None
 
 
 class LightingAuthority:
@@ -157,6 +158,7 @@ class LightingAuthority:
         # semantic owner. Existing raw and intent-only leases are unchanged.
         self._manual_queue_global = 0
         self._manual_queue_lights: dict[str, int] = {}
+        self._direct_power: dict[str, int] = {}
         self._override_expiries: dict[str, int] = {}
         self._manual_off_generations: dict[str, int] = {}
         self._manual_dark_cutoff_ns = 0
@@ -242,12 +244,25 @@ class LightingAuthority:
             self._invalidate_normalized({str(light_id)}, intent=True,
                                         revoke_manual_queue=False)
 
+    def record_navigation_receipt(self, light_id: str) -> None:
+        """An automatic path ACK revokes ordinary queues but yields to direct power."""
+        with self.publication_gate():
+            self._invalidate_normalized({light_id}, intent=True, navigation_receipt=True)
+
     def capture_manual_queue(
         self, light_id: str, *, power: bool | None = None, allow_expiry: bool = False,
+        direct_power: bool = False, direct_edit: bool = False,
     ) -> ManualQueueCheckpoint:
         """Capture queue evidence and publish an explicit soft-latch Off, if supplied."""
         light_id = str(light_id)
         with self.publication_gate():
+            direct_generation = None
+            # Order explicit buttons at admission, before any inventory read.
+            # An older path or owner ACK cannot cancel the later button.
+            if direct_power or direct_edit:
+                self._direct_power[light_id] = self._direct_power.get(light_id, 0) + 1
+            if direct_power:
+                direct_generation = self._direct_power[light_id]
             off_generation = self._manual_off_generations.get(light_id, 0)
             if power is False:
                 off_generation += 1
@@ -256,7 +271,7 @@ class LightingAuthority:
                 self._instance, self._manual_queue_global, light_id,
                 self._manual_queue_lights.get(light_id, 0), power, off_generation,
                 monotonic_ns() if power is True else 0,
-                None if allow_expiry else self._override_expiries.get(light_id, 0),
+                None if allow_expiry else self._override_expiries.get(light_id, 0), direct_generation,
             )
 
     def _record_manual_dark_edge(self, read_completed_ns: int) -> None:
@@ -286,8 +301,8 @@ class LightingAuthority:
                 or checkpoint.global_generation != self._manual_queue_global
             ):
                 return None
-            # Only verified individual Off and brightness setup can span
-            # a pure timer sweep. Linked and ordinary callers remain strict.
+            # Only a verified power press or eligible individual adjustment
+            # can span a pure expiry. A newer power press wins on its target.
             if (
                 checkpoint.expiry_generation is not None
                 and checkpoint.expiry_generation != self._override_expiries.get(checkpoint.light_id, 0)
@@ -295,6 +310,9 @@ class LightingAuthority:
                 return None
             if checkpoint.power is not None:
                 if not self._manual_power_current(checkpoint):
+                    return None
+            elif checkpoint.direct_generation is not None:
+                if checkpoint.direct_generation != self._direct_power.get(checkpoint.light_id, 0):
                     return None
             elif checkpoint.light_generation != self._manual_queue_lights.get(checkpoint.light_id, 0):
                 return None
@@ -305,6 +323,7 @@ class LightingAuthority:
 
     def _invalidate_normalized(
         self, normalized, *, intent, revoke_manual_queue=True, acknowledged_owner_manual=False,
+        navigation_receipt=False,
     ):
         """Primitive generation mutation; caller holds publication gate."""
         if normalized is None:
@@ -331,6 +350,8 @@ class LightingAuthority:
                         self._manual_queue_lights[light_id] = (
                             self._manual_queue_lights.get(light_id, 0) + 1
                         )
+                        if not navigation_receipt and not acknowledged_owner_manual:
+                            self._direct_power[light_id] = self._direct_power.get(light_id, 0) + 1
                         # Keep newer ordered power intent current across the
                         # accepted owner's own ACK bookkeeping.
                         if not acknowledged_owner_manual:

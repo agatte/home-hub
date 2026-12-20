@@ -108,7 +108,7 @@ class LightOverrideManager:
     def mark_manual(
         self, light_id: str, target: Optional[dict] = None, *, acknowledged_owner_manual: bool = False,
         individual_timeout_hours: int | None = None, linked_owner_request: bool = False,
-        preflight_on: bool = False,
+        preflight_on: bool = False, take_over_path: bool = False,
     ) -> None:
         """Mark a light as manually adjusted — protects it from automation.
 
@@ -119,10 +119,10 @@ class LightOverrideManager:
         prior_request = self._manual_requests.pop(light_id, None)
         self._notify_authority([light_id], acknowledged_owner_manual=acknowledged_owner_manual)
         now = self._clock.utc_now().astimezone(TZ)
-        if individual_timeout_hours is not None and self.transit_expired(light_id, now):
+        if take_over_path or (individual_timeout_hours is not None and self.transit_expired(light_id, now)):
             # Publish retirement together with the manual stamp. Pruning
             # earlier would revoke in-flight intent, including sibling lamps.
-            self._st.transit_light_overrides.pop(light_id)
+            self._st.transit_light_overrides.pop(light_id, None)
             self._st.transit_light_targets.pop(light_id, None)
             self._transit_owners.pop(light_id, None)
         self._st.manual_light_overrides[light_id] = now
@@ -299,6 +299,10 @@ class LightOverrideManager:
             )
 
     # ── Transit / desk-exit / corridor lifecycle ────────────────────────
+
+    def path_owned(self, light_id: str) -> bool:
+        """Only known navigation writers yield an active hold to owner power."""
+        return self._transit_owners.get(light_id) in {"transit", "corridor", "desk_exit_kitchen"}
 
     def transit_expired(self, light_id: str, now: datetime | None = None) -> bool:
         """Inspect a single hold without publishing any generation change."""
@@ -570,7 +574,10 @@ class LightOverrideManager:
         if owned and receipt_deadline is not None:
             deadline = receipt_deadline()
         for light_id in owned:
-            self._notify_authority([light_id])
+            if self._transition_boundary is not None and trigger in {"transit", "corridor", "desk_exit_kitchen"}:
+                self._transition_boundary.authority.record_navigation_receipt(light_id)
+            else:
+                self._notify_authority([light_id])
             self._transit_owners[light_id] = trigger
             state = states[light_id]
             self._st.transit_light_overrides[light_id] = deadline

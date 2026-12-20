@@ -665,14 +665,16 @@ async def _handle_light_command(
     automation = getattr(app.state, "automation", None)
     light_id = data.light_id
     state = data.model_dump(exclude={"light_id", "command_id", "intent"}, exclude_none=True)
-    individual_owner = (
-        data.intent == "individual_fixture" and direct_owner_valid is not None
-        and direct_owner_valid() is True
+    direct_owner = direct_owner_valid is not None and direct_owner_valid() is True
+    individual_owner = data.intent == "individual_fixture" and direct_owner
+    # The kitchen Together buttons send one plain power request per pendant.
+    power_press = direct_owner and (individual_owner or light_id in {"3", "4"}) and (
+        state.keys() - {"transitiontime"} == {"on"}
     )
     result = await dispatch_manual_light(
         automation, hue, light_id, state, owner_takeover=True,
-        context_valid=direct_owner_valid if individual_owner else context_valid,
-        allow_owner_manual_external_off=individual_owner,
+        context_valid=direct_owner_valid if individual_owner or power_press else context_valid,
+        allow_owner_manual_external_off=individual_owner, direct_power=power_press,
     )
     # Only finite categories. No command ID, session, device name or raw
     # payload. An acknowledgement is a transport receipt, not a lamp reading.
