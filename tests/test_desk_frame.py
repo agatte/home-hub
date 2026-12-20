@@ -16,6 +16,14 @@ from tests import test_screen_sync_route as fixtures
 desk_fill_rig = fixtures.desk_fill_rig
 
 
+@pytest.mark.parametrize("signal", ["true", 1, None, 0, "false"])
+def test_desk_frame_requires_an_explicit_boolean(signal):
+    data = frame().model_dump()
+    data["foreground_media"] = signal
+    with pytest.raises(ValidationError):
+        ScreenColorReport(**data)
+
+
 def test_same_window_tab_change_cannot_publish_work_as_video(monkeypatch):
     window = (7, 23, "firefox.exe", 0, 0, 160, 90, "Work document")
     switched = (*window[:-1], "Music - YouTube - Mozilla Firefox")
@@ -119,3 +127,41 @@ async def test_linked_desk_keeps_both_supporting_lamps_steady(desk_fill_rig, per
     assert len(hue.calls) == count
     presence.invalidate_source("desktop")
     assert not sync.fresh_owned_light_ids()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["watching", "gaming"])
+async def test_monitor_report_to_linked_gradient(desk_fill_rig, mode):
+    req, engine, sync, presence, hue = desk_fill_rig
+    engine._manual_override = False
+    engine._override_mode = None
+    engine._current_mode = mode
+    engine._mode_source = "process"
+    engine._mode_source_key = "process:desktop"
+    engine._last_mode_source_report_at["process:desktop"] = datetime.now(timezone.utc)
+    engine._effect_manager._startup_observation_pending = False
+    if mode == "gaming":
+        sync.publish_accepted_gaming_state(fixtures.resolve_activity_state("gaming", "night"))
+    binding = Binding(max_points=5)
+    adapter = Adapter(binding)
+    adapter.reading["on"] = True
+    engine.bind_bedroom_gradient(binding, adapter)
+    try:
+        device = [{"key": "device", "value": "desktop"}]
+        engine._record_process_semantic("working", device)
+        await receive_screen_color(frame(mode), req)
+        assert not adapter.calls
+        engine._record_process_semantic(mode, device)
+        result = await receive_screen_color(frame(mode), req)
+        assert result.get("gradient_applied") is True, result
+        assert len(adapter.calls) == 1
+        command = adapter.calls[0][1]
+        assert "on" not in command and 0 < command["bri"] <= 38
+        lower, upper = [bytes.fromhex(c[1:]) for c in command["gradient"]]
+        assert lower[0] > lower[2] and upper[2] > upper[0]
+        for lid in ("2", "5"):
+            assert "ct" in hue.last_for(lid)
+        await receive_screen_color(ScreenColorReport(r=30, g=0, b=220, foreground_media=False), req)
+        assert len(adapter.calls) == 1
+    finally:
+        await engine.close()

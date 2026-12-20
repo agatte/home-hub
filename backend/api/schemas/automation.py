@@ -252,6 +252,14 @@ class ScreenColorReport(BaseModel):
         default="desktop",
         description="Reporting source — 'desktop' or 'laptop'",
     )
+    @model_validator(mode="before")
+    @classmethod
+    def validate_desk_signal(cls, data):
+        if isinstance(data, dict) and data.get("desk_frame") is not None:
+            if type(data.get("foreground_media")) is not bool or data.get("source", "desktop") != "desktop":
+                raise ValueError("Desk colors require explicit desktop foreground evidence")
+        return data
+
     desk_frame: Optional[DeskFrame] = None
     foreground_media: Optional[bool] = Field(
         default=None,
