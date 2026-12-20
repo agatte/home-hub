@@ -191,6 +191,7 @@ class _DeskReceipt:
     frame_at: float | None
     command: dict
     lease: Any
+    activated: bool
     release_only: bool = False
 
 
@@ -496,6 +497,12 @@ class BedroomGradient:
                 or accepted_at - fixture.attempt_at < _MIN_FRAME_INTERVAL
                 or not _trusted(context_valid) or not self._frame_allowed(fixture, mode)):
             return None
+        # Only a completed static Desk decision can activate this lamp.
+        # A power-free frame that races that decision must not revoke its
+        # still-pending On, even if the lamp was lit under a different owner.
+        previous = self._receipt(fixture, release=True)
+        if previous is None or not previous.activated:
+            return None
         engine = self.engine
         owner = self._owner()
         period = engine._get_time_period()
@@ -507,8 +514,7 @@ class BedroomGradient:
         lid = fixture.binding.light_id
         lease = self.boundary.authority.issue("bedroom_gradient_frame", [lid])
         ceiling = _desk_ceiling(period, engine._mode_brightness.get(mode, 1.0))
-        previous = self._receipt(fixture)
-        prior = previous.command if previous is not None and previous.period == period else {}
+        prior = previous.command if not previous.release_only and previous.period == period else {}
         state = _palette(bands, fixture.binding.max_points, ceiling, prior)
         used = False
 
@@ -573,7 +579,8 @@ class BedroomGradient:
         if desk:
             if not physical or not physical() or physical.acceptance_guard is None:
                 return
-            remaining = physical.acceptance_guard.deadline - now
+            guard = self._bounded_guard(physical, period)
+            remaining = guard.deadline - now
             if receipt.frame_at is not None:
                 remaining = min(remaining, receipt.frame_at + SCREEN_SYNC_FRESH_SECONDS - now)
             if remaining > 0:
@@ -597,7 +604,7 @@ class BedroomGradient:
 
         await self._write(
             fixture, state, receipt.lease, allowed, physical=physical,
-            desk=(receipt.owner, period, None) if desk else None,
+            desk=(receipt.owner, period, None) if desk else None, guard=guard if desk else None,
         )
 
     def plan(self, mode, period, physical, *, owner_accent_off=False):
@@ -614,8 +621,10 @@ class BedroomGradient:
             and getattr(physical, "acceptance_guard", None) is not None
             and self._frame_allowed(fixture, mode) and physical()
         )
-        previous = self._receipt(fixture)
-        if desk and previous is not None and previous.period == period and previous.frame_at is not None:
+        previous = self._receipt(fixture, release=True)
+        if (desk and previous is not None and previous.activated and previous.period == period
+                and previous.frame_at is not None
+                and 0 <= time.monotonic() - previous.frame_at < SCREEN_SYNC_FRESH_SECONDS):
             # An unchanged heartbeat must not fight ongoing content. The
             # exact receipt yields independently when its capture expires.
             return None
@@ -625,7 +634,7 @@ class BedroomGradient:
             return None
         desk_owner = self._owner()
         guard = self._bounded_guard(physical, period) if desk else None
-        if desk and previous is not None and "on" not in previous.command:
+        if desk and previous is not None and previous.activated and "on" not in previous.command:
             state.pop("on")
         explicit_off = owner_accent_off and mode in {"sleeping", "watching"} and state.get("on") is False
 
@@ -727,7 +736,8 @@ class BedroomGradient:
                     return False
                 if not current():
                     return False
-                dedup = not away and fixture.last_command == state
+                prior_command = fixture.last_command
+                dedup = not away and prior_command == state
                 ack = False
                 previous = self._receipt(fixture, release=True)
 
@@ -752,6 +762,9 @@ class BedroomGradient:
                         if desk is not None:
                             self._desk = _DeskReceipt(
                                 *desk, fixture.last_command, authority.issue("bedroom_gradient_return", [lid]),
+                                activated=state.get("on") is True or (
+                                    previous is not None and previous.activated
+                                ),
                             )
                         published = True
                     if desk is not None:
@@ -762,19 +775,31 @@ class BedroomGradient:
                     return True
                 finally:
                     if accepted and not published:
-                        # A refusal before native acceptance must leave the old
-                        # timer intact. After a possible write never dedup it.
+                        # A preflight rejection leaves the old timer intact.
+                        # Any possible native mutation retires that exact cache.
                         with authority.publication_gate():
-                            if self.fixture is fixture and authority._valid_raw(lease):
+                            if self.fixture is fixture and fixture.last_command is prior_command:
                                 fixture.last_command = None
-                                if desk is not None and ack is True:
-                                    # A late ACK can only yield to a quieter
-                                    # baseline. Never use it for color history.
-                                    self._desk = _DeskReceipt(*desk, state, lease, release_only=True)
-                                elif previous is not None and "on" not in state:
-                                    self._desk = replace(previous, release_only=True)
-                                else:
-                                    self._desk = None
+                            if self.fixture is fixture and authority._valid_raw(lease):
+                                self._desk = None
+                                if desk is not None and desk[2] is not None and previous is not None:
+                                    # Content can only retain the preceding
+                                    # activation, never publish suspect color.
+                                    end = previous.frame_at
+                                    if end is None and ack is True:
+                                        end = desk[2]
+                                    self._desk = replace(
+                                        previous, release_only=True, frame_at=end,
+                                        command={"bri": min(previous.command["bri"], state["bri"])},
+                                    )
+                                elif desk is not None and state.get("on") is True and ack is True:
+                                    # A late initial On may still require a
+                                    # projector Off, but cannot admit frames.
+                                    self._desk = _DeskReceipt(
+                                        *desk, state, lease, activated=False, release_only=True,
+                                    )
+                                # A spent handback is neither of these cases.
+                                # It cannot rearm itself on failure or late ACK.
                                 if self._desk is not None:
                                     self._arm(0)
 

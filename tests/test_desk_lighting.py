@@ -1,9 +1,12 @@
 """Desk composition and the linked native lamp, entirely in memory."""
+import asyncio
 import time
+from dataclasses import replace
 from datetime import timedelta, timezone
 
 import pytest
 
+from backend.services.automation_constants import SCREEN_SYNC_FRESH_SECONDS
 from backend.services.automation_engine import ProcessSemanticEvidence
 from backend.services.bedroom_gradient import _palette, ambient_state
 from backend.services.light_state_calculator import (
@@ -211,3 +214,118 @@ def test_generic_gaming_is_steady_and_rust_remains_game_specific(period):
     assert state["2"]["bri"] >= 3 * state["5"]["bri"]
     assert set(state["2"]) == set(state["5"]) == {"on", "bri", "ct"}
     assert "hue" in GAME_LIGHT_PROFILES["rust"][period]["2"]
+
+
+@pytest.mark.parametrize("mode", ["gaming", "watching"])
+@pytest.mark.parametrize("timing", ["before", "during"])
+async def test_early_monitor_frame_cannot_cancel_static_activation(desk, mode, timing):
+    report(desk, mode)
+    observe(desk, "bed")
+    await desk.apply(mode)
+    if mode == "watching":
+        assert not desk.adapter.reading["on"]
+    observe(desk)
+    engine = desk.engine
+    if timing == "before":
+        assert capture(desk) is None
+        await engine.notify_camera_commit()
+    else:
+        entered, resume = asyncio.Event(), asyncio.Event()
+        apply = engine._apply_state
+
+        async def paused(*args, **kwargs):
+            entered.set()
+            await resume.wait()
+            return await apply(*args, **kwargs)
+
+        engine._apply_state = paused
+        task = asyncio.create_task(engine.notify_camera_commit())
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            assert capture(desk) is None
+        finally:
+            resume.set()
+            await task
+    assert desk.adapter.reading["on"]
+    assert await capture(desk)()
+    assert "on" not in desk.adapter.calls[-1][1]
+
+
+@pytest.mark.parametrize("mode", ["gaming", "watching"])
+@pytest.mark.parametrize("result", ["missing", "timeout", "failed", "late", "success"])
+async def test_expired_color_hands_back_at_most_once(desk, monkeypatch, mode, result):
+    report(desk, mode)
+    await desk.apply(mode)
+    assert await capture(desk)()
+    role = desk.engine._bedroom_gradient
+    role._desk = replace(role._desk, frame_at=time.monotonic() - SCREEN_SYNC_FRESH_SECONDS)
+    wakes = []
+    monkeypatch.setattr(role, "_arm", wakes.append)
+    if result == "late":
+        async def refresh():
+            observe(desk)
+        desk.adapter.after_send = refresh
+    else:
+        desk.adapter.ack = {"missing": None, "failed": False, "timeout": TimeoutError(),
+                            "success": True}[result]
+
+    await role._settle_desk()
+    assert len(desk.adapter.calls) == 3
+    assert "on" not in desk.adapter.calls[-1][1]
+    assert desk.adapter.calls[-1][1]["bri"] <= desk.adapter.calls[-2][1]["bri"]
+    if result == "success":
+        assert role._desk.frame_at is None and role._desk.activated
+        assert len(wakes) == 1 and wakes[0] > 0
+    else:
+        assert not wakes and role._desk is None
+        assert role.fixture.last_command is None
+    await role._settle_desk()
+    assert len(desk.adapter.calls) == 3
+
+
+@pytest.mark.parametrize("stage", ["before", "after"])
+@pytest.mark.parametrize("ack", [False, None, True])
+async def test_activation_requires_current_confirmed_static_on(desk, stage, ack):
+    report(desk, "watching")
+    adapter = desk.adapter
+    adapter.ack = ack
+
+    async def refresh():
+        observe(desk)
+
+    if stage == "before":
+        adapter.before_send = refresh
+    else:
+        adapter.after_send = refresh
+    await desk.apply("watching")
+    assert capture(desk) is None
+    adapter.ack = True
+    adapter.before_send = adapter.after_send = None
+    await desk.engine.notify_camera_commit()
+    assert await capture(desk)()
+
+
+async def test_manual_off_stops_desk_activation_and_release(desk):
+    report(desk, "watching")
+    await desk.apply("watching")
+    assert await capture(desk)()
+    assert (await desk.send({"on": False})).status == "acknowledged"
+    observed = len(desk.adapter.calls)
+    observe(desk, "bed")
+    await desk.engine._bedroom_gradient._settle_desk()
+    observe(desk)
+    await desk.engine.notify_camera_commit()
+    assert capture(desk) is None
+    assert desk.manual() and not desk.adapter.reading["on"] and len(desk.adapter.calls) == observed
+
+
+async def test_replacing_binding_also_revokes_prior_desk_activation(desk):
+    report(desk, "watching")
+    await desk.apply("watching")
+    frame = capture(desk)
+    desk.engine.bind_bedroom_gradient(None, None)
+    desk.engine.bind_bedroom_gradient(desk.binding, desk.adapter)
+    assert not await frame() and capture(desk) is None
+    assert len(desk.adapter.calls) == 1
+    await desk.engine.notify_camera_commit()
+    assert await capture(desk)()
