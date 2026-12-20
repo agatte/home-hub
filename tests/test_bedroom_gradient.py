@@ -1326,3 +1326,112 @@ async def test_independent_owner_inside_tick_uses_its_own_admission(room):
     await _single_lighting_tick(room)
     assert e.override_source == "api:test"
     assert [c[1] for c in room.adapter.calls] == [ambient_state("working", "late_night", 1.0)]
+
+
+async def _latitude_camera_poll(room, fusion, manager):
+    from unittest.mock import patch
+
+    from backend.services import camera_service
+
+    # Run the real fanout with a synthetic detector result and no capture.
+    camera = camera_service.CameraService(ws_manager=AsyncMock(), automation_engine=room.engine)
+    camera._enabled = True
+    camera._was_absent = True
+    camera._cap = object()
+    camera._last_zone = "desk"
+    camera._last_zone_at = room.now.astimezone(timezone.utc)
+    camera.register_observation_callback(fusion.on_observation)
+    camera.register_occupancy_observation_callback(manager.handle_presence_observation)
+    camera._process_frame = lambda: {
+        "status": "present", "source": "face", "zone": "desk", "confidence": .99, "ambient_lux": 4,
+    }
+    camera._open_capture_async = AsyncMock(side_effect=AssertionError("unexpected camera open"))
+    with (
+        patch.object(camera_service, "datetime", wraps=datetime) as clock,
+        patch.object(camera_service, "asyncio", wraps=asyncio) as loop,
+    ):
+        clock.now.return_value = room.now.astimezone(timezone.utc)
+        loop.sleep = AsyncMock(side_effect=[None, asyncio.CancelledError])
+        loop.CancelledError = asyncio.CancelledError
+        loop.TimeoutError = asyncio.TimeoutError
+        loop.wait_for = asyncio.wait_for
+        loop.get_event_loop.return_value.run_in_executor = AsyncMock(return_value=camera._process_frame())
+        await camera.poll_loop()
+        camera._open_capture_async.assert_not_called()
+
+
+@pytest.mark.parametrize("source", ["desktop", "latitude"])
+@pytest.mark.parametrize("hard", [False, True], ids=["external", "away"])
+@pytest.mark.parametrize("change", ["same", "enroll", "relink"])
+async def test_camera_return_obeys_the_original_enrollment(room, monkeypatch, source, hard, change):
+    from types import SimpleNamespace
+
+    from backend.api.routes.camera import PresenceObservation, post_observation
+    from backend.services.presence_fusion import PresenceFusion, PresenceReading
+
+    e = room.engine
+    e._current_mode = "idle"
+    e._broadcast_mode = AsyncMock()
+    if change == "enroll":
+        e.bind_bedroom_gradient(None, None)
+    manager = departure(room)
+    manager._notify = AsyncMock()
+    fusion = PresenceFusion(clock=e._overrides._clock)
+    manager._presence_getter = lambda: fusion
+    e._presence_fusion = fusion
+    e.lighting_transition_boundary.authority.bind_source_gate(fusion.physical_source_acceptance_gate)
+    captured = room.now.astimezone(timezone.utc)
+    monkeypatch.setattr("backend.api._guards.datetime", SimpleNamespace(now=lambda tz: captured))
+    try:
+        if hard:
+            await manager.handle_event("leave", "test")
+            manager._since = captured - timedelta(seconds=3)
+        else:
+            ids = list(ALL_LIGHT_IDS)
+            if change != "enroll":
+                ids.append(room.binding.light_id)
+            room.hue.get_power_lights = AsyncMock(return_value=[
+                {"light_id": lid, "reachable": True, "on": False} for lid in ids
+            ])
+            assert await e._check_external_off()
+        room.adapter.calls.clear()
+        fusion.on_observation(PresenceReading(source, captured - timedelta(seconds=2), face_present=False))
+        e._manual_override = True
+        e._override_mode = "relax"
+        e._override_source = "physical_context_relax"
+        e._override_time = room.now - timedelta(minutes=3)
+        entered, resume = asyncio.Event(), asyncio.Event()
+
+        async def persist(*args, **kwargs):
+            entered.set()
+            await resume.wait()
+
+        e._persist_override_state = persist
+        if source == "desktop":
+            request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+                presence=fusion, automation=e, away_manager=manager,
+            )))
+            observe = post_observation(PresenceObservation(
+                captured_at=captured, face_present=True, face_confidence=.99, detection_source="face", zone="desk",
+            ), request)
+        else:
+            e.report_activity = AsyncMock(wraps=e.report_activity)
+            observe = _latitude_camera_poll(room, fusion, manager)
+        task = asyncio.create_task(observe)
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            if change == "relink":
+                e.bind_bedroom_gradient(None, None)
+            e.bind_bedroom_gradient(room.binding, room.adapter)
+        finally:
+            resume.set()
+            await task
+        if source == "latitude":
+            e.report_activity.assert_awaited_once()
+        assert not manager.away and not e._external_off_detected
+        assert e.current_mode == "idle" and set(e._last_applied_per_light) == set(ALL_LIGHT_IDS)
+        assert len(room.adapter.calls) == int(change == "same")
+        await e._apply_mode("idle")
+        assert [c[1] for c in room.adapter.calls] == [ambient_state("idle", "evening", 1.0)]
+    finally:
+        await manager.close()
