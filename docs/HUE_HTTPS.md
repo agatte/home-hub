@@ -24,8 +24,7 @@ checking the existing key, reading explicit on/off values for lights 1
 through 6 and finding distinct v2 mappings for each. Extra lights may lack
 a v1 reference. All v2 lights must have unique, canonical, nonzero UUIDs.
 The check then opens the authenticated event stream. It uses GET only.
-It sends no light command, registers
-no application, saves no ID and prints no credentials or device data.
+It sends no light command, registers no application, saves no ID and prints no credentials or device data.
 It proves the bridge could serve those reads at that moment. It cannot
 prove physical light output, event delivery or the new gradient behavior.
 
@@ -103,7 +102,6 @@ The certificate fixtures use the OpenSSL 3 command-line tool only in tests.
 python -B -m pytest --noconftest -q tests/test_hue_https.py tests/test_hue_logging_privacy.py tests/test_hue_httpx_logging_privacy.py tests/test_hue_sentry_telemetry_privacy.py
 ```
 
-
 ## Bedroom Gradient
 
 Pair the lamp with the existing Bridge in Hue. On the direct HomeHub owner
@@ -151,6 +149,9 @@ before increasing them. Watching and Sleeping request Off subject to room
 ownership and manual holds. Keep projection dark until contrast is checked.
 
 An authorized whole-home Off includes the linked lamp as its own result.
+If a newer individual command is acknowledged while the group request
+waits, the older Off skips that lamp. An unconfirmed edit creates no hold,
+so a pending Off can still apply. Check Hue readback after an uncertain result.
 Away and Travel use the existing departure shutdown. Grouped On, desk
 sliders, ScreenSync, guest presets, effect operations and learned targets
 keep their original fixture sets. A native bridge scene is eligible only

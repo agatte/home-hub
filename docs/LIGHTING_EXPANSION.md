@@ -3,7 +3,7 @@
 **Audited:** August 5, 2026  
 **Fit update:** August 5, 2026 — plant-zone space confirmed, Flux cable route measured at 60 in, bedroom cabinet measured at 39 × 16 × 29 in.  
 **Plant-wash calibration:** August 24, 2026 — installed and paired as Hue/HomeHub ID 6, `Plant Wash`.
-**Status:** Current expansion plan with the completed plant-wash result recorded below.
+**Status:** Plant Wash is installed and calibrated. Bedroom Gradient is paired in Hue. HomeHub rollout and room calibration remain separate checks.
 **Price basis:** Regular US list prices observed on August 5, 2026. Temporary sales, coupon codes, tax, shipping, raceway, and small installation supplies are excluded unless noted.
 
 ---
@@ -18,14 +18,14 @@ The apartment does not need a large number of exposed smart-light fixtures. It n
 3. **Two separate high-CRI task lights** over the useful kitchen counters.
 4. **Physical scene control** that is faster than opening HomeHub or the Hue app.
 5. **Low-level path lighting** in the entry/bathroom/closet areas.
-6. A later **side-wall bedroom layer** that never spills onto the projector image.
+6. **Bedroom Gradient** for indirect light on the side wall, with a dark starting point for projection.
 
 The two primary visual scene families are:
 
 - **`connor_color`** — coral/peach architectural wash, teal/blue-violet vertical accents, restrained magenta/cyan details, and one warm anchor.
 - **`listening_bar`** — dark amber, burgundy, bronze, muted olive, warm picture/console light, and intentional negative space.
 
-The living-room plant wash is complete as L6 / `Plant Wash` and has been calibrated in the real room. The next audited architectural addition is the kitchen cabinet cove (#148). High-CRI task lights, physical scene control, path-light hardware, and the later bedroom layer remain separate evidence/fit-gated additions rather than an automatic shopping sequence.
+The living-room plant wash is complete as L6 / `Plant Wash` and has been calibrated in the real room. The next audited architectural addition is the kitchen cabinet cove (#148). High-CRI task lights, physical scene control and path lighting still need separate fit checks. The [bedroom lamp](#phase-4--bedroom-side-wall-layer) is ready for calibration after rollout.
 
 ---
 
@@ -40,7 +40,6 @@ These are the physical facts used by this audit.
 - **L3/L4** — kitchen pendants.
 - **L5** — bedroom desk lamp right.
 - **L6** — Plant Wash, Hue Play Light Bar on the rear living-room plant stand.
-
 - **Bedroom Gradient** — optional Hue Play Table lamp on the projector cabinet, aimed at the side wall. The owner links the discovered device in HomeHub. The original six keep their roles.
 
 Use the [verified inventory](HUE_HTTPS.md#bedroom-gradient) for new lamps. Avoid assigning speculative numbers.
@@ -447,7 +446,7 @@ Although its 3.56 in square base fits the measured 4 × 4 in footprint, its near
 
 **Current role**
 
-Place the lamp on the projector cabinet with the luminous strip aimed toward the wall. Check direct glare from both the computer chair and the pillow, projector clearance and reflected light on the projection wall. Automatic use starts low. Watching and Sleeping request Off. Keep those starting limits until a separate in-room check establishes the right levels.
+The 39 × 16 × 29 in projector cabinet holds the lamp with its luminous strip aimed toward the wall. Check direct glare from both the computer chair and the pillow, projector clearance and reflected light on the projection wall. Automatic use starts low. Watching and Sleeping request Off. Keep those starting limits until a separate in-room check establishes the right levels.
 
 The original price and cabinet measurements below remain planning references. Pairing in Hue and linking in HomeHub are separate steps.
 
