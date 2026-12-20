@@ -331,3 +331,20 @@ async def test_newer_frame_owns_the_result_if_older_request_finishes_last(rig, m
         await task
     screen = (await read(rig))["screen"]
     assert screen["swatches"] == [] and screen["reason"] == "no_palette"
+
+
+@pytest.mark.parametrize(("name", "kind", "label"), [
+    ("valheim.exe", "game", "valheim"),
+    ("league of legends.exe", "game", "league_of_legends"),
+    ("rustclient.exe", "game", "rust"),
+    ("leagueclient.exe", "game", None),
+    ("private.exe", "game", None),
+    ("valheim.exe", "other", None),
+])
+async def test_only_known_foreground_game_categories_reach_history(rig, name, kind, label):
+    await _activity(rig, "gaming", foreground_kind=kind, foreground=name)
+    reading = await read(rig)
+    assert reading["desktop"]["game"] == label
+    assert name not in str(reading)
+    await _activity(rig, "gaming", foreground_kind="other", matched_game_process=name)
+    assert (await read(rig))["desktop"]["game"] is None

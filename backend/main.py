@@ -25,6 +25,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
 from backend.api.auth import TUNNEL_ORIGIN_HEADER, TUNNEL_ORIGIN_VALUE
+from backend.api.desk_diagnostics import router as desk_diagnostics_router
 from backend.api.routes.automation import router as automation_router
 from backend.api.routes.health import router as health_router
 from backend.api.routes.sleep_evidence import router as sleep_evidence_router
@@ -351,6 +352,7 @@ app.include_router(hue_fixtures_router)
 app.include_router(scenes_router)
 app.include_router(sonos_router)
 app.include_router(automation_router)
+app.include_router(desk_diagnostics_router)
 app.include_router(music_router)
 app.include_router(weather_router)
 app.include_router(pihole_router)

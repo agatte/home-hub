@@ -239,3 +239,136 @@ async def test_producer_to_journal_preserves_gate_without_claiming_person(sessio
         house="away" if mode == "away" else "home", activity=None if mode == "away" else mode,
         source=category, mode_override=flag, light_override=False,
     )
+
+
+def desk_snapshot(stamp):
+    return {
+        "captured_at": stamp.isoformat(),
+        "room": {"mode": "gameday", "source": "schedule"},
+        "desk": {"mode": "watching", "qualified": True},
+        "desktop": {"foreground": "game", "game": "league_of_legends", "pending": "gaming",
+                    "committed": "watching", "age_s": 1.2, "fresh": True, "title": "private.exe"},
+        "screen": {"age_s": 0, "fresh": True, "activity": "gaming", "target": "watching",
+                   "outcome": "skipped", "reason": "activity_mismatch", "swatches": ["#F05632", "#1200CC"]},
+        "hue": {
+            "observed_at": (stamp - timedelta(milliseconds=30)).isoformat(), "age_s": .03, "fresh": True,
+            "shade": {"available": True, "on": True, "brightness": 43.25, "ct": 250, "points": []},
+            "glass": {"available": True, "on": False, "brightness": 0, "ct": None, "points": ["#AA8822"]},
+            "gradient": {"available": True, "on": True, "brightness": 12, "ct": None,
+                         "points": ["#338844", "#992277"], "id": "private"},
+        },
+        "unexpected": "private",
+    }
+
+
+@pytest.mark.parametrize("game", ["league_of_legends", "valheim", "rust", None, "private.exe"])
+def test_desk_projection_shows_only_fresh_known_foreground_games(game):
+    row = desk_snapshot(STAMP)
+    row["desktop"]["game"] = game
+
+    def read():
+        result = journal._desk_sample(row, STAMP, STAMP + timedelta(microseconds=1))
+        assert "private" not in str(result)
+        return result
+
+    assert read()["desktop"]["game"] == (None if game == "private.exe" else game)
+    row["desktop"]["foreground"] = "other"
+    assert read()["desktop"]["game"] is None
+    row["desktop"].update(foreground="game", fresh=False)
+    assert read()["desktop"]["game"] is None
+
+
+def test_desk_partial_stale_and_malformed_signals_are_independent():
+    row = desk_snapshot(STAMP)
+
+    def read():
+        return journal._desk_sample(row, STAMP, STAMP + timedelta(microseconds=1))
+
+    row["hue"]["glass"]["available"] = 1
+    row["hue"]["shade"]["brightness"] = False
+    row["screen"].update(swatches=["#112233", "private"], reason="private", target="private")
+    row["desk"]["qualified"] = False
+    data = read()
+    assert data["desk"] == {"qualified": False, "mode": None}
+    assert data["screen"]["swatches"] == [] and data["screen"]["reason"] is None
+    assert data["hue"]["glass"] is None and data["hue"]["shade"]["brightness"] is None
+    assert data["hue"]["gradient"]["brightness"] == 12 and "private" not in str(data)
+    row["screen"].update(fresh=False, reason="protected", swatches=["#112233", "#112233"])
+    assert read()["screen"]["swatches"] == [] and read()["screen"]["reason"] is None
+    row["hue"]["observed_at"] = (STAMP + timedelta(microseconds=1)).isoformat()
+    assert read()["hue"]["gradient"] is None
+    row["hue"].update(observed_at=STAMP.isoformat(), fresh=False)
+    assert read()["hue"]["gradient"] is None
+
+
+async def test_desk_history_reads_one_bounded_sample_or_gap_and_checks_access_twice(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 1, 12, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(journal, "datetime", Clock)
+    app = FastAPI()
+    app.include_router(journal.router)
+    monkeypatch.setattr(owner_session.settings, "HOME_HUB_OWNER_ALLOWED_ORIGINS", ORIGIN)
+    monkeypatch.setattr(owner_session, "_sessions", {"fixture": time.monotonic() + 120})
+    read = AsyncMock()
+    app.state.desk_history = SimpleNamespace(history=read)
+    url = "/api/journal/history/2026-11-01/desk"
+    instant = "2026-11-01T06:30:00.012345Z"
+    at = datetime.fromisoformat(instant.replace("Z", "+00:00"))
+    tick = timedelta(microseconds=1)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN) as client:
+        async def get(value=instant, headers=FETCH, path=url):
+            response = await client.get(path, headers=headers, params={"at": value})
+            assert response.headers["cache-control"] == "private, no-store"
+            assert response.headers["cross-origin-resource-policy"] == "same-origin"
+            assert "private" not in response.text
+            return response
+
+        assert (await get()).status_code == 403
+        client.cookies.set(owner_session.COOKIE, "fixture")
+        for header in [{"Sec-Fetch-Site": "cross-site"}, {"X-Forwarded-For": "192.0.2.1"},
+                       {"X-Tunnel-Origin": "cloudflare"}, {"Sec-Fetch-Mode": "navigate"}]:
+            assert (await get(headers={**FETCH, **header})).status_code == 403
+        for bad in ["", "bad", instant[:-1], instant[:-1] + "7Z", "2026-11-01T03:59:59Z",
+                    "2026-11-01T12:00:00.000001Z", "2026-11-01T06:30:00+01:00"]:
+            assert (await get(bad)).status_code == 400
+        assert (await get("2026-10-25T13:30:00Z", path=url.replace("11-01", "10-25"))).status_code == 400
+        read.assert_not_awaited()
+        read.return_value = [desk_snapshot(at - timedelta(seconds=12))]
+        result = (await get()).json()
+        read.assert_awaited_once_with(at - timedelta(seconds=12), at + tick, 1)
+        sample = result["sample"]
+        assert result["at"] == instant
+        assert sample["room"]["source"] == "schedule" and sample["desk"]["mode"] == "watching"
+        assert sample["screen"]["reason"] == "activity_mismatch"
+        assert sample["screen"]["swatches"] == ["#F05632", "#1200CC"]
+        assert sample["hue"]["glass"] == {"on": False, "brightness": 0, "ct": None, "points": []}
+        assert sample["hue"]["shade"]["brightness"] == 43.25
+        assert sample["hue"]["gradient"]["points"] == ["#338844", "#992277"]
+        read.return_value = []
+        for cursor in [at - timedelta(hours=1), datetime(2026, 11, 1, 4, tzinfo=timezone.utc)]:
+            assert (await get(cursor.isoformat())).json()["sample"] is None
+            read.assert_awaited_with(max(cursor - timedelta(seconds=12), cursor.replace(hour=4, minute=0,
+                                     second=0, microsecond=0)), cursor + tick, 1)
+        for bad in [at + tick, at - timedelta(seconds=12) - tick]:
+            read.return_value = [desk_snapshot(bad)]
+            assert (await get()).status_code == 503
+        read.side_effect = RuntimeError("private")
+        assert (await get()).status_code == 503
+
+        async def revoke(*args):
+            owner_session._sessions["fixture"] = 0
+            return [desk_snapshot(at)]
+
+        read.side_effect = revoke
+        recorder = app.state.desk_history
+        app.state.desk_history = None
+        assert (await get()).status_code == 503
+        app.state.desk_history = recorder
+        assert (await get()).status_code == 403
+        assert (await client.post(url, headers=FETCH)).status_code == 405

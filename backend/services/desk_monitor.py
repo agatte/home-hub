@@ -17,6 +17,15 @@ _SOURCES = {"process", "manual", "ambient", "time", "time_of_day", "camera", "fu
 _FOREGROUND = {"game", "media", "browser", "dev", "other", "none"}
 
 
+# Diagnostic labels only. Never retain arbitrary executables, captions or launchers.
+_GAMES = {
+    "league of legends.exe": "league_of_legends",
+    "leagueoflegends.exe": "league_of_legends",
+    "rustclient.exe": "rust",
+    "valheim.exe": "valheim",
+}
+
+
 def _category(value, allowed):
     return value if isinstance(value, str) and value in allowed else None
 
@@ -145,15 +154,16 @@ class DeskMonitor:
 
     def __init__(self):
         self.screen = None
-        self._foreground = (None, None)
+        self._foreground = (None, None, None)
         self._lock = asyncio.Lock()
         self._next_read = 0.0
         self._cache = None
 
-    def activity(self, engine, revision, kind):
+    def activity(self, engine, revision, kind, foreground=None):
         latest = getattr(engine, "_last_process_observation_by_device", {}).get("desktop")
         if latest is not None and latest.revision == revision:
-            self._foreground = (revision, _category(kind, _FOREGROUND))
+            game = _GAMES.get(foreground) if kind == "game" and isinstance(foreground, str) else None
+            self._foreground = (revision, _category(kind, _FOREGROUND), game)
 
     def begin(self, report):
         frame = report.desk_frame
@@ -202,7 +212,8 @@ class DeskMonitor:
         if observation is not None:
             age = (engine._now().astimezone(timezone.utc)
                    - observation.received_at.astimezone(timezone.utc)).total_seconds()
-        revision, foreground = self._foreground
+        revision, foreground, game = self._foreground
+        fresh = age is not None and 0 <= age <= SOURCE_STALE_SECONDS
         dwell = observation.pending_dwell_age if observation else None
         scheduled = engine._scheduled_game_lighting()
         mode = engine.current_mode
@@ -223,7 +234,8 @@ class DeskMonitor:
                 "foreground": foreground if observation and observation.revision == revision else None,
                 "pending_age_s": dwell if type(dwell) in (float, int) and 0 <= dwell < 86400 else None,
                 "age_s": round(age, 3) if age is not None else None,
-                "fresh": age is not None and 0 <= age <= SOURCE_STALE_SECONDS,
+                "fresh": fresh,
+                "game": game if fresh and observation.revision == revision else None,
             },
             "screen": _screen(self.screen),
             "hue": hue,

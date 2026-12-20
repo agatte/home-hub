@@ -66,6 +66,25 @@ async def _safe_shutdown(name: str, factory) -> None:
         app_logger.error("shutdown step %r failed: %s", name, e, exc_info=True)
 
 
+def _start_desk_history(state):
+    """Share one collector across both listeners. Disabled installs open no store."""
+    state.desk_history = None
+    if not settings.HOME_HUB_DESK_HISTORY_ENABLED:
+        return None
+
+    from backend.services.desk_history import DeskHistory
+
+    state.desk_history = DeskHistory(state)
+    return asyncio.create_task(state.desk_history.run(state), name="desk_history")
+
+
+async def _stop_desk_history(state, task):
+    state.desk_history = None
+    if task is not None:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 def _capture_build_identity() -> tuple[str, str | None]:
     """Trusted startup checkout observation, not loaded-code attestation.
 
@@ -1616,13 +1635,16 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(apple_replay.run(), name="apple_replay_sync")
         if apple_replay is not None else None
     )
+    history_task = None
     try:
+        history_task = _start_desk_history(app.state)
         yield
     finally:
         # Clear before shutdown I/O, including exceptional lifespan unwinding.
         app.state.bootstrap_ready = False
         # Revoke delayed/transient Hue work before the first shutdown await.
         lighting_transition_boundary.authority.close()
+        await _stop_desk_history(app.state, history_task)
         if replay_task is not None:
             replay_task.cancel()
             await asyncio.gather(replay_task, return_exceptions=True)

@@ -501,3 +501,118 @@ it('marks the synthetic end boundary plainly and leaves Away activity unreported
   expect(slider).toHaveAttribute('aria-valuetext','End of day')
   expect(panel.queryByText(/999999/)).toBeNull()
 })
+
+const selectedTime = today+'T19:00:00.000123Z'
+function deskReply() {
+  return {at:selectedTime,sample:{
+    captured_at:today+'T18:59:58.000123Z',
+    room:{mode:'gameday',source:'schedule'},desk:{qualified:true,mode:'watching'},
+    desktop:{foreground:'game',game:'league_of_legends',fresh:true,age_s:3,pending:'gaming',committed:'watching'},
+    hue:{fresh:true,age_s:0.1,observed_at:today+'T18:59:57.900123Z',
+      shade:{on:true,brightness:43.25,ct:250,points:[]},
+      glass:{on:false,brightness:0,ct:null,points:[]},
+      gradient:{on:true,brightness:12,ct:null,points:['#338844','#992277']}},
+    screen:{fresh:true,age_s:0,reason:'activity_mismatch',outcome:'skipped',
+      activity:'gaming',target:'watching',swatches:['#F05632','#1200CC']},
+  }}
+}
+
+async function deskPanel(reply) {
+  setup()
+  const history = historyFixture()
+  history.scenes.items[0].timestamp=selectedTime
+  const get=vi.fn().mockResolvedValueOnce({...historyReply(),json:async()=>history}).mockResolvedValue(reply)
+  vi.stubGlobal('fetch',get)
+  render(Journal)
+  const panel=await openHistory()
+  const button=await panel.findByRole('button',{name:/Desk lighting/})
+  expect(get).toHaveBeenCalledTimes(1)
+  await fireEvent.click(button)
+  return {get,panel,button}
+}
+
+it('loads only the selected microsecond on demand and separates reported levels, requests, and Hue colors',async()=>{
+  const {get,panel,button}=await deskPanel({ok:true,json:async()=>deskReply()})
+  await panel.findByText('Off · 0%')
+  expect(get).toHaveBeenLastCalledWith('/api/journal/history/'+today+'/desk?at='+selectedTime,expect.objectContaining({
+    method:'GET',cache:'no-store',credentials:'same-origin',mode:'same-origin',redirect:'error',
+  }))
+  for (const evidence of ['1:59:58.000123 PM EST · 2s before selection','Game Day · Schedule','Watching · Qualified',
+    'Desktop · League of Legends · Committed Watching · Pending Gaming','On · 43.25%', 'On · 12%', '4000 K',
+    '#F05632 #1200CC','#992277 #338844','Skipped · Activity mismatch','Screen · Fresh at capture · 0s old']) {
+    expect(panel.getByRole('region',{name:/Desk lighting/})).toHaveTextContent(evidence)
+  }
+  expect(panel.getByText(/Hue · Fresh at capture · 0.1s old · 1:59:57.900123 PM EST/)).toBeInTheDocument()
+  await fireEvent.click(button)
+  expect(panel.queryByText(/League of Legends/)).toBeNull()
+  await fireEvent.click(button)
+  await panel.findByText('Off · 0%')
+  await fireEvent.click(panel.getByRole('button',{name:'Previous recorded instant'}))
+  expect(panel.queryByText('Off · 0%')).toBeNull()
+  expect(get).toHaveBeenCalledTimes(3)
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('keeps a sampling gap distinct from unavailable service, stale sources and owner denial',async()=>{
+  const {get,panel,button}=await deskPanel({ok:true,json:async()=>({at:selectedTime,sample:null})})
+  await panel.findByText(/Gap · No Desk sample/)
+  const stale=deskReply()
+  stale.sample.hue.fresh=false
+  stale.sample.screen.fresh=false
+  stale.sample.desktop.fresh=false
+  get.mockResolvedValueOnce({ok:true,json:async()=>stale})
+    .mockResolvedValueOnce({ok:false,status:503}).mockResolvedValueOnce({ok:false,status:403})
+  async function reopen() {await fireEvent.click(button);await fireEvent.click(button)}
+  await reopen()
+  await panel.findByText(/Screen · Stale/)
+  expect(panel.queryByText(/League of Legends|#992277|#F05632|Off · 0%|Activity mismatch/)).toBeNull()
+  expect(panel.getByText('Watching · Qualified')).toBeInTheDocument()
+  await reopen()
+  await panel.findByText(/Desk history unavailable/)
+  expect(panel.getByText('Private sunset')).toBeInTheDocument()
+  await reopen()
+  await panel.findByText(/Private history hidden/)
+  expect(panel.queryByText('Private sunset')).toBeNull()
+  expect(panel.queryByRole('button',{name:/Desk lighting/})).toBeNull()
+})
+
+it('keeps Desk lighting expanded while scrubbing, fetching only the settled cursor and collapsing on day change',async()=>{
+  const {get,panel,button}=await deskPanel({ok:true,json:async()=>deskReply()})
+  await panel.findByText('On · 12%')
+  useCalendarClock(now)
+  get.mockResolvedValueOnce({ok:true,json:async()=>({at:today+'T17:02:00.000000Z',sample:null})})
+  const slider=panel.getByRole('slider')
+  for (const value of ['720','721','722']) {
+    await fireEvent.input(slider,{target:{value}})
+    expect(button).toHaveAttribute('aria-expanded','true')
+    expect(panel.queryByText('On · 12%')).toBeNull()
+    await vi.advanceTimersByTimeAsync(90)
+    expect(get).toHaveBeenCalledTimes(2)
+  }
+  await vi.advanceTimersByTimeAsync(110)
+  await tick()
+  expect(get).toHaveBeenCalledTimes(3)
+  expect(panel.getByText(/Gap · No Desk sample/)).toBeInTheDocument()
+  await fireEvent.change(screen.getByLabelText('Choose a date'),{target:{value:yesterday}})
+  expect(screen.queryByRole('region',{name:/Desk lighting/})).toBeNull()
+  expect(screen.getByRole('button',{name:'Time Machine'})).toHaveAttribute('aria-expanded','false')
+})
+
+it.each(['seek','lock','close','refresh'])('discards delayed Desk details after %s',async action=>{
+  let release=()=>{}
+  const pending=new Promise(resolve=>{release=()=>resolve(deskReply())})
+  const json=vi.fn(()=>pending)
+  const {get,panel,button}=await deskPanel({ok:true,json})
+  await waitFor(()=>expect(json).toHaveBeenCalled())
+  if(action==='lock')window.dispatchEvent(new Event(ownerLockEvent))
+  if(action==='close')await fireEvent.click(button)
+  if(action==='seek')await fireEvent.input(panel.getByRole('slider'),{target:{value:'720'}})
+  if(action==='refresh')await fireEvent.click(screen.getByRole('button',{name:'Refresh'}))
+  await tick()
+  expect(get.mock.calls[1][1].signal.aborted).toBe(true)
+  release()
+  await pending
+  await tick()
+  expect(screen.queryByText(/League of Legends|#992277|#F05632|Off · 0%/)).toBeNull()
+  expect(apiPost).not.toHaveBeenCalled()
+})
