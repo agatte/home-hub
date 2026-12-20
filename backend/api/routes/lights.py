@@ -265,7 +265,8 @@ async def set_all_lights(state: LightState, request: Request) -> dict:
     # Keep that ordering even if the lamp has the same ID and role on return.
     group_lease = automation.capture_bedroom_gradient_off(binding) if binding else None
     owner_session = (
-        request.headers.get(TUNNEL_ORIGIN_HEADER, "").strip().lower() != TUNNEL_ORIGIN_VALUE
+        state_dict.keys() - {"transitiontime"} == {"on"}
+        and request.headers.get(TUNNEL_ORIGIN_HEADER, "").strip().lower() != TUNNEL_ORIGIN_VALUE
         and valid_session(request)
     )
     # Freeze each target before inventory. A later individual decision must
@@ -274,7 +275,7 @@ async def set_all_lights(state: LightState, request: Request) -> dict:
         return not getattr(request.app.state, "travel_armed", False) and valid_session(request)
 
     power_queues = {}
-    if owner_session and state_dict.keys() - {"transitiontime"} == {"on"}:
+    if owner_session:
         authority = automation.lighting_transition_boundary.authority
         power_queues = {
             lid: authority.capture_manual_queue(lid, allow_expiry=True, direct_power=True)
