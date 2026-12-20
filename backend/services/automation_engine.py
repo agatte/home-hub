@@ -622,6 +622,8 @@ class AutomationEngine:
         self._desk_authority_wakeup = asyncio.Event()
         self._desk_authority_expiry_task: Optional[asyncio.Task] = None
         self._desk_authority_closed = False
+        self._scheduled_desk_target = None
+        self._scheduled_desk_celebrations = 0
         self._desk_activity_owner: Optional[tuple[int, str, str]] = None
 
         # Sleeping clears retain the normal autonomous cooldown for every
@@ -1824,7 +1826,9 @@ class AutomationEngine:
     def _compose_desk_camera_fill(self, state, mode, period, *, now=None, desk_lift_guard=None):
         """Compose L2 comfort under a scoped physical and lux receipt."""
         physical = mode_physical_validator.get()
-        manual = bool(self._manual_override)
+        manual = self._manual_override and not (
+            physical is not None and self._scheduled_game_lighting() and mode in {"watching", "gaming"}
+        )
         if manual:
             physical = self._capture_desk_physical_validator(manual_comfort=True)
         zone, _ = self._current_zone_posture()
@@ -2655,9 +2659,79 @@ class AutomationEngine:
             ),
         )
 
+    def _scheduled_game_lighting(self) -> bool:
+        """Only the real automatic schedule lends its Desk, never a user scene or test."""
+        return (
+            self._manual_override and self._override_source in {"gameday:auto", "gameday:auto:pregame"}
+            and self.current_mode == GAMEDAY_SCHEDULE_TARGETS[self._override_source]
+        )
+
+    def scheduled_desk_mode(self) -> str | None:
+        """The schedule owns Activity. Only verified desktop media owns these lamps."""
+        if (
+            not self._scheduled_game_lighting() or self._scheduled_desk_celebrations
+            or self._current_mode not in {"gaming", "watching"}
+            or self._mode_source != "process" or self._mode_source_key != "process:desktop"
+            or self._active_scene_override_key or self._gaming_scene_override
+            or self._gaming_scene_transition_pending or self._active_effect_name
+            or self._scene_overrides.get(self.current_mode, {}).get(self._get_time_period())
+            or self._presence_fusion is None or self._presence_fusion.latest_zone(
+                max_age_s=PHYSICAL_CONTEXT_OBSERVATION_FRESH_SECONDS,
+            ) != "desk"
+        ):
+            return None
+        decision = self._resolve_desk_process_authority(
+            self._now(), DeskAuthorityState(), scheduled_desk=True,
+        )
+        if decision.selection == (self._current_mode, "process:desktop"):
+            return self._current_mode
+        return None
+
+    def _scheduled_desk_key(self, mode):
+        if mode is not None:
+            return (self._mode_transition_revision, mode, self._current_game, self._get_time_period())
+        return None
+
+    async def _refresh_scheduled_desk(self, apply_mode):
+        """Apply just the Desk on a real media/position edge, never on every frame."""
+        if (
+            not self._scheduled_game_lighting() or self._scheduled_desk_celebrations
+            or not self._enabled or self.is_dnd_active() or self.house_state != "home"
+            or self._away_hold or self._host_return_hold or self._external_off_detected
+            or self._current_mode == "sleeping" or self._active_scene_override_key
+            or self._gaming_scene_override or self._gaming_scene_transition_pending
+            or self._active_effect_name
+        ):
+            return
+        if self._scheduled_desk_key(self.scheduled_desk_mode()) != self._scheduled_desk_target:
+            await apply_mode(self.current_mode, scheduled_desk_only=True)
+
+    def begin_scheduled_desk_celebration(self):
+        """Defer Desk changes and reject pending colors until the last celebration ends."""
+        if not self._scheduled_game_lighting():
+            return None
+        self._scheduled_desk_celebrations += 1
+        revision = self._mode_transition_revision
+        epoch = self.bedroom_gradient_epoch
+        fixture = self._bedroom_gradient.fixture
+        if fixture is not None:
+            fixture.pending = None
+
+        def release():
+            self._scheduled_desk_celebrations -= 1
+            if (
+                not self._scheduled_desk_celebrations and revision == self._mode_transition_revision
+                and self._scheduled_game_lighting()
+                and (self._scheduled_desk_target is not None or self.scheduled_desk_mode() is not None)
+            ):
+                return epoch
+            return None
+
+        return release
+
     def _resolve_desk_process_authority(
         self, now: datetime, previous: DeskAuthorityState, *,
-        source_invalidated: bool = False,
+        source_invalidated: bool = False, scheduled_desk: bool = False,
     ) -> DeskAuthorityDecision:
         """Persistent, clock-injected Desk policy; the caller owns actuation.
 
@@ -2667,7 +2741,8 @@ class AutomationEngine:
         must fence its handoff against observation and transition revisions.
         """
         if (
-            not self._enabled or self._manual_override or self.is_dnd_active()
+            not self._enabled or self.is_dnd_active()
+            or (self._manual_override and not (scheduled_desk and self._scheduled_game_lighting()))
             or self._away_hold or self._host_return_hold
             or self._external_off_detected or self.house_state != "home"
             or self._current_mode == "sleeping"
@@ -3243,11 +3318,20 @@ class AutomationEngine:
         ):
             self._desk_authority_state = decision.state
         self._desk_authority_next_deadline = decision.next_deadline
+        if self._scheduled_game_lighting():
+            # Share the source timer without granting the ordinary Activity
+            # handoff authority over a schedule or changing process arbitration.
+            self._desk_authority_next_deadline = self._resolve_desk_process_authority(
+                self._now(), DeskAuthorityState(), scheduled_desk=True,
+                source_invalidated=source_invalidated,
+            ).next_deadline
+            if source_invalidated and self._scheduled_desk_target is not None:
+                self._desk_authority_next_deadline = self._now()
 
         task = self._desk_authority_expiry_task
         if task is not None and not task.done():
             self._desk_authority_wakeup.set()
-        elif decision.next_deadline is not None:
+        elif self._desk_authority_next_deadline is not None:
             self._desk_authority_wakeup.clear()
             self._desk_authority_expiry_task = asyncio.create_task(
                 self._observe_desk_authority_deadlines()
@@ -3361,6 +3445,9 @@ class AutomationEngine:
         # protection gates immediately before the one synchronous owner commit.
         loss = self._desk_authority_state.loss_started_at or self._desk_authority_state.desk_expires_at
         self._refresh_desk_authority_observation(consume_release=True)
+        if self._scheduled_game_lighting():
+            await self._refresh_scheduled_desk(self._capture_mode_apply(skip_accent=skip_accent))
+            return False
         decision = self._desk_authority_decision
         owner = (
             self._mode_transition_revision, self._current_mode, self._mode_source_key,
@@ -3906,7 +3993,7 @@ class AutomationEngine:
         physical = mode_physical_validator.get()
         allow_increased_desk_fill = bool(
             mode == "watching" and period in {"evening", "night", "late_night"}
-            and not self._manual_override
+            and (not self._manual_override or self._scheduled_game_lighting())
             and physical is not None and physical()
         )
         return _calc_apply_zone_overlay(
@@ -4528,6 +4615,9 @@ class AutomationEngine:
                     f"Activity changed ({old_mode} → {mode}) — "
                     f"manual override active, keeping {self._override_mode}"
                 )
+            if self._scheduled_game_lighting():
+                self._refresh_desk_authority_observation()
+                await self._refresh_scheduled_desk(apply_mode)
             await self._broadcast_mode()
             if observation is not None:
                 return await self._finalize_process_report(
@@ -4803,6 +4893,9 @@ class AutomationEngine:
         self._manual_override = True
         self._override_mode = mode
         self._override_source = source
+        self._scheduled_desk_target = None
+        if self._scheduled_game_lighting():
+            self._refresh_desk_authority_observation()
         self._override_time = datetime.now(tz=TZ)
         self._override_expiry_deferred = False
         self._last_activity_change = self._override_time
@@ -6323,7 +6416,7 @@ class AutomationEngine:
 
     async def _apply_mode(
         self, mode: str, *, force_resend: bool = False, watching_refresh: bool | None = None,
-        skip_accent: bool = False, owner_accent_off: bool = False,
+        skip_accent: bool = False, owner_accent_off: bool = False, scheduled_desk_only=False,
     ) -> None:
         """Fence delegated static-mode Hue writes to their originating owner.
 
@@ -6379,6 +6472,7 @@ class AutomationEngine:
             await self._apply_mode_under_owner(
                 mode, force_resend=force_resend, desk_lift_guard=desk_lift_guard,
                 skip_accent=skip_accent, owner_accent_off=owner_accent_off,
+                scheduled_desk_only=scheduled_desk_only,
             )
         finally:
             if gaming_token is not None:
@@ -6393,7 +6487,7 @@ class AutomationEngine:
 
     async def _apply_mode_under_owner(
         self, mode: str, *, force_resend: bool = False, desk_lift_guard=None,
-        skip_accent=False, owner_accent_off=False,
+        skip_accent=False, owner_accent_off=False, scheduled_desk_only=False,
     ) -> None:
         """Apply light state for a given mode.
 
@@ -6467,11 +6561,30 @@ class AutomationEngine:
         # No await before planning. Normal modes release any previous
         # six-lamp scene marker synchronously before capturing a new lease.
         original_period = period
+        scheduled = self._scheduled_game_lighting()
+        if scheduled and (
+            self._scheduled_desk_celebrations or not self._enabled or self.is_dnd_active()
+            or self._away_hold or self._host_return_hold or self.house_state != "home"
+            or self._current_mode == "sleeping"
+        ):
+            return
+        desk_mode = self.scheduled_desk_mode() if scheduled else None
+        desk_physical = None
+        if desk_mode is not None:
+            desk_physical = self._capture_desk_physical_validator(manual_comfort=True)
+            if not (desk_physical and desk_physical() and desk_physical.acceptance_guard):
+                return
+            # Bound both the support lamps and any lux-derived L2 receipt
+            # by the original process report, camera and period.
+            desk_physical.acceptance_guard = self._bedroom_gradient._bounded_guard(desk_physical, period)
+        desk_key = self._scheduled_desk_key(desk_mode)
+        pending_desk = None
 
         def plan_accent():
             if not skip_accent:
                 return self._bedroom_gradient.plan(
-                    mode, original_period, physical, owner_accent_off=owner_accent_off,
+                    desk_mode or mode, original_period, desk_physical or physical,
+                    owner_accent_off=owner_accent_off,
                 )
 
         # Determine what effect should be active for this mode+period.
@@ -6739,12 +6852,12 @@ class AutomationEngine:
         # Gaming has one production composition path. The pure resolver owns
         # generic/profile selection; the established engine pipeline below
         # still owns context overlays, protected lights, effects and dedup.
-        gaming_resolution: Optional[GamingResolution] = None
-        gaming_scheduled_interpolation = False
-        gaming_twilight_progress = None
         game = self._current_game
-        mode_states = {"day": {}} if mode == "gaming" else _get_mode_state_table(mode, game)
-        if mode_states is not None:
+
+        async def compose_targets(mode, mode_states, *, desk_pair=False):
+            gaming_resolution: Optional[GamingResolution] = None
+            gaming_scheduled_interpolation = False
+            gaming_twilight_progress = None
             if mode == "gaming":
                 gaming_context = GamingContext(
                     game_slug=game,
@@ -6910,6 +7023,8 @@ class AutomationEngine:
                 if overlay:
                     deltas: dict[str, dict] = {}
                     for light_id, prefs in overlay.items():
+                        if desk_pair and light_id not in {"2", "5"}:
+                            continue
                         if light_id in state:
                             # Per-light Relax learning describes the ordinary
                             # palette. Do not let it replace curator-owned
@@ -7001,6 +7116,40 @@ class AutomationEngine:
                 )
             if not working_day_composed:
                 state = _enforce_post_sunset_ct_warmth(state, period)
+            return state, gaming_resolution, gaming_scheduled_interpolation, gaming_frame_l2_bri, atmosphere_active
+
+        mode_states = {"day": {}} if mode == "gaming" else _get_mode_state_table(mode, game)
+        if mode_states is not None:
+            (state, gaming_resolution, gaming_scheduled_interpolation,
+             gaming_frame_l2_bri, atmosphere_active) = await compose_targets(mode, mode_states)
+            if desk_mode is not None:
+                # Reuse the normal profiles, twilight, lux and fixture limits,
+                # without publishing an apartment-wide Gaming/Watching owner.
+                if not desk_physical() or self.scheduled_desk_mode() != desk_mode:
+                    return
+                receipts = mode_light_receipts.get()
+                receipts.update({lid: desk_physical.acceptance_guard for lid in ("2", "5")})
+                token = mode_physical_validator.set(desk_physical)
+                try:
+                    table = _get_mode_state_table(desk_mode, game)
+                    media, *_ = await compose_targets(desk_mode, table, desk_pair=True)
+                finally:
+                    mode_physical_validator.reset(token)
+                for lid in ("2", "5"):
+                    state[lid] = media[lid]
+            if scheduled:
+                if (not owner_is_current() or self._scheduled_desk_celebrations
+                        or self._scheduled_desk_key(self.scheduled_desk_mode()) != desk_key):
+                    return
+                if scheduled_desk_only:
+                    state = {lid: state[lid] for lid in ("2", "5")}
+                if (desk_mode or self._scheduled_desk_target is not None) and (
+                    not skip_accent or self.bedroom_gradient_binding is None
+                ):
+                    # L2/L5 may already be applied when a camera change vetoes
+                    # the accent. A later observation must reconcile that partial
+                    # handoff, even if it returns to the previous activity.
+                    pending_desk = self._scheduled_desk_target = object()
             if self._screen_sync is not None:
                 prime = getattr(self._screen_sync, "prime_from_mode_state", None)
                 if prime is not None:
@@ -7171,8 +7320,15 @@ class AutomationEngine:
             # Unknown mode — fall back to time-based
             if await self._apply_time_based() is False:
                 return
-        if bedroom is not None:
-            await bedroom()
+        accent_result = await bedroom() if bedroom is not None else None
+        if (
+            pending_desk is not None and self._scheduled_desk_target is pending_desk
+            and owner_is_current() and not self._scheduled_desk_celebrations
+            and accent_result is not False and not getattr(applied, "failed", None)
+            and (desk_physical is None or desk_physical.acceptance_guard.current())
+            and self._scheduled_desk_key(self.scheduled_desk_mode()) == desk_key
+        ):
+            self._scheduled_desk_target = desk_key
 
     async def _apply_social_style(self) -> bool | None:
         """Apply the Velvet Speakeasy social palette — static, no effect.

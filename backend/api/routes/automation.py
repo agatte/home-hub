@@ -780,13 +780,18 @@ def _capture_desk_frame(state, engine, presence, report, mode, game, accepted_at
     if report.source != "desktop" or not callable(capture):
         return None
     frame = report.desk_frame
+    room_mode = engine.current_mode
 
     def current():
         if (state.automation is not engine
             or getattr(state, "presence", None) is not presence
-            or engine.current_mode != mode or engine.current_game != game
+            or engine.current_mode != room_mode or engine.current_game != game
             or not 0 <= time.monotonic() - accepted_at < SCREEN_SYNC_FRESH_SECONDS):
             return False
+        if room_mode != mode:
+            # This path checks the original accepted semantic timestamp, not
+            # a liveness heartbeat that may belong to a rejected report.
+            return engine.scheduled_desk_mode() == mode
         context = engine.get_activity_context()
         return (
             context.get("current_activity") == mode
@@ -933,6 +938,17 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
         clear_watching_hold(report.source)
 
     if engine.current_mode not in SCREEN_SYNC_MODES:
+        # No full-room ScreenSync under the Colts schedule. Only the already
+        # activated native Desk lamp can accept desktop colors.
+        if frame_mode in {"pregameday", "gameday"} and report.source == "desktop":
+            media = engine.scheduled_desk_mode()
+            if media in {"gaming", "watching"}:
+                state = request.app.state
+                submit = _capture_desk_frame(
+                    state, engine, getattr(state, "presence", None), report,
+                    media, frame_game, frame_accepted_at,
+                )
+                return await _finish_desk_frame({"status": "ok", "applied": False}, submit)
         return {"status": "ok", "applied": False}
 
     # Away/external-off: a game/video left running keeps streaming colors
