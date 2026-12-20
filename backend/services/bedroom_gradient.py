@@ -280,13 +280,13 @@ class BedroomGradient:
         if hold.stamp <= self.now() and not self.expired(hold):
             self.hold = hold
 
-    async def dispatch(self, binding, state, context_valid, *, group=False):
+    async def dispatch(self, binding, state, context_valid, *, group=False, entry_lease=None):
         if not _trusted(context_valid) or not self.active(binding) or type(state) is not dict:
             return ManualLightDispatch("denied")
         return await dispatch_manual_light(
             self.engine, self.fixture, binding.light_id, state.copy(),
             context_valid=context_valid, owner_takeover=not group,
-            allow_owner_manual_external_off=not group,
+            allow_owner_manual_external_off=not group, entry_lease=entry_lease,
         )
 
     async def resume(self, binding, context_valid):

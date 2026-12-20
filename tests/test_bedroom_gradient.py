@@ -1029,3 +1029,130 @@ async def test_six_lamp_releases_cannot_activate_the_accent(room, path, enrolled
     assert len(room.adapter.calls) == int(path == "league" and enrolled)
     await e._apply_mode("working")
     assert [c[1] for c in room.adapter.calls] == [ambient_state("working", "evening", 1.0)]
+
+
+@pytest.mark.parametrize("change", ["unchanged", "other_light", "manual", "rebind", "global", "session"])
+async def test_group_off_pins_the_original_gradient_before_inventory(room, change):
+    e, b, a = room.engine, room.binding, room.adapter
+    authority = e.lighting_transition_boundary.authority
+    capture = e.capture_bedroom_gradient_off(b)
+    assert capture is not None and capture == authority.issue("websocket_manual", [b.light_id])
+    # Inventory awaits after this capture. Only later intent for this lamp
+    # or the whole room can supersede the original lighting lease.
+    if change == "manual":
+        assert (await room.send({"on": True, "bri": 40})).status == "acknowledged"
+    elif change == "other_light":
+        authority.invalidate(["3"])
+    elif change == "global":
+        authority.invalidate(None)
+    elif change == "rebind":
+        e.bind_bedroom_gradient(None, None)
+        e.bind_bedroom_gradient(b, a)
+    elif change == "session":
+        room.valid = False
+    seen = []
+
+    async def observe():
+        seen.append(lighting_write_validator.get().dispatch_lease)
+
+    a.before_send = observe
+    reads, sent = a.reads, len(a.calls)
+    result = await e.dispatch_bedroom_gradient_off(
+        b, {"on": False, "transitiontime": 3}, context_valid=lambda: room.valid, entry_lease=capture,
+    )
+    if change in {"unchanged", "other_light"}:
+        assert result.status == "acknowledged" and room.manual()
+        assert len(seen) == 1 and seen[0] is capture
+        assert a.calls == [(b, {"on": False, "transitiontime": 3}, False)]
+    else:
+        assert result.status == "denied" and not seen
+        assert (a.reads, len(a.calls)) == (reads, sent)
+        assert room.manual() == (change == "manual")
+        if change == "manual":
+            assert a.reading["on"] is True and a.reading["bri"] == 40
+            new = e.capture_bedroom_gradient_off(b)
+            assert new and new != capture
+            result = await e.dispatch_bedroom_gradient_off(
+                b, {"on": False}, context_valid=lambda: True, entry_lease=new,
+            )
+            assert result.status == "acknowledged" and a.reading["on"] is False
+            assert len(seen) == 1 and seen[0] is new
+
+
+async def test_group_entry_is_only_for_one_exact_current_enrollment(room):
+    e, b, a = room.engine, room.binding, room.adapter
+    capture = e.capture_bedroom_gradient_off(b)
+    assert capture and not a.reads and not a.calls
+    assert e.capture_bedroom_gradient_off(replace(b)) is None
+    a.live = False
+    assert e.capture_bedroom_gradient_off(b) is None
+    a.live = True
+    assert (await e.dispatch_bedroom_gradient_off(
+        replace(b), {"on": False}, context_valid=lambda: True, entry_lease=capture,
+    )).status == "denied"
+    e.bind_bedroom_gradient(None, None)
+    assert e.capture_bedroom_gradient_off(b) is None
+    replacement = replace(b, enrollment_id="replacement")
+    other = Adapter(replacement)
+    e.bind_bedroom_gradient(replacement, other)
+    assert (await e.dispatch_bedroom_gradient_off(
+        replacement, {"on": False}, context_valid=lambda: True, entry_lease=capture,
+    )).status == "denied"
+    assert not a.reads and not other.reads and not a.calls and not other.calls
+
+
+async def test_only_an_exact_group_off_lease_can_enter_the_existing_dispatcher(room):
+    e, b, a = room.engine, room.binding, room.adapter
+    authority = e.lighting_transition_boundary.authority
+    lease = e.capture_bedroom_gradient_off(b)
+    assert lease is not None
+    off = {"on": False}
+    for invalid in (
+        object(), replace(lease, instance=object()), replace(lease, producer="mode"),
+        replace(lease, gaming_generation=0), replace(lease, light_generations=((),)),
+        authority.issue("websocket_manual", [b.light_id], intent_only=True),
+        authority.issue("websocket_manual", None), authority.issue("websocket_manual", []),
+        authority.issue("websocket_manual", ["3", b.light_id]), authority.issue("websocket_manual", ["3"]),
+    ):
+        assert (await e.dispatch_bedroom_gradient_off(
+            b, off, context_valid=lambda: True, entry_lease=invalid,
+        )).status == "denied"
+    for invalid_state in ({"on": True}, {"bri": 5}, {"on": False, "bri": 5}):
+        assert (await e.dispatch_bedroom_gradient_off(
+            b, invalid_state, context_valid=lambda: True, entry_lease=lease,
+        )).status == "denied"
+    assert (await e._bedroom_gradient.dispatch(b, off, lambda: True, entry_lease=lease)).status == "denied"
+    assert (await dispatch_manual_light(
+        e, room.hue, "3", off, context_valid=lambda: True, entry_lease=authority.issue("websocket_manual", ["3"]),
+    )).status == "denied"
+    assert not a.reads and not a.calls and not room.manual()
+
+
+@pytest.mark.parametrize("checkpoint", ["preflight", "submit", "ack"])
+async def test_early_group_off_still_checks_the_original_lease_through_ack(room, checkpoint):
+    e, b, a = room.engine, room.binding, room.adapter
+    capture = e.capture_bedroom_gradient_off(b)
+    assert capture is not None
+
+    async def revoke():
+        e.lighting_transition_boundary.authority.invalidate([b.light_id])
+
+    if checkpoint == "preflight":
+        read = a.get_light
+
+        async def superseded(binding):
+            result = await read(binding)
+            await revoke()
+            return result
+
+        a.get_light = superseded
+    elif checkpoint == "submit":
+        a.before_send = revoke
+    else:
+        a.after_send = revoke
+    result = await e.dispatch_bedroom_gradient_off(
+        b, {"on": False}, context_valid=lambda: True, entry_lease=capture,
+    )
+    assert result.status == ("denied" if checkpoint == "preflight" else "uncertain")
+    assert a.reads == 1 and len(a.calls) == int(checkpoint == "ack")
+    assert not room.manual()

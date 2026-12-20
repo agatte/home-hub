@@ -2345,8 +2345,22 @@ class AutomationEngine:
     async def dispatch_bedroom_gradient(self, binding, state, *, context_valid):
         return await self._bedroom_gradient.dispatch(binding, state, context_valid)
 
-    async def dispatch_bedroom_gradient_off(self, binding, state, *, context_valid):
-        return await self._bedroom_gradient.dispatch(binding, state, context_valid, group=True)
+    def capture_bedroom_gradient_off(self, binding):
+        """Pin this lamp's group Off before the caller waits on inventory."""
+        fixture = self._bedroom_gradient.fixture
+        if fixture is None or fixture.binding is not binding or not fixture.connected:
+            return None
+        authority = self._transition_boundary.authority
+        with authority.publication_gate():
+            if fixture is not self._bedroom_gradient.fixture:
+                return None
+            lease = authority.issue("websocket_manual", [binding.light_id])
+            return lease if authority._valid_raw(lease) else None
+
+    async def dispatch_bedroom_gradient_off(self, binding, state, *, context_valid, entry_lease=None):
+        return await self._bedroom_gradient.dispatch(
+            binding, state, context_valid, group=True, entry_lease=entry_lease,
+        )
 
     async def resume_bedroom_gradient(self, binding, *, context_valid):
         return await self._bedroom_gradient.resume(binding, context_valid)
