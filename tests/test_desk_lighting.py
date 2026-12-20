@@ -276,6 +276,9 @@ async def test_expired_color_hands_back_at_most_once(desk, monkeypatch, mode, re
     if result == "success":
         assert role._desk.frame_at is None and role._desk.activated
         assert len(wakes) == 1 and wakes[0] > 0
+    elif mode == "watching" and result == "late":
+        assert role._desk.release_only and role._desk.frame_at is None
+        assert role.fixture.last_command is None
     else:
         assert not wakes and role._desk is None
         assert role.fixture.last_command is None
@@ -329,3 +332,71 @@ async def test_replacing_binding_also_revokes_prior_desk_activation(desk):
     assert len(desk.adapter.calls) == 1
     await desk.engine.notify_camera_commit()
     assert await capture(desk)()
+
+
+@pytest.mark.parametrize("move", ["bed", "desk", "lost"])
+async def test_confirmed_handback_keeps_only_the_projector_off(desk, move):
+    report(desk, "watching")
+    await desk.apply("watching")
+    assert await capture(desk)()
+    role = desk.engine._bedroom_gradient
+    role._desk = replace(role._desk, frame_at=time.monotonic() - SCREEN_SYNC_FRESH_SECONDS)
+    dark = asyncio.Event()
+
+    async def in_flight():
+        desk.adapter.after_send = went_dark
+        observe(desk, {"lost": None}.get(move, move))
+        role.check_position()
+
+    async def went_dark():
+        if desk.adapter.calls[-1][1].get("on") is False:
+            dark.set()
+
+    desk.adapter.after_send = in_flight
+    await role._settle_desk()
+    if move == "desk":
+        # Same-position refresh at ACK must not grant a second CT write.
+        await desk.engine.notify_camera_commit()
+        assert len(desk.adapter.calls) == 3
+        observe(desk, "bed")
+        role.check_position()
+    await desk.engine.notify_camera_commit()
+    await asyncio.wait_for(dark.wait(), 2)
+    await role._settle_desk()
+    assert len(desk.adapter.calls) == 4
+    assert desk.adapter.calls[-1][1] == ambient_state("watching", "evening", 1)
+    assert not desk.adapter.reading["on"]
+
+
+@pytest.mark.parametrize("owner", ["manual", "replace", "disabled", "protected", "mode"])
+async def test_stale_handback_cannot_dark_new_owner(desk, owner):
+    report(desk, "watching")
+    await desk.apply("watching")
+    assert await capture(desk)()
+    engine = desk.engine
+    role = engine._bedroom_gradient
+    role._desk = replace(role._desk, frame_at=time.monotonic() - SCREEN_SYNC_FRESH_SECONDS)
+
+    async def changed():
+        observe(desk)
+
+    desk.adapter.after_send = changed
+    await role._settle_desk()
+    desk.adapter.after_send = None
+    retired = role._desk
+    assert retired is not None and retired.release_only and retired.frame_at is None
+    if owner == "manual":
+        assert (await desk.send({"on": True, "bri": 24})).status == "acknowledged"
+    elif owner == "replace":
+        engine.bind_bedroom_gradient(None, None)
+        engine.bind_bedroom_gradient(desk.binding, desk.adapter)
+    elif owner == "disabled":
+        engine._enabled = False
+    elif owner == "protected":
+        engine.is_dnd_active = lambda: True
+    else:
+        engine._current_mode = "gaming"
+    observed = len(desk.adapter.calls)
+    observe(desk, "bed")
+    await role._settle_desk(retired)
+    assert len(desk.adapter.calls) == observed and desk.adapter.reading["on"]

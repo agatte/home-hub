@@ -544,11 +544,13 @@ class BedroomGradient:
             self._timer.cancel()
         # Do not inherit a mode composition, request, or worker authorization.
         loop = asyncio.get_running_loop()
-        self._timer = loop.call_later(max(0, delay), self._wake, context=Context())
+        self._timer = loop.call_later(max(0, delay), self._wake, self._desk, context=Context())
 
-    def _wake(self):
+    def _wake(self, origin):
+        if self._desk is not origin:
+            return
         self._timer = None
-        task = asyncio.create_task(self._settle_desk())
+        task = asyncio.create_task(self._settle_desk(origin))
         self._releases.add(task)
         task.add_done_callback(self._releases.discard)
 
@@ -564,11 +566,11 @@ class BedroomGradient:
         if self._desk is not None and not self._desktop_desk(self._desk.owner[1]):
             self._arm(0)
 
-    async def _settle_desk(self):
+    async def _settle_desk(self, origin=None):
         """Yield stale color once, without powering up or claiming a new owner."""
         fixture = self.fixture
         receipt = self._receipt(fixture, release=True) if fixture is not None else None
-        if receipt is None:
+        if receipt is None or (origin is not None and receipt is not origin):
             return
         engine = self.engine
         mode = receipt.owner[1]
@@ -583,8 +585,10 @@ class BedroomGradient:
             remaining = guard.deadline - now
             if receipt.frame_at is not None:
                 remaining = min(remaining, receipt.frame_at + SCREEN_SYNC_FRESH_SECONDS - now)
-            if remaining > 0:
-                self._arm(remaining + .001)
+            # No frame means static light. A fresh Desk can keep it,
+            # but does not request another write at its inclusive cutoff.
+            if remaining > 0 or receipt.frame_at is None:
+                self._arm(max(0, remaining) + .001)
                 return
 
         state = ambient_state(mode, period, engine._mode_brightness.get(mode, 1.0), desk=desk)
@@ -623,8 +627,8 @@ class BedroomGradient:
         )
         previous = self._receipt(fixture, release=True)
         if (desk and previous is not None and previous.activated and previous.period == period
-                and previous.frame_at is not None
-                and 0 <= time.monotonic() - previous.frame_at < SCREEN_SYNC_FRESH_SECONDS):
+                and (previous.release_only if previous.frame_at is None
+                     else 0 <= time.monotonic() - previous.frame_at < SCREEN_SYNC_FRESH_SECONDS)):
             # An unchanged heartbeat must not fight ongoing content. The
             # exact receipt yields independently when its capture expires.
             return None
@@ -798,8 +802,16 @@ class BedroomGradient:
                                     self._desk = _DeskReceipt(
                                         *desk, state, lease, activated=False, release_only=True,
                                     )
-                                # A spent handback is neither of these cases.
-                                # It cannot rearm itself on failure or late ACK.
+                                elif (desk is not None and ack is True and previous is not None
+                                      and previous.owner[1] == "watching"):
+                                    # Quiet CT physically succeeded during a camera
+                                    # change. Consume that transition, but keep the
+                                    # existing projection Off under its own lease.
+                                    self._desk = replace(
+                                        previous, frame_at=None, release_only=True,
+                                        command={"bri": state["bri"]},
+                                    )
+                                # No failed handback may rearm itself.
                                 if self._desk is not None:
                                     self._arm(0)
 
