@@ -6845,7 +6845,7 @@ class TestDeskFixtureComfortIntegration:
         )
         presence.on_observation(confirmed)
         await engine._apply_mode("gaming")
-        assert sync._accepted_gaming_targets["5"]["bri"] == 90
+        assert sync._accepted_gaming_targets["5"]["bri"] == 56
 
         # One raw no-face frame removes instantaneous latest_zone(), but the
         # recent physical Desk high-water must keep the comfort target stable.
@@ -6857,11 +6857,11 @@ class TestDeskFixtureComfortIntegration:
         assert presence.latest_zone() is None
 
         await engine._apply_mode("gaming", force_resend=True)
-        assert sync._accepted_gaming_targets["5"]["bri"] == 90
+        assert sync._accepted_gaming_targets["5"]["bri"] == 56
         await sync.apply_color(
             "5", 220, 40, 40, mode="gaming", period="day",
         )
-        assert mock_hue._lights["5"]["bri"] == 90
+        assert mock_hue._lights["5"]["bri"] == 56
 
     async def test_sticky_desk_only_applies_fixture_ceiling_not_general_lux_balance(
         self, engine, mock_hue,
@@ -6909,7 +6909,7 @@ class TestDeskFixtureComfortIntegration:
         )
         presence.on_observation(confirmed)
         await engine._apply_mode("gaming")
-        assert sync._accepted_gaming_targets["5"]["bri"] == 90
+        assert sync._accepted_gaming_targets["5"]["bri"] == 56
 
         unknown = PresenceReading(
             source="desktop", captured_at=datetime.now(timezone.utc),
@@ -6959,7 +6959,7 @@ class TestDeskFixtureComfortIntegration:
         engine.supersede_screen_sync_lights({"5"})
         assert "5" not in engine._applicator.protected_light_ids()
         await engine.reapply_current_mode(force_resend=True)
-        assert mock_hue._lights["5"]["bri"] == 90
+        assert mock_hue._lights["5"]["bri"] == 56
 
     async def test_unrelated_source_invalidation_rearms_recent_desk_expiry(
         self, engine, mock_hue,
@@ -6976,7 +6976,7 @@ class TestDeskFixtureComfortIntegration:
             zone="desk", posture="upright",
         ))
         await engine._apply_mode("gaming")
-        assert mock_hue._lights["5"]["bri"] == 90
+        assert mock_hue._lights["5"]["bri"] == 56
 
         unknown = PresenceReading(
             source="desktop", captured_at=datetime.now(timezone.utc),
@@ -7026,7 +7026,7 @@ class TestDeskFixtureComfortIntegration:
             zone="desk", posture="upright",
         ))
         await engine._apply_mode("gaming")
-        assert mock_hue._lights["5"]["bri"] == 90
+        assert mock_hue._lights["5"]["bri"] == 56
 
         presence.invalidate_source("latitude")
         engine.notify_presence_source_invalidated("latitude")
@@ -7193,7 +7193,7 @@ class TestGamingResolutionIntegration:
         await engine.report_activity("gaming", source="pc_agent")
 
         assert engine.get_gaming_diagnostics()["period"] == "day"
-        assert mock_hue._lights["5"]["bri"] == 90
+        assert mock_hue._lights["5"]["bri"] == 56
         assert mock_hue._lights["2"]["bri"] == 230
 
     async def test_weekend_daytime_resolves_separately(self, engine):
