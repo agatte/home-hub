@@ -201,7 +201,7 @@ async def test_desktop_watching_holds_last_media_color_on_non_media_foreground()
     hue = _FakeHue()
     sync = ScreenSyncService(hue_service=hue, target_light_ids=["2", "5"])
     engine = _owned_watching_engine("desktop")
-    engine._get_time_period = lambda: "evening"
+    engine._get_time_period = lambda now=None: "evening"
     req = _make_request(engine, sync)
 
     applied = await receive_screen_color(
@@ -257,7 +257,7 @@ async def test_white_page_replaces_video_only_at_fresh_physical_desk(
     hue = _FakeHue()
     sync = ScreenSyncService(hue_service=hue, target_light_ids=["2", "5"])
     engine = _owned_watching_engine("desktop")
-    engine._get_time_period = lambda: "night"
+    engine._get_time_period = lambda now=None: "night"
     req = _make_request(engine, sync)
     await receive_screen_color(
         ScreenColorReport(r=1, g=1, b=100, foreground_media=True), req,
@@ -299,7 +299,7 @@ async def test_white_page_abstains_if_desk_is_lost_before_final_write():
     hue = _FakeHue()
     sync = ScreenSyncService(hue_service=hue, target_light_ids=["2"])
     engine = _owned_watching_engine("desktop")
-    engine._get_time_period = lambda: "night"
+    engine._get_time_period = lambda now=None: "night"
     req = _make_request(engine, sync)
     presence = PresenceFusion()
     presence.on_observation(PresenceReading(
@@ -452,7 +452,7 @@ async def test_watching_route_bed_without_posture_uses_projector_envelope():
     hue = _FakeHue()
     sync = ScreenSyncService(hue_service=hue, target_light_ids=["2", "5"])
     engine = _owned_watching_engine("desktop")
-    engine._get_time_period = lambda: "evening"
+    engine._get_time_period = lambda now=None: "evening"
     req = _make_request(engine, sync)
     req.app.state.presence = presence
 
@@ -483,7 +483,7 @@ async def test_watching_route_explicit_desk_keeps_brighter_envelope():
     hue = _FakeHue()
     sync = ScreenSyncService(hue_service=hue, target_light_ids=["2", "5"])
     engine = _owned_watching_engine("desktop")
-    engine._get_time_period = lambda: "evening"
+    engine._get_time_period = lambda now=None: "evening"
     req = _make_request(engine, sync)
     req.app.state.presence = presence
 
@@ -568,7 +568,7 @@ async def test_desktop_watching_day_is_neutral_and_ignores_screen_rgb():
     hue = _FakeHue()
     sync = ScreenSyncService(hue_service=hue, target_light_ids=["2", "5"])
     engine = _owned_watching_engine("desktop")
-    engine._get_time_period = lambda: "day"
+    engine._get_time_period = lambda now=None: "day"
     req = _make_request(engine, sync)
     req.app.state.bedroom_lux = _calibrated_bedroom_lux(127.0)
 
@@ -592,7 +592,7 @@ async def test_desktop_watching_day_brightness_tracks_room_lux_not_video():
         hue = _FakeHue()
         sync = ScreenSyncService(hue_service=hue, target_light_ids=["2", "5"])
         engine = _owned_watching_engine("desktop")
-        engine._get_time_period = lambda: "day"
+        engine._get_time_period = lambda now=None: "day"
         req = _make_request(engine, sync)
         req.app.state.bedroom_lux = _calibrated_bedroom_lux(ema_lux)
         await receive_screen_color(
@@ -612,7 +612,7 @@ async def test_desktop_watching_evening_keeps_dynamic_screen_rgb():
     hue = _FakeHue()
     sync = ScreenSyncService(hue_service=hue, target_light_ids=["2", "5"])
     engine = _owned_watching_engine("desktop")
-    engine._get_time_period = lambda: "evening"
+    engine._get_time_period = lambda now=None: "evening"
     req = _make_request(engine, sync)
 
     result = await receive_screen_color(
@@ -1374,7 +1374,7 @@ async def test_acknowledged_desk_page_loses_ownership_but_media_resumes(
     sync = ScreenSyncService(hue_service=hue, target_light_ids=["2", "5"])
     engine = _owned_watching_engine("desktop")
     engine._manual_override = True
-    engine._get_time_period = lambda: period
+    engine._get_time_period = lambda now=None: period
     req = _make_request(engine, sync)
     presence = PresenceFusion()
     req.app.state.presence = presence
@@ -1470,7 +1470,7 @@ def desk_fill_rig(mock_hue_v2, mock_ws):
     engine._effect_manager._tracker_known = True  # Synthetic reconciled bridge ownership.
     engine._manual_override = True  # Semantic manual Watching is allowed.
     engine._override_mode = "watching"
-    engine._get_time_period = lambda: "night"
+    engine._get_time_period = lambda now=None: "night"
     # These tests force a period and assert its steady-state brightness, not
     # the wall-clock-dependent approach to the next period. Fix only the
     # schedule input to the real floor calculator, outside either ramp.
@@ -1485,11 +1485,17 @@ def desk_fill_rig(mock_hue_v2, mock_ws):
     return req, engine, sync, presence, hue
 
 
+def test_desk_clock_supports_hour_boundary(desk_fill_rig):
+    _, engine, *_ = desk_fill_rig
+    now = datetime(2026, 1, 1, 5, 59, 57, tzinfo=timezone.utc)
+    assert list(engine._watching_period_edges(now, engine._get_time_period())) == [(3, "night")]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("period,floor", [("evening", 110), ("night", 90), ("late_night", 70)])
 async def test_qualified_manual_watching_diffuse_fill(desk_fill_rig, period, floor):
     req, engine, sync, presence, hue = desk_fill_rig
-    engine._get_time_period = lambda: period
+    engine._get_time_period = lambda now=None: period
     # This asserts steady-state endpoints, not the sunset interpolation.
     # Leave real presence timestamps and the separate ramp tests untouched.
     engine._twilight_progress = lambda period, now: None
@@ -1556,7 +1562,7 @@ async def test_desk_fill_fail_closed(desk_fill_rig, blocker):
 @pytest.mark.parametrize("period,light", [("night", "2"), ("evening", "2"), ("evening", "5")])
 async def test_diffuse_fill_revalidated_after_queue_wait(desk_fill_rig, change, period, light):
     req, engine, sync, presence, hue = desk_fill_rig
-    engine._get_time_period = lambda: period
+    engine._get_time_period = lambda now=None: period
     sync._targets = [light]
     entered, release, ready = asyncio.Event(), asyncio.Event(), asyncio.Event()
     async def block():
@@ -1638,7 +1644,7 @@ async def test_diffuse_fill_at_final_hue_acceptance(desk_fill_rig, change, monke
     from backend.services.hue_service import HueService
 
     req, engine, sync, presence, _ = desk_fill_rig
-    engine._get_time_period = lambda: period
+    engine._get_time_period = lambda now=None: period
     if period == "evening":
         sync._targets = [light]
     if change.startswith("lux_"):
@@ -2170,7 +2176,7 @@ async def test_gaming_frame_comfort_never_dims_authored_target(desk_fill_rig, ct
 @pytest.mark.parametrize("rgb", [(0, 0, 0), (255, 255, 255), (20, 255, 40)])
 async def test_evening_desk_watching_comfort_370(desk_fill_rig, rgb):
     req, engine, sync, presence, hue = desk_fill_rig
-    engine._get_time_period = lambda: "evening"
+    engine._get_time_period = lambda now=None: "evening"
     result = await receive_screen_color(ScreenColorReport(r=rgb[0], g=rgb[1], b=rgb[2], foreground_media=True), req)
     assert result["applied"]
     l2, l5 = hue.last_for("2"), hue.last_for("5")
@@ -2186,7 +2192,7 @@ async def test_evening_desk_watching_comfort_370(desk_fill_rig, rgb):
 @pytest.mark.parametrize("change", ["missing", "stale", "contrary", "renewal", "unchanged"])
 async def test_evening_ct_claim_revalidates_physical_source_370(desk_fill_rig, incoming, change, monkeypatch):
     req, engine, sync, presence, hue = desk_fill_rig
-    engine._get_time_period = lambda: "evening"
+    engine._get_time_period = lambda now=None: "evening"
     engine._mode_source = "process"
     engine._mode_source_key = "process:desktop"
     engine._last_mode_source_report_at["process:desktop"] = datetime.now(timezone.utc)
@@ -2256,7 +2262,7 @@ async def test_real_sunset_neutral_route_progression_370(desk_fill_rig, rgb):
 @pytest.mark.parametrize("light", ["2", "5"])
 async def test_evening_desk_single_target_and_interruption_370(desk_fill_rig, light):
     req, engine, sync, presence, hue = desk_fill_rig
-    engine._get_time_period = lambda: "evening"
+    engine._get_time_period = lambda now=None: "evening"
     sync._targets = [light]
     report = ScreenColorReport(r=10, g=255, b=20, foreground_media=True)
     assert (await receive_screen_color(report, req))["applied"]
@@ -2279,7 +2285,7 @@ async def test_evening_neutral_does_not_replace_cinematic_context_370(desk_fill_
     engine._mode_source = "process"
     engine._mode_source_key = "process:desktop"
     engine._last_mode_source_report_at["process:desktop"] = datetime.now(timezone.utc)
-    engine._get_time_period = lambda: context if context in {"night", "late_night"} else "evening"
+    engine._get_time_period = lambda now=None: context if context in {"night", "late_night"} else "evening"
     if context == "missing":
         presence.invalidate_source("desktop")
     elif context in {"stale", "bed"}:

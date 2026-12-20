@@ -110,7 +110,7 @@ def test_guard_pins_activity_at_ingress(change):
 @pytest.mark.parametrize("manual", [None, "2", "5"])
 async def test_linked_desk_keeps_both_supporting_lamps_steady(desk_fill_rig, period, manual):
     req, engine, sync, presence, hue = desk_fill_rig
-    engine._get_time_period = lambda: period
+    engine._get_time_period = lambda now=None: period
     binding = Binding()
     engine.bind_bedroom_gradient(binding, Adapter(binding))
     if manual:
