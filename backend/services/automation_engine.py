@@ -2342,6 +2342,13 @@ class AutomationEngine:
     def bedroom_gradient_manual(self, binding) -> bool:
         return self._bedroom_gradient.is_manual(binding)
 
+    def capture_desk_gradient(self, *, source, mode, bands, foreground, accepted_at, context_valid):
+        """Capture before any other frame IO. The returned submitter is single-use."""
+        return self._bedroom_gradient.capture(
+            source=source, mode=mode, bands=bands, foreground=foreground,
+            accepted_at=accepted_at, context_valid=context_valid,
+        )
+
     async def dispatch_bedroom_gradient(self, binding, state, *, context_valid):
         return await self._bedroom_gradient.dispatch(binding, state, context_valid)
 
@@ -3442,6 +3449,7 @@ class AutomationEngine:
         """Evaluate physical context and maintain fixture-comfort expiry."""
         accent_epoch = self.bedroom_gradient_epoch
         source = getattr(reading, "source", "unknown")
+        self._bedroom_gradient.check_position()
         self._refresh_desk_authority_observation()
         await self._evaluate_physical_context_relax(
             trigger=f"presence:{source}",
@@ -3458,6 +3466,7 @@ class AutomationEngine:
 
     def notify_presence_source_invalidated(self, source: str) -> None:
         """Reconcile fixture comfort after source-qualified physical authority is revoked."""
+        self._bedroom_gradient.check_position()
         # Source-local expiry must run even when another physical zone remains.
         self._refresh_desk_authority_observation(
             source_invalidated=(source == "desktop"),
@@ -3516,6 +3525,7 @@ class AutomationEngine:
             task for task in (
                 self._fixture_comfort_expiry_task,
                 self._desk_authority_expiry_task,
+                *self._bedroom_gradient.close(),
             ) if task is not None and not task.done()
         ]
         self._fixture_comfort_expiry_task = None
@@ -3982,9 +3992,9 @@ class AutomationEngine:
         )
         # The user may own the Activity. This particular refresh still
         # originates at the camera and cannot outlive its physical context.
-        # This second callback for the same observation updates only the
-        # six physical overlays. The static accent has no camera overlay.
-        options = self._accent_filter(None)
+        # The enclosing observation pins the enrollment before its first
+        # await. Only a qualified desktop context can add a camera lift.
+        options = {} if self._bedroom_gradient._desktop_desk(mode) else self._accent_filter(None)
         if mode == "watching" and self._manual_override:
             await self._apply_mode(mode, force_resend=True, watching_refresh=True, **options)
         else:

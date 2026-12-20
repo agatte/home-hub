@@ -474,7 +474,8 @@ ACTIVITY_LIGHT_STATES: dict[str, dict[str, Any]] = {
         # blue/teal consumes too much of the
         # apartment's daytime light budget. Hold a coherent 3500K neutral
         # white across the room; weather/lux may still lift brightness only.
-        # Evening/night retain the atmospheric blue/teal palette.
+        # Evening and night keep the surround accents. The shade and glass
+        # stay warm and steady beside the monitor.
         "day": {
             "1": {"on": True, "bri": 130, "ct": 286},
             "2": {"on": True, "bri": 240, "ct": 286},
@@ -503,22 +504,20 @@ ACTIVITY_LIGHT_STATES: dict[str, dict[str, Any]] = {
         },
         "night": {
             "1": {"on": True, "bri": 50,  "hue": 47000, "sat": 190},
-            "2": {"on": True, "bri": 105, "hue": 46920, "sat": 190},
+            "2": {"on": True, "bri": 105, "ct": 370},
             "3": {"on": True, "bri": 25,  "hue": 39500, "sat": 190},
             "4": {"on": True, "bri": 25,  "hue": 39500, "sat": 190},
-            "5": {"on": True, "bri": 45,  "hue": 48000, "sat": 165},
+            "5": {"on": True, "bri": 34,  "ct": 425},
             "6": {"on": True, "bri": 170, "hue": 46500, "sat": 165},
         },
-        # Late-night gaming — warmer accent, less saturation, dimmed overall.
-        # L1 shifts toward muted teal, L2 (desk dominant) keeps the blue but
-        # at lower bri to ease eye strain. Kitchen stays a dim accent but is
-        # now visible (was bri18 = invisible) so the surround isn't pitch black.
+        # The shaded L2 carries the keyboard fill. Clear glass stays softer
+        # and warmer. Keep the room accents and authored title profiles.
         "late_night": {
             "1": {"on": True, "bri": 45,  "hue": 47000, "sat": 150},
-            "2": {"on": True, "bri": 80,  "hue": 46920, "sat": 155},
+            "2": {"on": True, "bri": 80,  "ct": 400},
             "3": {"on": True, "bri": 18,  "hue": 39500, "sat": 160},
             "4": {"on": True, "bri": 18,  "hue": 39500, "sat": 160},
-            "5": {"on": True, "bri": 35,  "hue": 47500, "sat": 140},
+            "5": {"on": True, "bri": 22,  "ct": 454},
             "6": {"on": True, "bri": 90,  "hue": 64000, "sat": 185},
         },
     },

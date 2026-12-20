@@ -7700,7 +7700,14 @@ class TestGamingResolutionIntegration:
         assert engine.get_gaming_diagnostics()["transition_reason"] == "scheduled_evolution"
         assert engine._transition_boundary.wait_for_settle.await_count == 0
         assert calls
-        assert all("ct" not in state for _, state in calls)
+        assert {lid: state["ct"] for lid, state in calls if "ct" in state} == {
+            "2": 400, "5": 454,
+        }
+        for lid, state in calls:
+            if lid in {"2", "5"}:
+                assert "hue" not in state and "sat" not in state
+            else:
+                assert "ct" not in state
 
         calls.clear()
         await engine.report_activity("gaming", source="pc_agent")
@@ -8699,9 +8706,17 @@ class TestNightComfort370:
                 assert light.get("ct", 333) >= 333
         if "ct" in targets[0]["2"] and targets[0]["2"].get("on"):
             if mode == "gaming":
-                # The useful authored baseline already exceeds the floor;
-                # neither bright nor dark lux may reduce it.
-                assert targets[0]["2"]["bri"] == targets[1]["2"]["bri"] == 205
+                # The evening baseline exceeds the floor. Both later warm
+                # targets retain the same calibrated dark-room lift.
+                dark, bright, shade, glass = {
+                    "evening": (205, 205, 370, 370),
+                    "night": (132, 108, 370, 425),
+                    "late_night": (105, 86, 400, 454),
+                }[period]
+                assert [state["2"]["bri"] for state in targets] == [dark, bright]
+                assert all(state["2"]["ct"] == shade and state["5"]["ct"] == glass
+                           for state in targets)
+                assert targets[0]["5"] == targets[1]["5"]
             else:
                 assert targets[0]["2"]["bri"] > targets[1]["2"]["bri"]
         elif mode in {"gaming", "relax", "social"} and targets[0]["2"].get("on"):
