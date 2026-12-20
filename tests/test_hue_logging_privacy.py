@@ -53,8 +53,10 @@ def test_setup_suppresses_library_before_handlers(level):
         library.addHandler(sink)
         root.addHandler(sink)
         app.handlers = [sink]
-        # Evaluate the actual startup module without loading settings or opening files.
-        with patch.dict(sys.modules, {'backend.config': config, 'backend.services.tracing': tracing}), \
+        # Keep the fake settings off any existing process-wide HTTPX guard.
+        # A shallow copy would still share the mutable guard with later tests.
+        with patch.object(logging.getLogger('httpx'), 'filters', []), \
+                patch.dict(sys.modules, {'backend.config': config, 'backend.services.tracing': tracing}), \
                 patch('logging.handlers.RotatingFileHandler', side_effect=lambda *a, **k: guarded_handler()), \
                 patch('logging.StreamHandler', side_effect=lambda *a, **k: guarded_handler()):
             namespace = runpy.run_path(str(ROOT / 'backend/utils/logger.py'))
