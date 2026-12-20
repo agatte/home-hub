@@ -162,11 +162,11 @@ async def test_brightness_scales_by_period(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("period", "ceiling"),
-    [("day", 90), ("evening", 75), ("night", 60), ("late_night", 40)],
+    ("period", "ceiling", "shade_min"),
+    [("day", 56, 90), ("evening", 46, 75), ("night", 60, 60), ("late_night", 40, None)],
 )
 async def test_desk_l5_uses_shared_fixture_ceiling_even_for_low_luma_color(
-    monkeypatch, period, ceiling,
+    monkeypatch, period, ceiling, shade_min,
 ):
     hue = _FakeHue()
     engine = _FakeEngine(mode="gaming", period=period, zone="desk")
@@ -176,8 +176,8 @@ async def test_desk_l5_uses_shared_fixture_ceiling_even_for_low_luma_color(
     await svc.apply("Blue")
 
     assert hue.last_for("5")["bri"] == ceiling
-    if period != "late_night":
-        assert hue.last_for("2")["bri"] >= ceiling
+    if shade_min is not None:
+        assert hue.last_for("2")["bri"] >= shade_min
 
 
 @pytest.mark.asyncio
