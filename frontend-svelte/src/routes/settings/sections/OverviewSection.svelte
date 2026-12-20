@@ -7,6 +7,7 @@
   import SettingGroup from '$lib/components/settings/SettingGroup.svelte'
   import SettingRow from '$lib/components/settings/SettingRow.svelte'
   import SettingButton from '$lib/components/settings/SettingButton.svelte'
+  import HueDiscovery from '$lib/components/HueDiscovery.svelte'
 
   /** @type {any} */
   let health = null
@@ -189,6 +190,8 @@
       {/if}
     {/if}
   </SettingGroup>
+
+  <HueDiscovery place="settings" />
 
   <details class="diagnostics">
     <summary><span><strong>Diagnostics</strong><small>Test notifications and speaker announcements</small></span><span class="disclosure" aria-hidden="true">⌄</span></summary>

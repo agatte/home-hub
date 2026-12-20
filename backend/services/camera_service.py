@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from backend.config import settings
+from backend.services.bedroom_gradient import pin_gradient_enrollment, release_gradient_enrollment
 from backend.services.camera_shadow import (
     InMemoryShadowResultSink,
     ShadowCoordinator,
@@ -1447,11 +1448,15 @@ class CameraService:
         loop = asyncio.get_event_loop()
 
         while True:
+            enrollment = None
             try:
                 await asyncio.sleep(POLL_INTERVAL)
 
                 if not self._enabled or self._paused:
                     continue
+
+                # One poll can delegate several room decisions across awaits.
+                enrollment = pin_gradient_enrollment(self._automation)
 
                 # Recover capture handle here rather than ticking heartbeat
                 # first — otherwise the lane reads "fresh" while every frame
@@ -1812,6 +1817,8 @@ class CameraService:
             except Exception as exc:
                 logger.error("Camera poll error: %s", exc, exc_info=True)
                 await asyncio.sleep(POLL_INTERVAL)
+            finally:
+                release_gradient_enrollment(enrollment)
 
     def _clear_committed_zone_posture(self, reason: str) -> None:
         """Reset committed zone/posture (and any pending candidacy).

@@ -5,6 +5,7 @@
   import { connected } from '$lib/stores/connection.js'
   import { newReadOnlySnapshot, connectionChanged, invalidateLightRead, beginLightRead, acceptLightRead, failLightRead, readStatus } from '$lib/quietAtlas/lightSnapshot.js'
   import { buildLightingOverview, normalizeSceneList } from '$lib/quietAtlas/lightingModel.js'
+  import { bedroomGradient } from '$lib/stores/hueFixtures.js'
   import QuietAtlasLightingOverview from './QuietAtlasLightingOverview.svelte'
   import { lightingDetailHref } from '$lib/quietAtlas/navigation.js'
   import QuietAtlasSceneBrowser from './QuietAtlasSceneBrowser.svelte'
@@ -48,7 +49,8 @@
   $: snapshotStatus = readStatus(snapshot, nowMs)
   // Groups and snapshot provenance derive from the SAME verified API response,
   // never from the globally optimistic WebSocket light store.
-  $: groups = buildLightingOverview(/** @type {any} */ (snapshot.fixtures), snapshotStatus === 'recent-read')
+  $: groups = buildLightingOverview(/** @type {any} */ (snapshot.fixtures), snapshotStatus === 'recent-read',
+    functional ? $bedroomGradient : null)
 
   async function refreshLights() {
     if (!isMounted || !snapshot.connected || document.visibilityState !== 'visible') return

@@ -51,20 +51,22 @@ else:
             self.response = SimpleNamespace(status_code=status)
 
     reply_tree = ast.parse((ROOT / 'backend/services/hue_v2_service.py').read_text(encoding='utf-8'))
-    reply_ns = {'Any': object}
+    import re
+    reply_ns = {'Any': object, 're': re}
     exec(compile(ast.Module(body=[n for n in reply_tree.body if isinstance(n, ast.FunctionDef)
-        and n.name == '_write_acknowledged'], type_ignores=[]), 'v2_reply', 'exec'), reply_ns)
+        and n.name in {'_resource_id', '_write_acknowledged'}], type_ignores=[]), 'v2_reply', 'exec'), reply_ns)
     _write_acknowledged = reply_ns['_write_acknowledged']
 
     def response_for(path, status_check=lambda: None):
         kind, resource_id = path.strip('/').split('/')
-        return SimpleNamespace(raise_for_status=status_check, json=lambda: {
+        return SimpleNamespace(status_code=200, raise_for_status=status_check, json=lambda: {
             'errors': [], 'data': [{'rid': resource_id, 'rtype': kind}]})
 
     V2 = loader['selected']('hue_v2_service', {'HueV2Service': {
-        'set_effect', 'set_effect_all', 'stop_effect', 'stop_effect_all',
+        'set_effect', 'set_effect_all', '_put_effect', '_targets_current', 'stop_effect', 'stop_effect_all',
         'activate_scene', 'v1_to_v2_id', 'mapped_light_ids', 'connected'}},
-        dict(asyncio=asyncio, _write_acknowledged=_write_acknowledged, lighting_write_validator=lighting_write_validator,
+        dict(asyncio=asyncio, _write_acknowledged=_write_acknowledged,
+             _resource_id=reply_ns['_resource_id'], lighting_write_validator=lighting_write_validator,
              httpx=SimpleNamespace(HTTPStatusError=HTTPStatusError),
              logger=logging.getLogger(__name__)))['HueV2Service']
 
@@ -125,6 +127,7 @@ else:
             e._applicator = applicator
             v2 = object.__new__(V2)
             v2._connected = True
+            v2._legacy_ids = None
             v2._v1_to_v2 = {lid: 'uuid'+lid for lid in lights}
             calls = []
             async def put(path, **kwargs):
@@ -232,7 +235,8 @@ else:
                             entered.set()
                             # Thread publication must finish during the HTTP await.
                             thread = Thread(target=lambda: self.revoke(cause, e, fusion, manager))
-                            thread.start(); thread.join(2)
+                            thread.start()
+                            thread.join(2)
                             self.assertFalse(thread.is_alive())
                             await release.wait()
                             acked.append(path)
@@ -573,6 +577,7 @@ else:
         async def test_missing_receipt_rejects_desk_before_put(self):
             v2 = object.__new__(V2)
             v2._connected = True
+            v2._legacy_ids = None
             v2._v1_to_v2 = {'1': 'one'}
             calls = []
             async def put(*args, **kwargs):

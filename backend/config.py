@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     # Hue Bridge
     HUE_BRIDGE_IP: str = "192.168.86.50"
     HUE_USERNAME: str = ""
+    HUE_BRIDGE_ID: str = ""
 
     # Sonos (auto-discovered if not set)
     SONOS_IP: Optional[str] = None

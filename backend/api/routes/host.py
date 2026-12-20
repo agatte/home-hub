@@ -94,6 +94,9 @@ async def enter_travel(request: Request) -> dict:
         logger.exception("Could not arm Travel host helper")
         raise HTTPException(status_code=500, detail="Could not arm Travel Mode") from exc
 
+    # Block new enrollments and pending lamp adjustments during the gap
+    # before the detached helper writes its marker and stops this process.
+    request.app.state.travel_armed = True
     departure = {"attempted": False, "ok": False, "detail": "not available"}
     # Drop live Latitude physical authority before the delayed host stop.
     # PresenceFusion is in-memory and starts empty on the later HOME boot;

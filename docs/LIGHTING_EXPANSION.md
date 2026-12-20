@@ -3,7 +3,7 @@
 **Audited:** August 5, 2026  
 **Fit update:** August 5, 2026 — plant-zone space confirmed, Flux cable route measured at 60 in, bedroom cabinet measured at 39 × 16 × 29 in.  
 **Plant-wash calibration:** August 24, 2026 — installed and paired as Hue/HomeHub ID 6, `Plant Wash`.
-**Status:** Current expansion plan with the completed plant-wash result recorded below.
+**Status:** Plant Wash is installed and calibrated. Bedroom Gradient is paired in Hue. HomeHub rollout and room calibration remain separate checks.
 **Price basis:** Regular US list prices observed on August 5, 2026. Temporary sales, coupon codes, tax, shipping, raceway, and small installation supplies are excluded unless noted.
 
 ---
@@ -18,14 +18,14 @@ The apartment does not need a large number of exposed smart-light fixtures. It n
 3. **Two separate high-CRI task lights** over the useful kitchen counters.
 4. **Physical scene control** that is faster than opening HomeHub or the Hue app.
 5. **Low-level path lighting** in the entry/bathroom/closet areas.
-6. A later **side-wall bedroom layer** that never spills onto the projector image.
+6. **Bedroom Gradient** for indirect light on the side wall, with a dark starting point for projection.
 
 The two primary visual scene families are:
 
 - **`connor_color`** — coral/peach architectural wash, teal/blue-violet vertical accents, restrained magenta/cyan details, and one warm anchor.
 - **`listening_bar`** — dark amber, burgundy, bronze, muted olive, warm picture/console light, and intentional negative space.
 
-The living-room plant wash is complete as L6 / `Plant Wash` and has been calibrated in the real room. The next audited architectural addition is the kitchen cabinet cove (#148). High-CRI task lights, physical scene control, path-light hardware, and the later bedroom layer remain separate evidence/fit-gated additions rather than an automatic shopping sequence.
+The living-room plant wash is complete as L6 / `Plant Wash` and has been calibrated in the real room. The next audited architectural addition is the kitchen cabinet cove (#148). High-CRI task lights, physical scene control and path lighting still need separate fit checks. The [bedroom lamp](#phase-4--bedroom-side-wall-layer) is ready for calibration after rollout.
 
 ---
 
@@ -40,8 +40,9 @@ These are the physical facts used by this audit.
 - **L3/L4** — kitchen pendants.
 - **L5** — bedroom desk lamp right.
 - **L6** — Plant Wash, Hue Play Light Bar on the rear living-room plant stand.
+- **Bedroom Gradient** — optional Hue Play Table lamp on the projector cabinet, aimed at the side wall. The owner links the discovered device in HomeHub. The original six keep their roles.
 
-Future lights should not receive permanent L7/etc. labels until they are paired and their actual Hue IDs are known.
+Use the [verified inventory](HUE_HTTPS.md#bedroom-gradient) for new lamps. Avoid assigning speculative numbers.
 
 ### Kitchen
 
@@ -428,7 +429,7 @@ https://www.philips-hue.com/en-us/p/hue-secure-contact-sensor/046677580872
 
 ## Phase 4 — Bedroom side-wall layer
 
-### Conditional recommendation: Hue Play Table lamp
+### Bedroom Gradient · Hue Play Table lamp
 
 - Regular price: **$79.99**
 - Size: approximately **23 15/16 in tall × 3 9/16 in square**
@@ -443,30 +444,11 @@ https://www.philips-hue.com/en-us/p/hue-white-and-color-ambiance-hue-play-table-
 
 Although its 3.56 in square base fits the measured 4 × 4 in footprint, its nearly 24 in solid black body would be obvious through the thin plant-stand legs.
 
-**Possible bedroom role**
+**Current role**
 
-The top of the projector/cubby cabinet may support it, aimed toward:
+The 39 × 16 × 29 in projector cabinet holds the lamp with its luminous strip aimed toward the wall. Check direct glare from both the computer chair and the pillow, projector clearance and reflected light on the projection wall. Automatic use starts low. Watching and Sleeping request Off. Keep those starting limits until a separate in-room check establishes the right levels.
 
-- the desk-side wall;
-- the headboard-side wall;
-- the corner between those surfaces.
-
-It must not face or spill onto the projection wall.
-
-**Cabinet fit status**
-
-The projector/cubby cabinet measures **39 in long × 16 in deep × 29 in high**. That overall top surface is physically large enough for the Play Table lamp's roughly 3.6 in square footprint.
-
-Before purchase, only the exact usable portion of the top still needs to be checked against the projector itself:
-
-- keep the lamp out of the projector's intake/exhaust path;
-- keep it clear of controls, lens, and cable bends;
-- aim it toward the side/headboard wall, never the projection wall;
-- confirm the available outlet route does not cross the lifting bed mechanism.
-
-The cabinet envelope is no longer a fit concern; projector clearance and aiming are the remaining placement checks.
-
-**Running total if approved later:** **$531.93**
+The original price and cabinet measurements below remain planning references. Pairing in Hue and linking in HomeHub are separate steps.
 
 ---
 
@@ -661,16 +643,9 @@ https://www.philips-hue.com/en-us/p/lightstrips-hue-flux-flex-connector-4-pack/0
 
 ## Bedroom
 
-### Current priority
+### Bedroom side wash
 
-Lower than living-room and kitchen because the room already has two emitters.
-
-### Conditional addition
-
-- Play Table lamp on projector/cubby furniture only after fit measurements.
-- Aim at side/headboard plane.
-- During projector viewing, use 1–5% warm amber, deep red, or subdued violet.
-- Never wash the projection wall.
+Bedroom Gradient adds indirect light alongside the two desk lights. HomeHub keeps this separate from the desk pair and screen colors. The initial projector setting is Off.
 
 ### Under-bed
 
@@ -780,7 +755,7 @@ Rule: objects and vertical surfaces should emerge from darkness; do not turn eve
 - Bedroom lights at 1–5%.
 - Warm amber, deep red, or subdued violet.
 - No output on projection wall.
-- New Play Table, if approved, should only illuminate a side/headboard plane.
+- Keep Bedroom Gradient off during projection until in-room calibration supports a change.
 
 ## `night_path`
 
@@ -999,7 +974,7 @@ No additional route measurement is required. The confirmed route is **60 in / 5 
 
 ## Bedroom Play Table
 
-The cabinet envelope is confirmed at **39 × 16 × 29 in** and is large enough for the lamp. Before purchase, verify only:
+The cabinet envelope is confirmed at **39 × 16 × 29 in** and is large enough for the lamp. Check the following during installation.
 
 - the projector's actual occupied footprint on the cabinet;
 - intake/exhaust clearance;

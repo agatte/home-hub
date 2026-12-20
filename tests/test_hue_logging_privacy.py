@@ -53,8 +53,10 @@ def test_setup_suppresses_library_before_handlers(level):
         library.addHandler(sink)
         root.addHandler(sink)
         app.handlers = [sink]
-        # Evaluate the actual startup module without loading settings or opening files.
-        with patch.dict(sys.modules, {'backend.config': config, 'backend.services.tracing': tracing}), \
+        # Keep the fake settings off any existing process-wide HTTPX guard.
+        # A shallow copy would still share the mutable guard with later tests.
+        with patch.object(logging.getLogger('httpx'), 'filters', []), \
+                patch.dict(sys.modules, {'backend.config': config, 'backend.services.tracing': tracing}), \
                 patch('logging.handlers.RotatingFileHandler', side_effect=lambda *a, **k: guarded_handler()), \
                 patch('logging.StreamHandler', side_effect=lambda *a, **k: guarded_handler()):
             namespace = runpy.run_path(str(ROOT / 'backend/utils/logger.py'))
@@ -103,7 +105,7 @@ async def test_v1_connect_and_write(capture_services):
         logging.getLogger('phue_modern').info(' '.join(PRIVATE))
         return fake_bridge
     # Library guard is covered separately; keep synthetic library output in memory.
-    with patch.dict(sys.modules, {'phue': SimpleNamespace(Bridge=connect)}), \
+    with patch('backend.services.hue_transport.HueBridge.connect', side_effect=connect), \
             patch.object(logging.getLogger('phue_modern'), 'disabled', True):
         await service.connect()
     service._safe_call = AsyncMock(return_value=[[{'success': {'/lights/1/state/on': True}},
@@ -114,7 +116,7 @@ async def test_v1_connect_and_write(capture_services):
     service._safe_call.side_effect = RuntimeError(' '.join(PRIVATE))
     assert not await service.set_light('1', {'on': True})
     assert await service.get_all_lights() == []
-    with patch.dict(sys.modules, {'phue': SimpleNamespace(Bridge=Mock(side_effect=RuntimeError(' '.join(PRIVATE))))}):
+    with patch('backend.services.hue_transport.HueBridge.connect', side_effect=RuntimeError(' '.join(PRIVATE))):
         await service.connect()
     assert_private(capture_services)
     assert any('physical completion unverified' in r.getMessage() for r in capture_services.records)
@@ -172,7 +174,7 @@ def test_service_logging_has_no_unreviewed_dynamic_data_or_tracebacks():
 @pytest.mark.asyncio
 async def test_v2_connection_failure_is_private(capture_services):
     service = HueV2Service(*PRIVATE[:2])
-    with patch('backend.services.hue_v2_service.httpx.AsyncClient',
+    with patch('backend.services.hue_transport.confirmed_endpoint',
                side_effect=RuntimeError(' '.join(PRIVATE))):
         await service.connect()
     assert not service.connected

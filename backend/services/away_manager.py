@@ -37,6 +37,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
+from backend.services.light_state_calculator import ALL_LIGHT_IDS
 from backend.services.occupancy_persistence import (
     AWAY_STATE_KEY,
     OccupancyTransitionError as OccupancyTransitionError,
@@ -114,13 +115,14 @@ class AwayManager:
         self._since: Optional[datetime] = None
         self._last_event_source: Optional[str] = None
         self._last_home_reconciliation_id: Optional[str] = None
-        self._pending_home_effects: dict[str, tuple[bool, Optional[int]]] = {}
+        self._pending_home_effects: dict[str, tuple[bool, Optional[int], object]] = {}
         self._arrival_effect_tasks: set[asyncio.Task] = set()
         self._event_lock = asyncio.Lock()
         self._off_generation = 0
         self._off_task: Optional[asyncio.Task] = None
         self._off_deadline = float("inf")
         self._off_targets: set[str] = set()
+        self._off_bedroom_gradient = None
         self._off_acknowledged: set[str] = set()
         self._off_inventory_known = False
         self._off_failed: set[str] = set()
@@ -172,6 +174,7 @@ class AwayManager:
         otherwise the engine resumes autonomous control of an empty
         apartment and the churn-notification spam returns.
         """
+        bedside = self._capture_departure_accent()
         try:
             saved = await self._load_setting(AWAY_STATE_KEY)
         except Exception as e:
@@ -193,7 +196,7 @@ class AwayManager:
         self._engine.arm_away_suppression("away_manager:restore")
         self._audio_pause_attempted = await self._set_audio_away(True)
         async with self._event_lock:
-            await self._start_off_convergence()
+            await self._start_off_convergence(bedside)
         logger.info(
             "Away state restored from app_settings (since=%s) — "
             "suppression re-armed", since_str,
@@ -321,10 +324,23 @@ class AwayManager:
         )
         return released, "released" if released else "release_rejected"
 
-    async def _reapply_home_output(self, *, source: str) -> bool:
+    def home_lighting_epoch(self, reconciliation_id: str | None = None):
+        """The pending Home decision may veto, never enroll, an extra lamp."""
+        if reconciliation_id is not None:
+            pending = self._pending_home_effects.get(reconciliation_id)
+            return pending[2] if pending is not None else None
+        if hasattr(type(self._engine), "bedroom_gradient_epoch"):
+            return self._engine.bedroom_gradient_epoch
+        return None
+
+    async def _restore_lights(self, accent_epoch):
+        options = {"accent_epoch": accent_epoch} if accent_epoch is not None else {}
+        await self._engine.reapply_current_mode(force_resend=True, **options)
+
+    async def _reapply_home_output(self, *, source: str, accent_epoch) -> bool:
         """Best-effort deterministic relight after accepted Home reacquisition."""
         try:
-            await self._engine.reapply_current_mode(force_resend=True)
+            await self._restore_lights(accent_epoch)
             logger.info("HOME output reacquired (source=%s)", source)
             return True
         except Exception as exc:
@@ -334,15 +350,17 @@ class AwayManager:
             )
             return False
 
-    async def reacquire_home_after_auto(self, *, source: str) -> dict[str, Any]:
+    async def reacquire_home_after_auto(self, *, source: str, accent_epoch=None) -> dict[str, Any]:
         """Complete an explicit Auto reacquisition when fresh presence permits."""
+        if accent_epoch is None:
+            accent_epoch = self.home_lighting_epoch()
         async with self._event_lock:
             released, reason = await self._release_soft_home_suppression_locked(
                 source=f"auto:{source}", require_presence=True,
             )
         reapplied = False
         if released:
-            reapplied = await self._reapply_home_output(source=f"auto:{source}")
+            reapplied = await self._reapply_home_output(source=f"auto:{source}", accent_epoch=accent_epoch)
         logger.info(
             "Auto Home reacquisition source=%s released=%s reapplied=%s reason=%s",
             source, released, reapplied, reason,
@@ -429,6 +447,7 @@ class AwayManager:
         self, *, source: str, reconciliation_id: str,
     ) -> dict[str, Any]:
         """Prepare durable Home while the host-owned RETURNING_HOME hold remains."""
+        accent_epoch = self.home_lighting_epoch()
         async with self._event_lock:
             try:
                 saved = await self._load_setting(AWAY_STATE_KEY)
@@ -478,7 +497,7 @@ class AwayManager:
             self._since = None
             self._last_event_source = source
             self._last_home_reconciliation_id = reconciliation_id
-            self._pending_home_effects[reconciliation_id] = (was_away, away_minutes)
+            self._pending_home_effects[reconciliation_id] = (was_away, away_minutes, accent_epoch)
             proof = await self.reconciliation_status(reconciliation_id)
             if not proof["resolved"]:
                 raise HomeReconciliationIndeterminate(
@@ -504,8 +523,8 @@ class AwayManager:
                 f"home_reconciliation:{source}",
                 release_away=not superseded,
             )
-            changed, away_minutes = self._pending_home_effects.pop(
-                reconciliation_id, (False, None)
+            changed, away_minutes, _ = self._pending_home_effects.pop(
+                reconciliation_id, (False, None, None)
             )
             runtime = self.status()
             if runtime["host_return_hold"]:
@@ -546,6 +565,8 @@ class AwayManager:
 
     async def handle_event(self, event: str, source: str) -> dict[str, Any]:
         """Process a geofence event. ``event`` is ``leave`` or ``arrive``."""
+        bedside = self._capture_departure_accent() if event == "leave" else None
+        accent_epoch = self.home_lighting_epoch() if event == "arrive" else None
         manual_revision = (
             self._audio_ownership.capture_manual_intent()
             if self._audio_ownership is not None else 0
@@ -559,7 +580,7 @@ class AwayManager:
             if event == "leave":
                 if self._away:
                     return {"status": "ok", "away": True, "changed": False}
-                pause_token = await self._on_leave(source, manual_revision)
+                pause_token = await self._on_leave(source, manual_revision, bedside)
 
             elif event != "arrive":
                 return {"status": "error", "detail": f"unknown event: {event!r}"}
@@ -592,7 +613,7 @@ class AwayManager:
 
         if changed:
             await self.run_arrival_effects(
-                source=source, away_minutes=arrival_minutes,
+                source=source, away_minutes=arrival_minutes, accent_epoch=accent_epoch,
             )
         return {"status": "ok", "away": False, "changed": changed}
 
@@ -637,6 +658,7 @@ class AwayManager:
         release_reason = "not_needed"
         away_minutes: Optional[int] = None
         state_source = f"camera:{evidence.source}"
+        accent_epoch = self.home_lighting_epoch()
         async with self._event_lock:
             if getattr(self._engine, "host_return_hold_active", False):
                 return {
@@ -686,7 +708,7 @@ class AwayManager:
             # A physical reconciliation is not necessarily an arrival (Anthony
             # may have left while a guest stayed), so restore current authority
             # without welcome TTS, staged vibe, or arrival notification.
-            output_reapplied = await self._reapply_home_output(source=state_source)
+            output_reapplied = await self._reapply_home_output(source=state_source, accent_epoch=accent_epoch)
 
         return {
             "status": "ok",
@@ -708,7 +730,7 @@ class AwayManager:
     # ── Leave ───────────────────────────────────────────────────────────
 
     async def _on_leave(
-        self, source: str, manual_revision: int,
+        self, source: str, manual_revision: int, bedside,
     ) -> tuple[int, int] | None:
         since = datetime.now(timezone.utc)
         payload: dict[str, Any] = {
@@ -746,7 +768,7 @@ class AwayManager:
             if cfg.get("pause_music_on_leave", True) else None
         )
 
-        await self._start_off_convergence()
+        await self._start_off_convergence(bedside)
 
         # 4. Exactly ONE notification. DND-respecting (force=False) — the
         #    point of away mode is LESS noise, and the away state itself
@@ -862,6 +884,7 @@ class AwayManager:
         *,
         source: str,
         away_minutes: Optional[int],
+        accent_epoch=None,
     ) -> None:
         """Run best-effort welcome effects; a newer LEAVE cancels this task."""
         task = asyncio.current_task()
@@ -877,6 +900,7 @@ class AwayManager:
             await self._run_arrival_effects_unlocked(
                 source=source,
                 away_minutes=away_minutes,
+                accent_epoch=accent_epoch,
             )
         except asyncio.CancelledError:
             logger.info(
@@ -893,10 +917,11 @@ class AwayManager:
         *,
         source: str,
         away_minutes: Optional[int],
+        accent_epoch,
     ) -> None:
         """Run welcome effects without owning the occupancy event lock."""
         try:
-            await self._engine.reapply_current_mode(force_resend=True)
+            await self._restore_lights(accent_epoch)
         except Exception as e:
             logger.error("ARRIVE — light reapply failed: %s", e, exc_info=True)
         if self._away:
@@ -986,11 +1011,17 @@ class AwayManager:
         return bool(generation == self._off_generation and self._away
                     and self._engine._away_hold and self._engine._external_off_detected)
 
-    async def _start_off_convergence(self) -> None:
+    def _capture_departure_accent(self):
+        capture = getattr(self._engine, "capture_bedroom_gradient_departure", None)
+        return capture() if callable(capture) else None
+
+    async def _start_off_convergence(self, bedside) -> None:
         # Caller holds occupancy lock; only current OFF intent is retained.
         self._cancel_off_convergence()
         generation = self._off_generation
-        self._off_targets = set()
+        # Retrying a departure must never enroll a replacement fixture.
+        self._off_bedroom_gradient = bedside
+        self._off_targets = {bedside[0]} if bedside is not None else set()
         self._off_acknowledged = set()
         self._off_inventory_known = False
         self._off_failed = set()
@@ -1010,18 +1041,27 @@ class AwayManager:
         hue = self._hue_getter()
         if hue is None:
             return
-        self._off_targets.update(getattr(hue, "known_light_ids", ()))
+        bedside_id, send_bedside_off = self._off_bedroom_gradient or (None, None)
+
+        def ordinary(ids):
+            # An engine with enrollment delegates the accessory separately.
+            # Legacy inventory providers already own their fixture list.
+            if hasattr(self._engine, "bedroom_gradient_binding"):
+                return set(ids).intersection(ALL_LIGHT_IDS)
+            return set(ids)
+
+        self._off_targets.update(ordinary(getattr(hue, "known_light_ids", ())))
         if not hue.connected or hue.breaker_open:
             return
         try:
             if not self._off_inventory_known:
                 lights = await hue.get_all_lights()
-                ids = {str(light["light_id"]) for light in lights}
+                ids = ordinary(str(light["light_id"]) for light in lights)
                 self._off_targets.update(ids)
                 self._off_inventory_known = bool(ids)
 
             async def write_unresolved():
-                for light_id in sorted(self._off_targets - self._off_acknowledged):
+                for light_id in sorted(ordinary(self._off_targets - self._off_acknowledged)):
                     if not self._off_current(generation):
                         return
                     # Do not begin more bridge I/O beyond the retry window.
@@ -1050,6 +1090,19 @@ class AwayManager:
                 await write_unresolved()
         except Exception:
             logger.warning("Away OFF attempt failed", exc_info=True)
+        if bedside_id is not None and bedside_id not in self._off_acknowledged:
+            def still_away():
+                return self._off_current(generation) and time.monotonic() < self._off_deadline
+
+            if still_away():
+                result = await send_bedside_off(LEAVE_FADE_TRANSITIONTIME, still_away=still_away)
+                if not self._off_current(generation):
+                    return
+                if result is True:
+                    self._off_acknowledged.add(bedside_id)
+                    self._off_failed.discard(bedside_id)
+                else:
+                    self._off_failed.add(bedside_id)
         if self._off_inventory_known and self._off_targets <= self._off_acknowledged:
             self._off_outcome = "converged"
         logger.info("Away OFF attempt=%s outcome=%s unresolved=%s inventory_known=%s",

@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from backend.api._guards import clamp_client_timestamp
 from backend.api.auth import require_api_key, require_api_key_strict
 from backend.config import DATA_DIR
+from backend.services.bedroom_gradient import pin_gradient_enrollment, release_gradient_enrollment
 from backend.services.presence_fusion import KNOWN_SOURCES, PresenceReading
 
 logger = logging.getLogger("home_hub.camera")
@@ -184,28 +185,32 @@ async def post_observation(
     # Latitude camera commit.  Without this edge, a mode that settled while
     # zone was unknown could remain above Desk fixture-comfort ceilings even
     # after fresh desktop evidence committed ``zone=desk``.
-    zone_before = presence.latest_zone()
-    posture_before = presence.latest_posture()
-    presence.on_observation(reading)
-    zone_after = presence.latest_zone()
-    posture_after = presence.latest_posture()
-
     automation = getattr(request.app.state, "automation", None)
-    if automation is not None:
-        await automation.notify_presence_observation(reading)
-        context_committed = (
-            (zone_after is not None and zone_after != zone_before)
-            or (posture_after is not None and posture_after != posture_before)
-        )
-        notify_commit = getattr(automation, "notify_camera_commit", None)
-        if context_committed and callable(notify_commit):
-            # Celebration direct writes and ordinary mode recomposition share
-            # the same lighting transition boundary. If a pulse owns it, this
-            # waits until the transient writer finishes rather than racing it.
-            await notify_commit()
-    away_manager = getattr(request.app.state, "away_manager", None)
-    if away_manager is not None:
-        await away_manager.handle_presence_observation(reading)
+    enrollment = pin_gradient_enrollment(automation)
+    try:
+        zone_before = presence.latest_zone()
+        posture_before = presence.latest_posture()
+        presence.on_observation(reading)
+        zone_after = presence.latest_zone()
+        posture_after = presence.latest_posture()
+
+        if automation is not None:
+            await automation.notify_presence_observation(reading)
+            context_committed = (
+                (zone_after is not None and zone_after != zone_before)
+                or (posture_after is not None and posture_after != posture_before)
+            )
+            notify_commit = getattr(automation, "notify_camera_commit", None)
+            if context_committed and callable(notify_commit):
+                # Celebration direct writes and ordinary mode recomposition share
+                # the same lighting transition boundary. If a pulse owns it, this
+                # waits until the transient writer finishes rather than racing it.
+                await notify_commit()
+        away_manager = getattr(request.app.state, "away_manager", None)
+        if away_manager is not None:
+            await away_manager.handle_presence_observation(reading)
+    finally:
+        release_gradient_enrollment(enrollment)
     return {"status": "ok"}
 
 

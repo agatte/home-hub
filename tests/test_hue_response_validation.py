@@ -118,6 +118,18 @@ async def test_v2_rejects_json_errors_and_malformed_envelopes(operation, payload
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["scene", "effect"])
+@pytest.mark.parametrize("status", [202, 206, 207])
+async def test_v2_ambiguous_http_never_commits_a_successful_looking_body(operation, status):
+    kind = "scene" if operation == "scene" else "light"
+    service = v2_service({"errors": [], "data": [{"rid": "resource", "rtype": kind}]}, status)
+    result = await (service.activate_scene("resource") if operation == "scene"
+                    else service.set_effect("1", "candle"))
+    assert result is False
+    assert len(service._client.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["scene", "effect"])
 async def test_v2_normal_ack_and_source_guard(operation):
     kind = "scene" if operation == "scene" else "light"
     service = v2_service({"errors": [], "data": [{"rid": "resource", "rtype": kind}]})

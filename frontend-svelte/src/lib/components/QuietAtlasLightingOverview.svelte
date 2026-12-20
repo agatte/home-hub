@@ -4,6 +4,8 @@
   import { automation, houseStateLabel, activityLabel, automationSourceLabel } from '$lib/stores/automation.js'
   import { selectQuickScenes } from '$lib/quietAtlas/lightingModel.js'
   import { sceneBackgroundForId } from '$lib/quietAtlas/sceneCards.js'
+  import HueDiscovery from './HueDiscovery.svelte'
+  import { bedroomGradient, refreshHueFixtures } from '$lib/stores/hueFixtures.js'
 
   /** @type {Array<Record<string, any>>} */
   export let sceneList = []
@@ -30,7 +32,12 @@
   /** @type {(sceneId: string) => void} Parent owns existing authorized actuation. */
   export let onOpenScene = () => {}
 
-  $: roomBackgrounds = Object.fromEntries(groups.map(group => [group.id, roomColorBackground(group.fixtureIds, snapshotFixtures, $connected && $deviceStatus.hue && snapshotStatus === 'recent-read')]))
+  $: gradient = functional && $bedroomGradient !== 'unverified' ? $bedroomGradient : null
+  $: showRoomColor = $connected && $deviceStatus.hue && snapshotStatus === 'recent-read'
+  $: roomBackgrounds = Object.fromEntries(groups.map(group => [group.id,
+    group.id === 'bedroom' && gradient
+      ? roomColorBackground(group.fixtureIds, { ...snapshotFixtures, [gradient.light_id]: gradient }, showRoomColor)
+      : roomColorBackground(group.fixtureIds, snapshotFixtures, showRoomColor && group.status !== 'unknown')]))
   $: quickScenes = selectQuickScenes(sceneList, favoriteSceneIds)
   $: house = houseStateLabel($automation.house_state) || 'State unavailable'
   $: activity = activityLabel($automation.activity)
@@ -67,9 +74,10 @@
       <div class="eyebrow">YOUR APARTMENT</div>
       <h2>Lighting</h2>
     </div>
-    <button type="button" class="refresh-lights" on:click={onRefreshLights} aria-label="Refresh light status">Refresh status</button>
+    <button type="button" class="refresh-lights" on:click={() => { onRefreshLights(); if (functional) refreshHueFixtures() }} aria-label="Refresh light status">Refresh status</button>
   </div>
 
+  {#if functional}<HueDiscovery />{/if}
   <div class="groups">
     {#each groups as group (group.id)}
       <button
@@ -81,6 +89,7 @@
         aria-label={`Open ${group.label} lighting controls: ${stateText[group.status]}`}
       >
         <span class="group-top"><span class="group-name">{group.label}</span><span class="chevron" aria-hidden="true">↗</span></span>
+        {#if group.id === 'bedroom' && gradient}<small>Bedroom Gradient</small>{/if}
         <span class="group-status" class:available={group.status === 'on'}>
           <span class="status-dot" aria-hidden="true"></span>
           {stateText[group.status]}

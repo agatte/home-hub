@@ -4,18 +4,23 @@ server-sent EventStream that pushes external light changes (Hue app, wall
 dimmer, motion sensor) to the dashboard in ~150ms instead of waiting for
 the next v1 poll cycle.
 
-Complements the v1 HueService (phue2) with direct HTTPS calls to the bridge's
+Complements the v1 HueService with verified HTTPS calls to the bridge's
 CLIP v2 API. This enables native scene activation (visible to Alexa) and
 dynamic light effects (candlelight, fireplace, sparkle, etc.).
 """
 import asyncio
+from contextlib import AsyncExitStack
 import json
 import logging
+import re
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
 import httpx
 
+from backend.services.hue_transport import (
+    STREAM_SILENCE_SECONDS, valid_event_stream, validated_light_resources,
+)
 from backend.services.lighting_transition_boundary import lighting_write_validator
 
 if TYPE_CHECKING:
@@ -35,7 +40,7 @@ _STREAM_BACKOFF_MAX_SECONDS = 30.0
 # `: hi` keepalives every ~10s; quiet periods of 200+s observed in prod
 # (see digests/2026-05-17.md) indicate the TCP socket can go silent
 # without httpx detecting a disconnect. Application-level liveness probe.
-_STREAM_SILENT_RECONNECT_SECONDS = 90.0
+_STREAM_SILENT_RECONNECT_SECONDS = STREAM_SILENCE_SECONDS
 
 # Dynamic effects supported by Hue v2 API
 AVAILABLE_EFFECTS = [
@@ -46,6 +51,11 @@ AVAILABLE_EFFECTS = [
     {"name": "glisten", "display_name": "Glisten", "description": "Gentle shimmering glow"},
     {"name": "opal", "display_name": "Opal", "description": "Soft pastel transitions"},
 ]
+
+
+def _resource_id(value) -> bool:
+    # Check before URL normalization can move a write to another resource.
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value) is not None
 
 
 def _write_acknowledged(payload: Any, resource_id: str, resource_type: str) -> bool:
@@ -69,25 +79,27 @@ class HueV2Service:
     """
     Controls Philips Hue lights via the CLIP API v2.
 
-    Uses direct HTTPS calls to the bridge for features not available in phue2:
+    Uses direct HTTPS calls to the bridge for features not available in v1:
     native scene management, dynamic effects, and room groupings.
     """
 
-    def __init__(self, bridge_ip: str, username: str) -> None:
+    def __init__(self, bridge_ip: str, username: str, *, bridge_id: str = "") -> None:
         self._bridge_ip = bridge_ip
         self._username = username
-        self._base_url = f"https://{bridge_ip}/clip/v2/resource"
+        self._expected_id = bridge_id
+        self._verified_id = None
         self._client: Optional[httpx.AsyncClient] = None
         # Separate client for the EventStream. The REST client's base_url
         # points at /clip/v2/resource, but the SSE endpoint lives at
-        # /eventstream/clip/v2 (one path level up). The stream client also
-        # disables read timeout so a quiet stream isn't killed.
+        # /eventstream/clip/v2 (one path level up). The stream client allows
+        # the existing silence budget between reads, including headers.
         self._stream_client: Optional[httpx.AsyncClient] = None
         self._connected = False
         self._ack_observer = None  # Explicit injection only; never enabled at startup.
         # Maps v1 light IDs ("1", "2") to v2 UUIDs and vice versa
         self._v1_to_v2: dict[str, str] = {}
         self._v2_to_v1: dict[str, str] = {}
+        self._legacy_ids: frozenset[str] | None = None
         # Scene cache (5-minute TTL)
         self._scene_cache: list[dict[str, Any]] = []
         self._scene_cache_time: float = 0
@@ -102,6 +114,22 @@ class HueV2Service:
         """Whether the v2 API connection is active."""
         return self._connected
 
+    def limit_inventory(self, light_ids) -> None:
+        """Only the established fixtures join legacy scenes, effects and push updates."""
+        self._legacy_ids = frozenset(light_ids)
+        self._v1_to_v2 = {k: v for k, v in self._v1_to_v2.items() if k in self._legacy_ids}
+        self._v2_to_v1 = {v: k for k, v in self._v1_to_v2.items()}
+        self._scene_cache = []
+
+    @property
+    def bridge_id(self) -> str | None:
+        """Private, verified bridge identity for internal inventory matching."""
+        return self._verified_id if self._connected else None
+
+    @property
+    def secure(self) -> bool:
+        return self.bridge_id is not None
+
     def set_ack_observer(self, observer) -> None:
         """Inject a bounded synchronous observer, or None to detach.
 
@@ -115,52 +143,50 @@ class HueV2Service:
         self._heartbeat = registry
 
     async def connect(self) -> None:
-        """
-        Initialize the HTTPS clients and build the v1↔v2 ID mapping.
+        """Use the same confirmed bridge ID and key on both verified TLS pools."""
+        from backend.services.hue_transport import confirmed_endpoint
 
-        The bridge uses a self-signed certificate, so SSL verification is
-        disabled. The v1 API username works as the v2 API key.
-        """
+        await self.close()
         try:
-            self._client = httpx.AsyncClient(
-                base_url=self._base_url,
-                headers={"hue-application-key": self._username},
-                verify=False,
-                timeout=10.0,
+            endpoint = await asyncio.to_thread(
+                confirmed_endpoint, self._bridge_ip, self._username, self._expected_id
             )
-            self._stream_client = httpx.AsyncClient(
-                base_url=f"https://{self._bridge_ip}",
-                headers={"hue-application-key": self._username},
-                verify=False,
-                # No read timeout — SSE connections are long-lived and the
-                # bridge can go minutes between events.
-                timeout=httpx.Timeout(connect=10.0, read=None, write=10.0, pool=10.0),
-            )
+            self._client = endpoint.v2_client(self._username)
+            self._stream_client = endpoint.v2_client(self._username, stream=True)
             # Test connectivity and build ID map
             await self._build_id_map()
+            self._verified_id = endpoint.bridge_id
             self._connected = True
             logger.info(
                 f"Hue v2 API connected — {len(self._v1_to_v2)} lights mapped"
             )
         except Exception:
             logger.error("Hue v2 connection failed")
-            self._connected = False
+        finally:
+            if not self._connected:
+                await self.close()
+
+    async def light_resources(self) -> list[dict]:
+        """Read all native lights. A partial or ambiguous join is unusable."""
+        response = await self._client.get("/light")
+        response.raise_for_status()
+        if response.status_code != 200:
+            raise ValueError("Invalid Hue inventory")
+        return validated_light_resources(response.json())
 
     async def _build_id_map(self) -> None:
-        """Build mapping between v1 integer IDs and v2 UUIDs."""
-        resp = await self._client.get("/light")
-        resp.raise_for_status()
-        data = resp.json()
-
+        """Build the legacy view without adding discoveries to any writers."""
         v1_to_v2: dict[str, str] = {}
         v2_to_v1: dict[str, str] = {}
-        for light in data.get("data", []):
-            v2_id = light.get("id", "")
-            v1_ref = light.get("id_v1", "")
-            if v1_ref.startswith("/lights/"):
-                v1_id = v1_ref.split("/")[-1]
-                v1_to_v2[v1_id] = v2_id
-                v2_to_v1[v2_id] = v1_id
+        for light in await self.light_resources():
+            if not light.get("id_v1"):
+                continue
+            v1_id = light["id_v1"].removeprefix("/lights/")
+            if self._legacy_ids is not None and v1_id not in self._legacy_ids:
+                continue
+            v2_id = light["id"]
+            v1_to_v2[v1_id] = v2_id
+            v2_to_v1[v2_id] = v1_id
         # Bridge inventory can change between connects. Swap only a fully
         # rebuilt pair so removed fixtures cannot leave stale reverse entries.
         self._v1_to_v2 = v1_to_v2
@@ -177,6 +203,39 @@ class HueV2Service:
     # ------------------------------------------------------------------
     # Scenes
     # ------------------------------------------------------------------
+
+    async def _targets_current(self, targets: dict[str, str]) -> bool:
+        """Confirm the original v1-to-v2 join before writing a stored resource."""
+        if self._legacy_ids is None:
+            return True
+        client = self._client
+        try:
+            rows = await self.light_resources()
+        except Exception:
+            return False
+        refs = {row["id"]: row.get("id_v1") for row in rows}
+        return bool(
+            targets and self._connected and self._client is client
+            and all(
+                lid in self._legacy_ids and refs.get(rid) == f"/lights/{lid}"
+                and self._v2_to_v1.get(rid) == lid and self._v1_to_v2.get(lid) == rid
+                for lid, rid in targets.items()
+            )
+        )
+
+    def _scene_allowed(self, scene: dict) -> bool:
+        if self._legacy_ids is None:
+            return True
+        actions = scene.get("actions")
+        return bool(
+            scene.get("type") == "scene" and isinstance(actions, list) and actions
+            and all(
+                isinstance(action, dict) and isinstance(action.get("target"), dict)
+                and action["target"].get("rtype") == "light"
+                and action["target"].get("rid") in self._v2_to_v1
+                for action in actions
+            )
+        )
 
     async def get_scenes(self, force_refresh: bool = False) -> list[dict[str, Any]]:
         """
@@ -206,8 +265,12 @@ class HueV2Service:
             resp.raise_for_status()
             data = resp.json()
 
+            if resp.status_code != 200 or data.get("errors") != []:
+                return []
             scenes = []
             for scene in data.get("data", []):
+                if not self._scene_allowed(scene):
+                    continue
                 group_ref = scene.get("group", {}).get("rid", "")
                 scenes.append({
                     "id": scene.get("id", ""),
@@ -236,18 +299,32 @@ class HueV2Service:
             True for bridge acceptance, not observed scene state.
             False may include partial application.
         """
-        if not self._connected or not self._client:
+        if not self._connected or not self._client or not _resource_id(scene_id):
             return False
 
         try:
             validator = lighting_write_validator.get()
             if validator is not None and not validator():
                 return False
-            # Scene manifests do not yet prove complete, fresh fixture scope.
-            # Desk-dependent autonomous recall abstains; explicit recall keeps
-            # its existing authorization path.
             if getattr(validator, "desk_dependent", False):
                 return False
+            if self._legacy_ids is not None:
+                # The list cache may predate a new lamp or an edit in the Hue app.
+                client = self._client
+                manifest = await client.get(f"/scene/{scene_id}")
+                manifest.raise_for_status()
+                result = manifest.json()
+                rows = result.get("data")
+                if (manifest.status_code != 200 or result.get("errors") != []
+                        or not isinstance(rows, list) or len(rows) != 1
+                        or rows[0].get("id") != scene_id or not self._scene_allowed(rows[0])
+                        or client is not self._client):
+                    return False
+                resources = [action["target"]["rid"] for action in rows[0]["actions"]]
+                targets = {self._v2_to_v1[rid]: rid for rid in resources}
+                if (not await self._targets_current(targets)
+                        or (validator is not None and not validator())):
+                    return False
             resp = await self._client.put(
                 f"/scene/{scene_id}",
                 json={"recall": {"action": "active"}},
@@ -260,7 +337,7 @@ class HueV2Service:
                     observer.observe_v2(resp.status_code, body, scene_id, "scene")
                 except Exception:
                     pass  # Observation cannot change ACK or ownership semantics.
-            if not _write_acknowledged(body, scene_id, "scene"):
+            if resp.status_code != 200 or not _write_acknowledged(body, scene_id, "scene"):
                 logger.warning("Hue scene reply not accepted; remote outcome may be partial")
                 return False
             logger.debug("Hue scene command acknowledged; physical completion unverified")
@@ -297,14 +374,23 @@ class HueV2Service:
                 or not isinstance(payload.get("data"), list)
             ):
                 return False
+            if response.status_code != 200:
+                return False
+            rows = payload["data"]
+            if self._legacy_ids is not None:
+                rows = validated_light_resources(payload)
             observed: set[str] = set()
-            for row in payload["data"]:
+            for row in rows:
+                if self._legacy_ids is not None and "id_v1" not in row:
+                    continue
                 if not isinstance(row, dict) or row.get("type") != "light":
                     return False
                 ref = row.get("id_v1")
                 if not isinstance(ref, str) or not ref.startswith("/lights/"):
                     return False
                 light_id = ref.removeprefix("/lights/")
+                if self._legacy_ids is not None and light_id not in self._legacy_ids:
+                    continue
                 if (
                     light_id not in expected or light_id in observed
                     or row.get("id") != mapping[light_id]
@@ -352,10 +438,20 @@ class HueV2Service:
             return False
 
         v2_id = self.v1_to_v2_id(v1_light_id)
-        if not v2_id:
+        if not _resource_id(v2_id):
             logger.error("Hue effect write skipped: resource mapping unavailable")
             return False
 
+        client = self._client
+        if not await self._targets_current({v1_light_id: v2_id}):
+            return False
+        return await self._put_effect(client, v1_light_id, v2_id, effect)
+
+    async def _put_effect(self, client, v1_light_id, v2_id, effect):
+        # Keep the per-lamp validator and receipt adjacent to each actual PUT.
+        if (not self._connected or self._client is not client or not _resource_id(v2_id)
+                or self.v1_to_v2_id(v1_light_id) != v2_id):
+            return False
         try:
             path = f"/light/{v2_id}"
             payload = {"effects": {"effect": effect}}
@@ -380,7 +476,7 @@ class HueV2Service:
                     observer.observe_v2(resp.status_code, body, v2_id, "light")
                 except Exception:
                     pass  # Observation cannot change ACK or ownership semantics.
-            if not _write_acknowledged(body, v2_id, "light"):
+            if resp.status_code != 200 or not _write_acknowledged(body, v2_id, "light"):
                 logger.warning("Hue effect reply not accepted; remote outcome may be partial")
                 return False
             logger.debug("Hue effect command acknowledged; physical completion unverified")
@@ -408,11 +504,18 @@ class HueV2Service:
 
     async def set_effect_all(self, effect: str) -> bool:
         """Apply a dynamic effect to all mapped lights (parallel)."""
-        if not self._v1_to_v2:
+        client = self._client
+        targets = self._v1_to_v2.copy()
+        # Never certify a whole-room effect from an incomplete startup map.
+        # Individual commands and scenes retain their own, narrower targets.
+        if self._legacy_ids is not None and targets.keys() != self._legacy_ids:
+            return False
+        if not self._connected or not client or not targets or not await self._targets_current(targets):
             return False
 
+        # One inventory read for the batch. Each lamp still accepts separately.
         results = await asyncio.gather(
-            *(self.set_effect(v1_id, effect) for v1_id in self._v1_to_v2)
+            *(self._put_effect(client, lid, rid, effect) for lid, rid in targets.items())
         )
         return all(result is True for result in results)
 
@@ -452,6 +555,8 @@ class HueV2Service:
             resp.raise_for_status()
             data = resp.json()
 
+            if resp.status_code != 200 or data.get("errors") != []:
+                return []
             rooms = []
             for room in data.get("data", []):
                 children = room.get("children", [])
@@ -477,13 +582,14 @@ class HueV2Service:
 
     async def close(self) -> None:
         """Close both HTTPS clients (REST + EventStream)."""
+        self._connected = False
+        self._verified_id = None
         if self._client:
             await self._client.aclose()
             self._client = None
         if self._stream_client:
             await self._stream_client.aclose()
             self._stream_client = None
-        self._connected = False
 
     # ------------------------------------------------------------------
     # EventStream — push-based external-change visibility (Phase 3)
@@ -518,12 +624,17 @@ class HueV2Service:
 
         while True:
             try:
-                async with self._stream_client.stream(
-                    "GET",
-                    "/eventstream/clip/v2",
-                    headers={"Accept": "text/event-stream"},
-                ) as response:
-                    response.raise_for_status()
+                async with AsyncExitStack() as stack:
+                    # Bound the entire handshake as well as individual socket
+                    # reads. Trickle-fed headers cannot postpone recovery forever.
+                    stream = self._stream_client.stream(
+                        "GET", "/eventstream/clip/v2", headers={"Accept": "text/event-stream"},
+                    )
+                    response = await asyncio.wait_for(
+                        stack.enter_async_context(stream), timeout=_STREAM_SILENT_RECONNECT_SECONDS,
+                    )
+                    if not valid_event_stream(response):
+                        raise httpx.RemoteProtocolError("Invalid Hue EventStream handshake")
                     logger.info("v2 event stream connected")
                     backoff = _STREAM_BACKOFF_INITIAL_SECONDS
 
@@ -587,7 +698,7 @@ class HueV2Service:
             except asyncio.CancelledError:
                 logger.info("v2 event stream stopped (cancelled)")
                 raise
-            except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError):
+            except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError, asyncio.TimeoutError):
                 logger.warning(
                     "v2 event stream transport failure, backoff %.1fs",
                     backoff,
@@ -597,12 +708,12 @@ class HueV2Service:
                     "v2 event stream unexpected error, backoff %.1fs", backoff
                 )
 
-            # Signal v1 polling to resume tight cadence while the stream
-            # is down. Re-armed on the next successful connection above.
-            try:
-                hue_v1_service.set_v2_stream_active(False)
-            except AttributeError:
-                pass  # Older HueService without the flag; fail-soft.
+            finally:
+                # Also clear on cancellation during a read or dispatch.
+                try:
+                    hue_v1_service.set_v2_stream_active(False)
+                except AttributeError:
+                    pass  # Older HueService without the flag; fail-soft.
 
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, _STREAM_BACKOFF_MAX_SECONDS)
@@ -629,7 +740,7 @@ class HueV2Service:
                 if not v2_id:
                     continue
                 v1_id = self._v2_to_v1.get(v2_id)
-                if not v1_id:
+                if not v1_id or update.get("id_v1", f"/lights/{v1_id}") != f"/lights/{v1_id}":
                     logger.debug("v2 stream: resource mapping unavailable")
                     continue
 
