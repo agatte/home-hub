@@ -799,6 +799,19 @@ async def test_physical_receipt_is_never_refreshed_during_the_native_turn(room, 
     assert bool(e._bedroom_gradient.fixture.last_command) == (change == "none")
 
 
+@pytest.fixture
+def evening_schedule(room, monkeypatch):
+    # The legacy idle schedule uses wall time independently of engine._now.
+    # Keep it on the same evening as the simulated camera observations.
+    class ScheduleClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return room.now.astimezone(tz) if tz else room.now.replace(tzinfo=None)
+
+    monkeypatch.setattr("backend.services.automation_engine.datetime", ScheduleClock)
+
+
+@pytest.mark.usefixtures("evening_schedule")
 @pytest.mark.parametrize("departure", [False, True])
 @pytest.mark.parametrize("change", ["same", "enroll", "replace", "relink"])
 async def test_desk_handoff_keeps_original_enrollment_across_camera_refresh(room, departure, change):
@@ -1360,6 +1373,7 @@ async def _latitude_camera_poll(room, fusion, manager):
         camera._open_capture_async.assert_not_called()
 
 
+@pytest.mark.usefixtures("evening_schedule")
 @pytest.mark.parametrize("source", ["desktop", "latitude"])
 @pytest.mark.parametrize("hard", [False, True], ids=["external", "away"])
 @pytest.mark.parametrize("change", ["same", "enroll", "relink"])

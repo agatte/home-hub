@@ -42,7 +42,8 @@ import psutil
 
 from backend.services.pc_agent.content_brightness_shadow import ContentSignal
 from backend.services.pc_agent.watchdog import stage, wait_for_backoff as _wait_for_backoff
-from backend.services.pc_agent.game_list import MEDIA_PROCESSES
+from backend.services.pc_agent.desk_palette import desk_palette
+from backend.services.pc_agent.game_list import MEDIA_PROCESSES, get_game_processes
 from backend.services.pc_agent.windows_media_session import (
     WindowsMediaSessionProbe,
     browser_title_looks_like_video,
@@ -339,15 +340,71 @@ def _foreground_media_active() -> Optional[bool]:
         return None
 
 
+def _desk_window():
+    """Short-lived local handle, process and bounds for matching a capture."""
+    if sys.platform != "win32":
+        return None
+    try:
+        api = ctypes.windll.user32
+        hwnd = api.GetForegroundWindow()
+        bounds = ctypes.wintypes.RECT()
+        pid = ctypes.wintypes.DWORD()
+        if not hwnd or not api.GetWindowRect(hwnd, ctypes.byref(bounds)):
+            return None
+        if not api.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)):
+            return None
+        process = psutil.Process(pid.value).name().lower()
+        length = api.GetWindowTextLengthW(hwnd)
+        title = ctypes.create_unicode_buffer(length + 1)
+        if api.GetWindowTextW(hwnd, title, length + 1) != length or api.GetForegroundWindow() != hwnd:
+            return None
+        return (hwnd, pid.value, process, bounds.left, bounds.top, bounds.right, bounds.bottom, title.value)
+    except (OSError, psutil.Error, AttributeError):
+        return None
+
+
+def _attach_desk_frame(payload, window, sct, arr):
+    # Reject a switch during capture/classification or a game on a different
+    # display. Never turn a background game's hold into a sample of chat.
+    if window is None or window != _desk_window():
+        return
+    _, _, process, left, top, right, bottom, _ = window
+    if payload["foreground_media"] is True:
+        activity = "watching"
+    elif payload["foreground_media"] is False and process in get_game_processes():
+        activity = "gaming"
+    else:
+        return
+    monitor = sct.monitors[1]
+    h, w = arr.shape[:2]
+    x, y = monitor["left"], monitor["top"]
+    x0, x1 = max(0, left - x), min(w, right - x)
+    y0, y1 = max(0, top - y), min(h, bottom - y)
+    if x1 - x0 < w * .75 or y1 - y0 < h * .65:
+        return
+    bands = desk_palette(arr[y0:y1, x0:x1])
+    if bands and window == _desk_window():
+        payload["desk_frame"] = {"activity": activity, "bands": bands}
+
+
 def _build_color_payload(
-    rgb: tuple[int, int, int], luma: int,
+    rgb: tuple[int, int, int], luma: int, *, window=None,
 ) -> dict[str, Any]:
-    """Build a desktop color report with immediate foreground-media evidence."""
+    """The title participates only in local equality and playback checks."""
+    if window is None:
+        media = _foreground_media_active()
+    else:
+        process, title = window[2], window[-1]
+        try:
+            status = _MEDIA_SESSION_PROBE.browser_playback_status(process, title)
+            media = _foreground_snapshot_is_media(process, title, status)
+        except Exception:
+            media = None
     return {
         "source": "desktop",
         "r": rgb[0], "g": rgb[1], "b": rgb[2],
         "luma": luma,
-        "foreground_media": _foreground_media_active(),
+        "foreground_media": media,
     }
 
 
@@ -484,6 +541,7 @@ def run_agent(
                 now = time.monotonic()
                 need_color = now - last_color >= CAPTURE_INTERVAL
                 if rust_active or need_color:
+                    window = _desk_window() if need_color else None
                     captured_wall = time.time()
                     stage("grab")
                     arr = _grab_array(sct)
@@ -521,13 +579,23 @@ def run_agent(
                         if cl is not None:
                             rgb, luma = cl
                             stage("media")
-                            payload = _build_color_payload(rgb, luma)
+                            payload = _build_color_payload(rgb, luma, window=window)
+                            if time.monotonic() - now < CAPTURE_INTERVAL:
+                                try:
+                                    _attach_desk_frame(payload, window, sct, arr)
+                                except Exception:
+                                    # Optional enrichment must never break the existing feed.
+                                    logger.debug("Desk palette unavailable")
                             if content_signal is not None:
                                 _publish_content_shadow(
                                     arr, payload["foreground_media"], content_signal,
                                     now, captured_wall,
                                 )
                             try:
+                                if "desk_frame" in payload and (
+                                    time.monotonic() - now >= CAPTURE_INTERVAL or window != _desk_window()
+                                ):
+                                    payload.pop("desk_frame")
                                 stage("color_http")
                                 resp = client.post(
                                     color_endpoint, json=payload

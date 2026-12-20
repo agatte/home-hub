@@ -11,11 +11,14 @@ import hashlib
 import json
 import logging
 import re
-from contextvars import ContextVar, Token
-from dataclasses import dataclass
+import time
+from contextvars import Context, ContextVar, Token
+from copy import copy
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from backend.services.automation_constants import SCREEN_SYNC_FRESH_SECONDS, SOURCE_STALE_SECONDS
 from backend.services.effect_manager import mode_accent_lease
 from backend.services.light_state_calculator import ALL_LIGHT_IDS, MODE_TRANSITION_TIME
 from backend.services.lighting_transition_boundary import settle_lighting_io
@@ -23,8 +26,8 @@ from backend.services.ws_manual_light_guard import ManualLightDispatch, dispatch
 
 logger = logging.getLogger("home_hub.automation")
 
-# Conservative first calibration near the pillow and chair. No bright end
-# stop, scene drift, live RGB sampling or room-wide brightness/lux uplift.
+# Quiet room accents. Only a verified monitor decision can use the Desk
+# envelope. There is no room-wide brightness/lux uplift for this fixture.
 # Hue brightness is 1..254. Each column is also bounded after user scaling.
 _PERIODS = {"day": 0, "evening": 1, "night": 2, "late_night": 3}
 _LEVELS = {
@@ -45,8 +48,8 @@ _COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 _RANGES = {"bri": (1, 254), "ct": (153, 500), "transitiontime": (0, 600)}
 
 
-def ambient_state(mode: str, period: str, multiplier: float) -> dict | None:
-    """Static accent only. Watching always leaves the projection wall dark."""
+def ambient_state(mode: str, period: str, multiplier: float, *, desk=False) -> dict | None:
+    """Static baseline. Watching stays dark unless Desk is independently proven."""
     if mode == "general":
         mode = "idle"
     if mode not in _LEVELS and mode not in {"watching", "sleeping"}:
@@ -55,6 +58,15 @@ def ambient_state(mode: str, period: str, multiplier: float) -> dict | None:
         return None
     index = _PERIODS[period]
     command = {"on": False, "transitiontime": MODE_TRANSITION_TIME[mode]}
+    if desk and mode in {"gaming", "watching", "working"}:
+        # Right bezel, position C. 38/254 is the owner's 15% reference.
+        level = _desk_ceiling(period, multiplier)
+        command.update(on=True, bri=level if mode == "working" else max(1, round(level * 0.8)))
+        if mode == "gaming":
+            command["gradient"] = ("#DF875E", "#9778B2")
+        else:
+            command["ct"] = (333, 370, 400, 425)[index]
+        return command
     if mode not in _LEVELS or not _LEVELS[mode][index]:
         return command
     ceiling = (34, 26, 15, 8)[index]
@@ -65,6 +77,54 @@ def ambient_state(mode: str, period: str, multiplier: float) -> dict | None:
     else:
         command["ct"] = (325, 370, 420, 450)[index]
     return command
+
+
+# Coarse palette changes, never a high-rate bridge stream. The desktop
+# normally posts once per 2.5s. Keep at most one native update per 2s.
+_MIN_FRAME_INTERVAL = 2.0
+
+
+def _desk_ceiling(period, multiplier):
+    ceiling = (38, 38, 30, 22)[_PERIODS[period]]
+    return max(1, min(ceiling, round(ceiling * multiplier)))
+
+
+def _valid_bands(bands):
+    return type(bands) is tuple and 2 <= len(bands) <= 5 and all(
+        type(rgb) is tuple and len(rgb) == 3
+        and all(type(n) is int and 0 <= n <= 255 for n in rgb)
+        for rgb in bands
+    )
+
+
+def _palette(bands, capacity, ceiling, prior):
+    """Fit top-down screen bands to the actual lamp. Its last stop is upper."""
+    count = min(len(bands), capacity)
+    stops = []
+    previous = prior.get("gradient", ())
+    luminance = 0
+    for i in range(count):
+        r, g, b = bands[-1 - round(i * (len(bands) - 1) / (count - 1))]
+        luminance += (3 * r + 6 * g + b) / 10
+        # The lamp has a single dimmer. Avoid black chromaticity and keep
+        # dark bands softly warm instead of amplifying near-black noise.
+        color = (88, 66, 48) if max(r, g, b) < 18 else (r, g, b)
+        if len(previous) == count:
+            old = bytes.fromhex(previous[i][1:])
+            color = tuple(a + max(-56, min(56, round((b - a) * .45))) for a, b in zip(old, color))
+        stops.append("#%02X%02X%02X" % color)
+
+    goal = round(ceiling * (.6 + .4 * luminance / (count * 255)))
+    baseline = prior.get("bri", goal)
+    level = max(1, min(ceiling, baseline + max(-4, min(4, goal - baseline))))
+    if ("on" not in prior and len(previous) == count and abs(level - baseline) <= 1
+            and baseline <= ceiling and all(
+                abs(a - b) < 8 for x, y in zip(previous, stops)
+                for a, b in zip(bytes.fromhex(x[1:]), bytes.fromhex(y[1:]))
+            )):
+        return prior
+    # Screen content can never power a dark lamp back on.
+    return {"gradient": tuple(stops), "bri": level, "transitiontime": 15}
 
 
 def _trusted(check) -> bool:
@@ -124,6 +184,17 @@ class _Hold:
     stamp: datetime
 
 
+@dataclass(frozen=True)
+class _DeskReceipt:
+    owner: tuple
+    period: str
+    frame_at: float | None
+    command: dict
+    lease: Any
+    activated: bool
+    release_only: bool = False
+
+
 @dataclass(eq=False)
 class _Fixture:
     """One immutable enrollment epoch as seen by the shared manual dispatcher."""
@@ -132,6 +203,9 @@ class _Fixture:
     adapter: Any
     identity: str
     last_command: dict | None = None
+    latest_at: float = float("-inf")
+    attempt_at: float = float("-inf")
+    pending: object | None = None
 
     @property
     def _transition_boundary(self):
@@ -223,6 +297,9 @@ class BedroomGradient:
             "bedroom_gradient_decision", default=None,
         )
         self.hold: _Hold | None = None
+        self._desk: _DeskReceipt | None = None
+        self._timer: asyncio.TimerHandle | None = None
+        self._releases: set[asyncio.Task] = set()
 
     def now(self):
         return self.engine._overrides._clock.utc_now().astimezone(timezone.utc)
@@ -241,6 +318,7 @@ class BedroomGradient:
         changed = [f.binding.light_id for f in (prior, replacement) if f is not None]
         authority = self.boundary.authority
         with authority.publication_gate():
+            self._desk = None
             self.fixture = replacement
             self.epoch = object()
             if self.hold and (replacement is None or self.hold.identity != replacement.identity):
@@ -349,6 +427,190 @@ class BedroomGradient:
 
         return await settle_lighting_io(release())
 
+    def _desktop_desk(self, mode):
+        """Independently require a live desktop Activity and its real camera."""
+        engine = self.engine
+        presence = engine._presence_fusion
+        if (mode not in {"watching", "gaming", "working"} or engine.current_mode != mode
+                or engine.mode_source != "process" or engine._mode_source_key != "process:desktop"
+                or presence is None or presence.latest_zone(max_age_s=8) != "desk"):
+            return False
+        decision = engine._resolve_desk_process_authority(engine._now(), engine._desk_authority_state)
+        return decision.disposition == "desk" and decision.selection == (mode, "process:desktop")
+
+    def _bounded_guard(self, physical, period, frame_at=None):
+        """Never extend either the Desk or the original semantic deadline."""
+        guard = copy(physical.acceptance_guard)
+        anchor = time.monotonic()
+        now = self.engine._now()
+        semantic = self.engine._last_process_semantic_by_device["desktop"]
+        remaining = SOURCE_STALE_SECONDS - (now - semantic.received_at).total_seconds()
+        guard.deadline = min(guard.deadline, anchor + remaining)
+        cutoff = guard.conflict_not_after or float("inf")
+        if frame_at is not None:
+            cutoff = min(cutoff, frame_at + SCREEN_SYNC_FRESH_SECONDS)
+        for seconds, later in self.engine._watching_period_edges(now, period):
+            if later != period:
+                cutoff = min(cutoff, anchor + seconds)
+        guard.conflict_not_after = cutoff
+        return guard
+
+    def _owner(self):
+        engine = self.engine
+        return (engine._mode_transition_revision, engine.current_mode, engine.current_game)
+
+    def _receipt(self, fixture, *, release=False):
+        """An acknowledged accent is never a new grant to power the lamp."""
+        receipt = self._desk
+        if (fixture is not self.fixture or receipt is None or receipt.owner != self._owner()
+                or (receipt.release_only and (not release or fixture.last_command is not None))
+                or (not receipt.release_only and receipt.command is not fixture.last_command)):
+            return None
+        authority = self.boundary.authority
+        with authority.publication_gate():
+            return receipt if authority._valid_raw(receipt.lease) else None
+
+    def _frame_allowed(self, fixture, mode):
+        engine = self.engine
+        return (
+            fixture.connected and not self.is_manual(fixture.binding)
+            and engine.enabled and not engine.is_dnd_active() and engine.house_state == "home"
+            and not engine._lighting_output_suppressed() and not engine._host_return_hold
+            and not engine._away_hold and not engine._active_effect_name
+            and not engine._gaming_scene_transition_pending and not engine._gaming_scene_override
+            and not engine._active_scene_override_key and self._desktop_desk(mode)
+        )
+
+    def capture(self, *, source, mode, bands, foreground, accepted_at, context_valid):
+        """Reserve one desktop observation before any other lamp can await IO."""
+        fixture = self.fixture
+        if (fixture is None or source != "desktop" or mode not in {"watching", "gaming"}
+                or self.engine.current_mode != mode or type(accepted_at) not in (int, float)
+                or not 0 <= time.monotonic() - accepted_at < SCREEN_SYNC_FRESH_SECONDS
+                or accepted_at < fixture.latest_at):
+            return None
+        # Even a pause/Alt+Tab supersedes pending work. It cannot renew an
+        # acknowledged palette or lend its timing to a previous frame.
+        fixture.latest_at = accepted_at
+        ticket = fixture.pending = object()
+        if (foreground is not True or not _valid_bands(bands)
+                or accepted_at - fixture.attempt_at < _MIN_FRAME_INTERVAL
+                or not _trusted(context_valid) or not self._frame_allowed(fixture, mode)):
+            return None
+        # Only a completed static Desk decision can activate this lamp.
+        # A power-free frame that races that decision must not revoke its
+        # still-pending On, even if the lamp was lit under a different owner.
+        previous = self._receipt(fixture, release=True)
+        if previous is None or not previous.activated:
+            return None
+        engine = self.engine
+        owner = self._owner()
+        period = engine._get_time_period()
+        physical = engine._capture_desk_physical_validator()
+        if not physical or not physical() or physical.acceptance_guard is None:
+            return None
+        cutoff = accepted_at + SCREEN_SYNC_FRESH_SECONDS
+        guard = self._bounded_guard(physical, period, accepted_at)
+        lid = fixture.binding.light_id
+        lease = self.boundary.authority.issue("bedroom_gradient_frame", [lid])
+        ceiling = _desk_ceiling(period, engine._mode_brightness.get(mode, 1.0))
+        prior = previous.command if not previous.release_only and previous.period == period else {}
+        state = _palette(bands, fixture.binding.max_points, ceiling, prior)
+        used = False
+
+        def allowed():
+            return (
+                accepted_at <= time.monotonic() < cutoff and fixture.pending is ticket
+                and owner == self._owner() and engine._get_time_period() == period
+                and ceiling == _desk_ceiling(period, engine._mode_brightness.get(mode, 1.0))
+                and _trusted(context_valid) and physical() and self._frame_allowed(fixture, mode)
+                and engine.validate_lighting_lease(lease, expected_mode=mode)
+            )
+
+        async def submit():
+            nonlocal used
+            if used:
+                return False
+            used = True
+            return await self._write(
+                fixture, state, lease, allowed, physical=physical,
+                desk=(owner, period, accepted_at), guard=guard,
+            )
+
+        return submit
+
+    def _arm(self, delay):
+        if self._timer is not None:
+            self._timer.cancel()
+        # Do not inherit a mode composition, request, or worker authorization.
+        loop = asyncio.get_running_loop()
+        self._timer = loop.call_later(max(0, delay), self._wake, self._desk, context=Context())
+
+    def _wake(self, origin):
+        if self._desk is not origin:
+            return
+        self._timer = None
+        task = asyncio.create_task(self._settle_desk(origin))
+        self._releases.add(task)
+        task.add_done_callback(self._releases.discard)
+
+    def close(self):
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        self._desk = None
+        return tuple(self._releases)
+
+    def check_position(self):
+        """A fresh contrary publication can darken only our own lamp."""
+        if self._desk is not None and not self._desktop_desk(self._desk.owner[1]):
+            self._arm(0)
+
+    async def _settle_desk(self, origin=None):
+        """Yield stale color once, without powering up or claiming a new owner."""
+        fixture = self.fixture
+        receipt = self._receipt(fixture, release=True) if fixture is not None else None
+        if receipt is None or (origin is not None and receipt is not origin):
+            return
+        engine = self.engine
+        mode = receipt.owner[1]
+        period = engine._get_time_period()
+        desk = self._desktop_desk(mode)
+        now = time.monotonic()
+        physical = engine._capture_desk_physical_validator() if desk else None
+        if desk:
+            if not physical or not physical() or physical.acceptance_guard is None:
+                return
+            guard = self._bounded_guard(physical, period)
+            remaining = guard.deadline - now
+            if receipt.frame_at is not None:
+                remaining = min(remaining, receipt.frame_at + SCREEN_SYNC_FRESH_SECONDS - now)
+            # No frame means static light. A fresh Desk can keep it,
+            # but does not request another write at its inclusive cutoff.
+            if remaining > 0 or receipt.frame_at is None:
+                self._arm(max(0, remaining) + .001)
+                return
+
+        state = ambient_state(mode, period, engine._mode_brightness.get(mode, 1.0), desk=desk)
+        if state["on"]:
+            state.pop("on")
+            state["bri"] = min(state["bri"], receipt.command["bri"])
+
+        def allowed():
+            return (
+                self._desk is receipt and receipt.owner == self._owner()
+                and engine._get_time_period() == period and engine.enabled and not engine.is_dnd_active()
+                and not engine._lighting_output_suppressed() and not engine._active_effect_name
+                and not self.is_manual(fixture.binding) and self._desktop_desk(mode) == desk
+                and (not desk or physical())
+                and engine.validate_lighting_lease(receipt.lease, expected_mode=mode)
+            )
+
+        await self._write(
+            fixture, state, receipt.lease, allowed, physical=physical,
+            desk=(receipt.owner, period, None) if desk else None, guard=guard if desk else None,
+        )
+
     def plan(self, mode, period, physical, *, owner_accent_off=False):
         """Capture once before asynchronous room composition. Never adopt a newer fixture."""
         # Independent tasks can inherit context but own their own decision.
@@ -358,10 +620,27 @@ class BedroomGradient:
         engine, fixture = self.engine, self.fixture
         if fixture is None or not fixture.connected or self.is_manual(fixture.binding):
             return None
-        state = ambient_state(mode, period, engine._mode_brightness.get(mode, 1.0))
+        desk = bool(
+            mode in {"gaming", "watching", "working"} and physical is not None
+            and getattr(physical, "acceptance_guard", None) is not None
+            and self._frame_allowed(fixture, mode) and physical()
+        )
+        previous = self._receipt(fixture, release=True)
+        if (desk and previous is not None and previous.activated and previous.period == period
+                and (previous.release_only if previous.frame_at is None
+                     else 0 <= time.monotonic() - previous.frame_at < SCREEN_SYNC_FRESH_SECONDS)):
+            # An unchanged heartbeat must not fight ongoing content. The
+            # exact receipt yields independently when its capture expires.
+            return None
+        multiplier = engine._mode_brightness.get(mode, 1.0)
+        state = ambient_state(mode, period, multiplier, desk=desk)
         if state is None:
             return None
-        explicit_off = owner_accent_off and mode in {"sleeping", "watching"} and state["on"] is False
+        desk_owner = self._owner()
+        guard = self._bounded_guard(physical, period) if desk else None
+        if desk and previous is not None and previous.activated and "on" not in previous.command:
+            state.pop("on")
+        explicit_off = owner_accent_off and mode in {"sleeping", "watching"} and state.get("on") is False
 
         def suppressed():
             return engine._lighting_output_suppressed() or (
@@ -387,7 +666,8 @@ class BedroomGradient:
                 or (engine._mode_transition_revision, engine.current_mode) != owner
                 or (physical is not None and not physical())
                 or engine._get_time_period() != period
-                or state != ambient_state(mode, period, engine._mode_brightness.get(mode, 1.0))
+                or (desk and (desk_owner != self._owner() or not self._frame_allowed(fixture, mode)))
+                or multiplier != engine._mode_brightness.get(mode, 1.0)
             )
 
         async def apply():
@@ -400,6 +680,7 @@ class BedroomGradient:
             return await self._write(
                 fixture, state, receipt, allowed, physical=physical,
                 boot_check=unchanged if mode in {"general", "idle"} else None,
+                desk=(desk_owner, period, None) if desk else None, guard=guard,
             )
 
         return apply
@@ -421,10 +702,11 @@ class BedroomGradient:
             fixture, {"on": False, "transitiontime": transitiontime}, lease, allowed, away=True,
         )
 
-    async def _write(self, fixture, state, lease, allowed, *, physical=None, away=False, boot_check=None):
+    async def _write(self, fixture, state, lease, allowed, *, physical=None, away=False,
+                     boot_check=None, desk=None, guard=None):
         authority = self.boundary.authority
         lid = fixture.binding.light_id
-        guard = getattr(physical, "acceptance_guard", None)
+        guard = guard or getattr(physical, "acceptance_guard", None)
         accepted = False
 
         def current():
@@ -440,6 +722,8 @@ class BedroomGradient:
             if guard is not None:
                 receipt = guard.commit(authority, lease, lid, self.engine._state, True)
                 accepted = receipt is not None
+                if accepted and desk is not None and desk[2] is not None:
+                    fixture.attempt_at = time.monotonic()
                 return receipt
             with authority.publication_gate():
                 if not authority._valid_raw(lease):
@@ -456,23 +740,80 @@ class BedroomGradient:
                     return False
                 if not current():
                     return False
-                if not away and fixture.last_command == state:
+                prior_command = fixture.last_command
+                dedup = not away and prior_command == state
+                ack = False
+                previous = self._receipt(fixture, release=True)
+
+                async def send():
+                    nonlocal ack
+                    ack = await fixture.set_light(lid, state)
+                    return ack
+
+                published = False
+                try:
+                    if not dedup:
+                        await self.boundary.run_write(send, validator=current, light_ids=[lid])
+                        if ack is not True or not accepted or not current():
+                            return False
+                    with authority.publication_gate():
+                        if not authority._valid_raw(lease) or (guard is not None and not guard.current()):
+                            return False
+                        if not dedup:
+                            fixture.last_command = None if away else state
+                            authority.invalidate([lid], intent=False)
+                        self._desk = None
+                        if desk is not None:
+                            self._desk = _DeskReceipt(
+                                *desk, fixture.last_command, authority.issue("bedroom_gradient_return", [lid]),
+                                activated=state.get("on") is True or (
+                                    previous is not None and previous.activated
+                                ),
+                            )
+                        published = True
+                    if desk is not None:
+                        deadline = guard.deadline
+                        if desk[2] is not None:
+                            deadline = min(deadline, desk[2] + SCREEN_SYNC_FRESH_SECONDS)
+                        self._arm(deadline - time.monotonic() + .001)
                     return True
-                # Lose stale dedup evidence before a potentially partial command.
-                # There is no automatic retry or replay on an ambiguous receipt.
-                fixture.last_command = None
-                ack = await self.boundary.run_write(
-                    lambda: fixture.set_light(lid, state), validator=current, light_ids=[lid],
-                )
-                if ack is not True or not accepted or not current():
-                    return False
-                with authority.publication_gate():
-                    if not authority._valid_raw(lease) or (guard is not None and not guard.current()):
-                        return False
-                    if not away:
-                        fixture.last_command = state
-                    authority.invalidate([lid], intent=False)
-                return True
+                finally:
+                    if accepted and not published:
+                        # A preflight rejection leaves the old timer intact.
+                        # Any possible native mutation retires that exact cache.
+                        with authority.publication_gate():
+                            if self.fixture is fixture and fixture.last_command is prior_command:
+                                fixture.last_command = None
+                            if self.fixture is fixture and authority._valid_raw(lease):
+                                self._desk = None
+                                if desk is not None and desk[2] is not None and previous is not None:
+                                    # Content can only retain the preceding
+                                    # activation, never publish suspect color.
+                                    end = previous.frame_at
+                                    if end is None and ack is True:
+                                        end = desk[2]
+                                    self._desk = replace(
+                                        previous, release_only=True, frame_at=end,
+                                        command={"bri": min(previous.command["bri"], state["bri"])},
+                                    )
+                                elif desk is not None and state.get("on") is True and ack is True:
+                                    # A late initial On may still require a
+                                    # projector Off, but cannot admit frames.
+                                    self._desk = _DeskReceipt(
+                                        *desk, state, lease, activated=False, release_only=True,
+                                    )
+                                elif (desk is not None and ack is True and previous is not None
+                                      and previous.owner[1] == "watching"):
+                                    # Quiet CT physically succeeded during a camera
+                                    # change. Consume that transition, but keep the
+                                    # existing projection Off under its own lease.
+                                    self._desk = replace(
+                                        previous, frame_at=None, release_only=True,
+                                        command={"bri": state["bri"]},
+                                    )
+                                # No failed handback may rearm itself.
+                                if self._desk is not None:
+                                    self._arm(0)
 
         try:
             # Lock acquisition remains cancellable. run_write itself drains

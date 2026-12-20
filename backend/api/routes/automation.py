@@ -233,7 +233,7 @@ def _qualified_desktop_desk(presence) -> bool:
     )
 
 
-def _evening_desk_ct_claim_current(app_state, engine, presence, light_id) -> bool:
+def _desk_ct_claim_current(app_state, engine, presence, light_id, period, binding) -> bool:
     """Recheck an acknowledged Desk CT target, not an uncommitted frame.
 
     Fresh independent camera observations may keep a previously acknowledged
@@ -244,7 +244,8 @@ def _evening_desk_ct_claim_current(app_state, engine, presence, light_id) -> boo
         getattr(app_state, "automation", None) is not engine
         or getattr(app_state, "presence", None) is not presence
         or engine.current_mode != "watching"
-        or engine._get_time_period() != "evening"
+        or engine._get_time_period() != period
+        or (period != "evening" and engine.bedroom_gradient_binding is not binding)
         or engine.house_state != "home"
         or engine._enabled is not True
         or engine.is_dnd_active()
@@ -773,6 +774,48 @@ async def set_override(override: ManualOverride, request: Request) -> dict:
     return {"status": "ok", "mode": override.mode, "source": "manual"}
 
 
+def _capture_desk_frame(state, engine, presence, report, mode, game, accepted_at):
+    """Pin the linked lamp before either ordinary lamp can await the Bridge."""
+    capture = getattr(engine, "capture_desk_gradient", None)
+    if report.source != "desktop" or not callable(capture):
+        return None
+    frame = report.desk_frame
+
+    def current():
+        if (state.automation is not engine
+            or getattr(state, "presence", None) is not presence
+            or engine.current_mode != mode or engine.current_game != game
+            or not 0 <= time.monotonic() - accepted_at < SCREEN_SYNC_FRESH_SECONDS):
+            return False
+        context = engine.get_activity_context()
+        return (
+            context.get("current_activity") == mode
+            and context.get("current_activity_fresh") is True
+            and context.get("current_activity_source_key") == "process:desktop"
+        )
+
+    foreground = (
+        frame is not None and frame.activity == mode
+        and report.foreground_media is (mode == "watching")
+        and current()
+    )
+    return capture(
+        source=report.source, mode=mode, bands=tuple(frame.bands) if foreground else None,
+        foreground=foreground, accepted_at=accepted_at, context_valid=current,
+    )
+
+
+async def _finish_desk_frame(response, submit):
+    if submit is not None:
+        try:
+            response["gradient_applied"] = await submit() is True
+        except Exception:
+            logger.exception("Unable to apply desk gradient")
+            response["gradient_applied"] = False
+        response["applied"] |= response["gradient_applied"]
+    return response
+
+
 @router.post("/screen-color", dependencies=[Depends(require_api_key)])
 async def receive_screen_color(report: ScreenColorReport, request: Request) -> dict:
     """
@@ -812,7 +855,7 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
     desk_fill_latitude_revision = None
     desk_fill_acceptance = None
     gaming_comfort = None
-    evening_desk_neutral = False
+    neutral_desk_lamps = False
 
     def desk_fill_eligible():
         current = getattr(request.app.state, "presence", None)
@@ -828,10 +871,12 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
                 "_gaming_scene_transition_pending", "_active_scene_override_key",
                 "_gaming_scene_override", "_active_effect_name"))
             or ("2" in engine.manual_light_overrides
-                and not (frame_mode == "watching" and period == "evening"))
+                and not (frame_mode == "watching" and (period == "evening" or night_binding is not None)))
             or not callable(getattr(engine, "validate_screen_sync_lease", None))
             or boundary is None
-            or engine._get_time_period() != period):
+            or engine._get_time_period() != period
+            or (night_binding is not None and period in {"night", "late_night"}
+                and engine.bedroom_gradient_binding is not night_binding)):
             return False
         if not _qualified_desktop_desk(current):
             return False
@@ -851,7 +896,7 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
                 return False
             if engine.current_mode != frame_mode or getattr(engine, "current_game", None) != frame_game:
                 return False
-            if (light_id == "2" or evening_desk_neutral) and desk_fill_reading is not None and not desk_fill_eligible():
+            if (light_id == "2" or neutral_desk_lamps) and desk_fill_reading is not None and not desk_fill_eligible():
                 return False
             current_presence = getattr(request.app.state, "presence", None)
             if frame_mode == "watching" and current_presence is not presence:
@@ -927,6 +972,16 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
             "authoritative_source": authoritative_source,
             "authority_reason": source_authority["reason"],
         }
+
+    gradient_submit = _capture_desk_frame(
+        request.app.state, engine, presence, report, frame_mode, frame_game, frame_accepted_at,
+    )
+    # Extend the existing qualified Desk neutral treatment into night only
+    # for rooms with the new accent. Preserve other rooms and legacy profiles.
+    night_binding = (
+        getattr(engine, "bedroom_gradient_binding", None)
+        if frame_mode == "watching" and report.source == "desktop" else None
+    )
 
     # Watching mode intentionally has long dwell at night, but screen color
     # ownership should not inherit that stickiness. When the desktop reports
@@ -1040,7 +1095,7 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
     # Bind the immutable physical publication after cap context resolution.
     if (frame_game != "rust" and zone == "desk" and period in DESK_WATCHING_FILL
         and ("2" in _screen_sync_target_lights(report, sync)
-             or (frame_mode == "watching" and period == "evening"
+             or (frame_mode == "watching" and (period == "evening" or night_binding is not None)
                  and "5" in _screen_sync_target_lights(report, sync)))
         and desk_fill_eligible()):
         desk_fill_reading = presence.get_source_reading("desktop")
@@ -1086,13 +1141,13 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
                 desk_fill_acceptance = None
 
 
-    evening_desk_neutral = (
-        frame_mode == "watching" and period == "evening"
+    neutral_desk_lamps = (
+        frame_mode == "watching" and (period == "evening" or night_binding is not None)
         and desk_fill_reading is not None
     )
     handoff_progress = (
         engine._twilight_progress(period, engine._now())
-        if evening_desk_neutral else None
+        if neutral_desk_lamps and period == "evening" else None
     )
 
     # Rust profile: hold a fixed ember color and drive the bedroom lamps'
@@ -1141,7 +1196,7 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
         }
         if skipped_rust:
             resp["skipped"] = skipped_rust
-        return resp
+        return await _finish_desk_frame(resp, gradient_submit)
 
     # Watching ambient lift: lux + weather scale the cap+floor so dim content
     # in a dim room doesn't drag L2 to eye-strain dimness. Generic gaming
@@ -1210,18 +1265,18 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
         if (
             engine.current_mode == "watching"
             and report.source == "desktop"
-            and (period == "day" or evening_desk_neutral)
+            and (period == "day" or neutral_desk_lamps)
         ):
             accepted = await sync.apply_watching_daylight(
                 light_id,
                 period=period,
                 handoff_progress=handoff_progress,
                 watching_ceiling=partial(watching_ceiling, daylight=True),
-                physical_acceptance=desk_fill_acceptance if evening_desk_neutral else desk_context,
+                physical_acceptance=desk_fill_acceptance if neutral_desk_lamps else desk_context,
                 desk_ct_claim_current=(
-                    partial(_evening_desk_ct_claim_current, request.app.state,
-                            engine, presence, light_id)
-                    if evening_desk_neutral else None
+                    partial(_desk_ct_claim_current, request.app.state,
+                            engine, presence, light_id, period, night_binding)
+                    if neutral_desk_lamps else None
                 ),
                 source=report.source,
                 zone=zone,
@@ -1280,7 +1335,7 @@ async def receive_screen_color(report: ScreenColorReport, request: Request) -> d
         response["skip_reasons"] = skip_reasons
         # ``reason`` retained for back-compat; reports the first skip's reason.
         response["reason"] = skip_reasons[skipped[0]]
-    return response
+    return await _finish_desk_frame(response, gradient_submit)
 
 
 @router.get("/screen-sync/status")

@@ -2,7 +2,7 @@
 Pydantic models for the automation system.
 """
 from datetime import datetime
-from typing import Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -215,6 +215,18 @@ class ModeVolumeCurvesConfig(BaseModel):
     gameday: Optional[ModeVolumeCurve] = None
 
 
+DeskByte = Annotated[int, Field(strict=True, ge=0, le=255)]
+DeskRGB = tuple[DeskByte, DeskByte, DeskByte]
+
+
+class DeskFrame(BaseModel):
+    """Local foreground classification and upper-to-lower colors, never pixels."""
+
+    model_config = {"extra": "forbid"}
+    activity: Literal["gaming", "watching"]
+    bands: list[DeskRGB] = Field(min_length=2, max_length=5)
+
+
 class ScreenColorReport(BaseModel):
     """RGB color reported by a screen sync source.
 
@@ -240,6 +252,15 @@ class ScreenColorReport(BaseModel):
         default="desktop",
         description="Reporting source — 'desktop' or 'laptop'",
     )
+    @model_validator(mode="before")
+    @classmethod
+    def validate_desk_signal(cls, data):
+        if isinstance(data, dict) and data.get("desk_frame") is not None:
+            if type(data.get("foreground_media")) is not bool or data.get("source", "desktop") != "desktop":
+                raise ValueError("Desk colors require explicit desktop foreground evidence")
+        return data
+
+    desk_frame: Optional[DeskFrame] = None
     foreground_media: Optional[bool] = Field(
         default=None,
         description=(
