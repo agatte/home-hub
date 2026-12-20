@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from backend.services.light_state_calculator import ALL_LIGHT_IDS
-from backend.services.lighting_authority import LightingLease
+from backend.services.lighting_authority import LightingLease, ManualQueueCheckpoint
 from backend.services.lighting_transition_boundary import settle_lighting_io
 
 from backend.utils.sentry_privacy import MANUAL_LIGHT_LOGGER
@@ -59,13 +59,15 @@ async def dispatch_manual_light(
     owner_takeover: bool = False,
     allow_owner_manual_external_off: bool = False,
     entry_lease: LightingLease | None = None,
+    direct_power: bool = False,
+    power_queue: ManualQueueCheckpoint | None = None,
 ) -> ManualLightDispatch:
     """Issue a scoped authority lease before queuing, then revalidate at Hue dispatch.
 
     No trust or takeover authority comes from the WebSocket client, REST
     readings, or the lease itself. Stronger owners always win. Existing manual
-    ownership may be adjusted again. Only trusted owner single-fixture routes
-    request ordinary ScreenSync takeover; all stronger protections still apply.
+    ownership may be adjusted again. A verified owner power press can
+    replace navigation and ordinary ScreenSync on each addressed fixture.
     Their explicit soft external-off policy also requires a live owner context.
 
     A shielded transaction keeps the boundary held through the bridge ACK and
@@ -118,14 +120,22 @@ async def dispatch_manual_light(
     external_off_target = (
         light_id if allow_owner_manual_external_off and owner_takeover and context_valid is not None else None
     )
-    # A timer sweep may clear an obsolete blocker for an individual
-    # Off or brightness adjustment, never a linked or generic request.
+    # Only the verified power routes may replace live navigation holds.
+    # Other individual adjustments retain their existing expiry policy.
     fields = state.keys() - {"transitiontime"}
-    allow_expiry = external_off_target is not None and (
+    explicit_power = (
+        direct_power and owner_takeover and context_valid is not None and not bedroom
+        and fields == {"on"} and light_id in ALL_LIGHT_IDS
+    )
+    if power_queue is not None and (
+        not explicit_power or power_queue.light_id != light_id or power_queue.power is not None
+    ):
+        return ManualLightDispatch("denied")
+    allow_expiry = explicit_power or (external_off_target is not None and (
         (fields == {"on"} and state["on"] is False)
         or fields == {"bri"}
         or (fields == {"on", "bri"} and state["on"] is True)
-    )
+    ))
     ordered_owner = external_off_target is not None and engine._external_off_detected
     ordered_power = state.get("on") if ordered_owner else None
     if ordered_power is not None:
@@ -139,9 +149,13 @@ async def dispatch_manual_light(
     queue = None
     if owner_takeover:
         power_options = {"power": ordered_power} if ordered_power is not None else {}
+        if explicit_power:
+            power_options["direct_power"] = True
+        elif external_off_target is not None and not bedroom:
+            power_options["direct_edit"] = True
         if allow_expiry:
             power_options["allow_expiry"] = True
-        queue = authority.capture_manual_queue(light_id, **power_options)
+        queue = power_queue or authority.capture_manual_queue(light_id, **power_options)
     lease = entry_lease
     if lease is None and not owner_takeover:
         lease = authority.issue("websocket_manual", [light_id])
@@ -164,6 +178,7 @@ async def dispatch_manual_light(
                 manual_screen_sync_takeover=owner_takeover,
                 owner_manual_external_off_target=external_off_target,
                 allow_expired_transit=allow_expiry,
+                **({"owner_power_target": light_id} if explicit_power else {}),
             ))
         except Exception:
             # Missing/uncertain owner or lifecycle evidence must fail closed.
@@ -330,17 +345,18 @@ async def dispatch_manual_light(
             # stamp invalidates the original lease; issue a fresh evidence
             # checkpoint only AFTER the stamp to detect later owner takeover.
             try:
-                ack_options = {"acknowledged_owner_manual": True} if accepted and ordered_owner else {}
+                ack_options = {"acknowledged_owner_manual": True} if accepted and (ordered_owner or explicit_power or (external_off_target is not None and not bedroom)) else {}
+                stamp_options = {**ack_options, "take_over_path": True} if explicit_power else ack_options
                 if bedroom:
                     hue.mark_manual(**ack_options)
                 elif external_off_target is not None:
                     engine.mark_light_manual(
-                        light_id, state, individual_fixture=True, preflight_on=preflight_on, **ack_options,
+                        light_id, state, individual_fixture=True, preflight_on=preflight_on, **stamp_options,
                     )
                 elif owner_takeover and context_valid is not None:
                     # A linked owner's explicit fields can inform a later
                     # individual edit, without gaining individual authority.
-                    engine.mark_light_manual(light_id, state, linked_owner_request=True)
+                    engine.mark_light_manual(light_id, state, linked_owner_request=True, **stamp_options)
                 else:
                     engine.mark_light_manual(light_id, state, **ack_options)
                 # Save acknowledged intent before the leased-write record

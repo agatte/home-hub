@@ -152,9 +152,7 @@ def test_real_login_socket_hue_and_revocation(client):
         assert len(hue.calls) == 1
 
 
-@pytest.mark.parametrize("transport", ["rest", "ws"])
-def test_owner_single_fixture_under_soft_external_off(client, monkeypatch, transport):
-    from backend.api.routes.automation import OVERRIDE_STATE_KEY
+def owner_lamps(client, monkeypatch):
     from backend.api.routes.lights import router as lights_router
     from backend.services.automation_engine import AutomationEngine
     from backend.services.hue_service import HueService
@@ -185,6 +183,13 @@ def test_owner_single_fixture_under_soft_external_off(client, monkeypatch, trans
     app.state.build_id = "fake"
     headers = {"Origin": "https://hub.example"}
     assert client.post("/api/owner/session", headers=headers, json={"password": "fake passphrase"}).status_code == 200
+    return engine, hue, inventory, calls, saved, headers, app
+
+
+@pytest.mark.parametrize("transport", ["rest", "ws"])
+def test_owner_single_fixture_under_soft_external_off(client, monkeypatch, transport):
+    from backend.api.routes.automation import OVERRIDE_STATE_KEY
+    engine, hue, inventory, calls, saved, headers, app = owner_lamps(client, monkeypatch)
     assert engine.house_state == "home" and engine.activity == "general"
     assert engine._camera_service is None and engine._presence_fusion is None
     assert asyncio.run(engine._check_external_off())
@@ -351,3 +356,63 @@ async def test_light_session_revoked_during_command(monkeypatch, revocation_poin
     assert engine.stamps == (expected_write if revocation_point == "persist" else [])
     assert engine._screen_sync.superseded == (["2"] if revocation_point == "persist" else [])
     assert engine._external_off_detected is soft_latch
+
+
+@pytest.mark.parametrize("on", [False, True])
+@pytest.mark.parametrize("expired", [False, True])
+def test_owner_power_over_path_lighting(client, monkeypatch, on, expired):
+    from datetime import timedelta
+    engine, hue, inventory, calls, saved, headers, app = owner_lamps(client, monkeypatch)
+
+    monkeypatch.setattr("backend.api.routes.lights._log_light_change", AsyncMock())
+    engine._current_mode = "relax"
+    engine._manual_override = True
+    for item in inventory.values():
+        item["state"]["on"] = not on
+    for lid in ("1", "3", "4"):
+        engine._state.transit_light_overrides[lid] = engine._now() + timedelta(seconds=-60 if expired else 60)
+        engine._state.transit_light_targets[lid] = {"on": True, "bri": 80}
+        engine._overrides._transit_owners[lid] = "transit"
+    response = client.post("/api/lights/all", headers=headers, json={"on": on})
+    assert response.json()["blocked"] == [], response.text
+    assert response.json()["status"] == "ok"
+    assert len(calls) == 6
+    assert not engine._state.transit_light_overrides
+    assert not engine._state.transit_light_targets
+    assert all(item["state"]["on"] is on for item in inventory.values())
+    assert engine._manual_override and engine._current_mode == "relax"
+
+
+@pytest.mark.parametrize("interruption", ["newer", "external", "missing_ack", "mixed", "session"])
+def test_group_power_preserves_other_decisions(client, monkeypatch, interruption):
+    from datetime import timedelta
+    engine, hue, inventory, calls, _, headers, _ = owner_lamps(client, monkeypatch)
+    monkeypatch.setattr("backend.api.routes.lights._log_light_change", AsyncMock())
+    engine._state.transit_light_overrides["3"] = engine._now() + timedelta(minutes=1)
+    engine._overrides._transit_owners["3"] = "desk_exit_kitchen"
+    original = hue.get_all_lights
+
+    async def inventory_read():
+        hue.get_all_lights = original
+        lights = await original()
+        if interruption == "newer":
+            engine.mark_light_manual("3", {"on": True})
+        elif interruption == "external":
+            engine._applicator.external_owned_light_ids = lambda: {"3"}
+        elif interruption == "session":
+            owner._revoke_session(client.cookies[owner.COOKIE])
+        return lights
+
+    hue.get_all_lights = inventory_read
+    if interruption == "missing_ack":
+        send = hue._bridge.set_light
+        hue._bridge.set_light = lambda lid, state: send(lid, state) if int(lid) != 3 else []
+    command = {"on": False, "bri": 80} if interruption == "mixed" else {"on": False}
+    result = client.post("/api/lights/all", headers=headers, json=command).json()
+    assert result["status"] == "partial_failure"
+    assert "3" in result["uncertain" if interruption == "missing_ack" else "blocked"]
+    assert "3" in engine._state.transit_light_overrides
+    if interruption == "session":
+        assert not calls
+    if interruption == "newer":
+        assert engine._state.manual_light_targets["3"]["on"] is True
