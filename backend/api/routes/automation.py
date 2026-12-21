@@ -878,6 +878,10 @@ def _capture_desk_frame(state, engine, presence, report, mode, game, accepted_at
         source=report.source, mode=mode, bands=tuple(frame.bands) if foreground else None,
         foreground=foreground, accepted_at=accepted_at, context_valid=current,
         highlight=foreground and frame.highlight,
+        valheim_fire=(
+            foreground and frame.valheim_fire and room_mode == mode == "gaming"
+            and game in (None, "valheim")
+        ),
     )
 
 
@@ -1405,6 +1409,8 @@ async def _apply_screen_color(report: ScreenColorReport, request: Request, sampl
                 "desk_edge": edges[0 if light_id == "2" else 1],
                 "desk_ct_claim_current": edge_claim(light_id),
             }
+            if frame_mode == "gaming" and getattr(gradient_submit, "valheim_fire", False) is True:
+                edge_args["valheim_fire"] = True
         elif neutral_desk_lamps:
             edge_args["desk_ct_claim_current"] = partial(
                 _desk_ct_claim_current, request.app.state, engine, presence, light_id, period, night_binding,
