@@ -49,7 +49,7 @@ def _age(value):
     return value if type(value) in (int, float) and -1e12 < value < 1e12 else None
 
 
-def _lamp(row):
+def _lamp(row, *, gradient=False):
     on, level, ct = row.get("on"), row.get("brightness"), row.get("ct")
     if (row.get("available") is not True or type(on) is not bool
             or type(level) not in (int, float) or not 0 <= level <= 100):
@@ -58,6 +58,7 @@ def _lamp(row):
         "available": True, "on": on, "brightness": level,
         "ct": ct if type(ct) is int and 153 <= ct <= 500 else None,
         "points": _colors(row.get("points")),
+        **({"effect": row["effect"]} if gradient and row.get("effect") in ("fire", "no_effect") else {}),
     }
 
 
@@ -94,7 +95,7 @@ def _project(data):
         "hue": {
             "observed_at": _stamp(datetime.fromisoformat(observed)) if observed else None,
             "age_s": _age(hue["age_s"]), "fresh": hue["fresh"] is True,
-            **{key: _lamp(hue[key]) for key in ("shade", "glass", "gradient")},
+            **{key: _lamp(hue[key], gradient=key == "gradient") for key in ("shade", "glass", "gradient")},
         },
     }
 

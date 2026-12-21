@@ -134,8 +134,12 @@ async def test_linked_desk_keeps_both_supporting_lamps_steady(desk_fill_rig, per
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change_weather", [False, True], ids=["first", "recompose"])
-async def test_day_gaming_publication_keeps_independent_desk_activation(desk_fill_rig, change_weather):
+@pytest.mark.parametrize("schedule,shade", [("weekday", 253), ("weekend", 231)])
+async def test_day_gaming_publication_keeps_independent_desk_activation(
+    desk_fill_rig, change_weather, schedule, shade,
+):
     req, engine, sync, _, hue = desk_fill_rig
+    engine._gaming_schedule_type = lambda now: schedule
     engine._get_time_period = lambda now=None: "day"
     hue.connected = True
     engine._manual_override = False
@@ -155,7 +159,7 @@ async def test_day_gaming_publication_keeps_independent_desk_activation(desk_fil
             assert adapter.reading["on"] and adapter.reading["bri"] == 30
         engine._get_current_weather_condition = lambda: "clouds"
         assert (await report_activity(report, req))["accepted_mode"] == "gaming"
-        assert [hue.last_for(lid)["bri"] for lid in ("2", "5")] == [231, 56]
+        assert [hue.last_for(lid)["bri"] for lid in ("2", "5")] == [shade, 56]
         assert len(adapter.calls) == 1
         assert adapter.reading["on"] and adapter.reading["bri"] == 30
         result = await receive_screen_color(frame("gaming"), req)
@@ -163,7 +167,7 @@ async def test_day_gaming_publication_keeps_independent_desk_activation(desk_fil
         assert len(adapter.calls) == 2
         command = adapter.calls[-1][1]
         assert "on" not in command and 89 <= command["bri"] <= 140
-        assert [hue.last_for(lid)["bri"] for lid in ("2", "5")] == [231, 56]
+        assert [hue.last_for(lid)["bri"] for lid in ("2", "5")] == [shade, 56]
     finally:
         await engine.close()
 

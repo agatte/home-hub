@@ -13,6 +13,7 @@ import secrets
 from typing import Callable
 from uuid import UUID, uuid4
 
+from backend.services import gradient_effect
 from backend.services.hue_gradient import GRADIENT_MODES, MAX_POINTS, capabilities, clip_payload, observed
 from backend.services.hue_service import fixture_tag
 from backend.services.hue_v2_service import _write_acknowledged
@@ -116,12 +117,14 @@ class HueFixtures:
         self._ready = False
         self._key = secrets.token_bytes(32)
         self._link: GradientBinding | None = None
+        self._fire = gradient_effect.GradientEffect(self)
 
     async def restore(self) -> None:
         """Load only identity, even when hardware is temporarily unavailable."""
         try:
             link = GradientBinding.restore(await self._load(_SETTING))
             if link is not None:
+                await self._fire.restore(link)
                 self._install(link)
             self._ready = True
         except Exception:
@@ -271,6 +274,12 @@ class HueFixtures:
                     return "changed"
                 if not context_valid() or self._boundary.authority._closed:
                     return "denied"
+                retiring = self._link if next_link is None and self.gradient_effect_pending(self._link) else None
+                if retiring is not None:
+                    if not await self._fire.safe_to_unlink(retiring):
+                        return "unavailable"
+                    if version is not self._key or not context_valid() or self._boundary.authority._closed:
+                        return "denied"
                 # The settings store is the commit point. Cancellation cannot
                 # leave a persisted assignment and a different live one.
                 try:
@@ -286,6 +295,8 @@ class HueFixtures:
                             self._ready = False
                         return "uncertain"
                 self._install(next_link)
+                if retiring is not None:
+                    await self._fire.withdraw(retiring)
                 return "acknowledged"
 
         return await settle_lighting_io(commit())
@@ -311,6 +322,18 @@ class HueFixtures:
         except Exception:
             return None
 
+    def gradient_effect_pending(self, binding: GradientBinding) -> bool:
+        return self._fire.pending(binding)
+
+    async def gradient_effect_status(self, binding: GradientBinding, *, bri=None) -> str | None:
+        return await self._fire.observed(binding, bri=bri)
+
+    async def set_gradient_effect(self, binding: GradientBinding, effect: str, *, bri=None) -> bool:
+        return await self._fire.write(binding, effect, bri=bri)
+
+    async def release_gradient_effect(self, binding: GradientBinding, current: Callable[[], bool]) -> bool:
+        return await self._fire.release(binding, current)
+
     async def set_light(self, binding: GradientBinding, state: dict, *, track_off_ack: bool = False) -> bool:
         """One serialized native command, subject to the original owner's final veto."""
         guard = lighting_write_validator.get()
@@ -332,6 +355,28 @@ class HueFixtures:
             if not item:
                 return False
             payload = clip_payload(state, item.light)
+            off = state.get("on") is False
+            if not off and self.gradient_effect_pending(binding):
+                # Even a manual palette can be accepted under a running effect.
+                # Release it first, then prove the target and owner again.
+                if not await self.release_gradient_effect(binding, guard):
+                    return False
+                item = await self._target(binding)
+                if not item or (gradient_effect.status(item.light) != "no_effect"
+                                and not gradient_effect.foreign_effect(item.light)):
+                    return False
+                payload = clip_payload(state, item.light)
+            if not off and ("effects" in item.light or "effects_v2" in item.light):
+                # A foreign or uncertain effect is not ours to stop, nor may
+                # an automated fallback claim a color underneath it.
+                lease = getattr(guard, "dispatch_lease", None)
+                manual = (
+                    getattr(lease, "producer", None) == "websocket_manual"
+                    and not lease.intent_only
+                    and tuple(k for k, _ in lease.light_generations) == (binding.light_id,)
+                )
+                if not manual and gradient_effect.status(item.light) != "no_effect":
+                    return False
             allowed, snapshot = boundary.validate_dispatch(guard)
             if (not allowed or not boundary.dispatch_snapshot_valid(snapshot)
                     or not permitted() or accept() is None):
@@ -348,10 +393,13 @@ class HueFixtures:
                 acknowledged = reply.status_code == 200 and _write_acknowledged(
                     reply.json(), binding.resource_id, "light",
                 )
-                return acknowledged and permitted()
             finally:
                 if power:
                     self._hue.finish_power_write(tracked, acknowledged)
+            if off and acknowledged and self.gradient_effect_pending(binding):
+                # Off always goes first. Never condition its ACK on cleanup.
+                await self._fire.release(binding, guard, dark_only=True)
+            return acknowledged and permitted()
         except Exception:
             # Unconfirmed writes must not cause retries, expose raw exceptions
             # to telemetry, or publish a claimed state.

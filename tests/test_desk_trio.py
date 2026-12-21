@@ -7,23 +7,31 @@ from pydantic import ValidationError
 from backend.api.routes.automation import receive_screen_color
 from backend.api.schemas.automation import ScreenColorReport
 from backend.services.bedroom_gradient import _accent_bounds, _media_bounds
+from backend.services.hue_gradient import clip_payload
+from tests import test_hue_gradient as gradient_fixtures
 from tests.test_bedroom_gradient import Adapter, Binding
 from tests import test_screen_sync_route as fixtures
 
 desk_fill_rig = fixtures.desk_fill_rig
+clip_light = gradient_fixtures.light
+FIRE_PERCENT = {"day": 90, "evening": 75, "night": 60, "late_night": 45}
 
 
-@pytest.mark.parametrize("period,level", [
-    ("day", 140), ("evening", 114), ("night", 97), ("late_night", 66),
-])
-def test_fire_respects_dimming_and_capacity(period, level):
+@pytest.mark.parametrize("period,percent", FIRE_PERCENT.items())
+def test_fire_respects_dimming_and_capacity(period, percent, clip_light):
     from backend.services.bedroom_gradient import _hearth_palette
-    for scale in (0, .5, 1, 1.5):
+    level = round(percent * 254 / 100)
+    for scale in (0, .01, .5, 1, 1.5):
         for count in range(2, 6):
             cmd = _hearth_palette(((32, 64, 95), (39, 42, 70)), count, scale, period)
             assert len(cmd["gradient"]) == count
             assert cmd["bri"] == max(1, round(level * min(1, scale)))
-            assert "on" not in cmd
+            projected = clip_payload(cmd, clip_light)
+            assert projected.keys() == {"gradient", "dimming", "dynamics"}
+            assert projected["dimming"]["brightness"] == round(cmd["bri"] * 100 / 254, 2)
+            assert projected["dynamics"] == {"duration": 800}
+            assert len(projected["gradient"]["points"]) == count
+            assert all("xy" in point["color"] for point in projected["gradient"]["points"])
 
 
 def test_video_rejects_fire():
@@ -60,7 +68,7 @@ def test_only_confirmed_highlights_change_the_envelope(mode, levels):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode,fire", [("gaming", False), ("watching", False), ("gaming", True), ("gaming", "unchanged")])
 @pytest.mark.parametrize("period", ["day", "evening", "night", "late_night"])
-async def test_active_trio(desk_fill_rig, mode, period, fire):
+async def test_active_trio(desk_fill_rig, clip_light, mode, period, fire):
     req, engine, sync, presence, hue = desk_fill_rig
     engine._get_time_period = lambda now=None: period
     hue.connected = True
@@ -85,8 +93,13 @@ async def test_active_trio(desk_fill_rig, mode, period, fire):
         cmd = adapter.calls[-1][1]
         assert "on" not in cmd
         if fire:
-            expected_bri = {"day": 140, "evening": 114, "night": 97, "late_night": 66}
-            assert cmd["bri"] == expected_bri[period] and cmd["transitiontime"] == 8
+            projected = clip_payload(cmd, clip_light)
+            assert projected.keys() == {"gradient", "dimming", "dynamics"}
+            # CLIP reports a percentage rounded to hundredths after Hue's
+            # 254-step quantization. Check the actual transmitted values.
+            expected_pct = {"day": 90.16, "evening": 74.80, "night": 59.84, "late_night": 44.88}
+            assert projected["dimming"] == {"brightness": expected_pct[period]}
+            assert cmd["transitiontime"] == 8
             assert len(cmd["gradient"]) == 5
             assert tuple(cmd["gradient"][1:]) == ("#FF5108", "#FF790E", "#FF8B16", "#FF6708")
         elif period != "day":
@@ -110,6 +123,9 @@ async def test_active_trio(desk_fill_rig, mode, period, fire):
             from backend.services.bedroom_gradient import _palette
             expected = _palette(neutral.desk_frame.bands, 5, _media_bounds(period, 1, mode=mode), {}, gaming=True)
             assert adapter.calls[-1][1] == expected
+            restored_payload = clip_payload(adapter.calls[-1][1], clip_light)
+            assert "on" not in restored_payload
+            assert restored_payload["dimming"]["brightness"] < projected["dimming"]["brightness"]
         assert {lid for lid, _ in hue.calls[start:]} == {"2", "5"}
         for lid in ("2", "5"):
             restored = hue.last_for(lid)

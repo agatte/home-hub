@@ -128,7 +128,7 @@ async def test_inventory_projection_one_read_zero_writes_and_no_identifiers(rig)
     assert lights["shade"] == dict(available=True, on=True, brightness=90.94, ct=286, points=[])
     assert lights["glass"] == dict(available=True, on=False, brightness=0, ct=None, points=["#FFF9DB"])
     assert lights["gradient"] == dict(
-        available=True, on=True, brightness=11.81, ct=None, points=["#FEFF89", "#FF7B95"],
+        available=True, on=True, brightness=11.81, ct=None, points=["#FEFF89", "#FF7B95"], effect="no_effect",
     )
     assert not any(private in str(data) for private in (
         r.link, hue.ID, hue.uid(28), "enrollment_id", "Bedroom Gradient", "uniqueid", "test-only-api",

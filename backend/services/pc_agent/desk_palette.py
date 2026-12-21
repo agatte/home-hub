@@ -186,13 +186,30 @@ def highlight_palette(bands: list[list[int]], rgb: tuple[int, int, int]) -> list
     return colors
 
 
-def has_valheim_fire(frame: np.ndarray) -> bool:
-    """Look for a central flame lost in the trimmed means of a cool game scene."""
+class ValheimFlame(NamedTuple):
+    """Coarse outline and rim color, independent of the flickering hot core."""
+
+    hot: bool
+    x: float
+    y: float
+    area: int
+    rim: tuple[int, int, int]
+
+    def same_body(self, other: ValheimFlame) -> bool:
+        # A generic orange highlight can match in hue alone. Require the flame
+        # to stay in place and retain roughly the same footprint and rim.
+        return (abs(self.x - other.x) <= .04 and abs(self.y - other.y) <= .04
+                and min(self.area, other.area) >= .75 * max(self.area, other.area)
+                and all(abs(a - b) <= 24 for a, b in zip(self.rim, other.rim)))
+
+
+def valheim_flame(frame: np.ndarray) -> ValheimFlame | None:
+    """Find a central flame body, including one whose core is temporarily dim."""
     red, green, blue = _grid(frame).astype(np.int16).transpose(2, 0, 1)
     cool = (blue >= red + 12) & (blue >= green + 4) & (blue >= 22)
     orange = (red >= 165) & (red >= green + 20) & (green >= blue + 30) & (green >= 55)
     if cool.mean() < 0.20 or not 0.008 <= orange.mean() <= 0.10:
-        return False
+        return None
 
     # Keep most of the glow away from the HUD. Sunset bands and health bars
     # are much wider than tall. A flat orange icon also lacks a hot core.
@@ -202,13 +219,26 @@ def has_valheim_fire(frame: np.ndarray) -> bool:
     height = np.count_nonzero(body.any(axis=1))
     width = np.count_nonzero(body.any(axis=0))
     if body.sum() < 0.70 * orange.sum() or height < 0.09 * h or width > 3 * height:
-        return False
+        return None
     # Sparse sparks can cover the same area without forming a flame.
     solid = body[:-1, :-1] & body[1:, :-1] & body[:-1, 1:] & body[1:, 1:]
     if solid.sum() < 0.15 * body.sum():
-        return False
+        return None
     hot = ((red >= 220) & (green >= 130) & (green >= blue + 45) & (red >= green))[middle]
-    return min(np.count_nonzero(hot), np.count_nonzero(body & ~hot)) >= 0.001 * orange.size
+    rim = body & ~hot
+    minimum = 0.001 * orange.size
+    if np.count_nonzero(rim) < minimum:
+        return None
+    y, x = np.nonzero(body)
+    rgb = tuple(round(channel[middle][rim].mean()) for channel in (red, green, blue))
+    return ValheimFlame(np.count_nonzero(hot) >= minimum, float(x.mean() / w),
+                        float(y.mean() / h), len(x), rgb)
+
+
+def has_valheim_fire(frame: np.ndarray) -> bool:
+    """A single strong observation still requires both the body and hot core."""
+    flame = valheim_flame(frame)
+    return flame is not None and flame.hot
 
 
 def fire_palette(bands: list[list[int]]) -> list[list[int]]:

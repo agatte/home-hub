@@ -78,6 +78,20 @@ async def test_sample_shares_monitor_and_keeps_actual_lamps_distinct_from_activi
     assert rig.v2.light_resources.await_count == reads + 1
 
 
+async def test_native_effect_is_bridge_evidence_only(rig, store):
+    service, _ = store
+    rig.primary["effects"]["status"] = "fire"
+    sample = await service.sample(rig.app.state)
+    lamp = sample["hue"]["gradient"]
+    assert lamp["effect"] == "fire" and not lamp["points"] and lamp["ct"] is None
+    service._record(rig.engine, sample)
+    at = datetime.fromisoformat(sample["captured_at"])
+    assert await service.history(at, at + TICK, 1) == [sample]
+    lamp["effect"] = "private"
+    assert "effect" not in history._project(sample)["hue"]["gradient"]
+    assert not rig.calls
+
+
 async def test_desktop_game_stays_fresh_across_physical_dropout(rig, store):
     service, db = store
     rig.engine._get_time_period = lambda now=None: "evening"
