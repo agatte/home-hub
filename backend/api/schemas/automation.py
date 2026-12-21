@@ -227,6 +227,13 @@ class DeskFrame(BaseModel):
     bands: list[DeskRGB] = Field(min_length=2, max_length=5)
     edges: tuple[DeskRGB, DeskRGB] | None = None
     highlight: bool = Field(default=False, strict=True)
+    valheim_fire: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def validate_fire(self):
+        if self.valheim_fire and self.activity != "gaming":
+            raise ValueError("Fire requires Gaming")
+        return self
 
 
 class ScreenColorReport(BaseModel):

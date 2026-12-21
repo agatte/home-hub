@@ -196,6 +196,20 @@ def _palette(bands, capacity, bounds, prior, *, gaming=False):
     return {"gradient": tuple(stops), "bri": level, "transitiontime": 15}
 
 
+def _hearth_palette(bands, capacity, multiplier):
+    """Keep the bottom scene color and put ember-to-orange above the bezel."""
+    bottom = _palette(bands, capacity, (1, 1), {}, gaming=True)["gradient"][0]
+    # Native order runs from the desk up. Use a short Bridge fade instead
+    # of blending blue into amber across several separate screen reports.
+    warm = ("#FF5108", "#FF790E", "#FF8B16", "#FF6708")
+    count = min(5, capacity)
+    return {
+        "gradient": (bottom, *warm[5-count:]),
+        "bri": max(1, round(97 * min(1, max(0, multiplier)))),
+        "transitiontime": 8,
+    }
+
+
 def _trusted(check) -> bool:
     try:
         return callable(check) and check() is True
@@ -262,6 +276,7 @@ class _DeskReceipt:
     lease: Any
     activated: bool
     release_only: bool = False
+    valheim_fire: bool = False
 
 
 @dataclass(eq=False)
@@ -555,7 +570,8 @@ class BedroomGradient:
             and not engine._active_scene_override_key and self._desktop_desk(mode)
         )
 
-    def capture(self, *, source, mode, bands, foreground, accepted_at, context_valid, highlight=False):
+    def capture(self, *, source, mode, bands, foreground, accepted_at, context_valid,
+                highlight=False, valheim_fire=False):
         """Reserve one desktop observation before any other lamp can await IO."""
         fixture = self.fixture
         if (fixture is None or source != "desktop" or mode not in {"watching", "gaming"}
@@ -590,7 +606,17 @@ class BedroomGradient:
         multiplier = engine._mode_brightness.get(mode, 1.0)
         bounds = _accent_bounds(period, multiplier, mode, highlight)
         prior = previous.command if not previous.release_only and previous.period == period else {}
-        state = _palette(bands, fixture.binding.max_points, bounds, prior, gaming=mode == "gaming")
+        hearth = (
+            valheim_fire is True and period == "night"
+            and mode == engine.current_mode == "gaming"
+            and engine.current_game in (None, "valheim")
+        )
+        if hearth:
+            state = _hearth_palette(bands, fixture.binding.max_points, multiplier)
+        else:
+            # Release to the current picture on the first ordinary frame.
+            state = _palette(bands, fixture.binding.max_points, bounds,
+                             {} if previous.valheim_fire else prior, gaming=mode == "gaming")
         used = False
 
         def allowed():
@@ -610,7 +636,7 @@ class BedroomGradient:
             used = True
             return await self._write(
                 fixture, state, lease, allowed, physical=physical,
-                desk=(owner, period, accepted_at), guard=guard,
+                desk=(owner, period, accepted_at), guard=guard, valheim_fire=hearth,
             )
 
         # The edge lamps keep strict source identity. They cannot borrow the
@@ -626,6 +652,7 @@ class BedroomGradient:
         def support_current():
             return fixture.pending is ticket and physical() and support_live()
 
+        submit.valheim_fire = hearth
         submit.support_live = support_live
         submit.support_current = support_current
         submit.support_guard = copy(guard)
@@ -867,7 +894,8 @@ class BedroomGradient:
         )
 
     async def _write(self, fixture, state, lease, allowed, *, physical=None, away=False,
-                     boot_check=None, desk=None, guard=None, interrupted=None, confirmed=None):
+                     boot_check=None, desk=None, guard=None, interrupted=None, confirmed=None,
+                     valheim_fire=False):
         authority = self.boundary.authority
         lid = fixture.binding.light_id
         guard = guard or getattr(physical, "acceptance_guard", None)
@@ -930,6 +958,7 @@ class BedroomGradient:
                         if desk is not None:
                             self._desk = _DeskReceipt(
                                 *desk, fixture.last_command, authority.issue("bedroom_gradient_return", [lid]),
+                                valheim_fire=valheim_fire,
                                 activated=state.get("on") is True or (
                                     previous is not None and previous.activated
                                 ),

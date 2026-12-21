@@ -13,6 +13,11 @@ from tests import test_screen_sync_route as fixtures
 desk_fill_rig = fixtures.desk_fill_rig
 
 
+def test_video_rejects_fire():
+    with pytest.raises(ValidationError):
+        message("watching", highlight=True, valheim_fire=True)
+
+
 def message(mode, **kwargs):
     return ScreenColorReport(
         r=75, g=63, b=47, foreground_media=mode == "watching",
@@ -23,6 +28,7 @@ def message(mode, **kwargs):
 @pytest.mark.parametrize("bad", [
     dict(edges=[[0, 1, 2]]), dict(edges=[[1, 2, 3], [0, True, 7]]),
     dict(edges=[[1, 2, 3], [1, 2, 256]]), dict(highlight="true"),
+    dict(highlight=True, valheim_fire=1),
 ])
 def test_invalid_scene(bad):
     with pytest.raises(ValidationError):
@@ -39,9 +45,9 @@ def test_only_confirmed_highlights_change_the_envelope(mode, levels):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["gaming", "watching"])
+@pytest.mark.parametrize("mode,fire", [("gaming", False), ("watching", False), ("gaming", True), ("gaming", "unchanged")])
 @pytest.mark.parametrize("period", ["day", "evening", "night", "late_night"])
-async def test_active_trio(desk_fill_rig, mode, period):
+async def test_active_trio(desk_fill_rig, mode, period, fire):
     req, engine, sync, presence, hue = desk_fill_rig
     engine._get_time_period = lambda now=None: period
     hue.connected = True
@@ -55,7 +61,8 @@ async def test_active_trio(desk_fill_rig, mode, period):
     binding = Binding(max_points=5)
     adapter = Adapter(binding)
     engine.bind_bedroom_gradient(binding, adapter)
-    report = message(mode, edges=[[23, 99, 170], [210, 114, 61]], highlight=True)
+    report = message(mode, edges=[[23, 99, 170], [210, 114, 61]],
+                     highlight=fire != "unchanged", valheim_fire=bool(fire))
     try:
         engine._record_process_semantic(mode, [{"key": "device", "value": "desktop"}])
         await engine._apply_mode(mode, force_resend=True)
@@ -64,7 +71,14 @@ async def test_active_trio(desk_fill_rig, mode, period):
         assert result.get("gradient_applied") is True
         cmd = adapter.calls[-1][1]
         assert "on" not in cmd
-        if period != "day":
+        if fire and period == "night":
+            assert cmd["bri"] == 97 and cmd["transitiontime"] == 8
+            assert len(cmd["gradient"]) == 5
+            assert tuple(cmd["gradient"][1:]) == ("#FF5108", "#FF790E", "#FF8B16", "#FF6708")
+        elif fire == "unchanged":
+            lo, hi = _media_bounds(period, 1, mode=mode)
+            assert lo <= cmd["bri"] <= hi
+        elif period != "day":
             assert cmd["bri"] == _accent_bounds(period, 1, mode, True)[0]
         for lid in ("2", "5"):
             sent = hue.last_for(lid)
@@ -81,6 +95,10 @@ async def test_active_trio(desk_fill_rig, mode, period):
         neutral = message(mode, edges=[[125, 125, 125], [52, 52, 52]])
         start = len(hue.calls)
         await receive_screen_color(neutral, req)
+        if fire and period == "night":
+            from backend.services.bedroom_gradient import _palette
+            expected = _palette(neutral.desk_frame.bands, 5, _media_bounds(period, 1, mode=mode), {}, gaming=True)
+            assert adapter.calls[-1][1] == expected
         assert {lid for lid, _ in hue.calls[start:]} == {"2", "5"}
         for lid in ("2", "5"):
             restored = hue.last_for(lid)

@@ -1440,7 +1440,9 @@ class ScreenSyncService:
             hue, sat, _ = colorsys.rgb_to_hsv(*(a + (b - a) * alpha for a, b in zip(old, new)))
         return {"hue": round(hue * 65535), "sat": round(sat * 254)}
 
-    async def _apply_desk_edge(self, light_id, edge, mode, period, source, ct, bri):
+    async def _apply_desk_edge(
+        self, light_id, edge, mode, period, source, ct, bri, *, valheim_fire: bool = False,
+    ):
         """Tint an existing fill target or explicitly return it to white, never power."""
         tint = self._desk_tint(light_id, edge, mode, period) if edge is not None else None
         if tint and mode == "gaming" and period != "day":
@@ -1462,6 +1464,12 @@ class ScreenSyncService:
                 if twilight is not None:
                     trim = round(trim * twilight)
             bri = min(bri, max(floor, bri - trim))
+            if valheim_fire is True and period == "night":
+                # The accepted plan already includes the owner's multiplier.
+                # Cap the ordinary tint for this frame only, preserving both
+                # a lower dimmed target and any higher camera or fixture floor.
+                aim = 112 if light_id == "2" else 25
+                bri = min(bri, max(floor, aim))
         target = {"bri": bri, **(tint or {"ct": ct})}
         previous = self._last_sent_state.get(light_id)
         if target == previous or (
@@ -1629,6 +1637,7 @@ class ScreenSyncService:
         desk_diffuse_fill: bool = False,
         *,
         desk_edge: tuple[int, int, int] | None = None,
+        valheim_fire: bool = False,
     ) -> bool:
         """
         Apply a screen sample to one of the managed bedroom lamps.
@@ -1652,6 +1661,7 @@ class ScreenSyncService:
                 day/evening (L2 only — L5 is excluded); lifts the cap+floor
                 envelope on dim ambient. Defaults to 1.0 (no lift).
             desk_edge: Optional guarded periphery RGB for generic Gaming.
+            valheim_fire: Route-qualified night cue for an existing Gaming tint.
             desk_diffuse_fill: Route-qualified physical Desk Watching only.
                 The route must retain its source/owner fence through dispatch;
                 this flag only changes L2's input floor within the resolved cap.
@@ -1662,6 +1672,8 @@ class ScreenSyncService:
         """
         if light_id not in self._targets:
             return False
+        if valheim_fire is True and desk_edge is None:
+            return False
         if mode == "gaming":
             return await self._apply_accepted_gaming_state(
                 light_id,
@@ -1670,6 +1682,7 @@ class ScreenSyncService:
                 posture=posture,
                 period=period,
                 desk_edge=desk_edge,
+                valheim_fire=valheim_fire,
             )
         max_bri = self.get_cap(
             mode, light_id, zone, posture, period,
@@ -1748,6 +1761,7 @@ class ScreenSyncService:
         posture: Optional[str],
         period: Optional[str],
         desk_edge: tuple[int, int, int] | None = None,
+        valheim_fire: bool = False,
     ) -> bool:
         """Refresh ownership from the accepted composed Gaming target.
 
@@ -1798,6 +1812,7 @@ class ScreenSyncService:
         if ct is not None and (desk_edge is not None or self._has_desk_tint(light_id)):
             return await self._apply_desk_edge(
                 light_id, desk_edge, "gaming", period, source, int(ct), int(bri),
+                valheim_fire=valheim_fire,
             )
         if ct is not None:
             # Preserve the composed role and one bridge color space.
