@@ -213,6 +213,7 @@ describe('ignition playback', () => {
   )
 
   it('holds the last visible plate and resumes at the next exact ignition slot after starvation', async () => {
+    vi.stubGlobal('performance', { now: () => 5130 })
     const { player, draws } = fakePlayer()
     const next = read(null, 'off', 'on', 10000)
     const track = Array.from({ length: 211 }, (_, index) => index + 1000)

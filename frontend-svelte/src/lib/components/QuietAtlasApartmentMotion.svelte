@@ -100,6 +100,7 @@
                 ready = true
               }
             }, lost)
+          if (catalog.panorama === true) player.enableLighting(path)
           version = status.version
           player.setReduced(reduced.matches)
           player.schedule()
@@ -178,10 +179,13 @@
   .apartment-motion {
     position:relative;
     isolation:isolate;
-    width:100%;
-    aspect-ratio:2.105;
-    border-radius:12px;
-    margin:0 auto -5px;
+    --bleed:clamp(19px,4vw,64px);
+    width:calc(100% + 2 * var(--bleed));
+    margin:-88px calc(-1 * var(--bleed)) 0;
+    aspect-ratio:1.98;
+    border-radius:0;
+    pointer-events:none;
+    mask-image:linear-gradient(to bottom,rgba(0,0,0,.2),black 21%,black 73%,transparent 100%);
     scroll-margin-top:100px;
   }
   .apartment-motion[hidden],.projector-burn[hidden] {display:none}
@@ -204,7 +208,9 @@
   .bedroom-preview button {min-height:44px;padding:5px 12px;font:inherit;color:var(--ink);background:var(--stage);border:1px solid var(--line);border-radius:8px;cursor:pointer}
   .bedroom-preview button:focus-visible {outline:2px solid var(--gold);outline-offset:2px}
   @media(max-width:700px) {
-    .apartment-motion {aspect-ratio:1.915;border-radius:9px;margin-bottom:3px;scroll-margin-top:180px;}
+    .apartment-motion {--bleed:13px;margin-top:-64px;aspect-ratio:1.78;scroll-margin-top:180px;}
     .apartment-motion::before {inset:-55px -7px -60px}
   }
+  .bedroom-preview {position:relative;z-index:2;background:var(--bg)}
+  .bedroom-preview + .apartment-motion {margin-top:0}
 </style>
