@@ -14,7 +14,9 @@ from typing import NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
+from backend.api import apartment_panorama
 from backend.api.auth import TUNNEL_ORIGIN_HEADER
 from backend.api.owner_session import valid_same_origin_owner_read
 from backend.config import settings
@@ -28,6 +30,7 @@ _HEADERS = {
 _VERSION = re.compile(r"[0-9a-f]{64}")
 _FRAME_ID = re.compile(r"[1-9][0-9]{0,4}")
 _SOURCE = re.compile(r"[a-zA-Z0-9_-]{1,32}")
+_LIGHT_COLOR = re.compile(r"#[a-fA-F0-9]{6}")
 _MAX_CATALOG = 512 * 1024
 _MAX_PACKET = 3 * 1024 * 1024
 _MAX_FRAME_ID = 20_000
@@ -153,18 +156,17 @@ def _activity_scene(state) -> str:
     return "rest"
 
 
+def _package_version() -> str:
+    with _package() as db:
+        return _version(db)
+
+
 @router.get("")
 async def apartment_motion_status(
     request: Request,
     observations: Mapping[str, object] = Depends(read_apartment_power),
 ) -> JSONResponse:
-    from starlette.concurrency import run_in_threadpool
-
-    def package_version():
-        with _package() as db:
-            return _version(db)
-
-    version = await run_in_threadpool(package_version)
+    version = await run_in_threadpool(_package_version)
     await _require_motion_owner(request)
     now = time.time_ns() // 1_000_000
     power = _fresh_power(observations, now)
@@ -176,6 +178,73 @@ async def apartment_motion_status(
 
 def _reject_non_json_constant(_: str) -> NoReturn:
     raise ValueError("Non-JSON constant")
+
+
+def _lamp_lighting(role: str, report: object) -> dict[str, object] | None:
+    if not isinstance(report, Mapping) or report.get("available") is not True:
+        return None
+    if report.get("on") is False:
+        return {"on": False}
+    brightness = report.get("brightness")
+    if report.get("on") is not True or type(brightness) not in (int, float) or not 0 <= brightness <= 100:
+        return None
+
+    effect, ct, points = report.get("effect"), report.get("ct"), report.get("points")
+    color = None
+    if role == "gradient" and effect == "fire":
+        color = {"kind": "fire"}
+    elif role != "gradient" or effect == "no_effect":
+        if type(ct) is int and 153 <= ct <= 500:
+            color = {"kind": "ct", "mirek": ct}
+        elif isinstance(points, list) and 1 <= len(points) <= 5 and all(
+            isinstance(point, str) and _LIGHT_COLOR.fullmatch(point) for point in points
+        ):
+            color = {"kind": "srgb", "stops": points}
+    return {"on": True, "brightness_pct": brightness, "color": color}
+
+
+def _lighting_projection(report: object) -> dict[str, object] | None:
+    if not isinstance(report, Mapping) or report.get("fresh") is not True:
+        return None
+    age = report.get("age_s")
+    if type(age) not in (int, float) or not 0 <= age < 2:
+        return None
+    return {
+        "age_ms": round(age * 1000),
+        "lamps": {
+            role: _lamp_lighting(role, report.get(role)) for role in ("shade", "glass", "gradient")
+        },
+    }
+
+
+def _lighting_held(state, engine) -> bool:
+    from backend.api.routes import host
+
+    return (
+        engine is None or getattr(state, "automation", None) is not engine
+        or getattr(state, "travel_armed", False) is not False
+        or engine.host_return_hold_active is not False
+        or host.STATE_FILE.exists() or host.RETURNING_HOME_STATE_FILE.exists()
+    )
+
+
+@router.get("/lighting")
+async def apartment_motion_lighting(request: Request) -> JSONResponse:
+    """Read grouped Hue observations without coupling to the camera status request."""
+    from backend.services.desk_monitor import monitor_for
+
+    await run_in_threadpool(_package_version)
+    await _require_motion_owner(request)
+
+    state = request.app.state
+    engine = getattr(state, "automation", None)
+    lighting = None
+    if not _lighting_held(state, engine):
+        report = await monitor_for(state).read_hue(state)
+        await _require_motion_owner(request)
+        if not _lighting_held(state, engine):
+            lighting = _lighting_projection(report)
+    return JSONResponse({"lighting": lighting}, headers=_HEADERS)
 
 
 @router.get("/{version}/catalog")
@@ -190,8 +259,14 @@ def apartment_motion_catalog(version: str) -> Response:
         if row is None:
             _unavailable()
         catalog = row[0]
-        if not isinstance(json.loads(catalog, parse_constant=_reject_non_json_constant), dict):
+        parsed = json.loads(catalog, parse_constant=_reject_non_json_constant)
+        if not isinstance(parsed, dict):
             _unavailable()
+        if apartment_panorama.has_panorama(db):
+            parsed["panorama"] = True
+            catalog = json.dumps(parsed, separators=(",", ":"), allow_nan=False)
+            if len(catalog.encode()) > _MAX_CATALOG:
+                _unavailable()
     return Response(catalog, media_type="application/json", headers=_HEADERS)
 
 
@@ -276,3 +351,6 @@ def apartment_motion_fire(version: str, codec: str, block: str) -> Response:
         if codec == "webp" and not (image.startswith(b"RIFF") and image[8:12] == b"WEBP"):
             _unavailable()
     return Response(payload, media_type="application/octet-stream", headers=_HEADERS)
+
+
+apartment_panorama.register(router)

@@ -3,7 +3,10 @@ import sqlite3
 import struct
 import time
 from contextlib import closing
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -109,7 +112,7 @@ def test_motion_denies_invalid_context_before_opening_package(motion, monkeypatc
         pytest.fail("An unauthorized request tried to open the package")
 
     monkeypatch.setattr(apartment_motion, "_package", unexpected)
-    for suffix in ("", f"/{_VERSION}/catalog", f"/{_VERSION}/frames/1", f"/{_VERSION}/fire/webp/0"):
+    for suffix in ("", "/lighting", f"/{_VERSION}/catalog", f"/{_VERSION}/frames/1", f"/{_VERSION}/fire/webp/0"):
         response = client.get(_URL + suffix, headers=headers)
         assert response.status_code == 404
         _verify_private(response)
@@ -169,7 +172,7 @@ def test_revoked_cold_owner_session_cannot_rehydrate_on_either_assets_route(moti
     assert denied.headers["cache-control"] == "private, no-store"
     assert token not in owner_session._sessions
 
-    for suffix in ("", f"/{_VERSION}/catalog", f"/{_VERSION}/frames/1", f"/{_VERSION}/fire/webp/0"):
+    for suffix in ("", "/lighting", f"/{_VERSION}/catalog", f"/{_VERSION}/frames/1", f"/{_VERSION}/fire/webp/0"):
         response = client.get(_URL + suffix, headers=_FETCH)
         assert response.status_code == 404
         _verify_private(response)
@@ -182,7 +185,7 @@ def test_ineligible_package_falls_back(motion, monkeypatch, configured):
     if configured.startswith("wrong") or configured.startswith("missing"):
         configured = str(package.with_name(configured))
     monkeypatch.setattr(apartment_motion.settings, "HOME_HUB_APARTMENT_MOTION_FILE", configured)
-    for suffix in ("", f"/{_VERSION}/catalog"):
+    for suffix in ("", "/lighting", f"/{_VERSION}/catalog"):
         response = client.get(_URL + suffix, headers=_FETCH)
         assert response.status_code == 404
         _verify_private(response)
@@ -341,3 +344,137 @@ def test_owner_activity_scene_is_minimal_and_independent_of_power(motion, monkey
     app.state.travel_armed = False
     host.RETURNING_HOME_STATE_FILE.touch()
     check("rest")
+
+
+@pytest.fixture
+def hue_read(monkeypatch, tmp_path):
+    from backend.api.routes import host
+    from backend.services import desk_monitor
+
+    engine = SimpleNamespace(house_state="away", host_return_hold_active=False)
+    monkeypatch.setattr(app.state, "automation", engine, raising=False)
+    monkeypatch.setattr(app.state, "travel_armed", False, raising=False)
+    monkeypatch.setattr(host, "STATE_FILE", tmp_path / "travel")
+    monkeypatch.setattr(host, "RETURNING_HOME_STATE_FILE", tmp_path / "return")
+    report = {
+        "fresh": True, "age_s": 0.125, "observed_at": "not included",
+        "shade": {"available": True, "on": True, "brightness": 42.75,
+                  "ct": 285, "points": ["#123456"], "id": "not included"},
+        "glass": {"available": True, "on": True, "brightness": 37.2, "points": ["#FFF9DB"]},
+        "gradient": {"available": True, "on": True, "brightness": 67.5,
+                     "effect": "no_effect", "points": ["#FEFF89", "#FF7B95"]},
+        "other": {"name": "not included"},
+    }
+    read = AsyncMock(return_value=report)
+    monkeypatch.setattr(desk_monitor, "monitor_for", lambda state: SimpleNamespace(read_hue=read))
+    return report, read, engine
+
+
+def test_lighting_returns_only_three_observed_lamps(motion, hue_read):
+    client, _ = motion
+    report, read, _ = hue_read
+    response = client.get(_URL + "/lighting", headers=_FETCH)
+    _verify_private(response)
+    assert response.json() == {"lighting": {"age_ms": 125, "lamps": {
+        "shade": {"on": True, "brightness_pct": 42.75, "color": {"kind": "ct", "mirek": 285}},
+        "glass": {"on": True, "brightness_pct": 37.2, "color": {"kind": "srgb", "stops": ["#FFF9DB"]}},
+        "gradient": {"on": True, "brightness_pct": 67.5,
+                     "color": {"kind": "srgb", "stops": ["#FEFF89", "#FF7B95"]}},
+    }}}
+    read.assert_awaited_once_with(app.state)
+    assert [(route.path, route.methods) for route in apartment_motion.router.routes
+            if route.path == _URL + "/lighting"] == [(_URL + "/lighting", {"GET"})]
+    assert client.post(_URL + "/lighting", headers=_FETCH).status_code == 404
+    read.assert_awaited_once_with(app.state)
+
+    report["gradient"].update(effect="fire", ct=285)
+    report["glass"]["on"] = False
+    response = client.get(_URL + "/lighting", headers=_FETCH)
+    lamps = response.json()["lighting"]["lamps"]
+    assert lamps["gradient"] == {"on": True, "brightness_pct": 67.5, "color": {"kind": "fire"}}
+    assert lamps["glass"] == {"on": False}
+
+    report["gradient"].pop("effect")
+    report["shade"]["available"] = False
+    report["glass"].update(on=True, points=["#FFF9DB", "not a color"])
+    lamps = client.get(_URL + "/lighting", headers=_FETCH).json()["lighting"]["lamps"]
+    assert lamps == {
+        "shade": None,
+        "glass": {"on": True, "brightness_pct": 37.2, "color": None},
+        "gradient": {"on": True, "brightness_pct": 67.5, "color": None},
+    }
+
+
+@pytest.mark.parametrize("override", [{"fresh": False}, {"age_s": 2}, {"age_s": -1},
+                                      {"age_s": float("nan")}, {"age_s": True}])
+def test_lighting_loss_or_staleness_returns_unknown(motion, hue_read, override):
+    client, _ = motion
+    report, _, _ = hue_read
+    report.update(override)
+    response = client.get(_URL + "/lighting", headers=_FETCH)
+    assert response.status_code == 200 and response.json() == {"lighting": None}
+    _verify_private(response)
+
+
+def test_lighting_does_not_read_without_current_owner_package_or_during_hold(motion, hue_read):
+    from backend.api.routes import host
+
+    client, package = motion
+    _, read, engine = hue_read
+    anonymous = TestClient(app, base_url=_ORIGIN)
+    assert anonymous.get(_URL + "/lighting", headers=_FETCH).status_code == 404
+
+    app.state.travel_armed = True
+    assert client.get(_URL + "/lighting", headers=_FETCH).json() == {"lighting": None}
+    app.state.travel_armed = False
+    engine.host_return_hold_active = True
+    assert client.get(_URL + "/lighting", headers=_FETCH).json() == {"lighting": None}
+    engine.host_return_hold_active = False
+    host.RETURNING_HOME_STATE_FILE.touch()
+    assert client.get(_URL + "/lighting", headers=_FETCH).json() == {"lighting": None}
+
+    with closing(sqlite3.connect(package)) as db, db:
+        db.execute("UPDATE metadata SET version = 'invalid'")
+    response = client.get(_URL + "/lighting", headers=_FETCH)
+    assert response.status_code == 404
+    _verify_private(response)
+    read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["logout", "travel", "engine"])
+async def test_lighting_read_rechecks_access_and_does_not_block_camera(motion, hue_read, change):
+    report, read, _ = hue_read
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def bridge_wait(state):
+        assert state is app.state
+        entered.set()
+        await release.wait()
+        return report
+
+    read.side_effect = bridge_wait
+    cookies = {owner_session.COOKIE: "fixture-owner"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url=_ORIGIN,
+                                 cookies=cookies) as client:
+        pending = asyncio.create_task(client.get(_URL + "/lighting", headers=_FETCH))
+        try:
+            await asyncio.wait_for(entered.wait(), 3)
+            status = await asyncio.wait_for(client.get(_URL, headers=_FETCH), 3)
+            assert status.status_code == 200 and status.json()["scene"] == "rest"
+            assert "lighting" not in status.json() and not pending.done()
+            if change == "logout":
+                logout = await client.delete("/api/owner/session", headers={"Origin": _ORIGIN})
+                assert logout.status_code == 200
+            elif change == "travel":
+                app.state.travel_armed = True
+            else:
+                app.state.automation = SimpleNamespace(host_return_hold_active=False)
+        finally:
+            release.set()
+            result = await asyncio.wait_for(pending, 3)
+    _verify_private(result)
+    if change == "logout":
+        assert result.status_code == 404 and "lighting" not in result.json()
+    else:
+        assert result.status_code == 200 and result.json() == {"lighting": None}

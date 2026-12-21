@@ -616,7 +616,7 @@
       color-mix(in srgb,rgb(var(--apartment-base,42 55 51)) var(--apartment-tone-share), var(--bg)) var(--apartment-band-end),
       var(--bg) calc(var(--apartment-band-end) + 108px));
   }
-  .motion-ready .foreword {margin:5px 0 7px;align-items:center;}
+  .motion-ready .foreword {position:relative;z-index:1;margin:5px 0 7px;align-items:center;}
   .motion-ready .foreword h1 {margin-bottom:0;}
   .motion-ready .foreword .eyebrow,.motion-ready .foreword .subhead {display:none;}
   .motion-ready .lighting-dock {margin-top:0;}

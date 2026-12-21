@@ -1,3 +1,4 @@
+import { loadRoom } from './apartmentRelight.js'
 import { MotionFrameCache, decodeMotionImage } from './apartmentMotionAssets.js'
 import { ProjectorFire } from './apartmentProjectorFire.js'
 import { apartmentTint, FPS, observePower, PAN_MS, panAppearance, stillAppearance, stillKey, transitionTrack } from './apartmentMotionState.js'
@@ -42,6 +43,19 @@ export class ApartmentMotionPlayer {
     this.fireEpoch = 0
     this.cache = new MotionFrameCache(path, device, () => this.schedule(), failure)
     this.fire = new ProjectorFire(room, fireCanvas, path, () => this.fireCanLoad(), failure, () => this.schedule())
+  }
+
+  enableLighting(path) {
+    const redraw = () => {
+      if (this.closed) return
+      this.paintedId = null
+      this.schedule()
+    }
+    this.stopLighting = loadRoom(path, this.size, paint => {
+      if (this.closed) return
+      this.paintRoom = paint
+      redraw()
+    }, this.onFailure, redraw)
   }
 
   // The illustrated activity scene is independent of measured display power.
@@ -272,6 +286,8 @@ export class ApartmentMotionPlayer {
       return
     }
     const blob = this.cache.get(id)
+    // Reproject every camera slot, even when adjacent frames share a JPEG.
+    if (this.paintRoom && move) this.paintedId = null
     if (!blob && this.paintedId !== id) {
       // Hold the last authorized plate. Advance only after this original sample arrives.
       if (move) move.waitingAt ??= now
@@ -287,7 +303,17 @@ export class ApartmentMotionPlayer {
         if (decoded.image.width !== this.size[0] || decoded.image.height !== this.size[1]) {
           throw new Error('Unexpected apartment frame size')
         }
-        this.ink.drawImage(decoded.image, 0, 0)
+        if (this.paintRoom) {
+          try {
+            this.paintRoom(this.ink, selection, this.goal.view, decoded.image)
+            this.room.dataset.panorama = 'true'
+          } catch {
+            this.stopLighting?.()
+            this.paintRoom = null
+            delete this.room.dataset.panorama
+          }
+        }
+        if (!this.paintRoom) this.ink.drawImage(decoded.image, 0, 0)
         this.paintedId = id
         this.canvas.hidden = false
         this.onReady()
@@ -357,6 +383,9 @@ export class ApartmentMotionPlayer {
     this.pending = null
     this.generation += 1
     if (this.raf) cancelAnimationFrame(this.raf)
+    this.stopLighting?.()
+    this.paintRoom = null
+    delete this.room.dataset.panorama
     this.cache.pause(true)
     this.fire.close()
     this.ink.clearRect(0, 0, this.canvas.width, this.canvas.height)
