@@ -143,7 +143,15 @@ def _lamps(rows, source):
                 and owner.get("rtype") == "device" and owner.get("rid") == link.device_id
                 and capabilities(row) == (link.max_points, link.modes)):
             gradient = row
-    lamps["gradient"] = _lamp(gradient)
+    lamps["gradient"] = lamp = _lamp(gradient)
+    if lamp["available"]:
+        from backend.services.gradient_effect import status
+        effect = status(gradient)
+        if effect in ("fire", "no_effect"):
+            lamp["effect"] = effect
+            if effect == "fire":
+                # Bridge points can be left over from the previous static scene.
+                lamp.update(points=[], ct=None)
     return lamps
 
 

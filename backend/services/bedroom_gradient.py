@@ -295,6 +295,11 @@ class _Fixture:
     attempt_at: float = float("-inf")
     pending: object | None = None
     missed_activation: Callable | None = None
+    fire_timer: asyncio.TimerHandle | None = None
+
+    def fire_pending(self):
+        pending = getattr(self.adapter, "gradient_effect_pending", None)
+        return callable(pending) and pending(self.binding) is True
 
     @property
     def _transition_boundary(self):
@@ -662,6 +667,39 @@ class BedroomGradient:
         submit.support_guard = copy(guard)
         return submit
 
+    def _watch_fire(self, fixture, frame_at):
+        # Cleanup survives a lost ACK, lease replacement or a stale room plan.
+        # It can only stop this exact enrollment's marked effect, never set
+        # color or power. An older timer must not end a newer confirmation.
+        if fixture.fire_timer is not None:
+            fixture.fire_timer.cancel()
+
+        def expire():
+            if fixture is not self.fixture or fixture.fire_timer is not timer:
+                return
+            task = asyncio.create_task(self._end_fire(fixture, timer))
+            self._releases.add(task)
+            task.add_done_callback(self._releases.discard)
+
+        delay = max(0, frame_at + SCREEN_SYNC_FRESH_SECONDS - time.monotonic())
+        timer = asyncio.get_running_loop().call_later(delay, expire, context=Context())
+        fixture.fire_timer = timer
+
+    async def _end_fire(self, fixture, timer):
+        def current():
+            return (fixture is self.fixture and fixture.fire_timer is timer
+                    and fixture.connected and not self.boundary.authority._closed
+                    and not self.engine._host_return_hold and not self.is_manual(fixture.binding))
+
+        try:
+            async with self.boundary.serialized():
+                if not current() or not fixture.fire_pending():
+                    return
+                if not await fixture.adapter.release_gradient_effect(fixture.binding, current):
+                    logger.warning("Bedroom Gradient effect release unconfirmed")
+        except Exception:
+            logger.warning("Bedroom Gradient effect release unavailable")
+
     def _arm(self, delay):
         if self._timer is not None:
             self._timer.cancel()
@@ -678,6 +716,9 @@ class BedroomGradient:
         task.add_done_callback(self._releases.discard)
 
     def close(self):
+        if self.fixture is not None and self.fixture.fire_timer is not None:
+            self.fixture.fire_timer.cancel()
+            self.fixture.fire_timer = None
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
@@ -937,12 +978,32 @@ class BedroomGradient:
                 if not current():
                     return False
                 prior_command = fixture.last_command
-                dedup = not away and prior_command == state
-                ack = False
                 previous = self._receipt(fixture, release=True)
+                pending = fixture.fire_pending()
+                dedup = not away and not pending and prior_command == state
+                native = False
+                start = getattr(fixture.adapter, "set_gradient_effect", None)
+                if (pending and valheim_fire and previous and previous.valheim_fire
+                        and not previous.release_only and previous.command.get("effect") == "fire"
+                        and previous.command["bri"] == state["bri"]):
+                    # A moving bottom band must not continually restart the animation.
+                    observed = await fixture.adapter.gradient_effect_status(fixture.binding, bri=state["bri"])
+                    if not current():
+                        return False
+                    native = dedup = observed == "fire"
+                ack = False
 
                 async def send():
-                    nonlocal ack
+                    nonlocal ack, native
+                    if valheim_fire and not pending and callable(start):
+                        try:
+                            native = ack = await start(fixture.binding, "fire", bri=state["bri"])
+                        finally:
+                            if fixture.fire_pending():
+                                self._watch_fire(fixture, desk[2])
+                        # Only a preflight refusal can fall back on this frame.
+                        if accepted or fixture.fire_pending() or not current():
+                            return ack
                     ack = await fixture.set_light(lid, state)
                     return ack
 
@@ -956,7 +1017,10 @@ class BedroomGradient:
                         if not authority._valid_raw(lease) or (guard is not None and not guard.current()):
                             return False
                         if not dedup:
-                            fixture.last_command = None if away else state
+                            if native:
+                                fixture.last_command = {"bri": state["bri"], "effect": "fire"}
+                            else:
+                                fixture.last_command = None if away else state
                             authority.invalidate([lid], intent=False)
                         self._desk = None
                         if desk is not None:
@@ -968,6 +1032,8 @@ class BedroomGradient:
                                 ),
                             )
                         published = True
+                    if native:
+                        self._watch_fire(fixture, desk[2])
                     if desk is not None:
                         deadline = guard.deadline
                         if desk[2] is not None:
