@@ -252,3 +252,61 @@ async def test_glass_honors_desk_limit_after_a_brighter_room_plan(desk):
         assert await send(desk, "5", edge=None)
         assert desk.hue.last_for("5")["bri"] <= 46
         assert "ct" in desk.hue.last_for("5")
+
+
+@pytest.mark.parametrize("desk", ["gaming"], indirect=True)
+@pytest.mark.parametrize("lid,base,ordinary,fire", [
+    ("2", 134, 132, 112), ("5", 33, 31, 28),
+    ("2", 105, 103, 103), ("5", 24, 24, 24),
+])
+async def test_night_fire_caps_only_current_tint_then_restores_identical_edge(
+    desk, lid, base, ordinary, fire,
+):
+    desk.period = "night"
+    plan = {lid: {"on": True, "bri": base, "ct": 370}}
+    desk.sync.publish_accepted_gaming_state(plan)
+    for cue, expected in [(False, ordinary), (True, fire), (True, fire), (False, ordinary)]:
+        assert await send(desk, lid, valheim_fire=cue)
+        command = desk.hue.last_for(lid)
+        assert command["bri"] == expected
+        assert command.keys() == {"hue", "sat", "bri", "transitiontime"}
+        assert desk.sync.fresh_authoritative_state(lid)["bri"] == expected
+    assert len(desk.hue.calls) == (1 if ordinary == fire else 3)
+    assert desk.hue.calls[0] == desk.hue.calls[-1]
+    assert desk.sync._accepted_gaming_targets == plan
+
+
+@pytest.mark.parametrize("desk", ["gaming"], indirect=True)
+@pytest.mark.parametrize("lux,expected", [(30, 132), (100, 120), (180, 112)])
+async def test_night_fire_keeps_actual_camera_minimum(desk, lux, expected):
+    desk.period = "night"
+    channel = desk.engine._bedroom_lux = LuxChannel("bedroom", 100)
+    channel.update(lux)
+    snapshot = channel.snapshot("bedroom", 30)
+    assert await send(
+        desk, valheim_fire=True, physical_acceptance=receipt(desk).with_lux(channel, snapshot),
+        gaming_comfort=(snapshot, 120, None),
+    )
+    assert desk.hue.last_for("2")["bri"] == expected
+
+
+@pytest.mark.parametrize("desk", ["gaming"], indirect=True)
+async def test_fire_needs_qualified_night_edge_and_preserves_owner_dimming(desk):
+    for period in ("day", "evening", "late_night"):
+        desk.period = period
+        assert await send(desk)
+        prior = len(desk.hue.calls)
+        assert await send(desk, valheim_fire=True)
+        assert len(desk.hue.calls) == prior
+
+    desk.period = "night"
+    assert not await send(desk, edge=None, valheim_fire=True)
+    assert not await send(desk, valheim_fire=True, final_guard=lambda: False)
+    assert not await send(desk, valheim_fire=True, physical_acceptance=None)
+    desk.engine.update_mode_brightness({"gaming": .5})
+    plan = desk.engine._apply_brightness_multiplier(
+        {"2": {"on": True, "bri": 196, "ct": 370}}, "gaming",
+    )
+    desk.sync.publish_accepted_gaming_state(plan)
+    assert await send(desk, valheim_fire=True)
+    assert desk.hue.last_for("2")["bri"] == 96
