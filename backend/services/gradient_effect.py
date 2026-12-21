@@ -84,11 +84,15 @@ class GradientEffect:
     def __init__(self, fixtures):
         self.fixtures = fixtures
         self._marker = None
+        self._submitted = None
+        self._interrupted = None
+        self._ended = None
 
     async def restore(self, binding):
         # A settings failure must neither lose a possible Fire nor authorize
         # stopping somebody else's effect. Off remains available.
         self._marker = _UNKNOWN
+        self._submitted = None
         try:
             record = await self.fixtures._load(_SETTING)
             if record == {}:
@@ -122,11 +126,46 @@ class GradientEffect:
         await self._record(binding, False)
         self._marker = None
 
+    def interrupted(self, binding):
+        """A contrary live reading vetoes the submitted cue even after cleanup."""
+        return binding is not None and self.fixtures._link is binding and self._interrupted is binding
+
+    def _continuing(self, binding, row):
+        # A restored marker or an attempted release can only authorize cleanup.
+        # A different level, Off or a foreign effect breaks local continuity.
+        if self._marker is not binding:
+            return False
+        request = self._submitted
+        if status(row) == "no_effect" or foreign_effect(row):
+            # The watchdog may run after someone else has started Fire again.
+            # It may now retire our marker, but must not stop that new effect.
+            self._ended = self._interrupted = binding
+        if not request or request[0] is not binding:
+            return False
+        if status(row) == "fire" and start_capable(row) and _matches_level(row, request[1]):
+            return True
+        # A conflicting reading can veto renewal, but cannot prove that
+        # cleanup is complete. Only a verified end sets _ended above.
+        self._interrupted = binding
+        self._submitted = None
+        return False
+
+    def observe_handoff(self, binding, row):
+        # A palette or manual preflight can be the last valid observation
+        # before its own permission is revoked. Keep passive reads inert.
+        if self.fixtures._boundary.held_by_current_task:
+            self._continuing(binding, row)
+
     async def observed(self, binding, *, bri=None):
         try:
             item = await self.fixtures._target(binding)
-            if item and (bri is None or (start_capable(item.light) and _matches_level(item.light, bri))):
+            if item and bri is None:
+                self.observe_handoff(binding, item.light)
                 return status(item.light)
+            if item and self._continuing(binding, item.light) and _matches_level(item.light, bri):
+                return "fire"
+            if item and status(item.light) == "no_effect":
+                return "no_effect"
         except Exception:
             pass
         return None
@@ -146,17 +185,21 @@ class GradientEffect:
                     item = await self.fixtures._target(binding)
             else:
                 item = await self.fixtures._target(binding)
-            if not item or not current():
+            if not item:
                 return False
             row = item.light
             seen = status(row)
-            if bri is not None and not start_capable(row):
+            if not current() or (bri is not None and not start_capable(row)):
+                if bri is not None:
+                    self._continuing(binding, row)
                 return False
             level_ok = bri is None or _matches_level(row, bri)
             if seen == effect and level_ok:
                 return True
-            if (seen not in (effect, status(prior)) or row["on"]["on"] is not prior["on"]["on"]
+            if (attempt or seen not in (effect, status(prior)) or row["on"]["on"] is not prior["on"]["on"]
                     or (not level_ok and row["dimming"]["brightness"] != prior["dimming"]["brightness"])):
+                if bri is not None:
+                    self._continuing(binding, row)
                 return False
         return False
 
@@ -234,7 +277,13 @@ class GradientEffect:
             if self._marker is _UNKNOWN or (not start and not self.pending(binding)):
                 return False
             item = await registry._target(binding)
-            if not item or not current():
+            if not item:
+                return False
+            # A newer Desk report can revoke a write, never an observation
+            # against this exact enrollment. Include the level preflight and
+            # the watchdog's first live read, before either can clear a marker.
+            continuing = self._continuing(binding, item.light)
+            if not current():
                 return False
             actual = status(item.light)
             if dark_only and item.light["on"]["on"] is not False:
@@ -251,11 +300,11 @@ class GradientEffect:
                 item = await registry._target(binding)
                 if not item or status(item.light) != "no_effect" or not current():
                     return False
-            elif not start and (actual == "no_effect" or foreign_effect(item.light)):
+            elif not start and self._ended is binding:
                 # External takeover ends our obligation. No stop is sent.
                 # A later automatic write still needs verified no_effect.
                 return await self._record(binding, False) and current()
-            elif actual != "fire":
+            elif (start and not continuing) or actual != "fire":
                 return False
 
             payload = _command(item.light, effect)
@@ -271,6 +320,9 @@ class GradientEffect:
                     or (start and accept() is None)):
                 return False
             reserved = False  # Submission can now have physical consequences.
+            if start:
+                self._ended = self._interrupted = None
+            self._submitted = (binding, bri) if start else None
             reply = await client.put(f"/light/{binding.resource_id}", json=payload)
             if (reply.status_code != 200 or not _write_acknowledged(reply.json(), binding.resource_id, "light")
                     or not current()):

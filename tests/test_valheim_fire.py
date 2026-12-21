@@ -142,6 +142,13 @@ def _posts(monkeypatch, events, frames=None, *, final_delay=0):
     monkeypatch.setattr(agent, "_MEDIA_SESSION_PROBE", Mock(browser_playback_status=lambda *_: None))
     monkeypatch.setattr(agent, "_HAS_KMEANS", False)
     monkeypatch.setattr(agent, "stage", lambda _: None)
+    # Script consecutive regular observations here. The scheduled crop and
+    # split waits have their own tests with a per-capture clock.
+    def regular_wait(sct, stop, previous):
+        stop.wait(agent.CAPTURE_INTERVAL)
+        return previous
+
+    monkeypatch.setattr(agent, "_wait_for_desk_sample", regular_wait)
     monkeypatch.setattr(agent, "_wait_for_backoff", lambda *_: wait(agent.CAPTURE_INTERVAL))
     monkeypatch.setattr(agent.mss, "mss", lambda: Mock(monitors=[None, {"left": 0, "top": 0}]))
     monkeypatch.setattr(agent.httpx, "Client", lambda **_: Mock(post=post))
@@ -188,13 +195,13 @@ def test_no_persistence_across_interruption(monkeypatch, event):
 
 
 @pytest.mark.parametrize("scene", [_fire, _dark_fire])
-def test_fixed_flame_can_lose_its_core_once_after_confirmation(monkeypatch, scene):
-    radii = [19, 6, 0, 6, 2, 6, 19, 0, 0, 6, 19]
+def test_fixed_flame_can_lose_its_core_twice_after_confirmation(monkeypatch, scene):
+    radii = [19, 6, 0, 6, 2, 6, 19, 0, 0, 6, 19, 0, 0, 0, 6, 19]
     frames = [_vary_core(scene, r) for r in radii] + [_scene()]
     assert [has_valheim_fire(frame) for frame in frames[:-1]] == [r >= 6 for r in radii]
     calls = _posts(monkeypatch, ["fire"] * len(frames), frames)
     desk = [item["desk_frame"] for item in calls]
-    assert [i for i, f in enumerate(desk) if "valheim_fire" in f] == [1, 2, 3, 4, 5, 6, 7, 10]
+    assert [i for i, f in enumerate(desk) if "valheim_fire" in f] == [*range(1, 13), 15]
     for frame, data in zip(frames, desk):
         if "valheim_fire" in data:
             assert data["valheim_fire"] is True

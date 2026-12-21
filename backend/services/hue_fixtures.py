@@ -314,6 +314,7 @@ class HueFixtures:
             item = await self._target(binding)
             if not item:
                 return None
+            self._fire.observe_handoff(binding, item.light)
             state = observed(item.light)
             return {
                 "id": binding.light_id, "light_id": binding.light_id, "reachable": True,
@@ -324,6 +325,9 @@ class HueFixtures:
 
     def gradient_effect_pending(self, binding: GradientBinding) -> bool:
         return self._fire.pending(binding)
+
+    def gradient_effect_interrupted(self, binding: GradientBinding) -> bool:
+        return self._fire.interrupted(binding)
 
     async def gradient_effect_status(self, binding: GradientBinding, *, bri=None) -> str | None:
         return await self._fire.observed(binding, bri=bri)
@@ -354,6 +358,7 @@ class HueFixtures:
             item = await self._target(binding)
             if not item:
                 return False
+            self._fire.observe_handoff(binding, item.light)
             payload = clip_payload(state, item.light)
             off = state.get("on") is False
             if not off and self.gradient_effect_pending(binding):

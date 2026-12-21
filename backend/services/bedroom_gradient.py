@@ -281,6 +281,8 @@ class _DeskReceipt:
     activated: bool
     release_only: bool = False
     valheim_fire: bool = False
+    # Original frame time and requested level, never proof of a successful PUT.
+    native_request: tuple[float, int] | None = None
 
 
 @dataclass(eq=False)
@@ -296,6 +298,16 @@ class _Fixture:
     pending: object | None = None
     missed_activation: Callable | None = None
     fire_timer: asyncio.TimerHandle | None = None
+    fire_owner: tuple | None = None
+
+    @property
+    def stopped_fire_owner(self):
+        # Only a submitted Fire can be interrupted. Bind the veto to its
+        # original owner, not to the frame or timer which discovered the stop.
+        interrupted = getattr(self.adapter, "gradient_effect_interrupted", None)
+        if self.fire_owner is not None and callable(interrupted) and interrupted(self.binding) is True:
+            return self.fire_owner
+        return None
 
     def fire_pending(self):
         pending = getattr(self.adapter, "gradient_effect_pending", None)
@@ -998,26 +1010,39 @@ class BedroomGradient:
                 dedup = not away and not pending and prior_command == state
                 native = False
                 start = getattr(fixture.adapter, "set_gradient_effect", None)
-                if (pending and valheim_fire and previous and previous.valheim_fire
-                        and not previous.release_only and previous.command.get("effect") == "fire"
-                        and previous.command["bri"] == state["bri"]):
-                    # A moving bottom band must not continually restart the animation.
-                    observed = await fixture.adapter.gradient_effect_status(fixture.binding, bri=state["bri"])
+                if valheim_fire and fixture.stopped_fire_owner == desk[0]:
+                    return False
+                if pending and valheim_fire:
+                    # A durable cleanup marker is not permission to adopt Fire.
+                    # Require a later frame, the same live owner, and the exact
+                    # submitted level, including after an interrupted receipt.
+                    request = previous.native_request if previous is not None else None
+                    if request is None or desk[2] <= request[0] or not callable(start):
+                        return False
+                    cutoff = request[0] + SCREEN_SYNC_FRESH_SECONDS
+                    guard.conflict_not_after = min(guard.conflict_not_after, cutoff)
                     if not current():
                         return False
-                    native = dedup = observed == "fire"
+                    observed = await fixture.adapter.gradient_effect_status(fixture.binding, bri=request[1])
+                    if observed != "fire" or not current() or not fixture.fire_pending():
+                        return False
+                    # Only an actual target change needs another guarded PUT.
+                    native = dedup = request[1] == state["bri"]
                 ack = False
+                submitted = False
 
                 async def send():
-                    nonlocal ack, native
-                    if valheim_fire and not pending and callable(start):
+                    nonlocal ack, native, submitted
+                    if valheim_fire and callable(start):
                         try:
                             native = ack = await start(fixture.binding, "fire", bri=state["bri"])
                         finally:
-                            if fixture.fire_pending():
+                            submitted = accepted and fixture.fire_pending()
+                            if submitted:
+                                fixture.fire_owner = desk[0]
                                 self._watch_fire(fixture, desk[2])
-                        # Only a preflight refusal can fall back on this frame.
-                        if accepted or fixture.fire_pending() or not current():
+                        # Never release a continuing Fire to a static fallback.
+                        if pending or accepted or fixture.fire_pending() or not current():
                             return ack
                     ack = await fixture.set_light(lid, state)
                     return ack
@@ -1031,17 +1056,23 @@ class BedroomGradient:
                     with authority.publication_gate():
                         if not authority._valid_raw(lease) or (guard is not None and not guard.current()):
                             return False
-                        if not dedup:
-                            if native:
+                        if native:
+                            # A fresh verified observation can repair an empty
+                            # cache. It is not another physical mutation.
+                            if not dedup or prior_command is None:
                                 fixture.last_command = {"bri": state["bri"], "effect": "fire"}
-                            else:
-                                fixture.last_command = None if away else state
+                        elif not dedup:
+                            fixture.last_command = None if away else state
+                        if not dedup:
                             authority.invalidate([lid], intent=False)
                         self._desk = None
                         if desk is not None:
+                            if desk[2] is not None and not valheim_fire:
+                                fixture.fire_owner = None
                             self._desk = _DeskReceipt(
                                 *desk, fixture.last_command, authority.issue("bedroom_gradient_return", [lid]),
                                 valheim_fire=valheim_fire,
+                                native_request=(desk[2], state["bri"]) if native else None,
                                 activated=state.get("on") is True or (
                                     previous is not None and previous.activated
                                 ),
@@ -1086,6 +1117,7 @@ class BedroomGradient:
                                         end = desk[2]
                                     self._desk = replace(
                                         previous, release_only=True, frame_at=end,
+                                        native_request=(desk[2], state["bri"]) if submitted else None,
                                         command={"bri": min(previous.command["bri"], state["bri"])},
                                     )
                                 elif desk is not None and state.get("on") is True and ack is True:
