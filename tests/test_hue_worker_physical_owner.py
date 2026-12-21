@@ -53,7 +53,7 @@ def fixture_modules():
     for filename, names in (
         ('automation_constants', {'PHYSICAL_CONTEXT_OBSERVATION_FRESH_SECONDS',
          'PHYSICAL_CONTEXT_PRESENCE_LOSS_SECONDS', 'SOURCE_STALE_SECONDS'}),
-        ('presence_fusion', {'FUTURE_SKEW_TOLERANCE_S',
+        ('presence_fusion', {'FUTURE_SKEW_TOLERANCE_S', 'DEFAULT_FRESHNESS_S',
          'STRONG_PRESENCE_FRESHNESS_S', 'LATITUDE_STRONG_FACE_THRESHOLD'}),
     ):
         tree = ast.parse((ROOT / 'backend/services' / (filename + '.py')).read_text(encoding='utf-8'))
@@ -68,7 +68,7 @@ def fixture_modules():
     sys.modules[presence.__name__] = presence
     selected('presence_fusion', {'PresenceReading': None, 'PresenceFusion': {
         'on_observation', 'invalidate_source', 'get_source_reading', 'physical_source_acceptance_gate',
-        '_is_at_desk', '_is_strongly_present'}}, presence.__dict__)
+        '_is_at_desk', '_is_strongly_present', '_latest_zone_at', '_fresh'}}, presence.__dict__)
     sys.modules[presence.__name__] = presence
     for name in ('lighting_authority', 'lighting_transition_boundary', 'circuit_breaker', 'hue_service'):
         fullname = 'backend.services.' + name

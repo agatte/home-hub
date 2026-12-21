@@ -272,7 +272,7 @@ class PresenceFusion:
             # Loss of localization (including source invalidation) is not a move.
             # Only remember a positive fused location, never a stale observation.
             if reading_is_strong and reading.source in ("desktop", "latitude"):
-                previous = self._glass_location_at
+                previous = getattr(self, "_glass_location_at", None)
                 if (previous is None or reading.captured_at >= previous
                         or (previous - now).total_seconds() > FUTURE_SKEW_TOLERANCE_S):
                     zone = self._latest_zone_at(STRONG_PRESENCE_FRESHNESS_S, now=now)
