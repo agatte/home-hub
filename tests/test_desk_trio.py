@@ -93,6 +93,9 @@ async def test_active_trio(desk_fill_rig, clip_light, mode, period, fire):
         cmd = adapter.calls[-1][1]
         assert "on" not in cmd
         if fire:
+            if period == "day":
+                assert hue.last_for("2")["bri"] == 208
+                assert hue.last_for("5")["bri"] == 56
             projected = clip_payload(cmd, clip_light)
             assert projected.keys() == {"gradient", "dimming", "dynamics"}
             # CLIP reports a percentage rounded to hundredths after Hue's
