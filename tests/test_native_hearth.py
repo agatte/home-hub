@@ -35,7 +35,7 @@ async def send(r, flame=True):
     payload = deepcopy(monitor.SAMPLE)
     if flame:
         payload["desk_frame"]["valheim_fire"] = True
-    return (await monitor._send(r, payload))["gradient_applied"]
+    return (await monitor._send(r, payload)).get("gradient_applied", False)
 
 
 @pytest.mark.parametrize("period,level", [
@@ -98,5 +98,51 @@ async def test_manual_off_wins_over_fire(rig):
         lamp.fixture.binding, {"on": False}, context_valid=lambda: True,
     )
     assert rig.calls[1][1]["on"] == {"on": False}
+    writes = len(rig.calls)
     assert not await send(rig)
+    assert len(rig.calls) == writes
     assert all("on" not in data or not data["on"]["on"] for _, data in rig.calls)
+
+
+@pytest.mark.parametrize("change", ["scene", "lost_ack", "mismatch"])
+async def test_incomplete_start_has_cleanup_but_no_color_replay(rig, change):
+    lamp = await setup(rig)
+    apply = rig.on_write
+
+    async def interrupt():
+        await apply()
+        if change == "scene":
+            rig.engine._active_scene_override_key = "new"
+        elif change == "lost_ack":
+            rig.result = (200, {"data": [], "errors": []})
+        else:
+            rig.primary["dimming"]["brightness"] = 6
+
+    rig.on_write = interrupt
+    assert not await send(rig)
+    assert len(rig.calls) == 1 and "effects" in rig.calls[0][1]
+    assert lamp.fixture.fire_pending()
+    rig.result = rig.on_write = None
+    rig.on_write = apply
+    await lamp._end_fire(lamp.fixture, lamp.fixture.fire_timer)
+    assert rig.calls[-1][1] == {"effects": {"effect": "no_effect"}}
+    assert not lamp.fixture.fire_pending()
+
+
+async def test_active_effect_is_not_restarted_after_owner_turns_off(rig):
+    lamp = await setup(rig)
+    assert await send(rig)
+    rig.primary["on"]["on"] = False
+    await send(rig)
+    assert all("on" not in data for _, data in rig.calls)
+    assert not rig.primary["on"]["on"]
+    assert len([1 for _, data in rig.calls if data.get("effects", {}).get("effect") == "fire"]) == 1
+    assert lamp.fixture is not None
+
+
+async def test_external_effect_not_claimed_or_cleared(rig):
+    lamp = await setup(rig)
+    rig.primary["effects"]["status"] = "fire"
+    assert not await send(rig)
+    assert not lamp.fixture.fire_pending()
+    assert not rig.calls
