@@ -25,8 +25,8 @@ class LightingAcceptanceReceipt:
 class DeskAcceptanceGuard:
     """Raw, callback-free V1 commit, separate from loop policy evaluation.
 
-    Conservatively rejects any source publication since planning, including
-    conflicting-source ABA. The original deadline is never renewed.
+    Source publications revoke the snapshot. Only a gradient frame copy may
+    pin one strictly newer Desk confirmation. Deadlines never renew.
     """
 
     def __init__(self, engine, presence, monotonic_deadline, *,
@@ -62,6 +62,31 @@ class DeskAcceptanceGuard:
                 "_override_mode", "_mode_source_key", "_enabled", "_away_hold",
                 "_host_return_hold", "_external_off_detected")),
         )
+
+    def pin_frame_refresh(self, origin, desktop):
+        """Re-pin a bounded gradient frame copy to one reviewed Desktop successor.
+
+        Always compare with the immutable original, including all other sources
+        and owner generations. A second observation could hide an interruption.
+        """
+        if (self is origin or origin is None or origin.snapshot is None
+                or self.gate is None or self.gate is not origin.gate
+                or self.presence is not origin.presence or self.engine is not origin.engine):
+            return False
+        readings, generations, *owner = origin.snapshot
+        expected = (
+            tuple((k, id(desktop) if k == "desktop" else v) for k, v in readings),
+            tuple((k, v + 1 if k == "desktop" else v) for k, v in generations),
+            *owner,
+        )
+        with self.gate:
+            if (self.presence["_readings"].get("desktop") is not desktop
+                    or self._snapshot() != expected):
+                return False
+            # The copy keeps its stricter original deadlines. Dispatch and ACK
+            # still require this exact snapshot under the normal source gate.
+            self.snapshot = expected
+            return True
 
     def with_lux(self, channel, snapshot):
         """Derive an L2-only receipt without changing the whole-mode guard."""

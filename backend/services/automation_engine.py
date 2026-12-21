@@ -6274,14 +6274,18 @@ class AutomationEngine:
         from time import monotonic as native_monotonic
         capture_monotonic = native_monotonic()
         now = self._now()
+
+        def confirms_desk(reading, at):
+            return (
+                reading is not None and reading.source == "desktop"
+                and reading.face_present is True and reading.zone == "desk"
+                and reading.detection_source in {None, "face"}
+                and -2.0 <= self._physical_context_reading_age(reading, at)
+                <= PHYSICAL_CONTEXT_OBSERVATION_FRESH_SECONDS
+            )
+
         desktop = self._physical_context_source_reading("desktop")
-        qualified = bool(
-            desktop is not None and desktop.source == "desktop"
-            and desktop.face_present is True and desktop.zone == "desk"
-            and desktop.detection_source in {None, "face"}
-            and -2.0 <= self._physical_context_reading_age(desktop, now)
-            <= PHYSICAL_CONTEXT_OBSERVATION_FRESH_SECONDS
-        )
+        qualified = confirms_desk(desktop, now)
         # Only raw owner publication is synchronized here. Clock sampling and
         # loop-only effective-mode/process policy stay outside the source gate.
         from contextlib import nullcontext
@@ -6303,14 +6307,28 @@ class AutomationEngine:
 
         origin = (self._mode_transition_revision, self.effective_mode)
 
-        def valid():
+        def same_desk(current_now, frame_guard):
+            current = self._physical_context_source_reading("desktop")
+            if frame_guard is None:
+                return current is desktop
+            # Only a power-free content frame may follow a continuing face.
+            # Never use a replacement to extend the original wall-clock bound.
+            return self._presence_fusion is presence and (
+                current is desktop or (
+                    confirms_desk(current, current_now)
+                    and current.captured_at > desktop.captured_at
+                    and frame_guard.pin_frame_refresh(original_guard, current)
+                )
+            )
+
+        def valid(*, frame_guard=None):
             current_now = self._now()
             return bool(
                 qualified and current_now <= deadline
                 and origin == (self._mode_transition_revision, self.effective_mode)
                 and self.__dict__.get("_desk_owner_generation", 0) == desk_owner_generation
                 and (not owns_desk or self._desk_activity_owner is desk_owner)
-                and self._physical_context_source_reading("desktop") is desktop
+                and same_desk(current_now, frame_guard)
                 and (self._manual_comfort_physical_ok() if manual_comfort else
                      self._resolve_desk_process_authority(
                          current_now, DeskAuthorityState(),
@@ -6337,11 +6355,12 @@ class AutomationEngine:
             conflict_not_after = capture_monotonic + max(
                 0.0, (latitude.captured_at - now).total_seconds() - 2.0,
             )
-        valid.acceptance_guard = DeskAcceptanceGuard(
+        original_guard = DeskAcceptanceGuard(
             self, presence, capture_monotonic + (deadline - now).total_seconds(),
             conflict_not_after=conflict_not_after,
             source_readings=(("desktop", desktop), ("latitude", latitude)),
         ) if presence is not None and qualified else None
+        valid.acceptance_guard = original_guard
         valid.effect_state = self.__dict__.get("_state")
 
         def effect_eligible(light_id, operation):

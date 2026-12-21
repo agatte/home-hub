@@ -583,7 +583,8 @@ class BedroomGradient:
                 accepted_at <= time.monotonic() < cutoff and fixture.pending is ticket
                 and owner == self._owner() and engine._get_time_period() == period
                 and bounds == _media_bounds(period, engine._mode_brightness.get(mode, 1.0), mode=mode)
-                and _trusted(context_valid) and physical() and self._frame_allowed(fixture, mode)
+                and _trusted(context_valid) and physical(frame_guard=guard)
+                and self._frame_allowed(fixture, mode)
                 and engine.validate_lighting_lease(lease, expected_mode=owner[3])
             )
 
