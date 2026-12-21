@@ -30,6 +30,30 @@ def _category(value, allowed):
     return value if isinstance(value, str) and value in allowed else None
 
 
+# Allowlist for both live and stored projections. A legacy boolean alone
+# cannot tell us why the physical check succeeded or failed.
+_DESK_REASONS = {
+    "qualified": True,
+    "presence_unavailable": None,
+    "desktop_missing": False,
+    "desktop_not_fresh": False,
+    "desktop_no_face": False,
+    "desktop_person_only": False,
+    "desktop_unlocalized": False,
+    "desktop_other_zone": False,
+    "desktop_unqualified": False,
+    "fused_unconfirmed": False,
+    "zone_conflict": False,
+}
+
+
+def desk_reason(qualified, reason):
+    if (isinstance(reason, str) and reason in _DESK_REASONS
+            and _DESK_REASONS[reason] is qualified):
+        return reason
+    return None
+
+
 @dataclass
 class ScreenSample:
     """One desktop request. Its eventual result belongs only to that request."""
@@ -204,7 +228,7 @@ class DeskMonitor:
             return {"observed_at": observed_at.isoformat(), "age_s": round(age, 3),
                     "fresh": 0 <= age < _HUE_INTERVAL, **lamps}
 
-    def snapshot(self, engine, qualified, hue):
+    def snapshot(self, engine, qualified, hue, reason=None):
         # ProcessObservation is the detector's report, independently of
         # which activity the engine accepted or the schedule is rendering.
         observation = engine._last_process_observation_by_device.get("desktop")
@@ -226,7 +250,8 @@ class DeskMonitor:
         return {
             "room": {"mode": _category(engine.effective_mode, _MODES),
                      "source": "schedule" if scheduled else _category(engine.effective_source, _SOURCES)},
-            "desk": {"mode": _category(media, _MODES), "qualified": qualified},
+            "desk": {"mode": _category(media, _MODES), "qualified": qualified,
+                     "reason": desk_reason(qualified, reason)},
             "desktop": {
                 "candidate": _category(observation.candidate_mode, _MODES) if observation else None,
                 "pending": _category(observation.pending_mode, _MODES) if observation else None,

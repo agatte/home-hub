@@ -72,7 +72,8 @@ def _project(data):
         "room": {"mode": kind(room["mode"], modes),
                  "source": kind(room["source"], desk_monitor._SOURCES | {"schedule"})},
         "desk": {"mode": kind(desk["mode"], modes),
-                 "qualified": desk["qualified"] if type(desk["qualified"]) is bool else None},
+                 "qualified": desk["qualified"] if type(desk["qualified"]) is bool else None,
+                 "reason": desk_monitor.desk_reason(desk["qualified"], desk.get("reason"))},
         "desktop": {
             "candidate": kind(pc["candidate"], modes),
             "pending": kind(pc["pending"], modes),
@@ -117,7 +118,7 @@ class DeskHistory:
 
     async def sample(self, state) -> dict:
         """Current #722 snapshot only. Share its rate limit, never start a second Hue poll."""
-        from backend.api.routes.automation import _qualified_desktop_desk
+        from backend.api.routes.automation import _desktop_desk_status
 
         try:
             engine = state.automation
@@ -128,8 +129,8 @@ class DeskHistory:
             hue = await monitor.read_hue(state)
             self._check(engine)
             presence = getattr(state, "presence", None)
-            qualified = _qualified_desktop_desk(presence) if presence is not None else None
-            payload = _project(monitor.snapshot(engine, qualified, hue))
+            qualified, reason = _desktop_desk_status(presence)
+            payload = _project(monitor.snapshot(engine, qualified, hue, reason))
             return {"captured_at": _stamp(_now()), **payload}
         except Exception:
             raise DeskHistoryUnavailable from None

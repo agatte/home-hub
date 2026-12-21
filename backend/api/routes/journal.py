@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from backend.api.auth import TUNNEL_ORIGIN_HEADER, require_api_key
 from backend.api.owner_session import valid_same_origin_owner_read
 from backend.services.automation_constants import MODE_PRIORITY
+from backend.services.desk_monitor import desk_reason
 from backend.services.journal_history import read_history, TZ
 
 logger = logging.getLogger("home_hub.journal")
@@ -142,6 +143,7 @@ def _desk_sample(row: dict, start: datetime, end: datetime) -> dict:
         },
         "desk": {
             "qualified": qualified if type(qualified) is bool else None,
+            "reason": desk_reason(qualified, desk.get("reason")),
             "mode": tag(desk.get("mode"), _MODES) if qualified is True else None,
         },
         "desktop": {

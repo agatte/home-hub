@@ -60,7 +60,7 @@ async def test_sample_shares_monitor_and_keeps_actual_lamps_distinct_from_activi
     assert captured.tzinfo == UTC
     assert datetime.fromisoformat(sample["hue"]["observed_at"]) <= captured
     assert sample["room"] == live["room"] == {"mode": "gameday", "source": "schedule"}
-    assert sample["desk"] == live["desk"] == {"mode": "watching", "qualified": True}
+    assert sample["desk"] == live["desk"] == {"mode": "watching", "qualified": True, "reason": "qualified"}
     assert sample["desktop"]["pending"] == "gaming"
     assert sample["desktop"]["pending_age_s"] == 36
     assert sample["desktop"]["committed"] == "watching"
@@ -76,6 +76,41 @@ async def test_sample_shares_monitor_and_keeps_actual_lamps_distinct_from_activi
     assert await service.history(captured, captured + TICK, 1) == [sample]
     assert (len(rig.calls), len(rig.bulbs)) == before
     assert rig.v2.light_resources.await_count == reads + 1
+
+
+async def test_desktop_game_stays_fresh_across_physical_dropout(rig, store):
+    service, db = store
+    rig.engine._get_time_period = lambda now=None: "evening"
+    monitor._desk(rig)
+    await monitor._activity(rig, "gaming", foreground_kind="game", foreground="valheim.exe",
+                            candidate_mode="gaming")
+    assert (await monitor.read(rig))["desk"]["qualified"] is True
+    # A person without a localized face cannot authorize a media frame.
+    rig.app.state.presence.on_observation(monitor.PresenceReading(
+        "desktop", datetime.now(UTC), face_present=True, detection_source="segmenter",
+    ))
+    assert "gradient_applied" not in await monitor._send(rig)
+    before = len(rig.calls), len(rig.bulbs)
+    sample = await service.sample(rig.app.state)
+    live = await monitor.read(rig)
+    assert sample["desktop"]["committed"] == "gaming" and sample["desktop"]["fresh"]
+    assert sample["desktop"]["game"] == "valheim"
+    assert sample["screen"]["reason"] == "gradient_not_admitted"
+    assert sample["desk"] == live["desk"] == {
+        "mode": None, "qualified": False, "reason": "desktop_person_only",
+    }
+    service._record(rig.engine, sample)
+    at = datetime.fromisoformat(sample["captured_at"])
+    monitor._desk(rig)
+    assert (await monitor.read(rig))["desk"]["reason"] == "qualified"
+    assert (await service.history(at, at + TICK, 1))[0]["desk"] == sample["desk"]
+    legacy = {**sample, "desk": {"mode": None, "qualified": False}}
+    db.execute("UPDATE desk_samples SET snapshot=?", (json.dumps(legacy),))
+    db.commit()
+    assert (await service.history(at, at + TICK, 1))[0]["desk"] == {
+        "mode": None, "qualified": False, "reason": None,
+    }
+    assert (len(rig.calls), len(rig.bulbs)) == before
 
 
 async def test_partial_and_missing_observations_preserve_explicit_unknown(rig, store):
@@ -110,6 +145,7 @@ async def test_privacy_projection_on_capture_storage_and_read(
     state = rig.app.state
     raw = await service.sample(state)
     raw["room"].update(source="private URL", token="private token")
+    raw["desk"].update(reason="private reason")
     raw["desktop"].update(foreground=foreground, fresh=fresh, game=name, title="private window")
     raw["screen"].update(fresh=True, swatches=["#FFFF00", "private"], reason="private reason")
     raw["hue"]["gradient"].update(points=["private"], enrollment_id=rig.link)

@@ -222,6 +222,62 @@ async def test_relink_invalidates_cached_and_inflight_read_without_new_bridge_ca
     assert not rig.calls and not rig.bulbs
 
 
+@pytest.mark.parametrize("face,source,zone,age,expected,reason", [
+    (True, "face", "desk", 8, True, "qualified"),
+    (True, None, "desk", -2, True, "qualified"),
+    (True, "face", "desk", 8.000001, False, "desktop_not_fresh"),
+    (True, "face", "desk", -2.000001, False, "desktop_not_fresh"),
+    (False, None, "desk", 0, False, "desktop_no_face"),
+    (None, None, "desk", 0, False, "desktop_unqualified"),
+    (True, "segmenter", None, 0, False, "desktop_person_only"),
+    (True, "face", None, 0, False, "desktop_unlocalized"),
+    (True, None, None, 0, False, "desktop_unlocalized"),
+    (False, "pose", "bed", 0, False, "desktop_other_zone"),
+    (True, "pose", "desk", 0, False, "desktop_unqualified"),
+])
+def test_desk_reason_preserves_strict_qualification(monkeypatch, face, source, zone, age, expected, reason):
+    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    monkeypatch.setattr(automation, "datetime", SimpleNamespace(now=lambda tz: now))
+    presence = PresenceFusion(clock=SimpleNamespace(utc_now=lambda: now))
+    presence.on_observation(PresenceReading(
+        "desktop", now - timedelta(seconds=age), face_present=face,
+        detection_source=source, zone=zone,
+    ))
+    qualified, label = automation._desktop_desk_status(presence)
+    assert qualified is expected and label == reason
+    assert desk_monitor.desk_reason(qualified, label) == reason
+    assert automation._qualified_desktop_desk(presence) is expected
+
+
+@pytest.mark.parametrize("offset,expected", [(-1, False), (1, False), (-9, True)])
+def test_desk_reason_distinguishes_conflict_even_if_desktop_is_newer(offset, expected):
+    now = datetime.now(timezone.utc)
+    presence = PresenceFusion()
+    presence.on_observation(PresenceReading(
+        "desktop", now, face_present=True, detection_source="face", zone="desk",
+    ))
+    presence.on_observation(PresenceReading(
+        "latitude", now + timedelta(seconds=offset), face_present=True,
+        detection_source="yolo", zone="couch",
+    ))
+    assert automation._desktop_desk_status(presence) == (
+        expected, "qualified" if expected else "zone_conflict",
+    )
+    assert automation._qualified_desktop_desk(presence) is expected
+
+
+async def test_desk_reader_unavailable_is_distinct_from_missing_observation(rig):
+    assert (await read(rig))["desk"] == {
+        "qualified": False, "mode": None, "reason": "desktop_missing",
+    }
+    rig.app.state.presence = None
+    assert (await read(rig))["desk"] == {
+        "qualified": None, "mode": None, "reason": "presence_unavailable",
+    }
+    assert not automation._qualified_desktop_desk(None)
+    assert not rig.calls and not rig.bulbs
+
+
 def _desk(r):
     r.app.state.presence.on_observation(PresenceReading(
         "desktop", datetime.now(timezone.utc), face_present=True,
@@ -257,7 +313,7 @@ async def test_game_day_distinguishes_pending_game_mismatched_frame_and_current_
     assert (len(r.calls), len(r.bulbs)) == before
     assert "private" not in str(status)
     assert status["room"] == {"mode": "gameday", "source": "schedule"}
-    assert status["desk"] == {"mode": "watching", "qualified": True}
+    assert status["desk"] == {"mode": "watching", "qualified": True, "reason": "qualified"}
     desktop = status["desktop"]
     assert desktop["foreground"] == "game"
     assert desktop["pending"] == desktop["candidate"] == "gaming"
