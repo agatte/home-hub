@@ -7144,6 +7144,33 @@ class TestDeskFixtureComfortIntegration:
             observe("desk")
             assert await level() == cap
 
+    @pytest.mark.parametrize("away", ["bed", "couch"])
+    async def test_glass_glare_move_supersedes_recent_desk(self, engine, away):
+        presence = engine._presence_fusion = PresenceFusion()
+        now = datetime.now(timezone.utc)
+
+        def observe(source, zone, age):
+            presence.on_observation(PresenceReading(
+                source=source, captured_at=now - timedelta(seconds=age),
+                face_present=zone in ("desk", "couch"), face_confidence=0.95 if zone else 0,
+                detection_source="pose" if zone == "bed" else "face", zone=zone, posture=None,
+            ))
+
+        observe("desktop", "desk", 6)
+        source = "desktop" if away == "bed" else "latitude"
+        observe(source, away, 4)
+        observe(source, None, 3)
+        if away == "couch":
+            # The desktop report is newer for its source but predates the move.
+            observe("desktop", "desk", 5)
+            observe("desktop", None, 1)
+        assert presence.latest_zone() is None
+        assert engine._fixture_comfort_zone() == "desk"  # original 30-second grace
+        assert engine._glass_ceiling_zone("gaming") is None
+        assert engine._glass_ceiling_zone("working") is None
+        observe("desktop", "desk", 0)
+        assert engine._glass_ceiling_zone("gaming") == "desk"
+
     async def test_glass_glare_only_limits_brightness_after_desk(self, engine):
         presence = engine._presence_fusion = PresenceFusion()
         now = datetime.now(timezone.utc)

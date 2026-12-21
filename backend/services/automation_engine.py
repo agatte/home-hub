@@ -3948,12 +3948,16 @@ class AutomationEngine:
 
     def _glass_ceiling_zone(self, mode: str) -> Optional[str]:
         """Only for L5 brightness. Never confer physical or screen authority."""
-        zone = self._fixture_comfort_zone()
-        if zone is None and mode in ("gaming", "working"):
+        if mode in ("gaming", "working"):
             retain = getattr(self._presence_fusion, "retain_desk_glass_cap", None)
-            if callable(retain) and retain() is True:
-                return "desk"
-        return zone
+            limit = retain() if callable(retain) else None
+            if isinstance(limit, bool):
+                # A confirmed move also supersedes the old 30-second Desk grace.
+                if limit:
+                    return "desk"
+                # Never remove a ceiling on a currently localized Desk.
+                return self._current_zone_posture()[0]
+        return self._fixture_comfort_zone()
 
     def _fixture_comfort_zone(self) -> Optional[str]:
         """Physical zone for fixture ceilings, resilient to brief Desk dropouts.
