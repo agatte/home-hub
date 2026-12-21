@@ -8250,6 +8250,7 @@ class AutomationEngine:
                     await asyncio.sleep(60)
                     continue
 
+                self._bedroom_gradient.recover_fire()
                 apply_mode = self._capture_mode_apply()
                 now = datetime.now(tz=TZ)
                 self._capture_navigation_evaluation("engine_tick")

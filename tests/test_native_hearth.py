@@ -146,3 +146,50 @@ async def test_external_effect_not_claimed_or_cleared(rig):
     assert not await send(rig)
     assert not lamp.fixture.fire_pending()
     assert not rig.calls
+
+
+async def test_disconnect_during_stop_recovers_only_same_pending_fire(rig):
+    lamp = await setup(rig)
+    assert await send(rig)
+    fixture = lamp.fixture
+    timer = fixture.fire_timer
+    rig.v2._connected = False
+    await lamp._end_fire(fixture, timer, (10, 30, 60))
+    assert len(rig.calls) == 1 and fixture.fire_timer is not timer
+    rig.v2._connected = True
+    await lamp._end_fire(fixture, fixture.fire_timer, (30, 60))
+    assert rig.calls[-1][1] == {"effects": {"effect": "no_effect"}}
+    assert not fixture.fire_pending()
+
+
+async def test_recovered_enrollment_only_releases_after_new_check(rig):
+    lamp = await setup(rig)
+    assert await send(rig)
+    lamp.close()
+    await rig.engine.close()
+    await rig.boot()
+    lamp = rig.engine._bedroom_gradient
+    try:
+        assert lamp.fixture.fire_pending()
+        assert lamp.fixture.fire_timer is None
+        lamp.recover_fire()
+        timer = lamp.fixture.fire_timer
+        assert timer is not None and len(rig.calls) == 1
+        lamp.recover_fire()
+        assert lamp.fixture.fire_timer is timer
+        await lamp._end_fire(lamp.fixture, timer)
+        assert rig.calls[-1][1] == {"effects": {"effect": "no_effect"}}
+        assert not lamp.fixture.fire_pending()
+    finally:
+        await rig.engine.close()
+
+
+@pytest.mark.parametrize("state", ["candle", "conflict"])
+async def test_no_automatic_fallback_over_external_effect(rig, state):
+    lamp = await setup(rig)
+    if state == "conflict":
+        rig.primary["effects_v2"] = {"status": {"effect": "fire"}}
+    else:
+        rig.primary["effects"]["status"] = state
+    assert not await send(rig)
+    assert not rig.calls and not lamp.fixture.fire_pending()

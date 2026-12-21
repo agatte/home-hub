@@ -667,7 +667,16 @@ class BedroomGradient:
         submit.support_guard = copy(guard)
         return submit
 
+    def recover_fire(self):
+        """Schedule one bounded cleanup sequence for a restored obligation."""
+        fixture = self.fixture
+        if fixture and fixture.fire_timer is None and fixture.fire_pending():
+            self._schedule_stop(fixture, 10)
+
     def _watch_fire(self, fixture, frame_at):
+        self._schedule_stop(fixture, max(0, frame_at + SCREEN_SYNC_FRESH_SECONDS - time.monotonic()))
+
+    def _schedule_stop(self, fixture, delay, remaining=(10, 30, 60)):
         # Cleanup survives a lost ACK, lease replacement or a stale room plan.
         # It can only stop this exact enrollment's marked effect, never set
         # color or power. An older timer must not end a newer confirmation.
@@ -677,15 +686,14 @@ class BedroomGradient:
         def expire():
             if fixture is not self.fixture or fixture.fire_timer is not timer:
                 return
-            task = asyncio.create_task(self._end_fire(fixture, timer))
+            task = asyncio.create_task(self._end_fire(fixture, timer, remaining))
             self._releases.add(task)
             task.add_done_callback(self._releases.discard)
 
-        delay = max(0, frame_at + SCREEN_SYNC_FRESH_SECONDS - time.monotonic())
         timer = asyncio.get_running_loop().call_later(delay, expire, context=Context())
         fixture.fire_timer = timer
 
-    async def _end_fire(self, fixture, timer):
+    async def _end_fire(self, fixture, timer, remaining=()):
         def current():
             return (fixture is self.fixture and fixture.fire_timer is timer
                     and fixture.connected and not self.boundary.authority._closed
@@ -699,6 +707,13 @@ class BedroomGradient:
                     logger.warning("Bedroom Gradient effect release unconfirmed")
         except Exception:
             logger.warning("Bedroom Gradient effect release unavailable")
+        finally:
+            # Re-observe only our marker and live status. No replay of a saved
+            # start, stop, power or color payload. An outage can outlast us.
+            if (remaining and fixture is self.fixture and fixture.fire_timer is timer
+                    and fixture.fire_pending() and not self.boundary.authority._closed
+                    and not self.is_manual(fixture.binding)):
+                self._schedule_stop(fixture, remaining[0], remaining[1:])
 
     def _arm(self, delay):
         if self._timer is not None:
