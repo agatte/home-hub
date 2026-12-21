@@ -197,7 +197,7 @@ def _palette(bands, capacity, bounds, prior, *, gaming=False):
 
 
 # Nominal gradient brightness in Hue units, before owner dimming.
-_HEARTH_LEVELS = {"day": 229, "evening": 190, "night": 152, "late_night": 114}
+_HEARTH_LEVELS = {"day": 254, "evening": 241, "night": 229, "late_night": 216}
 
 
 def _hearth_palette(bands, capacity, multiplier, period):

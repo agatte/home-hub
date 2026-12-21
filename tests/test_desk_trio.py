@@ -14,7 +14,7 @@ from tests import test_screen_sync_route as fixtures
 
 desk_fill_rig = fixtures.desk_fill_rig
 clip_light = gradient_fixtures.light
-FIRE_PERCENT = {"day": 90, "evening": 75, "night": 60, "late_night": 45}
+FIRE_PERCENT = {"day": 100, "evening": 95, "night": 90, "late_night": 85}
 
 
 @pytest.mark.parametrize("period,percent", FIRE_PERCENT.items())
@@ -97,7 +97,7 @@ async def test_active_trio(desk_fill_rig, clip_light, mode, period, fire):
             assert projected.keys() == {"gradient", "dimming", "dynamics"}
             # CLIP reports a percentage rounded to hundredths after Hue's
             # 254-step quantization. Check the actual transmitted values.
-            expected_pct = {"day": 90.16, "evening": 74.80, "night": 59.84, "late_night": 44.88}
+            expected_pct = {"day": 100.0, "evening": 94.88, "night": 90.16, "late_night": 85.04}
             assert projected["dimming"] == {"brightness": expected_pct[period]}
             assert cmd["transitiontime"] == 8
             assert len(cmd["gradient"]) == 5

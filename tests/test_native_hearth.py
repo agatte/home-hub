@@ -39,7 +39,7 @@ async def send(r, flame=True):
 
 
 @pytest.mark.parametrize("period,level", [
-    ("day", 90), ("evening", 75), ("night", 60), ("late_night", 45),
+    ("day", 100), ("evening", 95), ("night", 90), ("late_night", 85),
 ])
 async def test_native_fire_then_ordinary_scene(rig, period, level):
     r = rig
