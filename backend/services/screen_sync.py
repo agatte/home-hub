@@ -1440,7 +1440,7 @@ class ScreenSyncService:
             hue, sat, _ = colorsys.rgb_to_hsv(*(a + (b - a) * alpha for a, b in zip(old, new)))
         return {"hue": round(hue * 65535), "sat": round(sat * 254)}
 
-    # Keep daytime task lighting intact. Cap only tinted Gaming edges.
+    # Day caps the shade on all edges. Later periods cap tinted edges only.
     _FIRE_FILL_CAPS = {
         "day": {"2": 208},
         "evening": {"2": 170, "5": 41},
