@@ -1440,6 +1440,13 @@ class ScreenSyncService:
             hue, sat, _ = colorsys.rgb_to_hsv(*(a + (b - a) * alpha for a, b in zip(old, new)))
         return {"hue": round(hue * 65535), "sat": round(sat * 254)}
 
+    # Keep daytime task lighting intact. Cap only tinted Gaming edges.
+    _FIRE_FILL_CAPS = {
+        "evening": {"2": 170, "5": 41},
+        "night": {"2": 112, "5": 25},
+        "late_night": {"2": 80, "5": 20},
+    }
+
     async def _apply_desk_edge(
         self, light_id, edge, mode, period, source, ct, bri, *, valheim_fire: bool = False,
     ):
@@ -1464,11 +1471,11 @@ class ScreenSyncService:
                 if twilight is not None:
                     trim = round(trim * twilight)
             bri = min(bri, max(floor, bri - trim))
-            if valheim_fire is True and period == "night":
+            if valheim_fire is True and period in self._FIRE_FILL_CAPS:
                 # The accepted plan already includes the owner's multiplier.
                 # Cap the ordinary tint for this frame only, preserving both
                 # a lower dimmed target and any higher camera or fixture floor.
-                aim = 112 if light_id == "2" else 25
+                aim = self._FIRE_FILL_CAPS[period][light_id]
                 bri = min(bri, max(floor, aim))
         target = {"bri": bri, **(tint or {"ct": ct})}
         previous = self._last_sent_state.get(light_id)
@@ -1661,7 +1668,7 @@ class ScreenSyncService:
                 day/evening (L2 only — L5 is excluded); lifts the cap+floor
                 envelope on dim ambient. Defaults to 1.0 (no lift).
             desk_edge: Optional guarded periphery RGB for generic Gaming.
-            valheim_fire: Route-qualified night cue for an existing Gaming tint.
+            valheim_fire: Route-qualified fire cue for an existing Gaming tint.
             desk_diffuse_fill: Route-qualified physical Desk Watching only.
                 The route must retain its source/owner fence through dispatch;
                 this flag only changes L2's input floor within the resolved cap.

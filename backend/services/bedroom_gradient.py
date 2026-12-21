@@ -196,7 +196,11 @@ def _palette(bands, capacity, bounds, prior, *, gaming=False):
     return {"gradient": tuple(stops), "bri": level, "transitiontime": 15}
 
 
-def _hearth_palette(bands, capacity, multiplier):
+# Nominal gradient brightness in Hue units, before owner dimming.
+_HEARTH_LEVELS = {"day": 140, "evening": 114, "night": 97, "late_night": 66}
+
+
+def _hearth_palette(bands, capacity, multiplier, period):
     """Keep the bottom scene color and put ember-to-orange above the bezel."""
     bottom = _palette(bands, capacity, (1, 1), {}, gaming=True)["gradient"][0]
     # Native order runs from the desk up. Use a short Bridge fade instead
@@ -205,7 +209,7 @@ def _hearth_palette(bands, capacity, multiplier):
     count = min(5, capacity)
     return {
         "gradient": (bottom, *warm[5-count:]),
-        "bri": max(1, round(97 * min(1, max(0, multiplier)))),
+        "bri": max(1, round(_HEARTH_LEVELS[period] * min(1, max(0, multiplier)))),
         "transitiontime": 8,
     }
 
@@ -607,12 +611,12 @@ class BedroomGradient:
         bounds = _accent_bounds(period, multiplier, mode, highlight)
         prior = previous.command if not previous.release_only and previous.period == period else {}
         hearth = (
-            valheim_fire is True and period == "night"
+            valheim_fire is True and period in _HEARTH_LEVELS
             and mode == engine.current_mode == "gaming"
             and engine.current_game in (None, "valheim")
         )
         if hearth:
-            state = _hearth_palette(bands, fixture.binding.max_points, multiplier)
+            state = _hearth_palette(bands, fixture.binding.max_points, multiplier, period)
         else:
             # Release to the current picture on the first ordinary frame.
             state = _palette(bands, fixture.binding.max_points, bounds,
