@@ -6889,7 +6889,7 @@ class TestDeskFixtureComfortIntegration:
             )
         desk_lux.assert_not_called()
 
-    async def test_sticky_desk_expiry_recomposes_gaming_screen_sync_target(
+    async def test_sticky_desk_expiry_keeps_gaming_glass_ceiling(
         self, engine, mock_hue,
     ):
         presence = PresenceFusion()
@@ -6928,7 +6928,7 @@ class TestDeskFixtureComfortIntegration:
             await asyncio.wait_for(expiry_task, timeout=3)
 
         assert engine._fixture_comfort_expiry_task is None
-        assert sync._accepted_gaming_targets["5"]["bri"] > 90
+        assert sync._accepted_gaming_targets["5"]["bri"] == 56
 
     async def test_superseding_screen_sync_allows_steady_state_reconcile(
         self, engine, mock_hue,
@@ -7009,7 +7009,7 @@ class TestDeskFixtureComfortIntegration:
             await rearmed
 
         assert engine._fixture_comfort_expiry_task is None
-        assert mock_hue._lights["5"]["bri"] > 90
+        assert mock_hue._lights["5"]["bri"] == 56
 
     async def test_presence_source_invalidation_recomposes_manual_gaming(
         self, engine, mock_hue,
@@ -7035,7 +7035,7 @@ class TestDeskFixtureComfortIntegration:
         await task
 
         assert engine._fixture_comfort_expiry_task is None
-        assert mock_hue._lights["5"]["bri"] > 90
+        assert mock_hue._lights["5"]["bri"] == 56
 
     async def test_close_cancels_pending_fixture_comfort_expiry(
         self, engine,
@@ -7083,7 +7083,7 @@ class TestDeskFixtureComfortIntegration:
         assert presence.seconds_since_at_desk() is not None
         assert engine._fixture_comfort_zone() == "couch"
 
-    async def test_recent_desk_comfort_expires_before_reauthoring_gaming(
+    async def test_recent_desk_comfort_expires_but_glass_stays_capped_in_gaming(
         self, engine, mock_hue,
     ):
         presence = PresenceFusion()
@@ -7108,7 +7108,67 @@ class TestDeskFixtureComfortIntegration:
         engine._current_mode = "gaming"
         assert engine.effective_mode == "gaming"
         await engine._apply_mode("gaming", force_resend=True)
-        assert mock_hue._lights["5"]["bri"] > 90
+        assert mock_hue._lights["5"]["bri"] == 56
+
+    @pytest.mark.parametrize("mode,cap,room", [("gaming", 56, 180), ("working", 90, 220)])
+    async def test_glass_glare_unknown_then_confirmed_move(self, engine, mock_hue, mode, cap, room):
+        presence = engine._presence_fusion = PresenceFusion()
+        engine._current_mode = mode
+        engine._now = lambda: datetime(2026, 4, 13, 13, 0, tzinfo=TZ)
+        engine._get_time_period = lambda now=None: "day"
+
+        def observe(zone):
+            presence.on_observation(PresenceReading(
+                source="desktop", captured_at=datetime.now(timezone.utc),
+                face_present=zone == "desk", face_confidence=0.9 if zone == "desk" else 0.0,
+                detection_source="pose" if zone == "bed" else "face", zone=zone, posture=None,
+            ))
+
+        async def level():
+            await engine._apply_mode(mode, force_resend=True)
+            return mock_hue._lights["5"]["bri"]
+
+        assert await level() == room
+        observe("desk")
+        assert await level() == cap
+        observe(None)
+        with patch.object(presence, "seconds_since_at_desk", return_value=600):
+            assert presence.latest_zone() is None
+            assert not presence.is_at_desk_fresh()
+            assert await level() == cap
+            observe("bed")
+            assert presence.latest_zone() == "bed"
+            assert await level() == room
+            observe(None)
+            assert await level() == room
+            observe("desk")
+            assert await level() == cap
+
+    async def test_glass_glare_only_limits_brightness_after_desk(self, engine):
+        presence = engine._presence_fusion = PresenceFusion()
+        now = datetime.now(timezone.utc)
+
+        def observe(source, zone, confidence, age=0):
+            presence.on_observation(PresenceReading(
+                source=source, captured_at=now - timedelta(seconds=age),
+                face_present=bool(confidence), face_confidence=confidence,
+                detection_source="face", zone=zone, posture=None,
+            ))
+
+        observe("desktop", "desk", 0.95, 600)
+        assert not presence.retain_desk_glass_cap()
+        observe("desktop", "desk", 0.95)
+        observe("desktop", None, 0)
+        observe("latitude", "couch", 0.1)
+        with patch.object(presence, "seconds_since_at_desk", return_value=600):
+            assert engine._glass_ceiling_zone("working") == "desk"
+            assert engine._glass_ceiling_zone("gaming") == "desk"
+            assert engine._glass_ceiling_zone("general") is None
+            assert engine._current_zone_posture()[0] is None
+            observe("latitude", "couch", 0.95)
+            assert engine._glass_ceiling_zone("gaming") == "couch"
+            observe("latitude", None, 0)
+            assert engine._glass_ceiling_zone("gaming") is None
 
     async def test_social_direct_path_respects_desk_l5_ceiling(
         self, engine, mock_hue,

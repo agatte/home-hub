@@ -3946,6 +3946,15 @@ class AutomationEngine:
         return zone, posture
 
 
+    def _glass_ceiling_zone(self, mode: str) -> Optional[str]:
+        """Only for L5 brightness. Never confer physical or screen authority."""
+        zone = self._fixture_comfort_zone()
+        if zone is None and mode in ("gaming", "working"):
+            retain = getattr(self._presence_fusion, "retain_desk_glass_cap", None)
+            if callable(retain) and retain() is True:
+                return "desk"
+        return zone
+
     def _fixture_comfort_zone(self) -> Optional[str]:
         """Physical zone for fixture ceilings, resilient to brief Desk dropouts.
 
@@ -6201,7 +6210,7 @@ class AutomationEngine:
                 weather_adjust_condition,
             )
 
-        comfort_zone = self._fixture_comfort_zone()
+        comfort_zone = self._glass_ceiling_zone("working")
         state = apply_working_fixture_comfort(
             state,
             period=period,
@@ -7130,7 +7139,7 @@ class AutomationEngine:
                 state = self._compose_desk_camera_fill(
                     state, mode, period, now=now, desk_lift_guard=desk_lift_guard,
                 )
-                comfort_zone = self._fixture_comfort_zone()
+                comfort_zone = self._glass_ceiling_zone(mode)
                 state = _enforce_fixture_comfort_invariants(
                     state, mode, period, comfort_zone,
                 )
@@ -7901,7 +7910,7 @@ class AutomationEngine:
         drifted = self._functional_weather_brightness(drifted, mode, period)
         if mode not in WEATHER_SKIP_MODES:
             drifted = self._weather_adjust(drifted)
-        comfort_zone = self._fixture_comfort_zone()
+        comfort_zone = self._glass_ceiling_zone(mode)
         drifted = _enforce_fixture_comfort_invariants(
             drifted, mode, period, comfort_zone,
         )

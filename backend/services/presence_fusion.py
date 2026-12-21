@@ -125,6 +125,8 @@ class PresenceFusion:
         # falls out of the freshness window (lazily, in the getter).
         self._last_at_desk_source: Optional[str] = None
         self._last_at_desk_at: Optional[datetime] = None
+        # A dimming preference only. Never use this to infer attendance.
+        self._desk_glass_cap = False
         # Edge stamp for apartment-level physical reacquisition.  This is
         # intentionally global across sources: a desktop face appearing while
         # Latitude already confirms someone is present is not a return-home
@@ -265,6 +267,15 @@ class PresenceFusion:
                 self._last_strong_reacquisition_source = reading.source
                 self._last_strong_reacquisition_at = reading.captured_at
                 self._last_global_absence_observed_at = None
+
+            # Loss of localization (including source invalidation) is not a move.
+            # Only remember a positive fused location, never a stale observation.
+            if reading_is_strong and reading.source in ("desktop", "latitude"):
+                zone = self._latest_zone_at(STRONG_PRESENCE_FRESHNESS_S, now=now)
+                if zone == "desk":
+                    self._desk_glass_cap = True
+                elif zone in ("bed", "couch") and zone == reading.zone:
+                    self._desk_glass_cap = False
 
             if self._is_at_desk(reading):
                 self._last_at_desk_source = reading.source
@@ -470,6 +481,11 @@ class PresenceFusion:
                 if reading.zone is not None or reading.posture is not None:
                     return True
             return False
+
+    def retain_desk_glass_cap(self) -> bool:
+        """Whether to keep limiting glare while the physical zone is unknown."""
+        with self._physical_source_gate:
+            return self._desk_glass_cap
 
     def seconds_since_at_desk(self) -> Optional[float]:
         """Age (seconds) of the most recent at-desk confirmation, or None.
