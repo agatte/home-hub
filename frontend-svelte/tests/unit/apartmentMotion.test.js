@@ -339,3 +339,72 @@ describe('exact private frames in page memory', () => {
     expect(cache.bytes).toBe(0)
   })
 })
+
+describe('illustrated activity without display readings', () => {
+  function setup() {
+    const { player } = fakePlayer()
+    player.settled = rest
+    let now = 10000
+    const poll = scene => player.observe({}, now += 1500, scene)
+    const confirm = scene => { poll(scene); poll(scene) }
+    return { player, poll, confirm }
+  }
+
+  it('waits for the cold Rest plate before starting an activity pan', async () => {
+    const { player, confirm } = setup()
+    player.settled = null
+    confirm('desk')
+    expect(player.move).toBeNull()
+    await player.tick(100)
+    expect(player.move?.phase).toBe('desk-off')
+  })
+
+  it('pans once on arrival, ignores a brief gap and follows the latest stable scene after a turn', async () => {
+    const { player, poll, confirm } = setup()
+    poll('desk')
+    expect(player.move).toBeNull()
+    poll('desk')
+    const arrival = player.move
+    if (!arrival) throw new Error('Expected desk arrival')
+    expect(arrival.phase).toBe('desk-off')
+    poll('rest')
+    confirm('desk')
+    confirm('cinema')
+    expect(player.move).toBe(arrival)
+    arrival.lastSlot = 209
+    await player.tick(arrival.start + 7010)
+    expect(player.move?.phase).toBe('cinema-switch')
+    const turn = player.move
+    confirm('cinema')
+    expect(player.move).toBe(turn)
+    expect(player.power.readings).toEqual({})
+    expect(player.pending).toBeNull()
+  })
+
+  it('selects the reverse switch and returns to rest', () => {
+    const { player, confirm } = setup()
+    player.layout.tracks['desk-switch'] = player.layout.tracks['desk-off']
+    player.goal = player.settled = read(null, 'off', 'on', 9000)
+    confirm('desk')
+    expect(player.move?.phase).toBe('desk-switch')
+    player.move = null
+    player.settled = player.goal
+    confirm('rest')
+    expect(player.move).toMatchObject({ phase: 'rest-desk' })
+  })
+
+  it('uses stills in reduced motion and returns from preview to current activity', () => {
+    const { player, confirm } = setup()
+    player.setReduced(true)
+    confirm('cinema')
+    expect(player.goal.view).toBe('cinema')
+    player.beginPreview()
+    confirm('desk')
+    expect(player.goal.view).toBe('cinema')
+    player.stopPreview()
+    expect(player.goal.view).toBe('desk')
+    expect(player.move).toBeNull()
+    player.observe(evidence('off', 'on', 20000), 20000, 'desk')
+    expect(player.goal.view).toBe('cinema')
+  })
+})
