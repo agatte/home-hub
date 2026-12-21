@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import colorsys
+import math
+from typing import NamedTuple
+
 import numpy as np
 
 
@@ -80,6 +84,106 @@ def desk_palette(frame: np.ndarray | None) -> list[list[int]]:
     if np.max(abs(points[1::2] - (points[:4:2] + points[2::2]) / 2)) <= 8:
         return points[::2].tolist()
     return points.tolist()
+
+
+class Highlight(NamedTuple):
+    """One local candidate. No pixels or window metadata leave this calculation."""
+
+    rgb: tuple[int, int, int]
+    x: float
+    y: float
+
+    def matches(self, previous: Highlight) -> bool:
+        # Allow motion and exposure changes, not a cut to a different subject.
+        hue = colorsys.rgb_to_hsv(*self.rgb)[0]
+        other = colorsys.rgb_to_hsv(*previous.rgb)[0]
+        gap = abs(hue - other)
+        return (min(gap, 1 - gap) <= 1 / 12
+                and abs(self.x - previous.x) <= .18 and abs(self.y - previous.y) <= .20)
+
+
+def _highlight(picture: np.ndarray) -> Highlight | None:
+    """Find one compact, bright patch that stands out from the surrounding scene."""
+    try:
+        import cv2
+    except ImportError:
+        return None  # The ordinary palette, edges and Valheim cue remain available.
+
+    h, w = picture.shape[:2]
+    pixels = picture.astype(np.float32)
+    background = np.median(pixels.reshape(-1, 3), axis=0)
+    _, saturation, value = cv2.cvtColor(pixels / 255, cv2.COLOR_RGB2HSV).transpose(2, 0, 1)
+    contrast = np.minimum(1, np.linalg.norm(pixels - background, axis=2) / 140)
+    weight = saturation * value**1.6 * contrast
+    mask = ((value >= .52) & (saturation >= .28) & (weight > .16)).astype(np.uint8)
+    # Count coherent patches, not the accumulated area of scattered sparks.
+    _, labels, stats, centers = cv2.connectedComponentsWithStats(mask)
+    best = 0.0
+    result = None
+    sizes = stats[1:, cv2.CC_STAT_AREA]
+    for i in 1 + np.flatnonzero((sizes >= max(40, .004 * w * h)) & (sizes <= .30 * w * h)):
+        left, top, width, height, area = stats[i]
+        x, y = centers[i] / (w, h)
+        if (not .20 <= x <= .80 or not .16 <= y <= .84
+                or min(width, height) < 5 or width > 3 * height or height > 4 * width
+                or area < .25 * width * height):
+            continue
+        region = np.s_[top:top + height, left:left + width]
+        component = labels[region] == i
+        weights = weight[region][component]
+        score = float(weights.mean()) * min(1, area / 120)
+        if score <= max(.14, best):
+            continue
+        rgb = np.rint(np.average(pixels[region][component], axis=0, weights=weights)).astype(int)
+        if rgb.max() - rgb.min() < .25 * rgb.max():
+            continue
+        result = Highlight(tuple(rgb.tolist()), float(x), float(y))
+        best = score
+    return result
+
+
+def desk_accents(frame: np.ndarray) -> tuple[list[list[int]] | None, Highlight | None]:
+    """Sample the left/right atmosphere and local color from this same usable picture."""
+    sample = _grid(frame)
+    h, w = sample.shape[:2]
+    lit = sample.max(axis=2) > 12
+    y, x = _bar_width(lit.mean(axis=1)), _bar_width(lit.mean(axis=0))
+    picture = sample[y:h - y, x:w - x]
+    h, w = picture.shape[:2]
+    # Leave out the corners and outermost bezel. Trim isolated overlays.
+    margin, span = w // 32, max(1, w // 5)
+    middle = picture[h // 6:h - h // 6]
+    edges = []
+    for start in (margin, w - margin - span):
+        side = middle[:, start:start + span].reshape(-1, 3)
+        trim = len(side) // 6
+        bulk = np.sort(side, axis=0)[trim:len(side) - trim]
+        edges.append(np.rint(bulk.mean(axis=0)).astype(int).tolist())
+    return (edges if all(max(rgb) > 12 for rgb in edges) else None), _highlight(picture)
+
+
+def highlight_palette(bands: list[list[int]], rgb: tuple[int, int, int]) -> list[list[int]]:
+    """Project the local hue onto the upper stops at their existing dimmer inputs."""
+    colors = bands.copy()
+    target = 3 * rgb[0] + 6 * rgb[1] + rgb[2]
+    if target in {0, 2550}:
+        return colors
+    for i in range(max(1, len(bands) // 2)):
+        r, g, b = bands[i]
+        total = 3 * r + 6 * g + b
+        # Fade toward white at the top of the range instead of clipping channels.
+        if total <= target:
+            values = [c * total / target for c in rgb[:2]]
+        else:
+            values = [255 - (255 - c) * (2550 - total) / (2550 - target) for c in rgb[:2]]
+        red, green = map(round, values)
+        blue = total - 3 * red - 6 * green
+        if not 0 <= blue <= 255:
+            red, green = map(math.floor if blue < 0 else math.ceil, values)
+            blue = total - 3 * red - 6 * green
+        if 0 <= blue <= 255 and max(red, green, blue) >= 18:
+            colors[i] = [red, green, blue]
+    return colors
 
 
 def has_valheim_fire(frame: np.ndarray) -> bool:

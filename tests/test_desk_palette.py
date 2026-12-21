@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from backend.services.pc_agent.desk_palette import desk_palette
+from backend.services.pc_agent.desk_palette import desk_accents, desk_palette, highlight_palette
 
 
 def _bands(colors):
@@ -97,3 +97,48 @@ def test_sky_and_fire_can_survive_a_dark_center():
     colors = desk_palette(frame)
     assert colors[0][2] > colors[0][0]
     assert colors[-1][0] > colors[-1][2]
+
+
+@pytest.mark.parametrize("kind", ["hud", "bar", "white", "icon", "sparks", "flat", "broad"])
+def test_distinctive_object_rejects_controls_and_scattered_pixels(kind):
+    frame = np.full((90, 160, 3), (59, 84, 110), dtype=np.uint8)
+    region = {
+        "hud": np.s_[3:20, 5:30], "bar": np.s_[42:47, 30:125],
+        "white": np.s_[28:52, 43:69], "icon": np.s_[40:44, 70:74],
+        "sparks": np.s_[20:70:2, 45:115:2], "flat": np.s_[:, :],
+        "broad": np.s_[28:62, :],
+    }[kind]
+    frame[region] = (255, 255, 255) if kind == "white" else (242, 100, 7)
+    assert desk_accents(frame)[1] is None
+
+
+def test_compact_gold_patch_can_be_distinct_even_in_a_bright_neutral_scene():
+    frame = np.full((90, 160, 3), (138, 142, 128), dtype=np.uint8)
+    y, x = np.ogrid[:90, :160]
+    frame[((x - 50) / 6.5) ** 2 + ((y - 40) / 3.3) ** 2 < 1] = (225, 185, 100)
+    edges, color = desk_accents(frame)
+    assert edges == [[138, 142, 128]] * 2
+    assert color.rgb == (225, 185, 100)
+
+
+def test_desktop_edges_keep_left_right_order_inside_black_bars_and_skip_hud():
+    frame = np.zeros((90, 160, 3), dtype=np.uint8)
+    frame[12:78, 18:80] = (55, 110, 149)
+    frame[12:78, 80:142] = (184, 89, 67)
+    frame[12:24, 18:38] = (238, 241, 12)
+    before = frame.copy()
+    assert desk_accents(frame) == ([[55, 110, 149], [184, 89, 67]], None)
+    np.testing.assert_array_equal(frame, before)
+    frame[:, :80] = 0
+    assert desk_accents(frame)[0] is None
+
+
+@pytest.mark.parametrize("count", [2, 3, 5])
+@pytest.mark.parametrize("target", [(255, 170, 0), (0, 255, 0), (255, 0, 0), (20, 25, 250)])
+def test_local_tint_keeps_lower_stops_and_exact_dimmer_input(count, target):
+    scene = [[35, 65, 120], [59, 84, 110], [212, 240, 245], [21, 69, 135], [55, 66, 77]][:count]
+    result = highlight_palette(scene, target)
+    assert result[count // 2:] == scene[count // 2:]
+    assert all(result[i] != scene[i] for i in range(count // 2))
+    assert all(type(v) is int and 0 <= v <= 255 for point in result for v in point)
+    assert [3*r + 6*g + b for r, g, b in result] == [3*r + 6*g + b for r, g, b in scene]

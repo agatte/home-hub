@@ -87,7 +87,7 @@ def test_not_a_central_flame(kind):
     assert not has_valheim_fire(frame)
 
 
-def _posts(monkeypatch, events):
+def _posts(monkeypatch, events, frames=None):
     """Drive the actual color loop with scripted captures, foreground and timing."""
     frame = _fire()
     calls = []
@@ -107,6 +107,8 @@ def _posts(monkeypatch, events):
 
     def capture(_):
         event = events[clock.i]
+        if frames is not None:
+            return frames[clock.i]
         return None if event == "miss" else _scene() if event == "cool" else frame
 
     def post(url, *, json):
@@ -132,8 +134,12 @@ def _posts(monkeypatch, events):
 
 def test_only_the_second_matching_game_palette_warms(monkeypatch):
     first, second, cool = _posts(monkeypatch, ["fire", "fire", "cool"])
-    assert first.pop("desk_frame") == {"activity": "gaming", "bands": desk_palette(_fire())}
-    assert second.pop("desk_frame") == {"activity": "gaming", "bands": fire_palette(desk_palette(_fire()))}
+    ordinary = {"activity": "gaming", "bands": desk_palette(_fire()), "edges": [[27, 46, 78]] * 2}
+    assert first.pop("desk_frame") == ordinary
+    assert second.pop("desk_frame") == {
+        **ordinary, "bands": fire_palette(ordinary["bands"]), "highlight": True,
+    }
+    assert "highlight" not in cool["desk_frame"]
     assert first == second
     assert set(first) == {"r", "g", "b", "luma", "foreground_media", "source"}
     assert cool["desk_frame"]["bands"] == desk_palette(_scene())
@@ -151,4 +157,43 @@ def test_no_persistence_across_interruption(monkeypatch, event):
         assert "desk_frame" not in calls[1]
     assert calls[-2]["desk_frame"]["bands"] == ordinary
     assert calls[-1]["desk_frame"]["bands"] == fire_palette(ordinary)
+    assert "highlight" not in calls[-2]["desk_frame"]
+    assert calls[-1]["desk_frame"]["highlight"] is True
+
+
+def _spot(color, x=48):
+    frame = np.full((90, 160, 3), (59, 84, 110), dtype=np.uint8)
+    rows, cols = np.ogrid[:90, :160]
+    frame[((cols - x) / 1.4) ** 2 + (rows - 34) ** 2 < 11 ** 2] = color
+    return frame.repeat(2, axis=0).repeat(2, axis=1)
+
+
+@pytest.mark.parametrize("event,activity", [("other", "gaming"), ("video", "watching")])
+@pytest.mark.parametrize("rgb", [(255, 120, 21), (21, 237, 208), (224, 37, 181)])
+def test_local_color_needs_two_matching_samples_and_stays_out_of_mirror(monkeypatch, event, activity, rgb):
+    frame = _spot(rgb)
+    first, second, clear = _posts(monkeypatch, [event] * 3, [frame, frame, _scene()])
+    ordinary = first.pop("desk_frame")
+    warm = second.pop("desk_frame")
+    assert first == second
+    assert ordinary["bands"] == desk_palette(frame)
+    assert ordinary["activity"] == warm["activity"] == activity
+    assert "highlight" not in ordinary and "highlight" not in clear["desk_frame"]
+    assert set(warm) == {"activity", "bands", "edges", "highlight"}
+    assert warm["highlight"] is True
+    assert warm["edges"] == ordinary["edges"] == [[59, 84, 110]] * 2
+    assert all(type(v) is int and 0 <= v <= 255 for point in warm["edges"] for v in point)
+    assert warm["bands"][0].index(max(warm["bands"][0])) == rgb.index(max(rgb))
+    assert warm["bands"][-1] == ordinary["bands"][-1]
+    assert "private" not in str(warm)
+
+
+def test_color_motion_can_continue_but_a_cut_or_new_subject_starts_over(monkeypatch):
+    teal, pink = (21, 237, 208), (224, 37, 181)
+    frames = [_spot(teal), _spot((20, 220, 180), 56), _spot(pink, 56), _spot(pink, 112),
+              _spot(pink, 112), _spot(pink, 112), _spot(pink, 112)]
+    calls = _posts(monkeypatch, ["other"] * 5 + ["video"] * 2, frames)
+    assert [item["desk_frame"].get("highlight") for item in calls] == [
+        None, True, None, None, True, None, True,
+    ]
     assert "private" not in str(calls)

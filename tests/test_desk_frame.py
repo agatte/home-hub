@@ -79,7 +79,9 @@ def test_already_captured_window_only(monkeypatch, case):
     assert report.desk_frame.activity == ("gaming" if case == "game" else "watching")
     assert report.desk_frame.bands[0] == (35, 65, 120)
     assert report.desk_frame.bands[-1] == (189, 93, 33)
-    assert set(payload["desk_frame"]) == {"activity", "bands"}
+    assert set(payload["desk_frame"]) == {"activity", "bands", "edges"}
+    assert payload["desk_frame"]["edges"] == [[112, 79, 76], [112, 79, 76]]
+    assert "same" not in str(payload)
 
 
 @pytest.mark.parametrize("change", ["none", "mode", "engine", "game", "presence", "fresh", "source"])

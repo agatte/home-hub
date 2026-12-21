@@ -33,7 +33,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 import httpx
 import mss
@@ -42,7 +42,9 @@ import psutil
 
 from backend.services.pc_agent.content_brightness_shadow import ContentSignal
 from backend.services.pc_agent.watchdog import stage, wait_for_backoff as _wait_for_backoff
-from backend.services.pc_agent.desk_palette import desk_palette, fire_palette, has_valheim_fire
+from backend.services.pc_agent.desk_palette import (
+    Highlight, desk_accents, desk_palette, fire_palette, has_valheim_fire, highlight_palette,
+)
 from backend.services.pc_agent.game_list import MEDIA_PROCESSES, get_game_processes
 from backend.services.pc_agent.windows_media_session import (
     WindowsMediaSessionProbe,
@@ -363,7 +365,13 @@ def _desk_window():
         return None
 
 
-def _attach_desk_frame(payload, window, sct, arr, *, previous_fire=None):
+class _DeskCandidate(NamedTuple):
+    window: tuple
+    color: Optional[Highlight]
+    fire: bool
+
+
+def _attach_desk_frame(payload, window, sct, arr, *, previous=None):
     # Reject a switch during capture/classification or a game on a different
     # display. Never turn a background game's hold into a sample of chat.
     if window is None or window != _desk_window():
@@ -384,15 +392,32 @@ def _attach_desk_frame(payload, window, sct, arr, *, previous_fire=None):
         return
     picture = arr[y0:y1, x0:x1]
     bands = desk_palette(picture)
-    fire = None
-    if bands and activity == "gaming" and process == "valheim.exe" and has_valheim_fire(picture):
-        # Only the local window identity and bounds cross a capture interval.
-        fire = window[:2] + window[3:7]
-        if fire == previous_fire:
-            bands = fire_palette(bands)
-    if bands and window == _desk_window():
-        payload["desk_frame"] = {"activity": activity, "bands": bands}
-        return fire
+    if not bands:
+        return
+    edges, color = desk_accents(picture)
+    fire = activity == "gaming" and process == "valheim.exe" and has_valheim_fire(picture)
+    frame = {"activity": activity, "bands": bands}
+    if edges is not None:
+        frame["edges"] = edges
+
+    candidate = None
+    if color is not None or fire:
+        # Only the local window identity, bounds, activity and a coarse color
+        # candidate cross one interval. Never retain a picture or title.
+        key = window[:7] + (activity,)
+        candidate = _DeskCandidate(key, color, fire)
+        if previous is not None and previous.window == key:
+            matches = color is not None and previous.color is not None and color.matches(previous.color)
+            if fire and previous.fire and (matches or color is None or previous.color is None):
+                frame["bands"] = fire_palette(bands)
+            elif matches:
+                rgb = tuple((a + b + 1) // 2 for a, b in zip(previous.color.rgb, color.rgb))
+                frame["bands"] = highlight_palette(bands, rgb)
+            if frame["bands"] != bands:
+                frame["highlight"] = True
+    if window == _desk_window():
+        payload["desk_frame"] = frame
+        return candidate
 
 
 def _build_color_payload(
@@ -570,7 +595,7 @@ def run_agent(
     logger.info(f"Screen Sync Agent started — color→{color_endpoint}, damage→{event_endpoint}")
 
     last_color = 0.0
-    fire_window = None
+    last_highlight = None
     last_damage_post = 0.0
     # The fast 5Hz damage loop only runs while we're actually in a Rust
     # session — we learn that from the `profile: "rust"` field the screen-color
@@ -589,8 +614,8 @@ def run_agent(
                 need_color = now - last_color >= CAPTURE_INTERVAL
                 if need_color:
                     # Two consecutive color samples, never one flash or a stale match.
-                    previous_fire = fire_window if now - last_color < 2 * CAPTURE_INTERVAL else None
-                    fire_window = None
+                    previous, previous_at = last_highlight, last_color
+                    last_highlight = None
                 if rust_active or need_color:
                     window = _desk_window() if need_color else None
                     captured_wall = time.time()
@@ -632,10 +657,12 @@ def run_agent(
                             stage("media")
                             payload = _build_color_payload(rgb, luma, window=window)
                             candidate = None
-                            if time.monotonic() - now < CAPTURE_INTERVAL:
+                            sampled_at = time.monotonic()
+                            if sampled_at - now < CAPTURE_INTERVAL:
                                 try:
                                     candidate = _attach_desk_frame(
-                                        payload, window, sct, arr, previous_fire=previous_fire,
+                                        payload, window, sct, arr,
+                                        previous=previous if sampled_at - previous_at < 2 * CAPTURE_INTERVAL else None,
                                     )
                                 except Exception:
                                     # Optional enrichment must never break the existing feed.
@@ -656,7 +683,7 @@ def run_agent(
                                 )
                                 resp.raise_for_status()
                                 if "desk_frame" in payload:
-                                    fire_window = candidate
+                                    last_highlight = candidate
                                 backoff = 1
                                 try:
                                     rust_active = resp.json().get("profile") == "rust"
