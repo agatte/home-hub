@@ -42,7 +42,7 @@ import psutil
 
 from backend.services.pc_agent.content_brightness_shadow import ContentSignal
 from backend.services.pc_agent.watchdog import stage, wait_for_backoff as _wait_for_backoff
-from backend.services.pc_agent.desk_palette import desk_palette
+from backend.services.pc_agent.desk_palette import desk_palette, fire_palette, has_valheim_fire
 from backend.services.pc_agent.game_list import MEDIA_PROCESSES, get_game_processes
 from backend.services.pc_agent.windows_media_session import (
     WindowsMediaSessionProbe,
@@ -363,7 +363,7 @@ def _desk_window():
         return None
 
 
-def _attach_desk_frame(payload, window, sct, arr):
+def _attach_desk_frame(payload, window, sct, arr, *, previous_fire=None):
     # Reject a switch during capture/classification or a game on a different
     # display. Never turn a background game's hold into a sample of chat.
     if window is None or window != _desk_window():
@@ -382,9 +382,17 @@ def _attach_desk_frame(payload, window, sct, arr):
     y0, y1 = max(0, top - y), min(h, bottom - y)
     if x1 - x0 < w * .75 or y1 - y0 < h * .65:
         return
-    bands = desk_palette(arr[y0:y1, x0:x1])
+    picture = arr[y0:y1, x0:x1]
+    bands = desk_palette(picture)
+    fire = None
+    if bands and activity == "gaming" and process == "valheim.exe" and has_valheim_fire(picture):
+        # Only the local window identity and bounds cross a capture interval.
+        fire = window[:2] + window[3:7]
+        if fire == previous_fire:
+            bands = fire_palette(bands)
     if bands and window == _desk_window():
         payload["desk_frame"] = {"activity": activity, "bands": bands}
+        return fire
 
 
 def _build_color_payload(
@@ -562,6 +570,7 @@ def run_agent(
     logger.info(f"Screen Sync Agent started — color→{color_endpoint}, damage→{event_endpoint}")
 
     last_color = 0.0
+    fire_window = None
     last_damage_post = 0.0
     # The fast 5Hz damage loop only runs while we're actually in a Rust
     # session — we learn that from the `profile: "rust"` field the screen-color
@@ -578,6 +587,10 @@ def run_agent(
             try:
                 now = time.monotonic()
                 need_color = now - last_color >= CAPTURE_INTERVAL
+                if need_color:
+                    # Two consecutive color samples, never one flash or a stale match.
+                    previous_fire = fire_window if now - last_color < 2 * CAPTURE_INTERVAL else None
+                    fire_window = None
                 if rust_active or need_color:
                     window = _desk_window() if need_color else None
                     captured_wall = time.time()
@@ -618,9 +631,12 @@ def run_agent(
                             rgb, luma = cl
                             stage("media")
                             payload = _build_color_payload(rgb, luma, window=window)
+                            candidate = None
                             if time.monotonic() - now < CAPTURE_INTERVAL:
                                 try:
-                                    _attach_desk_frame(payload, window, sct, arr)
+                                    candidate = _attach_desk_frame(
+                                        payload, window, sct, arr, previous_fire=previous_fire,
+                                    )
                                 except Exception:
                                     # Optional enrichment must never break the existing feed.
                                     logger.debug("Desk palette unavailable")
@@ -639,6 +655,8 @@ def run_agent(
                                     color_endpoint, json=payload
                                 )
                                 resp.raise_for_status()
+                                if "desk_frame" in payload:
+                                    fire_window = candidate
                                 backoff = 1
                                 try:
                                     rust_active = resp.json().get("profile") == "rust"
