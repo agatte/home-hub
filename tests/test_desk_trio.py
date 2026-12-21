@@ -13,6 +13,19 @@ from tests import test_screen_sync_route as fixtures
 desk_fill_rig = fixtures.desk_fill_rig
 
 
+@pytest.mark.parametrize("period,level", [
+    ("day", 140), ("evening", 114), ("night", 97), ("late_night", 66),
+])
+def test_fire_respects_dimming_and_capacity(period, level):
+    from backend.services.bedroom_gradient import _hearth_palette
+    for scale in (0, .5, 1, 1.5):
+        for count in range(2, 6):
+            cmd = _hearth_palette(((32, 64, 95), (39, 42, 70)), count, scale, period)
+            assert len(cmd["gradient"]) == count
+            assert cmd["bri"] == max(1, round(level * min(1, scale)))
+            assert "on" not in cmd
+
+
 def test_video_rejects_fire():
     with pytest.raises(ValidationError):
         message("watching", highlight=True, valheim_fire=True)
@@ -71,13 +84,11 @@ async def test_active_trio(desk_fill_rig, mode, period, fire):
         assert result.get("gradient_applied") is True
         cmd = adapter.calls[-1][1]
         assert "on" not in cmd
-        if fire and period == "night":
-            assert cmd["bri"] == 97 and cmd["transitiontime"] == 8
+        if fire:
+            expected_bri = {"day": 140, "evening": 114, "night": 97, "late_night": 66}
+            assert cmd["bri"] == expected_bri[period] and cmd["transitiontime"] == 8
             assert len(cmd["gradient"]) == 5
             assert tuple(cmd["gradient"][1:]) == ("#FF5108", "#FF790E", "#FF8B16", "#FF6708")
-        elif fire == "unchanged":
-            lo, hi = _media_bounds(period, 1, mode=mode)
-            assert lo <= cmd["bri"] <= hi
         elif period != "day":
             assert cmd["bri"] == _accent_bounds(period, 1, mode, True)[0]
         for lid in ("2", "5"):
@@ -95,7 +106,7 @@ async def test_active_trio(desk_fill_rig, mode, period, fire):
         neutral = message(mode, edges=[[125, 125, 125], [52, 52, 52]])
         start = len(hue.calls)
         await receive_screen_color(neutral, req)
-        if fire and period == "night":
+        if fire:
             from backend.services.bedroom_gradient import _palette
             expected = _palette(neutral.desk_frame.bands, 5, _media_bounds(period, 1, mode=mode), {}, gaming=True)
             assert adapter.calls[-1][1] == expected

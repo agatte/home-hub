@@ -291,14 +291,29 @@ async def test_night_fire_keeps_actual_camera_minimum(desk, lux, expected):
 
 
 @pytest.mark.parametrize("desk", ["gaming"], indirect=True)
-async def test_fire_needs_qualified_night_edge_and_preserves_owner_dimming(desk):
-    for period in ("day", "evening", "late_night"):
-        desk.period = period
-        assert await send(desk)
-        prior = len(desk.hue.calls)
-        assert await send(desk, valheim_fire=True)
-        assert len(desk.hue.calls) == prior
+@pytest.mark.parametrize("period,shade,glass,expected", [
+    ("day", 210, 56, (210, 56)),
+    ("evening", 196, 46, (170, 41)),
+    ("night", 134, 33, (112, 28)),
+    ("late_night", 95, 29, (80, 20)),
+])
+async def test_fire_fill_then_same_picture_without_fire(desk, period, shade, glass, expected):
+    desk.period = period
+    plan = {lid: {"on": True, "bri": level, "ct": 370}
+            for lid, level in zip("25", (shade, glass))}
+    desk.sync.publish_accepted_gaming_state(plan)
+    for lid, target in zip("25", expected):
+        assert await send(desk, lid)
+        ordinary = desk.hue.last_for(lid)
+        assert await send(desk, lid, valheim_fire=True)
+        assert desk.hue.last_for(lid)["bri"] == target
+        assert "on" not in desk.hue.last_for(lid)
+        assert await send(desk, lid)
+        assert desk.hue.last_for(lid) == ordinary
 
+
+@pytest.mark.parametrize("desk", ["gaming"], indirect=True)
+async def test_fire_needs_qualified_edge_and_preserves_owner_dimming(desk):
     desk.period = "night"
     assert not await send(desk, edge=None, valheim_fire=True)
     assert not await send(desk, valheim_fire=True, final_guard=lambda: False)
