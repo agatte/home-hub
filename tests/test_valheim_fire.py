@@ -91,6 +91,7 @@ def _posts(monkeypatch, events, frames=None):
     """Drive the actual color loop with scripted captures, foreground and timing."""
     frame = _fire()
     calls = []
+    captures = []
     clock = SimpleNamespace(i=0, time=100.0, checks=0)
 
     def wait(seconds):
@@ -106,6 +107,7 @@ def _posts(monkeypatch, events, frames=None):
         return (9 if changed else 7, 42, name, 0, 0, 320, 180, "private")
 
     def capture(_):
+        captures.append(clock.i)
         event = events[clock.i]
         if frames is not None:
             return frames[clock.i]
@@ -129,17 +131,20 @@ def _posts(monkeypatch, events, frames=None):
     monkeypatch.setattr(agent.httpx, "Client", lambda **_: Mock(post=post))
     stop = SimpleNamespace(is_set=lambda: clock.i == len(events), wait=wait)
     agent.run_agent("http://unused.invalid", stop_event=stop)
+    assert captures == list(range(len(events)))
     return calls
 
 
-def test_only_the_second_matching_game_palette_warms(monkeypatch):
-    first, second, cool = _posts(monkeypatch, ["fire", "fire", "cool"])
-    ordinary = {"activity": "gaming", "bands": desk_palette(_fire()), "edges": [[27, 46, 78]] * 2}
+@pytest.mark.parametrize("scene,edge", [(_fire, [27, 46, 78]), (_dark_fire, [12, 22, 31])])
+def test_only_the_second_matching_game_palette_warms(monkeypatch, scene, edge):
+    first, second, cool = _posts(monkeypatch, ["fire", "fire", "cool"], [scene(), scene(), _scene()])
+    ordinary = {"activity": "gaming", "bands": desk_palette(scene()), "edges": [edge] * 2}
     assert first.pop("desk_frame") == ordinary
     assert second.pop("desk_frame") == {
-        **ordinary, "bands": fire_palette(ordinary["bands"]), "highlight": True,
+        **ordinary, "bands": fire_palette(ordinary["bands"]), "highlight": True, "valheim_fire": True,
     }
     assert "highlight" not in cool["desk_frame"]
+    assert "valheim_fire" not in cool["desk_frame"]
     assert first == second
     assert set(first) == {"r", "g", "b", "luma", "foreground_media", "source"}
     assert cool["desk_frame"]["bands"] == desk_palette(_scene())
@@ -159,6 +164,28 @@ def test_no_persistence_across_interruption(monkeypatch, event):
     assert calls[-1]["desk_frame"]["bands"] == fire_palette(ordinary)
     assert "highlight" not in calls[-2]["desk_frame"]
     assert calls[-1]["desk_frame"]["highlight"] is True
+    # A delay or failed request happens after the valid second frame was built.
+    expected = [1] if event in {"delay", "failure"} else []
+    expected.append(len(calls) - 1)
+    assert [i for i, item in enumerate(calls) if "valheim_fire" in item.get("desk_frame", {})] == expected
+    assert calls[-1]["desk_frame"]["valheim_fire"] is True
+
+
+def test_confirmed_fire_does_not_depend_on_a_color_delta(monkeypatch):
+    frame = _fire()
+    frame[:76] = (66, 36, 6)  # Upper bands already have the amber tint.
+    first, second = _posts(monkeypatch, ["fire"] * 2, [frame, frame])
+    assert first["desk_frame"]["bands"] == second["desk_frame"]["bands"]
+    assert "valheim_fire" not in first["desk_frame"]
+    assert second["desk_frame"]["highlight"] is True
+    assert second["desk_frame"]["valheim_fire"] is True
+
+
+@pytest.mark.parametrize("event", ["other", "video"])
+def test_same_flame_in_another_game_or_player_is_only_a_highlight(monkeypatch, event):
+    first, second = _posts(monkeypatch, [event, event])
+    assert second["desk_frame"]["highlight"] is True
+    assert all("valheim_fire" not in item["desk_frame"] for item in (first, second))
 
 
 def _spot(color, x=48):
@@ -166,6 +193,17 @@ def _spot(color, x=48):
     rows, cols = np.ogrid[:90, :160]
     frame[((cols - x) / 1.4) ** 2 + (rows - 34) ** 2 < 11 ** 2] = color
     return frame.repeat(2, axis=0).repeat(2, axis=1)
+
+
+def test_similar_orange_cannot_confirm_or_extend_fire(monkeypatch):
+    orange = _spot((255, 120, 21), 80)
+    hud = np.roll(_fire(), (58, 119), axis=(0, 1))
+    frames = [orange, orange, _fire(), _fire(), orange, _fire(), _fire(), hud, hud]
+    calls = _posts(monkeypatch, ["fire"] * len(frames), frames)
+    desk = [call["desk_frame"] for call in calls]
+    assert [i for i, frame in enumerate(desk) if "valheim_fire" in frame] == [3, 6]
+    assert all(frame["highlight"] is True for frame in desk[1:7])
+    assert all("highlight" not in frame for frame in desk[7:])
 
 
 @pytest.mark.parametrize("event,activity", [("other", "gaming"), ("video", "watching")])
