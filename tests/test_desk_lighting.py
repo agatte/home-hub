@@ -168,6 +168,167 @@ async def test_queued_or_native_dispatch_cannot_borrow_new_permission(desk, chan
         assert engine._bedroom_gradient.fixture.last_command is old
 
 
+@pytest.mark.parametrize("mode", ["gaming", "watching"])
+@pytest.mark.parametrize("stage", ["queued", "before_send", "after_send"])
+async def test_later_desk_confirmation_keeps_only_the_current_frame(desk, stage, mode):
+    report(desk, mode)
+    await desk.apply(mode)
+    role = desk.engine._bedroom_gradient
+    stamp = time.monotonic()
+    submit = capture(desk, accepted_at=stamp)
+
+    async def refresh():
+        desk.now += timedelta(milliseconds=20)
+        observe(desk)
+
+    if stage == "queued":
+        await refresh()
+    else:
+        setattr(desk.adapter, stage, refresh)
+    assert await submit()
+    assert not await submit()
+    assert len(desk.adapter.calls) == 2
+    assert "on" not in desk.adapter.calls[-1][1]
+    assert role._desk.frame_at == stamp and role._desk.activated
+
+
+@pytest.mark.parametrize("change", [
+    "equal", "unknown", "negative", "bed", "invalidation", "conflict", "conflict_cleared",
+    "twice", "wrong_source", "future", "expired", "manual", "owner", "pause", "mode",
+])
+@pytest.mark.parametrize("late", [False, True])
+async def test_pending_frame_cannot_cross_a_break_in_desk_confirmation(desk, change, late):
+    report(desk, "gaming")
+    await desk.apply("gaming")
+    engine = desk.engine
+    fusion = engine._presence_fusion
+    role = engine._bedroom_gradient
+    prior = role.fixture.last_command
+    submit = capture(desk)
+
+    async def change_desk():
+        if change == "negative":
+            observe(desk, None)
+        elif change == "bed":
+            observe(desk, "bed")
+        elif change == "invalidation":
+            fusion.invalidate_source("desktop")
+        elif change == "unknown":
+            fusion.on_observation(PresenceReading("desktop", desk.now.astimezone(timezone.utc)))
+        elif change in {"conflict", "conflict_cleared"}:
+            observe(desk, "couch", "latitude")
+            if change == "conflict_cleared":
+                fusion.invalidate_source("latitude")
+        elif change == "twice":
+            desk.now += timedelta(milliseconds=10)
+            observe(desk)
+        elif change == "expired":
+            desk.now += timedelta(seconds=8)
+        if change != "equal":
+            desk.now += timedelta(milliseconds=20)
+        if change in {"wrong_source", "future"}:
+            fusion.on_observation(PresenceReading(
+                "desktop", desk.now.astimezone(timezone.utc) + timedelta(seconds=3 if change == "future" else 0),
+                zone="desk", face_present=True,
+                detection_source="pose" if change == "wrong_source" else "face",
+            ))
+        else:
+            observe(desk)
+        if change == "manual":
+            role.fixture.mark_manual(acknowledged_owner_manual=True)
+        elif change == "owner":
+            engine.lighting_transition_boundary.authority.invalidate([desk.binding.light_id])
+        elif change == "pause":
+            capture(desk, foreground=False, bands=None)
+        elif change == "mode":
+            engine._current_mode = "watching"
+
+    if late:
+        desk.adapter.after_send = change_desk
+    else:
+        desk.adapter.before_send = change_desk
+    assert not await submit()
+    assert not await submit()
+    assert len(desk.adapter.calls) == 1 + int(late)
+    assert role.fixture.last_command is (None if late or change == "manual" else prior)
+
+
+@pytest.mark.parametrize("boundary", ["desk", "semantic", "frame", "second_publication"])
+@pytest.mark.parametrize("late", [False, True])
+async def test_frame_refresh_cannot_extend_raw_acceptance(desk, monkeypatch, boundary, late):
+    from backend.services import lighting_authority as authority
+
+    report(desk, "watching")
+    await desk.apply("watching")
+    origin = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: origin)
+    monkeypatch.setattr(authority, "_native_monotonic", lambda: origin)
+    accepted_at = origin
+    if boundary == "desk":
+        desk.now += timedelta(seconds=7.95)
+    elif boundary == "semantic":
+        report(desk, "watching", age=299.95)
+    elif boundary == "frame":
+        accepted_at -= SCREEN_SYNC_FRESH_SECONDS - .05
+    submit = capture(desk, accepted_at=accepted_at)
+
+    async def refresh():
+        desk.now += timedelta(milliseconds=20)
+        observe(desk)
+
+    original = authority.DeskAcceptanceGuard.commit
+
+    def commit(guard, *args):
+        # Cross after the last loop validator. The raw receipt is still bound
+        # to the first deadline and to the exact confirmation it reviewed.
+        if boundary == "second_publication":
+            if late:
+                desk.now += timedelta(milliseconds=1)
+                observe(desk)
+        else:
+            elapsed = .051 if late else .049
+            monkeypatch.setattr(authority, "_native_monotonic", lambda: origin + elapsed)
+        return original(guard, *args)
+
+    monkeypatch.setattr(authority.DeskAcceptanceGuard, "commit", commit)
+    desk.adapter.before_send = refresh
+    assert await submit() is not late
+    assert len(desk.adapter.calls) == (1 if late else 2)
+
+
+@pytest.mark.parametrize("mode", ["gaming", "watching"])
+async def test_continuous_desk_samples_do_not_drop_to_static_after_eight_seconds(desk, monkeypatch, mode):
+    report(desk, mode)
+    role = desk.engine._bedroom_gradient
+    base = desk.now
+    origin = time.monotonic()
+    t = 0
+    monkeypatch.setattr(time, "monotonic", lambda: origin + t)
+    await desk.apply(mode)
+    assert await capture(desk)()
+
+    async def refresh():
+        desk.now += timedelta(milliseconds=20)
+        observe(desk)
+
+    for t in (2.6, 5.2, 7.8):
+        desk.now = base + timedelta(seconds=t)
+        observe(desk)
+        desk.adapter.before_send = refresh
+        submit = capture(desk, bands=((35, 55, 95), (70, 65, 15)))
+        assert await submit()
+        assert role._desk.frame_at == origin + t
+    desk.adapter.before_send = None
+    last = role.fixture.last_command
+    count = len(desk.adapter.calls)
+    t = 8.2
+    desk.now = base + timedelta(seconds=t)
+    observe(desk)
+    await role._settle_desk()
+    assert len(desk.adapter.calls) == count
+    assert role.fixture.last_command is last and last["bri"] > 30
+
+
 @pytest.mark.parametrize("late", [True, False])
 @pytest.mark.parametrize("handoff", ["alt-tab", "refresh", "bed"])
 async def test_rejected_frame_preserves_exact_release_not_color(desk, late, handoff):

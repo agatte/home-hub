@@ -134,6 +134,21 @@ def _gaming_color(rgb):
     return tuple(round(peak - (peak - channel) * scale) for channel in rgb)
 
 
+def _quiet_step(before, after, gaming):
+    old = bytes.fromhex(before[1:])
+    new = bytes.fromhex(after[1:])
+    delta = max(abs(a - b) for a, b in zip(old, new))
+    if delta >= 8:
+        return False
+    # At low RGB levels a small step can carry a large hue change. Hue uses
+    # chromaticity separately from the dimmer. Ignore tiny jitter and changes
+    # in scale alone, but let a sustained Gaming transition finish.
+    if not gaming or delta < 3:
+        return True
+    a, b = max(old), max(new)
+    return all(10 * abs(x * b - y * a) <= a * b for x, y in zip(old, new))
+
+
 def _palette(bands, capacity, bounds, prior, *, gaming=False):
     """Fit top-down screen bands to the actual lamp. Its last stop is upper."""
     count = min(len(bands), capacity)
@@ -161,8 +176,7 @@ def _palette(bands, capacity, bounds, prior, *, gaming=False):
     level = max(floor, min(ceiling, baseline + max(-4, min(4, goal - baseline))))
     if ("on" not in prior and len(previous) == count and abs(level - baseline) <= 1
             and floor <= baseline <= ceiling and all(
-                abs(a - b) < 8 for x, y in zip(previous, stops)
-                for a, b in zip(bytes.fromhex(x[1:]), bytes.fromhex(y[1:]))
+                _quiet_step(x, y, gaming) for x, y in zip(previous, stops)
             )):
         return prior
     # Screen content can never power a dark lamp back on.
@@ -569,7 +583,8 @@ class BedroomGradient:
                 accepted_at <= time.monotonic() < cutoff and fixture.pending is ticket
                 and owner == self._owner() and engine._get_time_period() == period
                 and bounds == _media_bounds(period, engine._mode_brightness.get(mode, 1.0), mode=mode)
-                and _trusted(context_valid) and physical() and self._frame_allowed(fixture, mode)
+                and _trusted(context_valid) and physical(frame_guard=guard)
+                and self._frame_allowed(fixture, mode)
                 and engine.validate_lighting_lease(lease, expected_mode=owner[3])
             )
 
