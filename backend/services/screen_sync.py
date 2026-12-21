@@ -9,7 +9,8 @@ handler — by the time `apply_color` is called, the gate has already passed.
 
 Multi-light support: generic gaming resolves each target from the canonical
 period-specific gaming state and bounds it with the existing fixture cap;
-screen samples only refresh ownership. Watching keeps independent per-light
+ordinary samples only refresh ownership. A qualified Desk edge can gently
+tint the two warm support lamps without changing power. Watching keeps independent per-light
 EMA state and mirror dispatch (currently L2 + L5); per-light caps, sat boost,
 and luma compensation differentiate its on-bridge state so the clear-housing
 L5 doesn't blow out next to the diffused-shade L2. (Dual-region — L2 ← left
@@ -451,6 +452,18 @@ def _leased_frame(method):
         if (desk_ct and self._authority_validator is not None
             and (physical_acceptance is None or not callable(desk_ct_claim_current))):
             return False
+        edge = bound.arguments.get("desk_edge")
+        if edge is not None and (
+            type(edge) is not tuple or len(edge) != 3
+            or any(type(channel) is not int or not 0 <= channel <= 255 for channel in edge)
+            or light_id not in {"2", "5"} or bound.arguments["source"] != "desktop"
+            or bound.arguments["zone"] != "desk" or desk_neutral_page
+            or bound.arguments["period"] not in {"day", "evening", "night", "late_night"}
+            or (method.__name__ == "apply_color" and bound.arguments["mode"] != "gaming")
+            or physical_acceptance is None or not callable(final_guard)
+            or not callable(desk_ct_claim_current)
+        ):
+            return False
         if sequence is None:
             self.invalidate_pending_frames([light_id])
             sequence = self._frame_sequence_by_light[light_id]
@@ -473,6 +486,7 @@ def _leased_frame(method):
                     and 0 <= self._frame_clock() - accepted_at < SCREEN_SYNC_FRESH_SECONDS
                     and (self._authority_validator is None or self._authority_validator(lease, light_id, mode, source))
                     and (final_guard is None or final_guard())
+                    and (edge is None or desk_ct_claim_current())
                     and (physical_acceptance is None or physical_acceptance.current())
                 ):
                     return False
@@ -544,7 +558,7 @@ def _leased_frame(method):
                 nonlocal lease
                 lease = authority.issue("screen_sync_ack", [light_id])
 
-            desk_target_guard = desk_ct_claim_current if desk_ct else None
+            desk_target_guard = desk_ct_claim_current if desk_ct or edge is not None else None
             token = self._frame_guard.set((
                 eligible, refresh_lease, method.__name__, desk_neutral_page,
                 gaming_comfort, desk_target_guard,
@@ -582,6 +596,7 @@ class ScreenSyncService:
         self._transition_boundary = transition_boundary or LightingTransitionBoundary(hue_service)
         self._authority_validator = None
         self._cancelled_write_notifier = None
+        self._forget_static_target = None
         self._frame_clock = time.monotonic
         self._frame_sequence_by_light: dict[str, int] = {}
         self._frame_guard: ContextVar = ContextVar("screen_sync_final_guard", default=None)
@@ -604,6 +619,8 @@ class ScreenSyncService:
         self._last_sent_state: dict[str, dict[str, int]] = {}
         self._desk_page_source_by_light: dict[str, str] = {}
         self._desk_ct_guard_by_light: dict[str, Any] = {}
+        # Identity ties power-free replay and color history to the exact ACK.
+        self._desk_edge_targets: dict[str, dict[str, int]] = {}
         # Daytime desktop Watching is brightness-only: keep a separate CT+bri
         # deadband so the first evening/night HSB frame is never suppressed by
         # a stale daytime state.
@@ -1106,10 +1123,12 @@ class ScreenSyncService:
             if light_id in self._targets:
                 self._last_sent_state.pop(light_id, None)
                 self._last_daylight_state.pop(light_id, None)
+                self._desk_edge_targets.pop(light_id, None)
 
     def _drop_physical_claim(self, light_id: str) -> None:
         """Forget ScreenSync cache/ownership after bridge state becomes unknown."""
         self._last_sent_state.pop(light_id, None)
+        self._desk_edge_targets.pop(light_id, None)
         self._desk_page_source_by_light.pop(light_id, None)
         self._desk_ct_guard_by_light.pop(light_id, None)
         self._last_daylight_state.pop(light_id, None)
@@ -1144,6 +1163,7 @@ class ScreenSyncService:
         light_id = str(light_id)
         if light_id not in self._targets:
             return
+        self._desk_edge_targets.pop(light_id, None)
         stable = self._stable_target(state)
         if stable is None:
             self._last_sent_state.pop(light_id, None)
@@ -1168,7 +1188,11 @@ class ScreenSyncService:
     def authoritative_state(self, light_id: str) -> Optional[dict[str, Any]]:
         """Return the last screen-sync target currently owning a lamp."""
         state = self._last_sent_state.get(light_id)
-        return {"on": True, **state} if state is not None else None
+        if state is None:
+            return None
+        if self._desk_edge_targets.get(light_id) is state:
+            return state.copy()
+        return {"on": True, **state}
 
     def fresh_authoritative_state(self, light_id: str) -> Optional[dict[str, Any]]:
         """Return a fresh acknowledged target without applying a mode gate.
@@ -1247,15 +1271,19 @@ class ScreenSyncService:
             # False, cancellation and a rejected publication can all follow
             # a real write. Retire only the contested prior sample. Never
             # retry or remove another lamp's or a newer owner's receipt.
+            if "on" not in state and (published or disputed()) and self._forget_static_target:
+                # A later static reapply must send its white target even if
+                # the mode cache still matches the pre-tint composition.
+                self._forget_static_target(light_id)
             if watching_source is not None and not published and disputed():
                 self._drop_physical_claim(light_id)
 
     def set_lighting_authority_validator(self, boundary, validator) -> None:
         self._transition_boundary = boundary
         self._authority_validator = validator
-        self._cancelled_write_notifier = getattr(
-            getattr(validator, "__self__", None), "forget_ambiguous_light_write", None,
-        )
+        engine = getattr(validator, "__self__", None)
+        self._cancelled_write_notifier = getattr(engine, "forget_ambiguous_light_write", None)
+        self._forget_static_target = getattr(engine, "_forget_dedup_light", None)
 
     def prime_from_mode_state(
         self,
@@ -1365,10 +1393,12 @@ class ScreenSyncService:
         bri: int,
         mode: str,
         period: Optional[str],
+        *,
+        desk_edge: bool = False,
     ) -> bool:
         if previous is None:
             return False
-        if mode != "watching" or period not in {"night", "late_night"}:
+        if not desk_edge and (mode != "watching" or period not in {"night", "late_night"}):
             return False
         hue_delta = abs(hue - previous.get("hue", hue))
         hue_delta = min(hue_delta, 65535 - hue_delta)
@@ -1377,6 +1407,87 @@ class ScreenSyncService:
             and abs(sat - previous.get("sat", sat)) < 4
             and abs(bri - previous.get("bri", bri)) < 2
         )
+
+    def _has_desk_tint(self, light_id):
+        previous = self._desk_edge_targets.get(light_id)
+        return previous is not None and previous is self._last_sent_state.get(light_id) and "hue" in previous
+
+    def _desk_tint(self, light_id, edge, mode, period):
+        """Keep screen intensity out of the fill level. Blend only mild chroma."""
+        hue, sat, peak = colorsys.rgb_to_hsv(*(c / 255 for c in edge))
+        # The Balanced study mixes 21% on the shade and 25% on the glass.
+        # Fade unreliable shadow colors to the ordinary period white.
+        sat *= (53 if light_id == "2" else 63) / 254 * min(1., peak * 3)
+        if peak < .07 or sat < .025:
+            return None
+        if self._has_desk_tint(light_id):
+            # Mix near-white RGB, so opposite hues pass through neutral
+            # instead of sweeping around the color wheel.
+            prior = self._desk_edge_targets[light_id]
+            old = colorsys.hsv_to_rgb(prior["hue"] / 65535, prior["sat"] / 254, 1.)
+            new = colorsys.hsv_to_rgb(hue, sat, 1.)
+            alpha = self._smoothing_alpha_for(mode, period)
+            hue, sat, _ = colorsys.rgb_to_hsv(*(a + (b - a) * alpha for a, b in zip(old, new)))
+        return {"hue": round(hue * 65535), "sat": round(sat * 254)}
+
+    async def _apply_desk_edge(self, light_id, edge, mode, period, source, ct, bri):
+        """Tint an existing fill target or explicitly return it to white, never power."""
+        tint = self._desk_tint(light_id, edge, mode, period) if edge is not None else None
+        if tint and mode == "gaming" and period != "day":
+            # Five Hue units are just under two percentage points, two under one.
+            trim = 5 if light_id == "2" and period == "evening" else 2
+            floor = self.get_floor(mode, light_id, zone="desk", period=period)
+            comfort = self._frame_guard.get()[4]
+            if light_id == "2" and comfort is not None:
+                from backend.services.light_state_calculator import apply_desk_camera_fill
+                snapshot, requested, twilight = comfort
+                # Evaluate the same qualified floor independently of the lamp's
+                # authored brightness. Never raise a dimmer accepted target.
+                minimum = apply_desk_camera_fill(
+                    {"2": {"on": True, "ct": ct, "bri": 1}}, mode, period,
+                    snapshot.ema_lux, snapshot.baseline_lux, eligible=True,
+                    floor_override=requested,
+                )["2"]["bri"]
+                floor = max(floor, minimum)
+                if twilight is not None:
+                    trim = round(trim * twilight)
+            bri = min(bri, max(floor, bri - trim))
+        # Gaming may have been composed outside Desk before the camera
+        # qualified. Do not lend that brighter glass level to an edge.
+        if mode == "gaming" and edge is not None:
+            ceiling = get_fixture_comfort_brightness_ceiling(light_id, mode, period, "desk")
+            if ceiling is not None:
+                bri = min(bri, ceiling)
+        target = {"bri": bri, **(tint or {"ct": ct})}
+        previous = self._last_sent_state.get(light_id)
+        if target == previous or (
+            tint and self._has_desk_tint(light_id) and bri == previous["bri"]
+            and self._within_deadband(
+                previous, tint["hue"], tint["sat"], bri, mode, period, desk_edge=True,
+            )
+        ):
+            if not self._record_source_write(source, light_id):
+                return False
+            self._desk_edge_targets[light_id] = previous
+            return True
+
+        # Use the same guarded write and atomic publication as Desk Watching,
+        # including cap checks, delayed rejection and an uncertain bridge reply.
+        success = await self._set_light_serialized(light_id, {
+            **target, "transitiontime": self._transitiontime_for(mode, period),
+        }, watching_source=source)
+        if success is not True:
+            return False
+        self._desk_edge_targets[light_id] = self._last_sent_state[light_id]
+        self._last_bri[light_id] = float(bri)
+        if mode == "watching" and not tint:
+            self._last_daylight_state[light_id] = target
+        else:
+            self._last_daylight_state.pop(light_id, None)
+        await self._maybe_log_adjustment(
+            light_id, target.get("hue"), target.get("sat"), bri, mode, ct=target.get("ct"),
+        )
+        return True
 
     def _watching_daylight_target(
         self, light_id, period, zone, posture, lux_multiplier, weather_condition,
@@ -1430,11 +1541,12 @@ class ScreenSyncService:
         lux_multiplier: float = 1.0,
         weather_condition: Optional[str] = None,
         handoff_progress: Optional[float] = None,
+        desk_edge: tuple[int, int, int] | None = None,
     ) -> bool:
-        """Apply daytime or physically qualified Desk Watching in CT.
+        """Apply daytime or physically qualified Desk Watching using the CT baseline.
 
-        Daytime video should not repaint the desk lamps from screen RGB.  The
-        canonical Watching/day CT remains the visual anchor while bedroom lux
+        Only a guarded desk_edge can tint the ordinary white baseline.
+        The canonical Watching/day CT remains the fallback while bedroom lux
         and functional weather determine useful brightness.  L2 (fabric shade)
         may lift in a dim room; L5 (clear housing) may dim in bright daylight
         but never lifts above its canonical period level. Qualified after-dark
@@ -1464,6 +1576,11 @@ class ScreenSyncService:
                 # No transitional cap exemption: the current safety ceiling
                 # always wins, even if an endpoint was brighter before sunset.
                 bri = min(cap, round(day[1] + (bri - day[1]) * progress))
+
+        if desk_edge is not None or self._has_desk_tint(light_id):
+            return await self._apply_desk_edge(
+                light_id, desk_edge, "watching", period, source, ct, bri,
+            )
 
         previous = self._last_daylight_state.get(light_id)
         if (
@@ -1506,6 +1623,8 @@ class ScreenSyncService:
         lux_multiplier: float = 1.0,
         weather_condition: Optional[str] = None,
         desk_diffuse_fill: bool = False,
+        *,
+        desk_edge: tuple[int, int, int] | None = None,
     ) -> bool:
         """
         Apply a screen sample to one of the managed bedroom lamps.
@@ -1528,6 +1647,7 @@ class ScreenSyncService:
                 ``lux_to_multiplier``). Consumed for gaming + watching across
                 day/evening (L2 only — L5 is excluded); lifts the cap+floor
                 envelope on dim ambient. Defaults to 1.0 (no lift).
+            desk_edge: Optional guarded periphery RGB for generic Gaming.
             desk_diffuse_fill: Route-qualified physical Desk Watching only.
                 The route must retain its source/owner fence through dispatch;
                 this flag only changes L2's input floor within the resolved cap.
@@ -1545,6 +1665,7 @@ class ScreenSyncService:
                 zone=zone,
                 posture=posture,
                 period=period,
+                desk_edge=desk_edge,
             )
         max_bri = self.get_cap(
             mode, light_id, zone, posture, period,
@@ -1622,6 +1743,7 @@ class ScreenSyncService:
         zone: Optional[str],
         posture: Optional[str],
         period: Optional[str],
+        desk_edge: tuple[int, int, int] | None = None,
     ) -> bool:
         """Refresh ownership from the accepted composed Gaming target.
 
@@ -1658,6 +1780,14 @@ class ScreenSyncService:
         if bri is None:
             return False
 
+        if desk_edge is not None:
+            # Explicit title palettes do not lend a new color or power path.
+            if base.get("on") is not True or ct is None or hue is not None or sat is not None:
+                return False
+        if ct is not None and (desk_edge is not None or self._has_desk_tint(light_id)):
+            return await self._apply_desk_edge(
+                light_id, desk_edge, "gaming", period, source, int(ct), int(bri),
+            )
         if ct is not None:
             # Preserve the composed role and one bridge color space.
             stable = {
