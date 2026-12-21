@@ -362,7 +362,8 @@ class HueFixtures:
                 if not await self.release_gradient_effect(binding, guard):
                     return False
                 item = await self._target(binding)
-                if not item or gradient_effect.status(item.light) != "no_effect":
+                if not item or (gradient_effect.status(item.light) != "no_effect"
+                                and not gradient_effect.foreign_effect(item.light)):
                     return False
                 payload = clip_payload(state, item.light)
             if not off and ("effects" in item.light or "effects_v2" in item.light):

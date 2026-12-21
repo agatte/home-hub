@@ -20,6 +20,17 @@ _UNKNOWN = object()
 
 def status(row: dict) -> str | None:
     """Read actual effect status, rejecting missing, conflicting or foreign effects."""
+    value = _reported(row)
+    return value if value in ("fire", "no_effect") else None
+
+
+def foreign_effect(row):
+    return _reported(row) in (
+        "candle", "cosmos", "enchant", "glisten", "opal", "prism", "sparkle", "sunbeam", "underwater",
+    )
+
+
+def _reported(row):
     if not isinstance(row, dict):
         return None
     states = []
@@ -33,7 +44,7 @@ def status(row: dict) -> str | None:
         if not isinstance(effects, dict) or not isinstance(effects.get("status"), dict):
             return None
         states.append(effects["status"].get("effect"))
-    if states and states[0] in ("fire", "no_effect") and all(s == states[0] for s in states):
+    if states and type(states[0]) is str and all(s == states[0] for s in states):
         return states[0]
     return None
 
@@ -240,7 +251,9 @@ class GradientEffect:
                 item = await registry._target(binding)
                 if not item or status(item.light) != "no_effect" or not current():
                     return False
-            elif not start and actual == "no_effect":
+            elif not start and (actual == "no_effect" or foreign_effect(item.light)):
+                # External takeover ends our obligation. No stop is sent.
+                # A later automatic write still needs verified no_effect.
                 return await self._record(binding, False) and current()
             elif actual != "fire":
                 return False

@@ -487,3 +487,16 @@ async def test_capability_lost_at_ack_cannot_renew_fire_but_still_allows_release
     assert await r.registry.gradient_effect_status(r.link, bri=97) is None
     assert await _stop(r) and not _pending(r)
     assert _writes(r)[-1] == {"effects": {"effect": "no_effect"}}
+
+
+@pytest.mark.parametrize("takeover", ["candle", "prism"])
+async def test_owner_takeover_retires_stale_fire_without_stop(native, takeover):
+    r = native
+    assert await _start(r)
+    _set_status(r, takeover)
+    assert (await _command(r, color="#882244")).status_code == 200
+    assert not _pending(r)
+    assert len(r.calls) == 2 and set(_writes(r)[1]) == {"color"}
+    _set_status(r, "fire")
+    assert await _stop(r)
+    assert len(r.calls) == 2
