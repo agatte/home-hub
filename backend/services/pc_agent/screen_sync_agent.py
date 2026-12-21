@@ -383,6 +383,14 @@ class _DeskCandidate(NamedTuple):
         if self.flame is None or previous.flame is None:
             return None
         if self.color is not None and previous.color is not None and not color_match:
+            # A separate item can win one accent sample. Keep only an existing
+            # hold, without renewal, if all three strong flame outlines agree.
+            if (self.fire is not None and captured_at + CAPTURE_INTERVAL <= self.fire.expires
+                    and self.flame.same_strong_shape(previous.flame)
+                    and self.fire.body.same_strong_shape(self.flame)
+                    and self.fire.body.same_strong_shape(previous.flame)
+                    and self.flame.shape.accent_inside != previous.flame.shape.accent_inside):
+                return self.fire
             return None
         # Two hot samples enter. Only a strong regular observation can renew
         # an established fire, never a preview or a string of dim objects.
@@ -413,7 +421,7 @@ def _desk_bounds(window, monitor, w, h):
 
 def _desk_candidate(window, activity, picture, expires, previous):
     edges, color = desk_accents(picture)
-    flame = valheim_flame(picture) if activity == "gaming" and window[2] == "valheim.exe" else None
+    flame = valheim_flame(picture, accent=color) if activity == "gaming" and window[2] == "valheim.exe" else None
     # Process-local equality check for same-handle tab changes. Never keep a
     # title, a picture or an OS media session in the candidate.
     key = window[:7] + (activity, hash(window[-1]))
@@ -582,8 +590,16 @@ def _pre_sample(sct, stop, due, previous):
 
 def _wait_for_desk_sample(sct, stop, previous):
     """Spend part of the existing wait on one local, foreground-only sample."""
-    due = time.monotonic() + CAPTURE_INTERVAL
-    if stop.wait(CAPTURE_INTERVAL - PRE_SAMPLE_LEAD - .1) or stop.is_set():
+    now = time.monotonic()
+    delay = CAPTURE_INTERVAL
+    if previous is not None and previous.window[2] == "valheim.exe" and previous.window[-2] == "gaming":
+        # Only a successfully posted regular sample reaches this wait. Its
+        # expiry is stamped two intervals from capture, so the next sample
+        # is due one interval before expiry. Do not move that expiry or
+        # catch up after a stall. Leave at least two seconds after the reply.
+        delay = max(2.0, previous.expires - CAPTURE_INTERVAL - now)
+    due = now + delay
+    if stop.wait(delay - PRE_SAMPLE_LEAD - .1) or stop.is_set():
         return
     try:
         candidate = _pre_sample(sct, stop, due, previous)
@@ -728,14 +744,14 @@ def run_agent(
                 heartbeat()
             try:
                 now = time.monotonic()
-                need_color = now - last_color >= CAPTURE_INTERVAL
+                remaining = last_color + CAPTURE_INTERVAL - now
+                need_color = remaining <= 0
                 if need_color:
                     # Two consecutive color samples, never one flash or a stale match.
                     previous = last_highlight
                     last_highlight = None
                 # Reuse one of Rust's existing 5 Hz grabs. No extra wait,
                 # capture or damage calculation on the fast path.
-                remaining = last_color + CAPTURE_INTERVAL - now
                 rust_sample = rust_active and abs(remaining - PRE_SAMPLE_LEAD) < DAMAGE_TICK / 2
                 if rust_active or need_color:
                     window = _desk_window() if need_color or rust_sample else None
