@@ -225,6 +225,8 @@ class DeskFrame(BaseModel):
     model_config = {"extra": "forbid"}
     activity: Literal["gaming", "watching"]
     bands: list[DeskRGB] = Field(min_length=2, max_length=5)
+    edges: tuple[DeskRGB, DeskRGB] | None = None
+    highlight: bool = Field(default=False, strict=True)
 
 
 class ScreenColorReport(BaseModel):

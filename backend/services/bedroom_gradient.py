@@ -106,6 +106,19 @@ def _media_bounds(period, multiplier, *, mode):
     return max(1, round(low * scale)), max(1, round(high * scale))
 
 
+def _accent_bounds(period, multiplier, mode, highlight):
+    low, high = _media_bounds(period, multiplier, mode=mode)
+    if highlight is not True or period == "day":
+        return low, high
+    # Sustained local color. Preserve owner dimming, including below one percent.
+    limits = {
+        "gaming": {"evening": 107, "night": 61, "late_night": 43},
+        "watching": {"evening": 81, "night": 53, "late_night": 38},
+    }
+    target = max(1, round(limits[mode][period] * max(0, min(1, multiplier))))
+    return target, target
+
+
 def _valid_bands(bands):
     return type(bands) is tuple and 2 <= len(bands) <= 5 and all(
         type(rgb) is tuple and len(rgb) == 3
@@ -541,7 +554,7 @@ class BedroomGradient:
             and not engine._active_scene_override_key and self._desktop_desk(mode)
         )
 
-    def capture(self, *, source, mode, bands, foreground, accepted_at, context_valid):
+    def capture(self, *, source, mode, bands, foreground, accepted_at, context_valid, highlight=False):
         """Reserve one desktop observation before any other lamp can await IO."""
         fixture = self.fixture
         if (fixture is None or source != "desktop" or mode not in {"watching", "gaming"}
@@ -573,7 +586,8 @@ class BedroomGradient:
         guard = self._bounded_guard(physical, period, accepted_at)
         lid = fixture.binding.light_id
         lease = self.boundary.authority.issue("bedroom_gradient_frame", [lid])
-        bounds = _media_bounds(period, engine._mode_brightness.get(mode, 1.0), mode=mode)
+        multiplier = engine._mode_brightness.get(mode, 1.0)
+        bounds = _accent_bounds(period, multiplier, mode, highlight)
         prior = previous.command if not previous.release_only and previous.period == period else {}
         state = _palette(bands, fixture.binding.max_points, bounds, prior, gaming=mode == "gaming")
         used = False
@@ -582,7 +596,7 @@ class BedroomGradient:
             return (
                 accepted_at <= time.monotonic() < cutoff and fixture.pending is ticket
                 and owner == self._owner() and engine._get_time_period() == period
-                and bounds == _media_bounds(period, engine._mode_brightness.get(mode, 1.0), mode=mode)
+                and multiplier == engine._mode_brightness.get(mode, 1.0)
                 and _trusted(context_valid) and physical(frame_guard=guard)
                 and self._frame_allowed(fixture, mode)
                 and engine.validate_lighting_lease(lease, expected_mode=owner[3])
@@ -598,6 +612,22 @@ class BedroomGradient:
                 desk=(owner, period, accepted_at), guard=guard,
             )
 
+        # The edge lamps keep strict source identity. They cannot borrow the
+        # gradient's one-refresh allowance or extend its observation lifetime.
+        def support_live():
+            return (
+                fixture is self.fixture and owner == self._owner()
+                and engine._get_time_period() == period and _trusted(context_valid)
+                and engine._mode_brightness.get(mode, 1.0) == multiplier
+                and self._frame_allowed(fixture, mode)
+            )
+
+        def support_current():
+            return fixture.pending is ticket and physical() and support_live()
+
+        submit.support_live = support_live
+        submit.support_current = support_current
+        submit.support_guard = copy(guard)
         return submit
 
     def _arm(self, delay):

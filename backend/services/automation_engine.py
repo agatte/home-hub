@@ -2346,10 +2346,10 @@ class AutomationEngine:
     def bedroom_gradient_manual(self, binding) -> bool:
         return self._bedroom_gradient.is_manual(binding)
 
-    def capture_desk_gradient(self, *, source, mode, bands, foreground, accepted_at, context_valid):
+    def capture_desk_gradient(self, *, source, mode, bands, foreground, accepted_at, context_valid, highlight=False):
         """Capture before any other frame IO. The returned submitter is single-use."""
         return self._bedroom_gradient.capture(
-            source=source, mode=mode, bands=bands, foreground=foreground,
+            source=source, mode=mode, bands=bands, foreground=foreground, highlight=highlight,
             accepted_at=accepted_at, context_valid=context_valid,
         )
 
