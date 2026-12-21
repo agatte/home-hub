@@ -186,6 +186,75 @@ def highlight_palette(bands: list[list[int]], rgb: tuple[int, int, int]) -> list
     return colors
 
 
+class _Region(NamedTuple):
+    """Scalar measurements on the fixed desk grid, without any stored pixels."""
+
+    x: float
+    y: float
+    width: int
+    height: int
+    area: int
+    rgb: tuple[int, int, int]
+
+    def matches(self, other: _Region) -> bool:
+        # Permit about one sampled cell of movement or growth. A similar
+        # orange color alone is not enough to identify the same subject.
+        return (abs(self.x - other.x) <= 1 and abs(self.y - other.y) <= 1
+                and abs(self.width - other.width) <= 1 and abs(self.height - other.height) <= 1
+                and abs(self.area - other.area) <= max(self.width, self.height, other.width, other.height)
+                and all(abs(a - b) <= 12 for a, b in zip(self.rgb, other.rgb)))
+
+
+def _measure_region(pixels, mask):
+    y, x = np.nonzero(mask)
+    width, height = int(np.ptp(x)) + 1, int(np.ptp(y)) + 1
+    rgb = tuple(np.rint(pixels[mask].mean(axis=0)).astype(int).tolist())
+    return _Region(float(x.mean()), float(y.mean()), width, height, len(x), rgb)
+
+
+class _FlameShape(NamedTuple):
+    body: _Region
+    core: _Region
+    accent_inside: bool
+
+    def matches(self, other: _FlameShape) -> bool:
+        return self.body.matches(other.body) and self.core.matches(other.core)
+
+
+def _flame_shape(sample, body, hot, minimum, accent):
+    """Extra evidence only for a competing highlight, never for initial entry."""
+    try:
+        import cv2
+    except ImportError:
+        return None
+    h, w = sample.shape[:2]
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(body.astype(np.uint8))
+    index = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    left, top, width, height, area = stats[index]
+    # A rectangular icon or two unrelated patches offer no reliable outline.
+    if area <= body.sum() / 2 or area < .008 * w * h or not .25 <= area / (width * height) < .95:
+        return None
+    if left == 0 or top == 0 or left + width == body.shape[1] or top + height == body.shape[0]:
+        return None  # A clipped outline cannot prove that the subject stayed put.
+    component = labels == index
+    core = component & hot
+    size = np.count_nonzero(core)
+    if min(size, area - size) < minimum:
+        return None  # The hot core and the cooler rim must be connected.
+
+    # Accents use the bar-trimmed picture. Map the accent center back into the
+    # detector's middle half and require a clear inside/outside distinction.
+    lit = sample.max(axis=2) > 12
+    dy, dx = _bar_width(lit.mean(axis=1)), _bar_width(lit.mean(axis=0))
+    x = dx + round(accent.x * (w - 2 * dx)) - w // 4
+    y = dy + round(accent.y * (h - 2 * dy)) - h // 4
+    inside = left <= x < left + width and top <= y < top + height
+    if inside and not component[y, x]:
+        return None
+    pixels = sample[h // 4:h - h // 4, w // 4:w - w // 4]
+    return _FlameShape(_measure_region(pixels, component), _measure_region(pixels, core), bool(inside))
+
+
 class ValheimFlame(NamedTuple):
     """Coarse outline and rim color, independent of the flickering hot core."""
 
@@ -194,6 +263,11 @@ class ValheimFlame(NamedTuple):
     y: float
     area: int
     rim: tuple[int, int, int]
+    shape: _FlameShape | None = None
+
+    def same_strong_shape(self, other: ValheimFlame) -> bool:
+        return (self.hot and other.hot and self.same_body(other)
+                and self.shape is not None and other.shape is not None and self.shape.matches(other.shape))
 
     def same_body(self, other: ValheimFlame) -> bool:
         # A generic orange highlight can match in hue alone. Require the flame
@@ -203,9 +277,10 @@ class ValheimFlame(NamedTuple):
                 and all(abs(a - b) <= 24 for a, b in zip(self.rim, other.rim)))
 
 
-def valheim_flame(frame: np.ndarray) -> ValheimFlame | None:
+def valheim_flame(frame: np.ndarray, *, accent: Highlight | None = None) -> ValheimFlame | None:
     """Find a central flame body, including one whose core is temporarily dim."""
-    red, green, blue = _grid(frame).astype(np.int16).transpose(2, 0, 1)
+    sample = _grid(frame)
+    red, green, blue = sample.astype(np.int16).transpose(2, 0, 1)
     cool = (blue >= red + 12) & (blue >= green + 4) & (blue >= 22)
     orange = (red >= 165) & (red >= green + 20) & (green >= blue + 30) & (green >= 55)
     if cool.mean() < 0.20 or not 0.008 <= orange.mean() <= 0.10:
@@ -231,8 +306,9 @@ def valheim_flame(frame: np.ndarray) -> ValheimFlame | None:
         return None
     y, x = np.nonzero(body)
     rgb = tuple(round(channel[middle][rim].mean()) for channel in (red, green, blue))
-    return ValheimFlame(np.count_nonzero(hot) >= minimum, float(x.mean() / w),
-                        float(y.mean() / h), len(x), rgb)
+    strong = np.count_nonzero(hot) >= minimum
+    shape = _flame_shape(sample, body, hot, minimum, accent) if strong and accent is not None else None
+    return ValheimFlame(strong, float(x.mean() / w), float(y.mean() / h), len(x), rgb, shape)
 
 
 def has_valheim_fire(frame: np.ndarray) -> bool:
