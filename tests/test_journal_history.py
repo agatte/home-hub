@@ -278,6 +278,24 @@ def test_desk_projection_shows_only_fresh_known_foreground_games(game):
     assert read()["desktop"]["game"] is None
 
 
+@pytest.mark.parametrize("qualified,reason,expected", [
+    (True, "qualified", "qualified"),
+    (False, "desktop_not_fresh", "desktop_not_fresh"),
+    (None, "presence_unavailable", "presence_unavailable"),
+    (True, "desktop_missing", None),
+    (False, "qualified", None),
+    (0, "desktop_missing", None),
+    (None, "private", None),
+    (False, ["private"], None),
+])
+def test_desk_reason_requires_a_matching_boolean_and_known_label(qualified, reason, expected):
+    row = desk_snapshot(STAMP)
+    row["desk"].update(qualified=qualified, reason=reason)
+    desk = journal._desk_sample(row, STAMP, STAMP + timedelta(microseconds=1))["desk"]
+    assert desk["reason"] == expected
+    assert desk["qualified"] is (qualified if type(qualified) is bool else None)
+
+
 def test_desk_partial_stale_and_malformed_signals_are_independent():
     row = desk_snapshot(STAMP)
 
@@ -289,7 +307,7 @@ def test_desk_partial_stale_and_malformed_signals_are_independent():
     row["screen"].update(swatches=["#112233", "private"], reason="private", target="private")
     row["desk"]["qualified"] = False
     data = read()
-    assert data["desk"] == {"qualified": False, "mode": None}
+    assert data["desk"] == {"qualified": False, "mode": None, "reason": None}
     assert data["screen"]["swatches"] == [] and data["screen"]["reason"] is None
     assert data["hue"]["glass"] is None and data["hue"]["shade"]["brightness"] is None
     assert data["hue"]["gradient"]["brightness"] == 12 and "private" not in str(data)

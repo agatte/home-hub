@@ -220,23 +220,43 @@ def _reading_is_fresh(reading: PresenceReading | None, max_age_s: float) -> bool
     return -2.0 <= age_s <= max_age_s
 
 
-def _qualified_desktop_desk(presence) -> bool:
-    """Physical qualification, independent of the activity or screen content."""
+def _desktop_desk_status(presence) -> tuple[bool | None, str]:
+    """One physical qualification and its reason at sample time, independent of the screen."""
     if presence is None:
-        return False
+        return None, "presence_unavailable"
     reading = presence.get_source_reading("desktop")
-    if (reading is None or reading.source != "desktop"
-        or reading.face_present is not True or reading.zone != "desk"
-        or reading.detection_source not in {None, "face"}
-        or not _reading_is_fresh(reading, 8.0)
-        or presence.latest_zone(max_age_s=8) != "desk"):
-        return False
+    if reading is None:
+        return False, "desktop_missing"
+    if reading.source != "desktop":
+        return False, "desktop_unqualified"
+    if not _reading_is_fresh(reading, 8.0):
+        return False, "desktop_not_fresh"
+    if reading.zone == "bed" and reading.detection_source == "pose":
+        return False, "desktop_other_zone"
+    if reading.face_present is False:
+        return False, "desktop_no_face"
+    if reading.face_present is not True:
+        return False, "desktop_unqualified"
+    if reading.detection_source == "segmenter":
+        return False, "desktop_person_only"
+    if reading.detection_source not in {None, "face"}:
+        return False, "desktop_unqualified"
+    if reading.zone != "desk":
+        return False, "desktop_unlocalized"
+    zone = presence.latest_zone(max_age_s=8)
+    if zone != "desk":
+        return False, "zone_conflict" if zone in {"couch", "bed"} else "fused_unconfirmed"
     contrary = presence.get_source_reading("latitude")
-    return not (
-        contrary is not None and _reading_is_fresh(contrary, 8.0)
-        and contrary.zone in {"couch", "bed"}
-        and presence._is_strongly_present(contrary)
-    )
+    if (contrary is not None and _reading_is_fresh(contrary, 8.0)
+            and contrary.zone in {"couch", "bed"}
+            and presence._is_strongly_present(contrary)):
+        return False, "zone_conflict"
+    return True, "qualified"
+
+
+def _qualified_desktop_desk(presence) -> bool:
+    """Only explicit physical qualification can satisfy an output guard."""
+    return _desktop_desk_status(presence)[0] is True
 
 
 def _desk_ct_claim_current(app_state, engine, presence, light_id, period, binding) -> bool:
@@ -568,8 +588,8 @@ async def get_desk_monitor(request: Request) -> JSONResponse:
     if state.automation is not engine:
         raise HTTPException(503, "Monitor unavailable", headers=_MONITOR_HEADERS)
     presence = getattr(state, "presence", None)
-    qualified = _qualified_desktop_desk(presence) if presence is not None else None
-    return JSONResponse(monitor.snapshot(engine, qualified, hue), headers=_MONITOR_HEADERS)
+    qualified, reason = _desktop_desk_status(presence)
+    return JSONResponse(monitor.snapshot(engine, qualified, hue, reason), headers=_MONITOR_HEADERS)
 
 
 @router.get("/activity")
