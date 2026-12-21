@@ -3543,6 +3543,8 @@ class AutomationEngine:
         )
         # Physical source geometry outranks Latitude media, not manual scenes.
         await self._reconcile_desk_activity_from_physical_source(**self._accent_filter(accent_epoch))
+        if accent_epoch is self.bedroom_gradient_epoch:
+            await self._bedroom_gradient.on_desk_observation(reading)
         self._refresh_fixture_comfort_expiry_task()
 
     def _cancel_fixture_comfort_expiry_task(self) -> None:
@@ -6311,8 +6313,9 @@ class AutomationEngine:
             current = self._physical_context_source_reading("desktop")
             if frame_guard is None:
                 return current is desktop
-            # Only a power-free content frame may follow a continuing face.
-            # Never use a replacement to extend the original wall-clock bound.
+            # The linked lamp can prove continuity for power-free color,
+            # an ACK or a missed activation. Every On still needs its own
+            # strict camera receipt. Never extend the original wall cutoff.
             return self._presence_fusion is presence and (
                 current is desktop or (
                     confirms_desk(current, current_now)
@@ -6361,6 +6364,7 @@ class AutomationEngine:
             source_readings=(("desktop", desktop), ("latitude", latitude)),
         ) if presence is not None and qualified else None
         valid.acceptance_guard = original_guard
+        valid.desk_deadline = deadline
         valid.effect_state = self.__dict__.get("_state")
 
         def effect_eligible(light_id, operation):
@@ -7282,6 +7286,8 @@ class AutomationEngine:
             # Hue acceptance can precede awaited logging/settling. A newer
             # Activity owns accepted caches and scene/atmosphere publication.
             if not owner_is_current():
+                if bedroom is not None:
+                    bedroom.interrupted()
                 return
             if gaming_plan is not None and self._screen_sync is not None:
                 # An unchanged replay target may have been skipped or failed

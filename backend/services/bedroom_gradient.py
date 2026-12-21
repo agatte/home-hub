@@ -275,6 +275,7 @@ class _Fixture:
     latest_at: float = float("-inf")
     attempt_at: float = float("-inf")
     pending: object | None = None
+    missed_activation: Callable | None = None
 
     @property
     def _transition_boundary(self):
@@ -707,6 +708,14 @@ class BedroomGradient:
             desk=(receipt.owner, period, None) if desk else None, guard=guard if desk else None,
         )
 
+    async def on_desk_observation(self, reading):
+        """Only a new camera decision can complete an unsent media activation."""
+        fixture = self.fixture
+        if fixture is None or fixture.missed_activation is None:
+            return
+        if getattr(reading, "source", None) == "desktop":
+            await fixture.missed_activation(reading)
+
     def plan(self, mode, period, physical, *, owner_accent_off=False):
         """Capture once before asynchronous room composition. Never adopt a newer fixture."""
         # Independent tasks can inherit context but own their own decision.
@@ -753,32 +762,91 @@ class BedroomGradient:
         lease = self.boundary.authority.issue(producer, [fixture.binding.light_id], gaming_apply=True)
 
         mode_accent_lease.set(lease)
+        fixture.missed_activation = None
+        activation = (
+            desk and mode in {"gaming", "watching"} and not engine._scheduled_game_lighting()
+            and state.get("on") is True and (previous is None or not previous.activated)
+        )
 
-        def unchanged():
+        def unchanged(check=physical):
             return not (
                 self.fixture is not fixture or self.is_manual(fixture.binding)
                 or suppressed()
                 or engine._away_hold or engine._host_return_hold
                 or (engine._mode_transition_revision, engine.current_mode) != owner
-                or (physical is not None and not physical())
+                or (check is not None and not check())
                 or engine._get_time_period() != period
                 or (desk and (desk_owner != self._owner() or not self._frame_allowed(fixture, mode)))
                 or multiplier != engine._mode_brightness.get(mode, 1.0)
             )
 
+        def interrupted():
+            # A steady Desk does not produce another zone-change callback.
+            # Remember only an unsent activation interrupted by one strictly
+            # newer Desk face. Never replenish the original lease or cutoff.
+            if not activation or physical() or not hasattr(physical, "desk_deadline"):
+                return
+            receipt = mode_accent_lease.get()
+            continuity = copy(guard)
+            if (receipt is None or receipt.light_generations != lease.light_generations
+                    or not unchanged(lambda: physical(frame_guard=continuity))
+                    or not continuity.current()):
+                return
+            anchor = engine._capture_mode_physical_validator()
+            if anchor is None or not anchor() or not continuity.current():
+                return
+
+            async def decide(reading):
+                # The interrupting report may itself still be finishing.
+                # Consume only once, on the very next Desktop publication.
+                if anchor() or engine._physical_context_source_reading("desktop") is not reading:
+                    return
+                fixture.missed_activation = None
+                if not anchor(frame_guard=continuity) or not continuity.current():
+                    return
+                fresh = engine._capture_mode_physical_validator()
+                if (fresh is None or not unchanged(fresh)
+                        or engine._physical_context_source_reading("desktop") is not reading):
+                    return
+                target = ambient_state(mode, period, multiplier, desk=True)
+
+                def allowed():
+                    return (
+                        engine._now() <= physical.desk_deadline and unchanged(fresh)
+                        and engine.validate_lighting_lease(receipt, expected_mode=owner[1])
+                    )
+
+                await self._write(
+                    fixture, target, receipt, allowed, physical=fresh,
+                    desk=(desk_owner, period, None), guard=continuity,
+                )
+
+            fixture.missed_activation = decide
+
         async def apply():
             receipt = mode_accent_lease.get()
             if receipt is None or receipt.light_generations != lease.light_generations:
                 return False
+
             def allowed():
                 return unchanged() and engine.validate_lighting_lease(receipt, expected_mode=owner[1])
+
+            def confirmed():
+                # Only after an admitted, ACKed On. No replacement reading
+                # ever supplies permission to send that original power command.
+                return unchanged(lambda: physical() or physical(frame_guard=guard)) and (
+                    engine.validate_lighting_lease(receipt, expected_mode=owner[1])
+                )
 
             return await self._write(
                 fixture, state, receipt, allowed, physical=physical,
                 boot_check=unchanged if mode in {"general", "idle"} else None,
                 desk=(desk_owner, period, None) if desk else None, guard=guard,
+                interrupted=interrupted if activation else None,
+                confirmed=confirmed if activation else None,
             )
 
+        apply.interrupted = interrupted
         return apply
 
     async def away_off(self, binding, transitiontime, still_away):
@@ -799,15 +867,15 @@ class BedroomGradient:
         )
 
     async def _write(self, fixture, state, lease, allowed, *, physical=None, away=False,
-                     boot_check=None, desk=None, guard=None):
+                     boot_check=None, desk=None, guard=None, interrupted=None, confirmed=None):
         authority = self.boundary.authority
         lid = fixture.binding.light_id
         guard = guard or getattr(physical, "acceptance_guard", None)
         accepted = False
 
-        def current():
+        def current(*, check=allowed):
             return (
-                fixture.connected and allowed() and authority.valid(lease)
+                fixture.connected and check() and authority.valid(lease)
                 and (guard is None or guard.current())
             )
 
@@ -850,7 +918,7 @@ class BedroomGradient:
                 try:
                     if not dedup:
                         await self.boundary.run_write(send, validator=current, light_ids=[lid])
-                        if ack is not True or not accepted or not current():
+                        if ack is not True or not accepted or not current(check=confirmed or allowed):
                             return False
                     with authority.publication_gate():
                         if not authority._valid_raw(lease) or (guard is not None and not guard.current()):
@@ -927,7 +995,10 @@ class BedroomGradient:
         try:
             # Lock acquisition remains cancellable. run_write itself drains
             # an accepted transport call before the boundary can be released.
-            return await transaction()
+            result = await transaction()
+            if not result and not accepted and interrupted is not None:
+                interrupted()
+            return result
         except Exception:
             # A failed accent must not interrupt established room or Away policy.
             logger.warning("Bedroom Gradient did not confirm its lighting command")
