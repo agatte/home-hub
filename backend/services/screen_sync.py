@@ -1440,8 +1440,9 @@ class ScreenSyncService:
             hue, sat, _ = colorsys.rgb_to_hsv(*(a + (b - a) * alpha for a, b in zip(old, new)))
         return {"hue": round(hue * 65535), "sat": round(sat * 254)}
 
-    # Keep daytime task lighting intact. Cap only tinted Gaming edges.
+    # Day caps the shade on all edges. Later periods cap tinted edges only.
     _FIRE_FILL_CAPS = {
+        "day": {"2": 208},
         "evening": {"2": 170, "5": 41},
         "night": {"2": 112, "5": 25},
         "late_night": {"2": 80, "5": 20},
@@ -1452,7 +1453,10 @@ class ScreenSyncService:
     ):
         """Tint an existing fill target or explicitly return it to white, never power."""
         tint = self._desk_tint(light_id, edge, mode, period) if edge is not None else None
-        if tint and mode == "gaming" and period != "day":
+        if mode == "gaming" and period == "day" and valheim_fire is True and light_id == "2":
+            # Keep the shade cap through neutral edges without raising a dimmed plan.
+            bri = min(bri, self._FIRE_FILL_CAPS["day"]["2"])
+        elif tint and mode == "gaming" and period != "day":
             # Five Hue units are just under two percentage points, two under one.
             trim = 5 if light_id == "2" and period == "evening" else 2
             floor = self.get_floor(mode, light_id, zone="desk", period=period)

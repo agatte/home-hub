@@ -292,7 +292,8 @@ async def test_night_fire_keeps_actual_camera_minimum(desk, lux, expected):
 
 @pytest.mark.parametrize("desk", ["gaming"], indirect=True)
 @pytest.mark.parametrize("period,shade,glass,expected", [
-    ("day", 210, 56, (210, 56)),
+    ("day", 230, 56, (208, 56)),
+    ("day", 160, 56, (160, 56)),
     ("evening", 196, 46, (170, 41)),
     ("night", 134, 33, (112, 28)),
     ("late_night", 95, 29, (80, 20)),
@@ -310,6 +311,18 @@ async def test_fire_fill_then_same_picture_without_fire(desk, period, shade, gla
         assert "on" not in desk.hue.last_for(lid)
         assert await send(desk, lid)
         assert desk.hue.last_for(lid) == ordinary
+
+
+@pytest.mark.parametrize("desk", ["gaming"], indirect=True)
+async def test_day_fire_caps_neutral_shade_and_restores_white(desk):
+    desk.period = "day"
+    desk.sync.publish_accepted_gaming_state({"2": {"on": True, "bri": 253, "ct": 300}})
+    for cue, expected in [(True, 208), (True, 208), (False, 253)]:
+        assert await send(desk, edge=(125, 125, 125), valheim_fire=cue)
+        command = desk.hue.last_for("2")
+        assert command["bri"] == expected and command["ct"] == 300
+        assert "on" not in command
+    assert len(desk.hue.calls) == 2
 
 
 @pytest.mark.parametrize("desk", ["gaming"], indirect=True)
