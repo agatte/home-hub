@@ -71,6 +71,11 @@ async def test_active_trio(desk_fill_rig, mode, period):
             assert "hue" in sent and "sat" in sent and "ct" not in sent, (sent, result)
             assert "on" not in sent
         assert hue.last_for("2")["hue"] != hue.last_for("5")["hue"]
+        await engine._apply_mode(mode, force_resend=True)
+        engine._bedroom_gradient.fixture.attempt_at -= 3
+        second = await receive_screen_color(report, req)
+        assert second.get("gradient_applied") is True
+        assert set(second["lights"]) == {"2", "5"}
         # A neutral picture releases both tints without a power command.
         engine._bedroom_gradient.fixture.attempt_at -= 3
         neutral = message(mode, edges=[[125, 125, 125], [52, 52, 52]])
@@ -81,6 +86,7 @@ async def test_active_trio(desk_fill_rig, mode, period):
             restored = hue.last_for(lid)
             assert "ct" in restored and "hue" not in restored and "on" not in restored
         engine._bedroom_gradient.fixture.attempt_at -= 3
+        await engine._apply_mode(mode, force_resend=True)
         engine.manual_light_overrides["5"] = datetime.now(timezone.utc)
         start = len(hue.calls)
         await receive_screen_color(report, req)

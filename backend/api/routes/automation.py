@@ -1142,9 +1142,6 @@ async def _apply_screen_color(report: ScreenColorReport, request: Request, sampl
     # Reserve the entire selected room before the first wait. A pause
     # or newer frame must also supersede work on lamps not yet reached.
     targets = _screen_sync_target_lights(report, sync)
-    if report.desk_frame is not None and report.desk_frame.edges is not None:
-        # Revoke expired per-lamp claims before reserving the next frame.
-        sync.fresh_owned_light_ids()
     reserve = getattr(sync, "reserve_pending_frames", None)
     sequences = reserve(targets) if frame_mode == "watching" and callable(reserve) else {}
     frame_leases = {

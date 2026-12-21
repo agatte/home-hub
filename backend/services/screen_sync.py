@@ -1332,6 +1332,16 @@ class ScreenSyncService:
             self._transition_boundary.authority.invalidate((*ALL_LIGHT_IDS, *self._targets))
         self._accepted_gaming_targets = accepted
 
+    def continuing_gaming_edges(self, states):
+        """Keep only an unchanged, already accepted base under its own live tint."""
+        return {
+            lid for lid in self._desk_ct_guard_by_light
+            if lid in ("2", "5") and lid in self._desk_edge_targets
+            and self._desk_edge_targets[lid] is self._last_sent_state.get(lid)
+            and lid in self._accepted_gaming_targets
+            and self._accepted_gaming_targets[lid] == states.get(lid)
+        }
+
     def suspend_changed_gaming_targets(
         self, states: dict[str, dict[str, Any]], *, protected: set[str] | None = None,
     ) -> None:
@@ -1452,12 +1462,6 @@ class ScreenSyncService:
                 if twilight is not None:
                     trim = round(trim * twilight)
             bri = min(bri, max(floor, bri - trim))
-        # Gaming may have been composed outside Desk before the camera
-        # qualified. Do not lend that brighter glass level to an edge.
-        if mode == "gaming" and edge is not None:
-            ceiling = get_fixture_comfort_brightness_ceiling(light_id, mode, period, "desk")
-            if ceiling is not None:
-                bri = min(bri, ceiling)
         target = {"bri": bri, **(tint or {"ct": ct})}
         previous = self._last_sent_state.get(light_id)
         if target == previous or (
@@ -1779,6 +1783,13 @@ class ScreenSyncService:
         bri = base.get("bri")
         if bri is None:
             return False
+
+        # A brighter non-Desk composition cannot escape the Desk glass
+        # ceiling during tint, handback or subsequent neutral frames.
+        if zone == "desk" and ct is not None and light_id == "5":
+            ceiling = get_fixture_comfort_brightness_ceiling(light_id, "gaming", period, zone)
+            if ceiling is not None:
+                bri = min(bri, ceiling)
 
         if desk_edge is not None:
             # Explicit title palettes do not lend a new color or power path.

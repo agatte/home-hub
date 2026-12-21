@@ -248,3 +248,7 @@ async def test_glass_honors_desk_limit_after_a_brighter_room_plan(desk):
     desk.sync.publish_accepted_gaming_state({"5": {"on": True, "bri": 75, "ct": 370}})
     assert await send(desk, "5")
     assert desk.hue.last_for("5")["bri"] <= 46
+    for _ in range(2):
+        assert await send(desk, "5", edge=None)
+        assert desk.hue.last_for("5")["bri"] <= 46
+        assert "ct" in desk.hue.last_for("5")
