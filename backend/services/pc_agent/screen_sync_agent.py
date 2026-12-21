@@ -410,12 +410,12 @@ def _attach_desk_frame(payload, window, sct, arr, *, previous=None):
             matches = color is not None and previous.color is not None and color.matches(previous.color)
             if fire and previous.fire and (matches or color is None or previous.color is None):
                 # Report confirmed fire even when the upper bands are already amber.
-                frame.update(bands=fire_palette(bands), highlight=True, valheim_fire=True)
+                frame.update(bands=fire_palette(bands), valheim_fire=True)
             elif matches:
                 rgb = tuple((a + b + 1) // 2 for a, b in zip(previous.color.rgb, color.rgb))
                 frame["bands"] = highlight_palette(bands, rgb)
-                if frame["bands"] != bands:
-                    frame["highlight"] = True
+            if frame["bands"] != bands:
+                frame["highlight"] = True
     if window == _desk_window():
         payload["desk_frame"] = frame
         return candidate

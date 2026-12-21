@@ -607,7 +607,7 @@ class BedroomGradient:
         bounds = _accent_bounds(period, multiplier, mode, highlight)
         prior = previous.command if not previous.release_only and previous.period == period else {}
         hearth = (
-            valheim_fire is True and highlight is True and period == "night"
+            valheim_fire is True and period == "night"
             and mode == engine.current_mode == "gaming"
             and engine.current_game in (None, "valheim")
         )

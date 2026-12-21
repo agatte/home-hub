@@ -177,7 +177,7 @@ def test_confirmed_fire_does_not_depend_on_a_color_delta(monkeypatch):
     first, second = _posts(monkeypatch, ["fire"] * 2, [frame, frame])
     assert first["desk_frame"]["bands"] == second["desk_frame"]["bands"]
     assert "valheim_fire" not in first["desk_frame"]
-    assert second["desk_frame"]["highlight"] is True
+    assert "highlight" not in second["desk_frame"]
     assert second["desk_frame"]["valheim_fire"] is True
 
 

@@ -231,8 +231,8 @@ class DeskFrame(BaseModel):
 
     @model_validator(mode="after")
     def validate_fire(self):
-        if self.valheim_fire and (self.activity != "gaming" or not self.highlight):
-            raise ValueError("Fire requires a confirmed game highlight")
+        if self.valheim_fire and self.activity != "gaming":
+            raise ValueError("Fire requires Gaming")
         return self
 
 
