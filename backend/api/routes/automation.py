@@ -877,6 +877,7 @@ def _capture_desk_frame(state, engine, presence, report, mode, game, accepted_at
     return capture(
         source=report.source, mode=mode, bands=tuple(frame.bands) if foreground else None,
         foreground=foreground, accepted_at=accepted_at, context_valid=current,
+        highlight=foreground and frame.highlight,
     )
 
 
@@ -983,8 +984,10 @@ async def _apply_screen_color(report: ScreenColorReport, request: Request, sampl
         # every dispatch check (including its refreshed acknowledgement lease).
         return True
 
-    def final_frame_guard(light_id):
+    def final_frame_guard(light_id, support=None):
         def eligible():
+            if support is not None and not support():
+                return False
             if not 0 <= time.monotonic() - frame_accepted_at < SCREEN_SYNC_FRESH_SECONDS:
                 return False
             if engine.current_mode != frame_mode or getattr(engine, "current_game", None) != frame_game:
@@ -1361,6 +1364,24 @@ async def _apply_screen_color(report: ScreenColorReport, request: Request, sampl
     applied: list[str] = []
     skipped: list[str] = []
     skip_reasons: dict[str, str] = {}
+    # Only an admitted foreground frame at an activated Desk may tint the
+    # supporting pair. Never transfer this privilege to custom replay targets.
+    edges = report.desk_frame.edges if report.desk_frame else None
+    use_edges = (
+        edges is not None and zone == "desk" and report.source == "desktop"
+        and frame_game not in ("rust", "league", "lol", "league_of_legends")
+        and (frame_mode == "gaming" or period == "day" or neutral_desk_lamps)
+        and callable(getattr(gradient_submit, "support_current", None))
+    )
+
+    def edge_claim(lid):
+        live = gradient_submit.support_live
+        return lambda: (
+            live() and lid not in engine.manual_light_overrides
+            and lid not in engine._transit_light_overrides
+            and _qualified_desktop_desk(presence)
+        )
+
     for light_id in targets:
         if light_id in engine.manual_light_overrides:
             skipped.append(light_id)
@@ -1370,6 +1391,24 @@ async def _apply_screen_color(report: ScreenColorReport, request: Request, sampl
             skipped.append(light_id)
             skip_reasons[light_id] = "lol_champion"
             continue
+        edge_args = {}
+        support = None
+        acceptance = desk_context
+        if desk_fill_acceptance is not None and (light_id == "2" or neutral_desk_lamps):
+            acceptance = desk_fill_acceptance
+        if use_edges and light_id in ("2", "5"):
+            support = gradient_submit.support_current
+            acceptance = gradient_submit.support_guard
+            if light_id == "2" and gaming_comfort is not None:
+                acceptance = acceptance.with_lux(*desk_fill_acceptance.lux)
+            edge_args = {
+                "desk_edge": edges[0 if light_id == "2" else 1],
+                "desk_ct_claim_current": edge_claim(light_id),
+            }
+        elif neutral_desk_lamps:
+            edge_args["desk_ct_claim_current"] = partial(
+                _desk_ct_claim_current, request.app.state, engine, presence, light_id, period, night_binding,
+            )
         if (
             engine.current_mode == "watching"
             and report.source == "desktop"
@@ -1380,18 +1419,14 @@ async def _apply_screen_color(report: ScreenColorReport, request: Request, sampl
                 period=period,
                 handoff_progress=handoff_progress,
                 watching_ceiling=partial(watching_ceiling, daylight=True),
-                physical_acceptance=desk_fill_acceptance if neutral_desk_lamps else desk_context,
-                desk_ct_claim_current=(
-                    partial(_desk_ct_claim_current, request.app.state,
-                            engine, presence, light_id, period, night_binding)
-                    if neutral_desk_lamps else None
-                ),
+                physical_acceptance=acceptance,
+                **edge_args,
                 source=report.source,
                 zone=zone,
                 posture=posture,
                 lux_multiplier=lux_mult,
                 weather_condition=weather_condition,
-                final_guard=final_frame_guard(light_id),
+                final_guard=final_frame_guard(light_id, support),
                 authority_lease=frame_leases.get(light_id),
                 frame_sequence=sequences.get(light_id),
                 desk_neutral_page=neutral_desk_page,
@@ -1409,16 +1444,14 @@ async def _apply_screen_color(report: ScreenColorReport, request: Request, sampl
                 period=period,
                 lux_multiplier=lux_mult,
                 weather_condition=weather_condition,
-                final_guard=final_frame_guard(light_id),
+                final_guard=final_frame_guard(light_id, support),
                 authority_lease=frame_leases.get(light_id),
                 frame_sequence=sequences.get(light_id),
                 desk_neutral_page=neutral_desk_page,
                 watching_ceiling=watching_ceiling if frame_mode == "watching" else None,
                 desk_diffuse_fill=light_id == "2" and desk_fill_reading is not None,
-                physical_acceptance=(
-                    desk_fill_acceptance if light_id == "2" and desk_fill_acceptance is not None
-                    else desk_context
-                ),
+                physical_acceptance=acceptance,
+                **edge_args,
                 gaming_comfort=gaming_comfort if light_id == "2" else None,
             )
         if accepted is not False:

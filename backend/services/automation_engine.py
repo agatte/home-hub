@@ -2346,10 +2346,10 @@ class AutomationEngine:
     def bedroom_gradient_manual(self, binding) -> bool:
         return self._bedroom_gradient.is_manual(binding)
 
-    def capture_desk_gradient(self, *, source, mode, bands, foreground, accepted_at, context_valid):
+    def capture_desk_gradient(self, *, source, mode, bands, foreground, accepted_at, context_valid, highlight=False):
         """Capture before any other frame IO. The returned submitter is single-use."""
         return self._bedroom_gradient.capture(
-            source=source, mode=mode, bands=bands, foreground=foreground,
+            source=source, mode=mode, bands=bands, foreground=foreground, highlight=highlight,
             accepted_at=accepted_at, context_valid=context_valid,
         )
 
@@ -7215,6 +7215,20 @@ class AutomationEngine:
             # if the failure is on a different fixture. Do not revoke a stronger
             # physical owner; the ordinary applicator still decides what to skip.
             frame_state = state
+            continuing_edges = set()
+
+            def active_edges():
+                sync = self._screen_sync
+                candidates = getattr(sync, "continuing_gaming_edges", None)
+                if not callable(candidates):
+                    return set()
+                lids = candidates(frame_state)
+                if not isinstance(lids, set) or not lids:
+                    return set()
+                return (lids & sync.fresh_owned_light_ids()) - self._protected_light_ids(
+                    include_screen_sync=False,
+                )
+
             if gaming_plan is not None and self._screen_sync is not None:
                 if not owner_is_current():
                     return
@@ -7224,7 +7238,8 @@ class AutomationEngine:
                     frame_state = {**state, "2": {**l2, "bri": gaming_frame_l2_bri}}
                 suspend = getattr(self._screen_sync, "suspend_changed_gaming_targets", None)
                 if callable(suspend):
-                    suspend(frame_state, protected=self._protected_light_ids())
+                    continuing_edges = active_edges()
+                    suspend(frame_state, protected=self._protected_light_ids() - continuing_edges)
             effect_reconcile_needed = self._effect_manager.needs_reconcile(desired_effect)
             if effect_reconcile_needed:
                 # One serialized sequence: force safe targets (including
@@ -7295,7 +7310,10 @@ class AutomationEngine:
                 revoke = getattr(self._screen_sync, "suspend_gaming_targets", None)
                 if isinstance(applied, LightApplyResult):
                     if callable(revoke):
-                        revoke(applied.failed | applied.skipped)
+                        # A static refresh skips a lamp already painting its own
+                        # accepted base. Never renew a lost or changed base.
+                        continuing_edges &= applied.skipped & active_edges()
+                        revoke(applied.failed | (applied.skipped - continuing_edges))
                 elif applied is not True:
                     clear = getattr(self._screen_sync, "clear_accepted_gaming_state", None)
                     if callable(clear):
@@ -7332,7 +7350,7 @@ class AutomationEngine:
                             accepted_ids = applied.successful | applied.deduplicated
                             frame_state = {
                                 lid: light for lid, light in frame_state.items()
-                                if lid in accepted_ids and lid not in applied.skipped
+                                if lid in continuing_edges or (lid in accepted_ids and lid not in applied.skipped)
                             }
                         publish(frame_state)
                 self._last_gaming_transition_reason = gaming_transition_reason
