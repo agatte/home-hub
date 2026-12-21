@@ -123,17 +123,55 @@ def _fresh_power(raw: object, now: int) -> dict[str, dict[str, object]]:
     return fresh
 
 
+def _activity_scene(state) -> str:
+    """Illustration only. Never synthesize display readings from activity."""
+    from backend.api.routes import host
+    from backend.api.routes.automation import _desktop_desk_status
+
+    engine = getattr(state, "automation", None)
+    if (engine is None or getattr(state, "travel_armed", False) is not False
+            or engine.host_return_hold_active is not False
+            or host.STATE_FILE.exists() or host.RETURNING_HOME_STATE_FILE.exists()
+            or engine.house_state != "home"):
+        return "rest"
+    qualified, reason = _desktop_desk_status(getattr(state, "presence", None))
+    if qualified:
+        return "desk"
+    if reason == "zone_conflict":
+        return "rest"
+    # Latitude reports playback every 15 s. A held Watching mode can outlive
+    # playback, so require both accepted ownership and a current positive report.
+    context = engine.get_activity_context()
+    latest = context.get("process_observations_by_device", {}).get("latitude", {})
+    age = latest.get("age_seconds")
+    if (context.get("current_activity") == "watching"
+            and context.get("current_activity_source_key") == "process:latitude"
+            and context.get("current_activity_fresh") is True
+            and latest.get("observed_mode") == "watching"
+            and type(age) in (int, float) and 0 <= age <= 30):
+        return "cinema"
+    return "rest"
+
+
 @router.get("")
-def apartment_motion_status(
+async def apartment_motion_status(
+    request: Request,
     observations: Mapping[str, object] = Depends(read_apartment_power),
 ) -> JSONResponse:
-    with _package() as db:
-        version = _version(db)
+    from starlette.concurrency import run_in_threadpool
+
+    def package_version():
+        with _package() as db:
+            return _version(db)
+
+    version = await run_in_threadpool(package_version)
+    await _require_motion_owner(request)
     now = time.time_ns() // 1_000_000
-    return JSONResponse(
-        {"version": version, "now": now, "power": _fresh_power(observations, now)},
-        headers=_HEADERS,
-    )
+    power = _fresh_power(observations, now)
+    result = {"version": version, "now": now, "power": power}
+    if not power:
+        result["scene"] = _activity_scene(request.app.state)
+    return JSONResponse(result, headers=_HEADERS)
 
 
 def _reject_non_json_constant(_: str) -> NoReturn:

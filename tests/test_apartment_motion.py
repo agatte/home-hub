@@ -285,3 +285,59 @@ def test_invalid_power_snapshot_is_treated_as_unknown(motion, monkeypatch):
     client, _ = motion
     monkeypatch.setitem(app.dependency_overrides, apartment_motion.read_apartment_power, lambda: None)
     assert client.get(_URL, headers=_FETCH).json()["power"] == {}
+
+
+def test_owner_activity_scene_is_minimal_and_independent_of_power(motion, monkeypatch, tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    from backend.api.routes import host
+    from backend.services.presence_fusion import PresenceFusion, PresenceReading
+
+    client, _ = motion
+    report = {"observed_mode": "watching", "age_seconds": 2, "private": "never sent"}
+    context = {
+        "current_activity": "watching", "current_activity_source_key": "process:latitude",
+        "current_activity_fresh": True, "process_observations_by_device": {"latitude": report},
+    }
+    engine = SimpleNamespace(house_state="home", host_return_hold_active=False, get_activity_context=lambda: context)
+    presence = PresenceFusion()
+    monkeypatch.setattr(app.state, "automation", engine, raising=False)
+    monkeypatch.setattr(app.state, "presence", presence, raising=False)
+    monkeypatch.setattr(app.state, "travel_armed", False, raising=False)
+    monkeypatch.setattr(host, "STATE_FILE", tmp_path / "travel")
+    monkeypatch.setattr(host, "RETURNING_HOME_STATE_FILE", tmp_path / "return")
+
+    def check(scene):
+        response = client.get(_URL, headers=_FETCH)
+        _verify_private(response)
+        assert response.json() == {"version": _VERSION, "now": response.json()["now"], "power": {}, "scene": scene}
+
+    check("cinema")
+    for key, value in (("current_activity_source_key", "process:desktop"),
+                       ("current_activity_fresh", False), ("current_activity", "working")):
+        with monkeypatch.context() as patch:
+            patch.setitem(context, key, value)
+            check("rest")
+    report["observed_mode"] = "idle"
+    check("rest")
+    report["observed_mode"] = "watching"
+    for age in (-1, None, True, 31):
+        report["age_seconds"] = age
+        check("rest")
+    now = datetime.now(timezone.utc)
+    presence.on_observation(PresenceReading("desktop", now - timedelta(seconds=10), face_present=True,
+                                            detection_source="face", zone="desk"))
+    check("rest")
+    report["age_seconds"] = 2
+    presence.on_observation(PresenceReading("desktop", now, face_present=True, detection_source="face", zone="desk"))
+    check("desk")
+    for key, value in (("house_state", "away"), ("house_state", "sleeping"), ("host_return_hold_active", True)):
+        with monkeypatch.context() as patch:
+            patch.setattr(engine, key, value)
+            check("rest")
+    app.state.travel_armed = True
+    check("rest")
+    app.state.travel_armed = False
+    host.RETURNING_HOME_STATE_FILE.touch()
+    check("rest")

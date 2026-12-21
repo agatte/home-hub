@@ -104,7 +104,7 @@
           player.setReduced(reduced.matches)
           player.schedule()
         }
-        player.observe(status.power, status.now)
+        player.observe(status.power, status.now, status.scene)
         poll = setTimeout(refresh, 1500)
       } catch (error) {
         if (!closed && revision === session) lost(error)
@@ -167,7 +167,7 @@
     <button bind:this={exit} type="button" on:click={stopPreview}>Exit preview</button>
   </div>
 {/if}
-<figure class="apartment-motion" bind:this={room} hidden={!ready} role="img" aria-label="Illustrated bedroom">
+<figure class="apartment-motion" bind:this={room} hidden={!ready} role="img" aria-label="Illustrated bedroom following activity">
   <canvas class="apartment-room" bind:this={canvas} aria-hidden="true"></canvas>
   <div class="projector-stage" aria-hidden="true">
     <canvas class="projector-burn" bind:this={fireCanvas} width="768" height="432" hidden></canvas>

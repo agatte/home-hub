@@ -24,6 +24,9 @@ export class ApartmentMotionPlayer {
     this.layout = layout
     this.onReady = ready
     this.onFailure = failure
+    this.scene = null
+    this.candidate = null
+    this.candidateAt = 0
     this.power = REST
     this.settled = null
     this.goal = REST
@@ -41,8 +44,40 @@ export class ApartmentMotionPlayer {
     this.fire = new ProjectorFire(room, fireCanvas, path, () => this.fireCanLoad(), failure, () => this.schedule())
   }
 
-  observe(power, now) {
+  // The illustrated activity scene is independent of measured display power.
+  // Confirm across two polls. Finish the current pan before following the
+  // latest stable target, including when the user moves during buffering.
+  observeScene(scene, now) {
+    const target = scene === 'desk' ? EXAMPLE_DESK : scene === 'cinema' ? EXAMPLE_CINEMA : REST
+    if (target !== this.candidate || now <= this.candidateAt || now - this.candidateAt > 4000) {
+      this.candidate = target
+      this.candidateAt = now
+      return
+    }
+    this.candidateAt = now
+    this.scene = target
+    this.followScene()
+  }
+
+  followScene() {
+    if (!this.settled || !this.scene || this.preview !== null || this.move || sameView(this.goal, this.scene)) return
+    const from = this.settled?.view
+    const to = this.scene.view
+    const track = !from || from === to ? null : from === 'rest' ? to + '-off'
+      : to === 'rest' ? 'rest-' + from : to + '-switch'
+    this.setGoal(this.scene, track)
+  }
+
+  /** @param {unknown} [scene] */
+  observe(power, now, scene = null) {
     if (this.closed) return
+    if (typeof scene === 'string' && ['desk', 'cinema', 'rest'].includes(scene) && !power?.desk && !power?.cinema) {
+      this.power = REST
+      this.pending = null
+      this.observeScene(scene, now)
+      return
+    }
+    this.scene = this.candidate = null
     const next = observePower(this.power.readings, power, now, this.power.view)
     this.power = next
     if (this.preview !== null) return
@@ -147,7 +182,7 @@ export class ApartmentMotionPlayer {
     if (this.preview === null) return
     this.preview = null
     this.pending = null
-    this.setGoal(this.power, null)
+    this.setGoal(this.scene ?? this.power, null)
   }
 
   setGoal(next, phase) {
@@ -298,6 +333,8 @@ export class ApartmentMotionPlayer {
       const switchTrack = !!this.layout.tracks['cinema-switch']
       this.setGoal(switchTrack ? EXAMPLE_CINEMA : { ...EXAMPLE_CINEMA, desk: true },
         switchTrack ? 'cinema-switch' : 'cinema-both')
+    } else if (this.scene) {
+      this.followScene()
     } else if (this.pending) {
       const { target, device } = this.pending
       this.pending = null
