@@ -43,7 +43,7 @@ import psutil
 from backend.services.pc_agent.content_brightness_shadow import ContentSignal
 from backend.services.pc_agent.watchdog import stage, wait_for_backoff as _wait_for_backoff
 from backend.services.pc_agent.desk_palette import (
-    Highlight, desk_accents, desk_palette, fire_palette, has_valheim_fire, highlight_palette,
+    Highlight, ValheimFlame, desk_accents, desk_palette, fire_palette, highlight_palette, valheim_flame,
 )
 from backend.services.pc_agent.game_list import MEDIA_PROCESSES, get_game_processes
 from backend.services.pc_agent.windows_media_session import (
@@ -368,7 +368,17 @@ def _desk_window():
 class _DeskCandidate(NamedTuple):
     window: tuple
     color: Optional[Highlight]
-    fire: bool
+    flame: Optional[ValheimFlame]
+    confirmed: bool
+
+    def confirms_fire(self, current: Optional[ValheimFlame]) -> bool:
+        if self.flame is None or current is None:
+            return False
+        if self.flame.hot and current.hot:
+            return True
+        # Only an established fire can span one weak sample. The next sample
+        # must restore the core on that same body or start over.
+        return self.confirmed and self.flame.hot != current.hot and self.flame.same_body(current)
 
 
 def _attach_desk_frame(payload, window, sct, arr, *, previous=None):
@@ -395,20 +405,19 @@ def _attach_desk_frame(payload, window, sct, arr, *, previous=None):
     if not bands:
         return
     edges, color = desk_accents(picture)
-    fire = activity == "gaming" and process == "valheim.exe" and has_valheim_fire(picture)
+    flame = valheim_flame(picture) if activity == "gaming" and process == "valheim.exe" else None
     frame = {"activity": activity, "bands": bands}
     if edges is not None:
         frame["edges"] = edges
 
     candidate = None
-    if color is not None or fire:
-        # Only the local window identity, bounds, activity and a coarse color
-        # candidate cross one interval. Never retain a picture or title.
+    if color is not None or flame is not None:
+        # Keep only window identity, bounds, activity and coarse color/shape
+        # evidence across one interval. Never retain a picture or title.
         key = window[:7] + (activity,)
-        candidate = _DeskCandidate(key, color, fire)
         if previous is not None and previous.window == key:
             matches = color is not None and previous.color is not None and color.matches(previous.color)
-            if fire and previous.fire and (matches or color is None or previous.color is None):
+            if previous.confirms_fire(flame) and (matches or color is None or previous.color is None):
                 # Report confirmed fire even when the upper bands are already amber.
                 frame.update(bands=fire_palette(bands), valheim_fire=True)
             elif matches:
@@ -416,6 +425,7 @@ def _attach_desk_frame(payload, window, sct, arr, *, previous=None):
                 frame["bands"] = highlight_palette(bands, rgb)
             if frame["bands"] != bands:
                 frame["highlight"] = True
+        candidate = _DeskCandidate(key, color, flame, frame.get("valheim_fire", False))
     if window == _desk_window():
         payload["desk_frame"] = frame
         return candidate
@@ -674,10 +684,13 @@ def run_agent(
                                     now, captured_wall,
                                 )
                             try:
-                                if "desk_frame" in payload and (
-                                    time.monotonic() - now >= CAPTURE_INTERVAL or window != _desk_window()
-                                ):
-                                    payload.pop("desk_frame")
+                                if "desk_frame" in payload:
+                                    # A slow final focus read can exhaust either sample's lifetime.
+                                    expires = now + CAPTURE_INTERVAL
+                                    if candidate is not None and candidate.confirmed:
+                                        expires = min(expires, previous_at + 2 * CAPTURE_INTERVAL)
+                                    if window != _desk_window() or time.monotonic() >= expires:
+                                        payload.pop("desk_frame")
                                 stage("color_http")
                                 resp = client.post(
                                     color_endpoint, json=payload

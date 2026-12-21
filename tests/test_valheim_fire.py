@@ -33,6 +33,18 @@ def _dark_fire():
     return frame
 
 
+def _vary_core(scene, radius):
+    """Keep the flame body fixed while its bright center shrinks or disappears."""
+    frame = scene()
+    y, x = np.ogrid[:frame.shape[0], :frame.shape[1]]
+    core = frame[:, :, 1] > 120
+    cy, cx = (90, 160) if scene is _fire else (43, 80)
+    frame[core & ((x - cx) ** 2 + (y - cy) ** 2 >= radius ** 2)] = (
+        (212, 95, 15) if scene is _fire else (251, 104, 21)
+    )
+    return frame
+
+
 @pytest.mark.parametrize("scene", [_fire, _dark_fire])
 def test_upper_flame_keeps_original_dimmer_and_lower_scene(scene):
     frame = scene()
@@ -87,7 +99,7 @@ def test_not_a_central_flame(kind):
     assert not has_valheim_fire(frame)
 
 
-def _posts(monkeypatch, events, frames=None):
+def _posts(monkeypatch, events, frames=None, *, final_delay=0):
     """Drive the actual color loop with scripted captures, foreground and timing."""
     frame = _fire()
     calls = []
@@ -95,13 +107,15 @@ def _posts(monkeypatch, events, frames=None):
     clock = SimpleNamespace(i=0, time=100.0, checks=0)
 
     def wait(seconds):
-        clock.time += 5 if events[clock.i] == "delay" else seconds
+        clock.time += {"delay": 5, "near_limit": 4.75}.get(events[clock.i], seconds)
         clock.i += 1
         clock.checks = 0
 
     def window():
         event = events[clock.i]
         clock.checks += 1
+        if event == "slow_focus" and clock.checks == 4:
+            clock.time += final_delay
         name = {"video": "stremio.exe", "other": "rustclient.exe"}.get(event, "valheim.exe")
         changed = event == "replace" or (event == "switch" and clock.checks == 4)
         return (9 if changed else 7, 42, name, 0, 0, 320, 180, "private")
@@ -109,6 +123,8 @@ def _posts(monkeypatch, events, frames=None):
     def capture(_):
         captures.append(clock.i)
         event = events[clock.i]
+        if event == "stale":
+            clock.time += agent.CAPTURE_INTERVAL
         if frames is not None:
             return frames[clock.i]
         return None if event == "miss" else _scene() if event == "cool" else frame
@@ -169,6 +185,79 @@ def test_no_persistence_across_interruption(monkeypatch, event):
     expected.append(len(calls) - 1)
     assert [i for i, item in enumerate(calls) if "valheim_fire" in item.get("desk_frame", {})] == expected
     assert calls[-1]["desk_frame"]["valheim_fire"] is True
+
+
+@pytest.mark.parametrize("scene", [_fire, _dark_fire])
+def test_fixed_flame_can_lose_its_core_once_after_confirmation(monkeypatch, scene):
+    radii = [19, 6, 0, 6, 2, 6, 19, 0, 0, 6, 19]
+    frames = [_vary_core(scene, r) for r in radii] + [_scene()]
+    assert [has_valheim_fire(frame) for frame in frames[:-1]] == [r >= 6 for r in radii]
+    calls = _posts(monkeypatch, ["fire"] * len(frames), frames)
+    desk = [item["desk_frame"] for item in calls]
+    assert [i for i, f in enumerate(desk) if "valheim_fire" in f] == [1, 2, 3, 4, 5, 6, 7, 10]
+    for frame, data in zip(frames, desk):
+        if "valheim_fire" in data:
+            assert data["valheim_fire"] is True
+            assert data["bands"] == fire_palette(desk_palette(frame))
+    assert desk[-1]["bands"] == desk_palette(_scene())
+
+
+def test_weak_flame_cannot_start_or_complete_entry(monkeypatch):
+    weak = _vary_core(_fire, 0)
+    frames = [weak, weak, _fire(), weak, _fire(), _fire()]
+    calls = _posts(monkeypatch, ["fire"] * len(frames), frames)
+    assert all("valheim_fire" not in c["desk_frame"] for c in calls[:-1])
+    assert calls[-1]["desk_frame"]["valheim_fire"] is True
+
+
+@pytest.mark.parametrize("event", [
+    "miss", "cool", "video", "other", "switch", "replace", "delay", "failure", "stale",
+])
+def test_interruption_clears_established_fire_before_a_weak_sample(monkeypatch, event):
+    weak = _vary_core(_fire, 2)
+    interruption = {"cool": _scene(), "miss": None}.get(event, _fire())
+    frames = [_fire(), _fire(), interruption, weak, _fire(), _fire()]
+    calls = _posts(monkeypatch, ["fire", "fire", event, "fire", "fire", "fire"], frames)
+    assert calls[1]["desk_frame"]["valheim_fire"] is True
+    if event in {"switch", "stale"}:
+        assert "desk_frame" not in calls[2]
+    if event not in {"delay", "failure", "miss"}:
+        assert "valheim_fire" not in calls[2].get("desk_frame", {})
+    assert all("valheim_fire" not in c["desk_frame"] for c in calls[-3:-1])
+    assert calls[-1]["desk_frame"]["valheim_fire"] is True
+
+
+@pytest.mark.parametrize("delay,expired", [(.24, False), (.25, True)])
+def test_fire_evidence_must_still_be_fresh_after_final_focus_check(monkeypatch, delay, expired):
+    frames = [_fire(), _fire(), _vary_core(_fire, 0), _fire(), _fire()]
+    events = ["fire", "near_limit", "slow_focus", "fire", "fire"]
+    calls = _posts(monkeypatch, events, frames, final_delay=delay)
+    assert calls[1]["desk_frame"]["valheim_fire"] is True
+    if expired:
+        assert "desk_frame" not in calls[2] and "r" in calls[2]
+        assert "valheim_fire" not in calls[3]["desk_frame"]
+    else:
+        assert all(c["desk_frame"]["valheim_fire"] is True for c in calls[2:4])
+    assert calls[-1]["desk_frame"]["valheim_fire"] is True
+
+
+@pytest.mark.parametrize("change", ["position", "area", "color", "hud", "flat_icon"])
+def test_changed_orange_body_does_not_bridge_a_miss(monkeypatch, change):
+    weak = _vary_core(_fire, 0)
+    if change == "position":
+        weak = np.roll(weak, 36, axis=1)
+    elif change == "area":
+        weak[98:] = _scene()[98:]
+    elif change == "color":
+        weak[weak[:, :, 0] > 200] = (255, 115, 41)
+    elif change == "hud":
+        weak = np.roll(weak, (58, 119), axis=(0, 1))
+    else:
+        weak = _scene()
+        weak[70:110, 122:198] = (255, 158, 31)
+    frames = [_fire(), _fire(), weak, _fire(), _fire()]
+    calls = _posts(monkeypatch, ["fire"] * len(frames), frames)
+    assert [i for i, c in enumerate(calls) if "valheim_fire" in c["desk_frame"]] == [1, 4]
 
 
 def test_confirmed_fire_does_not_depend_on_a_color_delta(monkeypatch):
