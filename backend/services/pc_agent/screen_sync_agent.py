@@ -24,6 +24,7 @@ Autostart on Windows:
     to capture the screen). Set "Hidden" on so it stays out of the way.
 """
 import argparse
+import asyncio
 import colorsys
 import ctypes
 import ctypes.wintypes
@@ -64,6 +65,7 @@ logging.basicConfig(
 logger = logging.getLogger("home_hub.screen_sync_agent")
 
 CAPTURE_INTERVAL = 2.5  # seconds between color+luma posts
+PRE_SAMPLE_LEAD = 0.5  # seconds before a scheduled color capture
 
 # Phase 2 — Rust damage detection. The loop ticks faster than the color
 # cadence so it can catch Rust's brief red damage vignette; color/luma still
@@ -365,70 +367,104 @@ def _desk_window():
         return None
 
 
+class _FireHold(NamedTuple):
+    body: ValheimFlame
+    expires: float
+
+
 class _DeskCandidate(NamedTuple):
     window: tuple
     color: Optional[Highlight]
     flame: Optional[ValheimFlame]
-    confirmed: bool
+    expires: float
+    fire: Optional[_FireHold] = None
 
-    def confirms_fire(self, current: Optional[ValheimFlame]) -> bool:
-        if self.flame is None or current is None:
-            return False
-        if self.flame.hot and current.hot:
-            return True
-        # Only an established fire can span one weak sample. The next sample
-        # must restore the core on that same body or start over.
-        return self.confirmed and self.flame.hot != current.hot and self.flame.same_body(current)
+    def confirmed_fire(self, previous, color_match, captured_at):
+        if self.flame is None or previous.flame is None:
+            return None
+        if self.color is not None and previous.color is not None and not color_match:
+            return None
+        # Two hot samples enter. Only a strong regular observation can renew
+        # an established fire, never a preview or a string of dim objects.
+        if self.flame.hot and (previous.flame.hot or self.fire is not None):
+            return _FireHold(self.flame, captured_at + 3 * CAPTURE_INTERVAL)
+        if self.fire is not None and time.monotonic() < self.fire.expires:
+            return self.fire
+        return None
 
 
-def _attach_desk_frame(payload, window, sct, arr, *, previous=None):
-    # Reject a switch during capture/classification or a game on a different
-    # display. Never turn a background game's hold into a sample of chat.
-    if window is None or window != _desk_window():
-        return
-    _, _, process, left, top, right, bottom, _ = window
-    if payload["foreground_media"] is True:
-        activity = "watching"
-    elif payload["foreground_media"] is False and process in get_game_processes():
-        activity = "gaming"
-    else:
-        return
-    monitor = sct.monitors[1]
-    h, w = arr.shape[:2]
+def _desk_activity(process, media):
+    if media is True:
+        return "watching"
+    if media is False and process in get_game_processes():
+        return "gaming"
+    return None
+
+
+def _desk_bounds(window, monitor, w, h):
+    _, _, _, left, top, right, bottom, _ = window
     x, y = monitor["left"], monitor["top"]
     x0, x1 = max(0, left - x), min(w, right - x)
     y0, y1 = max(0, top - y), min(h, bottom - y)
     if x1 - x0 < w * .75 or y1 - y0 < h * .65:
+        return None
+    return x0, x1, y0, y1
+
+
+def _desk_candidate(window, activity, picture, expires, previous):
+    edges, color = desk_accents(picture)
+    flame = valheim_flame(picture) if activity == "gaming" and window[2] == "valheim.exe" else None
+    # Process-local equality check for same-handle tab changes. Never keep a
+    # title, a picture or an OS media session in the candidate.
+    key = window[:7] + (activity, hash(window[-1]))
+    hold = None
+    if (previous is not None and previous.window == key and previous.fire is not None
+            and flame is not None and previous.fire.body.same_body(flame)
+            and time.monotonic() < previous.expires):
+        hold = previous.fire
+    return edges, _DeskCandidate(key, color, flame, expires, hold)
+
+
+def _attach_desk_frame(payload, window, sct, arr, *, previous=None, captured_at=None):
+    # Reject a switch during capture/classification or a game on a different
+    # display. Never turn a background game's hold into a sample of chat.
+    if window is None or window != _desk_window():
         return
+    activity = _desk_activity(window[2], payload["foreground_media"])
+    if activity is None:
+        return
+    bounds = _desk_bounds(window, sct.monitors[1], arr.shape[1], arr.shape[0])
+    if bounds is None:
+        return
+    x0, x1, y0, y1 = bounds
     picture = arr[y0:y1, x0:x1]
     bands = desk_palette(picture)
     if not bands:
         return
-    edges, color = desk_accents(picture)
-    flame = valheim_flame(picture) if activity == "gaming" and process == "valheim.exe" else None
+    if captured_at is None:
+        captured_at = time.monotonic()
+    edges, candidate = _desk_candidate(
+        window, activity, picture, captured_at + 2 * CAPTURE_INTERVAL, previous,
+    )
     frame = {"activity": activity, "bands": bands}
     if edges is not None:
         frame["edges"] = edges
 
-    candidate = None
-    if color is not None or flame is not None:
-        # Keep only window identity, bounds, activity and coarse color/shape
-        # evidence across one interval. Never retain a picture or title.
-        key = window[:7] + (activity,)
-        if previous is not None and previous.window == key:
-            matches = color is not None and previous.color is not None and color.matches(previous.color)
-            if previous.confirms_fire(flame) and (matches or color is None or previous.color is None):
-                # Report confirmed fire even when the upper bands are already amber.
-                frame.update(bands=fire_palette(bands), valheim_fire=True)
-            elif matches:
-                rgb = tuple((a + b + 1) // 2 for a, b in zip(previous.color.rgb, color.rgb))
-                frame["bands"] = highlight_palette(bands, rgb)
-            if frame["bands"] != bands:
-                frame["highlight"] = True
-        candidate = _DeskCandidate(key, color, flame, frame.get("valheim_fire", False))
+    fire = None
+    if previous is not None and previous.window == candidate.window and time.monotonic() < previous.expires:
+        color = candidate.color
+        matches = color is not None and previous.color is not None and color.matches(previous.color)
+        fire = candidate.confirmed_fire(previous, matches, captured_at)
+        if fire is not None:
+            frame.update(bands=fire_palette(bands), valheim_fire=True)
+        elif matches:
+            rgb = tuple((a + b + 1) // 2 for a, b in zip(previous.color.rgb, color.rgb))
+            frame["bands"] = highlight_palette(bands, rgb)
+        if frame["bands"] != bands:
+            frame["highlight"] = True
     if window == _desk_window():
         payload["desk_frame"] = frame
-        return candidate
+        return candidate._replace(fire=fire)
 
 
 def _build_color_payload(
@@ -486,6 +522,77 @@ def _without_overlay(frame, monitor, bounds):
     cols = x1 + np.arange(x1 - x0)[::-1] % width
     result[y0:y1, x0:x1] = frame[y0:y1, cols]
     return result
+
+
+class _PreviewProbe(WindowsMediaSessionProbe):
+    """Do not prime the normal playback cache or wait on a slow player."""
+
+    @staticmethod
+    async def _read_sessions():
+        try:
+            return await asyncio.wait_for(WindowsMediaSessionProbe._read_sessions(), timeout=.08)
+        except Exception:
+            return []
+
+
+def _pre_sample(sct, stop, due, previous):
+    window = _desk_window()
+    if window is None:
+        return
+    monitor = sct.monitors[1]
+    bounds = _desk_bounds(window, monitor, monitor["width"], monitor["height"])
+    if bounds is None:
+        return
+    process, title = window[2], window[-1]
+    status = _PreviewProbe().browser_playback_status(process, title)
+    activity = _desk_activity(process, _foreground_snapshot_is_media(process, title, status))
+    if activity is None:
+        return
+
+    remaining = due - PRE_SAMPLE_LEAD - time.monotonic()
+    if remaining > 0 and stop.wait(remaining):
+        return
+    x0, x1, y0, y1 = bounds
+    region = dict(left=monitor["left"] + x0, top=monitor["top"] + y0, width=x1 - x0, height=y1 - y0)
+    overlay = _overlay_bounds()
+    if window != _desk_window() or stop.is_set():
+        return
+    captured_at = time.monotonic()
+    if due - captured_at < PRE_SAMPLE_LEAD - .05:
+        return  # A late preview would turn one short flash into a pair.
+    shot = sct.grab(region)
+    if (overlay != _overlay_bounds() or window != _desk_window()
+            or due - time.monotonic() < PRE_SAMPLE_LEAD - .1):
+        return
+    if (shot.width, shot.height) != (x1 - x0, y1 - y0):
+        return
+    # MSS exposes BGRA directly. A view avoids converting a full second
+    # monitor image to RGB. Only the bounded desk grids feed the detectors.
+    pixels = np.frombuffer(shot.raw, dtype=np.uint8).reshape(y1 - y0, x1 - x0, 4)
+    picture = _without_overlay(pixels[:, :, 2::-1], region, overlay)
+    if picture is None or not desk_palette(picture):
+        return
+    _, candidate = _desk_candidate(window, activity, picture, captured_at + 2 * PRE_SAMPLE_LEAD, previous)
+    if candidate.fire is not None:
+        # A preview cannot refresh the evidence behind a prior accepted post.
+        candidate = candidate._replace(expires=min(candidate.expires, previous.expires))
+    if time.monotonic() < due:
+        return candidate
+
+
+def _wait_for_desk_sample(sct, stop, previous):
+    """Spend part of the existing wait on one local, foreground-only sample."""
+    due = time.monotonic() + CAPTURE_INTERVAL
+    if stop.wait(CAPTURE_INTERVAL - PRE_SAMPLE_LEAD - .1) or stop.is_set():
+        return
+    try:
+        candidate = _pre_sample(sct, stop, due, previous)
+    except Exception:
+        candidate = None  # No stale fallback, no logging or retry of private inputs.
+    remaining = due - time.monotonic()
+    if remaining > 0 and not stop.is_set():
+        stop.wait(remaining)
+    return candidate
 
 
 def _grab_array(sct: "mss.mss") -> Optional["np.ndarray"]:
@@ -610,9 +717,8 @@ def run_agent(
     last_damage_post = 0.0
     # The fast 5Hz damage loop only runs while we're actually in a Rust
     # session — we learn that from the `profile: "rust"` field the screen-color
-    # response returns. Outside Rust the agent stays at the cheap 2.5s color
-    # cadence (no continuous-grab CPU cost), and flips to 5Hz within one color
-    # post of Rust starting.
+    # response returns. Outside Rust, one eligible local sample can fit
+    # inside the regular wait. Network traffic stays on the color cadence.
     rust_active = False
     # One reusable grabber for the fast loop (don't reconstruct mss per tick).
     sct = mss.mss()
@@ -625,16 +731,22 @@ def run_agent(
                 need_color = now - last_color >= CAPTURE_INTERVAL
                 if need_color:
                     # Two consecutive color samples, never one flash or a stale match.
-                    previous, previous_at = last_highlight, last_color
+                    previous = last_highlight
                     last_highlight = None
+                # Reuse one of Rust's existing 5 Hz grabs. No extra wait,
+                # capture or damage calculation on the fast path.
+                remaining = last_color + CAPTURE_INTERVAL - now
+                rust_sample = rust_active and abs(remaining - PRE_SAMPLE_LEAD) < DAMAGE_TICK / 2
                 if rust_active or need_color:
-                    window = _desk_window() if need_color else None
+                    window = _desk_window() if need_color or rust_sample else None
                     captured_wall = time.time()
                     stage("grab")
                     arr = _grab_array(sct)
                 else:
                     arr = None
 
+                if rust_sample:
+                    last_highlight = None
                 if (rust_active or need_color) and arr is None and content_signal is not None:
                     content_signal.invalidate()
                 if arr is not None:
@@ -653,6 +765,15 @@ def run_agent(
                                             json={"type": "damage", "score": round(score, 1)})
                             except httpx.HTTPError as e:
                                 logger.debug(f"Failed to post rust-event: {e}")
+                        if rust_sample and window is not None and window[2] == "rustclient.exe":
+                            try:
+                                sample = _attach_desk_frame(
+                                    {"foreground_media": False}, window, sct, arr, captured_at=now,
+                                )
+                                if sample is not None:
+                                    last_highlight = sample._replace(expires=now + 2 * PRE_SAMPLE_LEAD)
+                            except Exception:
+                                last_highlight = None
 
                     # Color + luma — every CAPTURE_INTERVAL, off the same grab.
                     # The response tells us whether the Rust profile is live,
@@ -673,7 +794,7 @@ def run_agent(
                                 try:
                                     candidate = _attach_desk_frame(
                                         payload, window, sct, arr,
-                                        previous=previous if sampled_at - previous_at < 2 * CAPTURE_INTERVAL else None,
+                                        previous=previous, captured_at=now,
                                     )
                                 except Exception:
                                     # Optional enrichment must never break the existing feed.
@@ -687,8 +808,11 @@ def run_agent(
                                 if "desk_frame" in payload:
                                     # A slow final focus read can exhaust either sample's lifetime.
                                     expires = now + CAPTURE_INTERVAL
-                                    if candidate is not None and candidate.confirmed:
-                                        expires = min(expires, previous_at + 2 * CAPTURE_INTERVAL)
+                                    desk = payload["desk_frame"]
+                                    if previous is not None and (desk.get("highlight") or desk.get("valheim_fire")):
+                                        expires = min(expires, previous.expires)
+                                        if candidate.fire is not None and not candidate.flame.hot:
+                                            expires = min(expires, candidate.fire.expires)
                                     if window != _desk_window() or time.monotonic() >= expires:
                                         payload.pop("desk_frame")
                                 stage("color_http")
@@ -707,10 +831,13 @@ def run_agent(
                                 logger.warning(f"Failed to report color: {e}")
                                 backoff = min(backoff * 2, 60)
 
+                arr = window = None
                 if backoff != 1:
                     _wait_for_backoff(_stop, backoff, heartbeat)
+                elif rust_active:
+                    _stop.wait(DAMAGE_TICK)
                 else:
-                    _stop.wait(DAMAGE_TICK if rust_active else CAPTURE_INTERVAL)
+                    last_highlight = _wait_for_desk_sample(sct, _stop, last_highlight)
 
             except KeyboardInterrupt:
                 logger.info("Screen sync agent stopped")
