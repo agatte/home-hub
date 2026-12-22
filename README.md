@@ -1,28 +1,27 @@
 # HomeHub
 
 HomeHub runs the lights and music in my apartment. When I leave my desk
-to watch something on the projector, the path lights can brighten while
-I move and dim once I'm on the couch. I can also adjust each lamp from my phone.
+to watch a movie, the path lights can brighten while I move and dim once
+I'm on the couch. I can adjust each lamp from my phone.
 
-The dashboard runs on a kiosk and my phone. I use it to change the
-lights, control Sonos and look back through the Journal when an automation
-does something unexpected.
+I use the same dashboard on my phone and a kiosk to control music, change
+scenes and check the Journal when a light comes on unexpectedly.
 
 ## A few things it does
 
 - **At the desk**, two lamps pick up colors from the edges of the screen.
-  A gradient lamp brings out highlights, like a fire in Valheim.
-- **On Colts game days**, HomeHub follows the game, announces plays and
-  celebrates scores with lights and sound. The desk can keep following a
-  game or movie while the rest of the room stays in Game Day mode.
-- **On the Home screen**, an illustrated view of the bedroom moves between
-  the desk and projector as activity changes. The light on the wall comes
-  from Hue readings. The view uses rendered artwork.
+  A gradient lamp brings out highlights, like the orange glow of a campfire.
+- **On NFL game days**, HomeHub follows my team's game, announces plays and
+  celebrates scores with lights and sound. The desk lights can still follow
+  a movie or game while the rest of the room stays in Game Day mode.
+- **On the Home screen**, an illustrated bedroom follows activity between
+  the desk and projector. The glow on the wall reflects the colors and
+  brightness reported by the lights.
 
 ## Try the lighting controls
 
 The preview uses simulated rooms and lights. It runs without the server,
-a Hue bridge or a local configuration file. With Node.js 22 installed, run
+a lighting bridge or a local configuration file. With Node.js 22 installed, run
 these commands from the repository root.
 
 ```sh
@@ -35,15 +34,14 @@ Open [the preview](http://127.0.0.1:4176) and try changing a lamp's brightness.
 
 ## How it runs
 
-A Dell Latitude running Ubuntu hosts the [FastAPI backend](backend/),
+An Ubuntu server hosts the [FastAPI backend](backend/),
 a SQLite database and the [SvelteKit dashboard](frontend-svelte/).
 The backend decides when to act, sends commands to Hue and Sonos, and
 pushes updates to the dashboard over WebSockets.
 
 [Companion apps on Windows](backend/services/pc_agent/) report desktop
-activity, screen colors and presence at the desk or bed. The Latitude
-covers the living room. The dashboard and basic controls still work when
-the desktop is off.
+activity, screen colors and presence. The dashboard and basic controls
+still work when the desktop is off.
 
 ## Run the full app
 
@@ -97,5 +95,6 @@ npm run build
 
 [How the apartment works](docs/PROJECT_SPEC.md) · [Game Day](docs/GAMEDAY_SPEC.md) · [Documentation](docs/README.md) · [Current work](docs/PROJECT_ADMIN_HUB.md)
 
-HomeHub is a personal project. It has no affiliation with Philips Hue, Sonos,
-Apple, ESPN, the Indianapolis Colts or the NFL. This repository has no license file.
+HomeHub is an independent personal project. The companies and sports
+organizations mentioned here do not sponsor or endorse it. This repository
+has no license file.

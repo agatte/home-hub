@@ -15,7 +15,7 @@ Use the [native workflow](PROJECT_ADMIN_HUB.md#native-homehub-workflow) for ordi
 
 ## Current gate-aware routing
 
-> **Last reconciled:** 2026-12-15 (workflow and recovery routes only)
+> **Last reconciled:** 2026-12-21 (board and roadmap routing)
 
 Start with the owning issue and its latest decisions. The table identifies
 independent work and what would unlock the next step. It does not rank the
@@ -23,9 +23,10 @@ whole backlog or convey permission to act on a host.
 
 | Work / owner | Current gate | Narrow next step |
 |---|---|---|
-| [#504](https://github.com/agatte/home-hub/issues/504) native workflow | Single setup sequence | Resume the first unfinished item on #504. Use [#692](https://github.com/agatte/home-hub/issues/692) for real preview feedback. Keep the CI pilot paused. |
+| [#504](https://github.com/agatte/home-hub/issues/504) native workflow | Setup and [#692](https://github.com/agatte/home-hub/issues/692) preview workflow delivered | Reuse the existing preview for design feedback. Keep the CI pilot paused. |
 | [#365](https://github.com/agatte/home-hub/issues/365) continuity | Natural delivery through #695 verified on Dec 15 | Use reviewed source directly. Check mirror delivery only when needed and authorized. |
-| [#344](https://github.com/agatte/home-hub/issues/344) Projects | 105/105 open issues matched the project including #692 | Use Active & Review. Check field behavior when visible in ordinary use. No manual enrollment routine. |
+| [#344](https://github.com/agatte/home-hub/issues/344) Projects | Issue enrollment enabled | Use [Needs attention](https://github.com/users/agatte/projects/1/views/1) for work and [Full inventory](https://github.com/users/agatte/projects/1/views/8) for membership checks. |
+| [#142](https://github.com/agatte/home-hub/issues/142) roadmap | Deferred ideas grouped by feature | Start with the open owner and follow the original proposal links for evidence and constraints. |
 | [#97](https://github.com/agatte/home-hub/issues/97) recovery | Both manual database restores passed. WD timer enabled | Confirm the first scheduled completion when available. Preserve proofs. No repeat setup. Keep cloud receipts parked and distinguish local failures from delivered alerts. |
 | [#489](https://github.com/agatte/home-hub/issues/489) layout and [#486](https://github.com/agatte/home-hub/issues/486) retention | History filed on D, originals retained on C | Preserve the [current layout](LOCAL_WORKSPACE.md#canonical-workspace) and local recovery copies. Full relocation and space reclamation are separate. Keep deletion paused. |
 | [#217](https://github.com/agatte/home-hub/issues/217) Canvas | Historical C source unresolved | Keep original and D assets protected until identity and independent recovery are established. |
@@ -34,7 +35,7 @@ whole backlog or convey permission to act on a host.
 | [#563](https://github.com/agatte/home-hub/issues/563) Windows | Boot identity blocks that part of the final audit | Resume the original audit in sequence with the exact evidence linked above. |
 | [#631](https://github.com/agatte/home-hub/issues/631) Latitude | Existing access hold and deferred Option B | Revisit supported access after cleanup and audit with separate approval. |
 | [#274](https://github.com/agatte/home-hub/issues/274) audio ownership and [#273](https://github.com/agatte/home-hub/issues/273) queue lifecycle | Partial adoption | Check remaining ownership and rollback evidence separately from closed #276 and #337. No device writes. |
-| [#253](https://github.com/agatte/home-hub/issues/253) Game Day | Sleeping protection and room evidence | Preserve the corrective deployment record. Confirm natural behavior and separate #7 volume evidence with the feature owner. |
+| [#253](https://github.com/agatte/home-hub/issues/253) Game Day | Sleeping protection and room evidence | Include speech, ducking and celebration volume from #7 in the same live game check. |
 | [#240](https://github.com/agatte/home-hub/issues/240) navigation replay | Natural capture required | Evaluate an eligible capture before claiming historical reproduction. |
 | [#284](https://github.com/agatte/home-hub/issues/284) security and [#287](https://github.com/agatte/home-hub/issues/287) identity | Decision and rollout boundaries | Confirm current child scope, evidence and approval before changes to trust or credentials. |
 
