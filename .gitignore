@@ -1,6 +1,17 @@
 # Secrets
 .env
-.env.bak*
+.env.*
+!.env.example
+.envrc
+.netrc
+_netrc
+*.pfx
+*.ppk
+*.jks
+id_rsa
+id_ed25519
+id_ecdsa
+*.dpapi
 *.pem
 *.key
 *.p12

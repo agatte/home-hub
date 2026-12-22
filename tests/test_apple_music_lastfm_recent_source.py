@@ -10,7 +10,7 @@ from backend.services.apple_music_lastfm_recent_source import (
 )
 
 USER = "synthetic_user"
-KEY = "0123456789abcdef0123456789abcdef"
+KEY = bytes(range(16)).hex()  # Synthetic Last.fm key for the offline fetcher.
 SECRET = "INVENTED_PRIVATE_TRACK_MARKER"
 NOW = 1_795_000_000
 
