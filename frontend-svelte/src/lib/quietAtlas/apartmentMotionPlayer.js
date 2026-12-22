@@ -28,6 +28,7 @@ export class ApartmentMotionPlayer {
     this.scene = null
     this.candidate = null
     this.candidateAt = 0
+    this.openingPolls = 0
     this.power = REST
     this.settled = null
     this.goal = REST
@@ -46,6 +47,9 @@ export class ApartmentMotionPlayer {
   }
 
   enableLighting(path) {
+    // Never flash the legacy camera framing or baked lamps while the
+    // authorized panorama and its first Hue reading are loading.
+    this.loadingRoom = true
     const redraw = () => {
       if (this.closed) return
       this.paintedId = null
@@ -54,6 +58,7 @@ export class ApartmentMotionPlayer {
     this.stopLighting = loadRoom(path, this.size, paint => {
       if (this.closed) return
       this.paintRoom = paint
+      this.loadingRoom = false
       redraw()
     }, this.onFailure, redraw)
   }
@@ -63,13 +68,23 @@ export class ApartmentMotionPlayer {
   // latest stable target, including when the user moves during buffering.
   observeScene(scene, now) {
     const target = scene === 'desk' ? EXAMPLE_DESK : scene === 'cinema' ? EXAMPLE_CINEMA : REST
+    if (!this.settled) this.openingPolls += 1
     if (target !== this.candidate || now <= this.candidateAt || now - this.candidateAt > 4000) {
       this.candidate = target
       this.candidateAt = now
+      // Indefinitely alternating or slow reports must not hide Home.
+      if (!this.settled && this.openingPolls === 3) this.schedule()
       return
     }
     this.candidateAt = now
     this.scene = target
+    if (!this.settled && !this.move && this.preview === null) {
+      // A fresh player has no previous location. Opening or returning to
+      // Home is not a movement or display ignition.
+      if (this.goal !== target) this.setGoal(target, null)
+      else this.schedule()
+      return
+    }
     this.followScene()
   }
 
@@ -264,6 +279,8 @@ export class ApartmentMotionPlayer {
   async tick(now) {
     this.raf = 0
     if (this.closed) return
+    if (this.loadingRoom) return
+    if (!this.settled && this.candidate && !this.scene && this.openingPolls < 3 && this.preview === null) return
     const generation = this.generation
     let selection = this.selection(now)
     this.currentSelection = selection

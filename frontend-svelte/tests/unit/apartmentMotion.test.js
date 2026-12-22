@@ -351,13 +351,61 @@ describe('illustrated activity without display readings', () => {
     return { player, poll, confirm }
   }
 
-  it('waits for the cold Rest plate before starting an activity pan', async () => {
-    const { player, confirm } = setup()
-    player.settled = null
-    confirm('desk')
-    expect(player.move).toBeNull()
+  it.each(['desk', 'cinema', 'rest'])('reopens directly at %s without replaying arrival', async scene => {
+    for (let visit = 0; visit < 2; visit++) {
+      const { player, draws } = fakePlayer()
+      player.fire.first = /** @type {typeof player.fire.first} */ (/** @type {unknown} */ ({ image: { id: 0 }, close() {} }))
+      player.observe({}, 10000, scene)
+      await player.tick(50)
+      expect(draws).toEqual([])
+      player.observe({}, 11500, scene)
+      await player.tick(100)
+      expect(player.settled?.view).toBe(scene)
+      expect(player.move).toBeNull()
+      expect(draws[0]).toEqual(['room', player.layout.stills[scene]])
+      player.observe({}, 13000, scene)
+      expect(player.move).toBeNull()
+      player.close()
+    }
+  })
+
+  it('requires a matching pair on return, then pans on a real change', async () => {
+    const { player, draws } = fakePlayer()
+    player.observe({}, 10000, 'rest')
+    player.observe({}, 11500, 'desk')
     await player.tick(100)
-    expect(player.move?.phase).toBe('desk-off')
+    expect(draws).toEqual([])
+    player.observe({}, 13000, 'desk')
+    await player.tick(200)
+    expect(player.move).toBeNull()
+    player.observe({}, 14500, 'cinema')
+    expect(player.move).toBeNull()
+    player.observe({}, 16000, 'cinema')
+    expect(player.move?.phase).toBe('cinema-switch')
+    player.close()
+  })
+
+  it('uses a neutral still if three opening polls disagree', async () => {
+    const { player, draws } = fakePlayer()
+    player.observe({}, 10000, 'desk')
+    player.observe({}, 11500, 'cinema')
+    player.observe({}, 13000, 'desk')
+    await player.tick(100)
+    expect(draws).toEqual([['room', 1]])
+    expect(player.move).toBeNull()
+    player.close()
+  })
+
+  it('uses the current still on a browser without panorama support', async () => {
+    const { player, draws } = fakePlayer()
+    vi.stubGlobal('WebGL2RenderingContext', undefined)
+    player.enableLighting('/fixture')
+    player.observe({}, 10000, 'desk')
+    player.observe({}, 11500, 'desk')
+    await player.tick(100)
+    expect(draws).toEqual([['room', 2]])
+    expect(player.move).toBeNull()
+    player.close()
   })
 
   it('pans once on arrival, ignores a brief gap and follows the latest stable scene after a turn', async () => {
