@@ -1023,9 +1023,20 @@ class CameraService:
 
         self._calibrating = True
         zone_at_start = self._last_zone
+        cap, revision = self._cap, self._capture_revision
+        cancelled = threading.Event()
+        interrupted = {"status": "error", "detail": "camera changed during calibration"}
+
+        def current() -> bool:
+            return not cancelled.is_set() and self._capture_current(cap, revision)
+
         try:
-            loop = asyncio.get_event_loop()
-            result = await loop.run_in_executor(None, self._calibrate_exposure_sync)
+            loop = asyncio.get_running_loop()
+            result = await loop.run_in_executor(
+                None, self._calibrate_exposure_sync, cap, zone_at_start, current,
+            )
+            if not current():
+                return interrupted
             if result.get("status") != "ok":
                 return result
 
@@ -1043,6 +1054,10 @@ class CameraService:
                     "zone_sampled": zone_at_start,
                 },
             )
+            # A valid measurement may already have been saved during a mode change.
+            # Never apply it to the replacement camera's live readings.
+            if not current():
+                return interrupted
             self._exposure_value = result["exposure_value"]
             self._baseline_lux = baseline
             # Reset EMA to the fresh baseline so the multiplier reports 1.00
@@ -1061,9 +1076,12 @@ class CameraService:
             result["zone_sampled"] = zone_at_start
             return result
         finally:
+            cancelled.set()
             self._calibrating = False
 
-    def _calibrate_exposure_sync(self) -> dict:
+    def _calibrate_exposure_sync(
+        self, cap: Any, zone: str, current: Callable[[], bool],
+    ) -> dict:
         """Blocking calibration. Runs in executor.
 
         Iteratively picks a fixed exposure value that produces a steady-state
@@ -1080,7 +1098,10 @@ class CameraService:
         import cv2
 
         # Switch to manual exposure so our writes take effect.
-        self._cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, CAP_AUTO_EXPOSURE_MANUAL)
+        with self._cap_lock:
+            if not current():
+                return {"status": "error", "detail": "camera unavailable"}
+            cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, CAP_AUTO_EXPOSURE_MANUAL)
 
         # Sensible DShow exposure range — staying inside the driver's normal
         # bounds avoids the over-dark territory (~-20+) where the sensor is
@@ -1094,17 +1115,26 @@ class CameraService:
 
         def steady_measure(exposure: float) -> float:
             """Set exposure, wait for AGC, take a poll-cadence measurement."""
-            self._cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
+            with self._cap_lock:
+                if not current():
+                    return -1.0
+                cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
             time.sleep(AGC_SETTLE_S)
-            self._cap.read()  # Drop the first frame after settle
+            with self._cap_lock:
+                if not current():
+                    return -1.0
+                cap.read()  # Drop the first frame after settle
             readings: list[float] = []
             for _ in range(BASELINE_FRAMES):
-                ret, frame = self._cap.read()
+                with self._cap_lock:
+                    if not current():
+                        return -1.0
+                    ret, frame = cap.read()
                 if ret and frame is not None:
                     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
                     # Match poll-loop metric: sample the user's zone half
                     # so baseline reflects the same surface as live reads.
-                    readings.append(_zone_weighted_lux(gray, self._last_zone))
+                    readings.append(_zone_weighted_lux(gray, zone))
                 time.sleep(FRAME_INTERVAL_S)
             if not readings:
                 return -1.0

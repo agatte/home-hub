@@ -3,6 +3,7 @@
 import asyncio
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -460,3 +461,58 @@ async def test_queued_release_survives_interrupted_wait(service, monkeypatch, ca
             await busy
         await submit(pool, lambda: None)
     cap.release.assert_called_once()
+
+
+@pytest.mark.parametrize("change", ["current", "sleep", "wake", "replace", "close", "saving"])
+async def test_calibration_stays_with_original_capture(service, monkeypatch, change):
+    loop = asyncio.get_running_loop()
+    entered, resume = asyncio.Event(), threading.Event()
+    initial, replacement = MagicMock(), MagicMock()
+    initial.read.return_value = replacement.read.return_value = (True, object())
+    service._cap = initial
+    service._enabled = True
+    service._last_zone = "couch"
+    before = service._baseline_lux
+    service._open_capture_async = AsyncMock(return_value=replacement)
+    monkeypatch.setattr(camera, "_zone_weighted_lux", lambda *_: 100.0)
+
+    def settle(seconds):
+        if change != "saving" and not resume.is_set():
+            loop.call_soon_threadsafe(entered.set)
+            assert resume.wait(3)
+
+    async def persist(key, value):
+        if change == "saving":
+            await service.on_mode_change("sleeping")
+            await service.on_mode_change("working")
+
+    save = AsyncMock(side_effect=persist)
+    monkeypatch.setitem(sys.modules, "backend.api.routes.routines", SimpleNamespace(save_setting=save))
+    monkeypatch.setattr(time, "sleep", settle)
+    task = asyncio.create_task(service.calibrate_exposure())
+    try:
+        if change != "saving":
+            await asyncio.wait_for(entered.wait(), 1)
+        if change in ("sleep", "wake"):
+            await service.on_mode_change("sleeping")
+            if change == "wake":
+                await service.on_mode_change("working")
+        elif change == "replace":
+            await service._recover_capture()
+        elif change == "close":
+            await service.close()
+    finally:
+        resume.set()
+    result = await asyncio.wait_for(task, 2)
+    replacement.set.assert_not_called()
+    replacement.read.assert_not_called()
+    assert not service._calibrating
+    if change == "current":
+        assert result["status"] == "ok" and service._baseline_lux == 100
+        save.assert_awaited_once()
+    else:
+        assert result["status"] == "error"
+        assert service._baseline_lux == before
+        if change != "saving":
+            save.assert_not_awaited()
+            initial.read.assert_not_called()
