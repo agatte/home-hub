@@ -398,6 +398,8 @@ class CameraService:
             )
 
         self._enabled = False
+        self._closed = False
+        self._capture_revision = 0
         self._paused = False  # Paused during sleeping mode
         self._cap = None
         self._cap_lock = threading.Lock()  # Serializes poll-loop and snapshot reads
@@ -652,6 +654,30 @@ class CameraService:
         pose landmarker model (~5 MB). Pose init is best-effort — if it
         fails the service falls back to face-only detection.
         """
+        if self._closed or self._paused or self._enabled or self._sleeping():
+            return
+        # Both bootstrap and watchdog register the permanent callback only
+        # after start returns. Cover the model and calibration waits too.
+        # The engine delivers Sleep first only to its designated camera.
+        engine = self._automation
+        previous = getattr(engine, "_camera_service", None)
+        if isinstance(previous, CameraService) and previous is not self and not previous._closed:
+            return
+        revision = self._capture_revision + 1
+        engine.register_on_mode_change(self.on_mode_change)
+        engine.set_camera_service(self)
+        try:
+            await self._start_capture()
+        finally:
+            engine.deregister_on_mode_change(self.on_mode_change)
+            if getattr(engine, "_camera_service", None) is self:
+                engine.set_camera_service(previous)
+            if not self._enabled and revision == self._capture_revision:
+                cap, self._cap = self._cap, None
+                if cap is not None:
+                    await self._discard_async(cap)
+
+    async def _start_capture(self) -> None:
         try:
             import cv2
             import mediapipe as mp
@@ -665,22 +691,20 @@ class CameraService:
         # off-loop so a wedged V4L2 open can't freeze the backend or park
         # spawn_camera_service (which the watchdog awaits).
         try:
-            self._cap = await self._open_capture_async()
-            if self._cap is None:
+            if not await self._replace_capture():
                 return
+            revision = self._capture_revision
             await self._load_calibration()
+            if self._open_invalid(revision):
+                return
         except Exception as exc:
             logger.error("Failed to open webcam: %s", exc, exc_info=True)
-            self._cap = None
             return
 
         # Ensure face detection model is available
         face_model_path = MODEL_DIR / MODEL_FILENAME
         if not face_model_path.exists():
             if not self._download_model(face_model_path, MODEL_URL, "face detection"):
-                if self._cap:
-                    self._cap.release()
-                    self._cap = None
                 return
 
         # Verify model integrity against the pinned hash. Defends against
@@ -693,9 +717,6 @@ class CameraService:
             face_model_path, MODEL_URL, EXPECTED_FACE_MODEL_MD5,
             "face detection",
         ):
-            if self._cap:
-                self._cap.release()
-                self._cap = None
             return
 
         # Initialize MediaPipe Face Detection (Tasks API, v0.10.20+)
@@ -715,9 +736,6 @@ class CameraService:
                 exc,
                 exc_info=True,
             )
-            if self._cap:
-                self._cap.release()
-                self._cap = None
             return
 
         # Initialize MediaPipe Pose Landmarker (fallback for profile views).
@@ -765,6 +783,8 @@ class CameraService:
                 self._pose_landmarker = None
 
         await self._initialize_yolo_authority()
+        if self._open_invalid(revision):
+            return
 
         self._enabled = True
         if self._heartbeat is not None:
@@ -928,7 +948,10 @@ class CameraService:
         """
         from backend.api.routes.routines import load_setting
 
+        revision = self._capture_revision
         config = await load_setting(LUX_CALIBRATION_SETTING_KEY)
+        if self._open_invalid(revision):
+            return
         if not config or "exposure_value" not in config:
             logger.warning(
                 "Ambient lux uncalibrated — POST /api/camera/calibrate to enable "
@@ -1000,9 +1023,20 @@ class CameraService:
 
         self._calibrating = True
         zone_at_start = self._last_zone
+        cap, revision = self._cap, self._capture_revision
+        cancelled = threading.Event()
+        interrupted = {"status": "error", "detail": "camera changed during calibration"}
+
+        def current() -> bool:
+            return not cancelled.is_set() and self._capture_current(cap, revision)
+
         try:
-            loop = asyncio.get_event_loop()
-            result = await loop.run_in_executor(None, self._calibrate_exposure_sync)
+            loop = asyncio.get_running_loop()
+            result = await loop.run_in_executor(
+                None, self._calibrate_exposure_sync, cap, zone_at_start, current,
+            )
+            if not current():
+                return interrupted
             if result.get("status") != "ok":
                 return result
 
@@ -1020,6 +1054,10 @@ class CameraService:
                     "zone_sampled": zone_at_start,
                 },
             )
+            # A valid measurement may already have been saved during a mode change.
+            # Never apply it to the replacement camera's live readings.
+            if not current():
+                return interrupted
             self._exposure_value = result["exposure_value"]
             self._baseline_lux = baseline
             # Reset EMA to the fresh baseline so the multiplier reports 1.00
@@ -1038,9 +1076,12 @@ class CameraService:
             result["zone_sampled"] = zone_at_start
             return result
         finally:
+            cancelled.set()
             self._calibrating = False
 
-    def _calibrate_exposure_sync(self) -> dict:
+    def _calibrate_exposure_sync(
+        self, cap: Any, zone: str, current: Callable[[], bool],
+    ) -> dict:
         """Blocking calibration. Runs in executor.
 
         Iteratively picks a fixed exposure value that produces a steady-state
@@ -1057,7 +1098,10 @@ class CameraService:
         import cv2
 
         # Switch to manual exposure so our writes take effect.
-        self._cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, CAP_AUTO_EXPOSURE_MANUAL)
+        with self._cap_lock:
+            if not current():
+                return {"status": "error", "detail": "camera unavailable"}
+            cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, CAP_AUTO_EXPOSURE_MANUAL)
 
         # Sensible DShow exposure range — staying inside the driver's normal
         # bounds avoids the over-dark territory (~-20+) where the sensor is
@@ -1071,17 +1115,26 @@ class CameraService:
 
         def steady_measure(exposure: float) -> float:
             """Set exposure, wait for AGC, take a poll-cadence measurement."""
-            self._cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
+            with self._cap_lock:
+                if not current():
+                    return -1.0
+                cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
             time.sleep(AGC_SETTLE_S)
-            self._cap.read()  # Drop the first frame after settle
+            with self._cap_lock:
+                if not current():
+                    return -1.0
+                cap.read()  # Drop the first frame after settle
             readings: list[float] = []
             for _ in range(BASELINE_FRAMES):
-                ret, frame = self._cap.read()
+                with self._cap_lock:
+                    if not current():
+                        return -1.0
+                    ret, frame = cap.read()
                 if ret and frame is not None:
                     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
                     # Match poll-loop metric: sample the user's zone half
                     # so baseline reflects the same surface as live reads.
-                    readings.append(_zone_weighted_lux(gray, self._last_zone))
+                    readings.append(_zone_weighted_lux(gray, zone))
                 time.sleep(FRAME_INTERVAL_S)
             if not readings:
                 return -1.0
@@ -1359,7 +1412,11 @@ class CameraService:
         """
         import cv2
 
+        revision = self._capture_revision
         cap = cv2.VideoCapture(0)
+        if self._open_invalid(revision):
+            self._discard_capture(cap)
+            return None
         if not cap.isOpened():
             logger.warning(
                 "Camera service: webcam not available "
@@ -1373,13 +1430,83 @@ class CameraService:
         cap.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, CAP_READ_TIMEOUT_MS)
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
+        if self._open_invalid(revision):
+            self._discard_capture(cap)
+            return None
         try:
             cap.read()  # Warm-up read; first frame post-reopen is often junk.
         except Exception as exc:
             logger.warning("Warm-up frame read failed: %s", exc)
         return cap
 
-    def _release_and_open(self, old: Optional[Any]) -> Optional[Any]:
+    def _sleeping(self) -> bool:
+        return getattr(self._automation, "current_mode", None) == "sleeping"
+
+    def _open_invalid(self, revision: int) -> bool:
+        return (
+            revision != self._capture_revision or self._paused or self._closed
+            or self._sleeping()
+        )
+
+    def _capture_current(self, cap: Any, revision: int) -> bool:
+        return (
+            self._enabled and not self._paused and not self._closed and not self._sleeping()
+            and self._capture_revision == revision and self._cap is cap and cap is not None
+        )
+
+    def _run_capture(self, cap: Any, revision: int, work: Any, *args: Any) -> Any:
+        # The executor can queue a read across a whole sleep/wake cycle.
+        if self._capture_current(cap, revision):
+            return work(*args)
+        return None
+
+    async def _replace_capture(self) -> bool:
+        """Only the newest open in the current awake period may install a handle."""
+        if self._paused or self._closed or self._sleeping():
+            return False
+        self._capture_revision += 1
+        revision = self._capture_revision
+        old, self._cap = self._cap, None
+        if old is None:
+            cap = await self._open_capture_async()
+        else:
+            cap = await self._open_capture_async(release_first=old)
+        if cap is None:
+            return False
+        if self._open_invalid(revision) or self._cap is not None:
+            if cap is not self._cap:
+                await self._discard_async(cap)
+            return False
+        self._cap = cap
+        return True
+
+    async def _discard_async(self, cap: Any) -> None:
+        # Bound the caller's wait without cancelling cleanup queued behind a busy worker.
+        release = asyncio.get_running_loop().run_in_executor(None, self._discard_capture, cap)
+        try:
+            await asyncio.wait_for(asyncio.shield(release), timeout=CAP_OPEN_WATCHDOG_SECONDS)
+        except asyncio.TimeoutError:
+            logger.warning("Camera release timed out; handle may linger until process restart")
+
+    @staticmethod
+    def _discard_capture(cap: Any) -> None:
+        try:
+            cap.release()
+        except Exception:
+            logger.warning("Failed to release superseded camera handle", exc_info=True)
+
+    def _discard_late_open(self, future: asyncio.Future) -> None:
+        if future.cancelled():
+            return
+        try:
+            cap = future.result()
+        except Exception:
+            logger.warning("Abandoned camera open failed", exc_info=True)
+            return
+        if cap is not None and cap is not self._cap:
+            future.get_loop().run_in_executor(None, self._discard_capture, cap)
+
+    def _release_and_open(self, old: Optional[Any], revision: int) -> Optional[Any]:
         """Sync: release a prior handle (if any), then open a fresh one.
 
         Runs entirely in an executor thread (see ``_open_capture_async``)
@@ -1393,6 +1520,8 @@ class CameraService:
                 old.release()
             except Exception as exc:
                 logger.warning("Camera release before reopen failed: %s", exc)
+        if self._open_invalid(revision):
+            return None
         return self._open_capture()
 
     async def _open_capture_async(self, *, release_first: Optional[Any] = None) -> Optional[Any]:
@@ -1407,12 +1536,20 @@ class CameraService:
         callers hand off a prior handle so the release also happens off-loop.
         """
         loop = asyncio.get_event_loop()
+        revision = self._capture_revision
+        pending = loop.run_in_executor(
+            None, self._release_and_open, release_first, revision,
+        )
         try:
             return await asyncio.wait_for(
-                loop.run_in_executor(None, self._release_and_open, release_first),
-                timeout=CAP_OPEN_WATCHDOG_SECONDS,
+                asyncio.shield(pending), timeout=CAP_OPEN_WATCHDOG_SECONDS,
             )
-        except asyncio.TimeoutError:
+        except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+            if revision == self._capture_revision:
+                self._capture_revision += 1
+            pending.add_done_callback(self._discard_late_open)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             logger.warning(
                 "Camera open exceeded %.0fs watchdog — treating as unavailable "
                 "(V4L2 likely wedged; an executor thread may be parked on the "
@@ -1435,10 +1572,7 @@ class CameraService:
         ``None`` and ``_process_frame`` short-circuits at its top-of-function
         guard until a future iteration succeeds.
         """
-        old = self._cap
-        self._cap = None
-        self._cap = await self._open_capture_async(release_first=old)
-        if self._cap is None:
+        if not await self._replace_capture():
             logger.warning("Camera reopen during recovery failed; will retry next poll")
         else:
             logger.info("Camera capture recovered after watchdog timeout")
@@ -1465,13 +1599,13 @@ class CameraService:
                 # locked V4L2 handle.
                 if self._cap is None:
                     try:
-                        self._cap = await self._open_capture_async()
+                        opened = await self._replace_capture()
                     except Exception:
                         self._clear_pending_zone_candidacy(
                             "capture reopen failure",
                         )
                         raise
-                    if self._cap is None:
+                    if not opened:
                         self._clear_pending_zone_candidacy(
                             "capture unavailable",
                         )
@@ -1487,12 +1621,17 @@ class CameraService:
                 # all stop ticking when this await never returns). On timeout
                 # we release/reopen the capture handle and resume polling;
                 # the orphan executor thread will exit when its read unblocks.
+                cap, revision = self._cap, self._capture_revision
                 try:
                     result = await asyncio.wait_for(
-                        loop.run_in_executor(None, self._process_frame),
+                        loop.run_in_executor(
+                            None, self._run_capture, cap, revision, self._process_frame,
+                        ),
                         timeout=FRAME_READ_TIMEOUT_S,
                     )
                 except asyncio.TimeoutError:
+                    if not self._capture_current(cap, revision):
+                        continue
                     self._clear_pending_zone_candidacy("frame read timeout")
                     logger.warning(
                         "Camera frame read exceeded %.1fs — releasing and "
@@ -1502,8 +1641,12 @@ class CameraService:
                     await self._recover_capture()
                     continue
                 except Exception:
+                    if not self._capture_current(cap, revision):
+                        continue
                     self._clear_pending_zone_candidacy("frame processing failure")
                     raise
+                if not self._capture_current(cap, revision):
+                    continue
                 if result is None:
                     self._clear_pending_zone_candidacy("no frame result")
                     continue
@@ -1582,6 +1725,8 @@ class CameraService:
                 ):
                     bs_ts = self._last_detection_at
                     for cb in list(self._blendshape_callbacks):
+                        if not self._capture_current(cap, revision):
+                            break
                         try:
                             res = cb(blendshapes, confidence, bs_ts)
                             if asyncio.iscoroutine(res):
@@ -1590,6 +1735,8 @@ class CameraService:
                             logger.exception(
                                 "blendshape callback raised — ignoring"
                             )
+                if not self._capture_current(cap, revision):
+                    continue
                 # Run zone + posture hysteresis — may commit new committed values.
                 # `present_observed` lets the hysteresis distinguish "user
                 # absent this frame" (don't refresh stale commits) from
@@ -1646,6 +1793,8 @@ class CameraService:
                             "failed to dispatch presence observation"
                         )
 
+                if not self._capture_current(cap, revision):
+                    continue
                 # The engine's source-qualified state machine must see the
                 # committed observation before the generic overlay repaint;
                 # otherwise an idle couch commit can flash idle before relax.
@@ -1654,6 +1803,8 @@ class CameraService:
                     posture_before=posture_before,
                 )
 
+                if not self._capture_current(cap, revision):
+                    continue
                 # Compute the lux multiplier once — used by fusion factors,
                 # the ML logger below, and the WebSocket broadcast at the end.
                 current_multiplier = 1.0
@@ -1738,8 +1889,12 @@ class CameraService:
                             pose_landmark_count,
                             ambient_lux,
                         )
+                    if not self._capture_current(cap, revision):
+                        continue
                     if reading is not None and self._occupancy_observation_callbacks:
                         for cb in list(self._occupancy_observation_callbacks):
+                            if not self._capture_current(cap, revision):
+                                break
                             try:
                                 result = cb(reading)
                                 if inspect.isawaitable(result):
@@ -1768,6 +1923,8 @@ class CameraService:
                             ABSENT_THRESHOLD * POLL_INTERVAL,
                         )
 
+                if not self._capture_current(cap, revision):
+                    continue
                 # Log ML decision
                 if self._ml_logger and status in ("present", "absent"):
                     mode = "idle"
@@ -1792,6 +1949,8 @@ class CameraService:
                         ),
                     )
 
+                if not self._capture_current(cap, revision):
+                    continue
                 # Broadcast status via WebSocket (multiplier already computed above)
                 await self._ws_manager.broadcast(
                     "camera_update",
@@ -2162,11 +2321,13 @@ class CameraService:
         """
         import cv2
 
-        if self._cap is None or not self._cap.isOpened():
-            return None
-
+        cap, revision = self._cap, self._capture_revision
         with self._cap_lock:
-            ret, frame = self._cap.read()
+            if cap is None or cap is not self._cap or not cap.isOpened():
+                return None
+            ret, frame = cap.read()
+        if cap is not self._cap or self._open_invalid(revision):
+            return None
         if not ret or frame is None:
             return None
         captured_at = datetime.now(timezone.utc)
@@ -2206,6 +2367,8 @@ class CameraService:
                 try:
                     yolo_output = adapter.infer_frame(frame)
                     yolo_confidence = yolo_output.max_person_confidence
+                    if cap is not self._cap or self._open_invalid(revision):
+                        return None
                     yolo_decision = authority.evaluate(yolo_confidence)
                 except Exception:
                     logger.exception("YOLO26 Latitude authority inference failed")
@@ -2256,6 +2419,8 @@ class CameraService:
                 and face_conf >= FACE_ANCHOR_MIN_CONFIDENCE
                 and face_zone is not None
             ):
+                if cap is not self._cap or self._open_invalid(revision):
+                    return None
                 self._face_anchor_at[face_zone] = datetime.now(timezone.utc)
 
             # Face Landmarker (emotion only — ~20ms, ~3MB model). Conditional
@@ -2463,16 +2628,23 @@ class CameraService:
         if self._cap is None or not self._cap.isOpened():
             return None
         loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(None, self._capture_snapshot_sync, annotate)
+        cap, revision = self._cap, self._capture_revision
+        jpeg = await loop.run_in_executor(
+            None, self._run_capture, cap, revision, self._capture_snapshot_sync, annotate,
+        )
+        return jpeg if self._capture_current(cap, revision) else None
 
     def _capture_snapshot_sync(self, annotate: bool) -> Optional[bytes]:
         """Blocking snapshot worker. Runs in the default executor."""
         import cv2
 
+        cap, revision = self._cap, self._capture_revision
         with self._cap_lock:
-            if self._cap is None or not self._cap.isOpened():
+            if cap is None or cap is not self._cap or not cap.isOpened():
                 return None
-            ret, frame = self._cap.read()
+            ret, frame = cap.read()
+        if cap is not self._cap or self._open_invalid(revision):
+            return None
 
         if not ret or frame is None:
             return None
@@ -2599,39 +2771,29 @@ class CameraService:
 
         Pausing turns off the camera (LED goes dark) for sleep privacy.
         """
+        if self._closed:
+            return
         if new_mode == "sleeping":
             if not self._paused:
+                self._capture_revision += 1
                 self._paused = True
-                if self._shadow_coordinator is not None:
-                    self._shadow_coordinator.on_sleeping()
-                if self._heartbeat is not None:
-                    self._heartbeat.deregister("camera")
-                if self._source_trust is not None:
-                    self._source_trust.deregister("camera")
-                # Release camera so the LED turns off. Hand the handle off to
-                # an executor (bounded) and null _cap first: release() can
-                # block joining a V4L2 worker thread parked in read(), which
-                # would otherwise freeze the event loop on the mode flip.
-                old = self._cap
-                self._cap = None
-                if old is not None:
-                    try:
-                        await asyncio.wait_for(
-                            asyncio.get_event_loop().run_in_executor(None, old.release),
-                            timeout=CAP_OPEN_WATCHDOG_SECONDS,
-                        )
-                    except asyncio.TimeoutError:
-                        logger.warning(
-                            "Camera release on sleep exceeded %.0fs watchdog — "
-                            "LED/handle may linger until the process restarts",
-                            CAP_OPEN_WATCHDOG_SECONDS,
-                        )
-                    except Exception as exc:
-                        logger.warning("Camera release on sleep failed: %s", exc)
+                old, self._cap = self._cap, None
+                try:
+                    if self._shadow_coordinator is not None:
+                        self._shadow_coordinator.on_sleeping()
+                    if self._heartbeat is not None:
+                        self._heartbeat.deregister("camera")
+                    if self._source_trust is not None:
+                        self._source_trust.deregister("camera")
+                finally:
+                    if old is not None:
+                        await self._discard_async(old)
                 logger.info("Camera paused for sleeping mode")
         else:
             if self._paused:
                 self._paused = False
+                if not self._enabled:
+                    return
                 if self._shadow_coordinator is not None:
                     self._shadow_coordinator.on_resume()
                 if self._heartbeat is not None:
@@ -2644,10 +2806,7 @@ class CameraService:
                 # bounded, matching the recovery path. A handle left over from
                 # a failed sleep-entry release is exactly what wedges
                 # /dev/video0 across the sleep cycle.
-                old = self._cap
-                self._cap = None
-                self._cap = await self._open_capture_async(release_first=old)
-                if self._cap is not None:
+                if await self._replace_capture():
                     logger.info("Camera resumed after sleeping mode")
                 else:
                     logger.warning("Camera unavailable after sleep — will retry next poll")
@@ -2659,6 +2818,8 @@ class CameraService:
         poll_loop task if we own a handle to it so a respawn doesn't
         race with the old loop's next iteration.
         """
+        self._closed = True
+        self._capture_revision += 1
         self._enabled = False
         if self._shadow_coordinator is not None:
             self._shadow_coordinator.stop()
@@ -2676,9 +2837,9 @@ class CameraService:
                 # top-level except block, so we just swallow here.
                 pass
         self._poll_task = None
-        if self._cap and self._cap.isOpened():
-            self._cap.release()
-            self._cap = None
+        old, self._cap = self._cap, None
+        if old is not None:
+            await self._discard_async(old)
         if self._face_detector:
             self._face_detector.close()
             self._face_detector = None
