@@ -28,7 +28,12 @@ export function roomPose({ appearance, move, slot }, view) {
 export function loadRoom(path, size, ready, denied, redraw) {
   const controller = new AbortController()
   const { signal } = controller
-  const timer = setTimeout(() => controller.abort(), 30000)
+  function fallback() {
+    if (signal.aborted) return
+    close()
+    ready(null)
+  }
+  const timer = setTimeout(fallback, 30000)
   const canvas = document.createElement('canvas')
   ;[canvas.width, canvas.height] = size
   let renderer, stop, lights = hueLayers(null)
@@ -53,24 +58,31 @@ export function loadRoom(path, size, ready, denied, redraw) {
       }
       renderer = createPanorama(canvas, images, peaks, lut)
       clearTimeout(timer)
-      stop = watchHue(next => {
-        lights = next
-        redraw()
-      }, denied)
-      ready((ink, selection, view, image) => {
+      const paint = (ink, selection, view, image) => {
         const pose = roomPose(selection, view)
         renderer.draw(pose, lights, image)
         ink.drawImage(canvas, 0, 0)
         if (selection.projection) selection.projection = projectorCorners(pose, ...size)
-      })
+      }
+      let first = true
+      stop = watchHue(next => {
+        lights = next
+        if (first) {
+          first = false
+          ready(paint)
+        } else redraw()
+      }, denied)
     } catch (error) {
-      if (!signal.aborted && error instanceof MotionAccessError) denied(error)
-      close()
+      if (signal.aborted) return
+      if (error instanceof MotionAccessError) {
+        close()
+        denied(error)
+      } else fallback()
     } finally {
       for (const image of Object.values(images)) image.close()
     }
   }
   if (typeof createImageBitmap === 'function' && typeof WebGL2RenderingContext !== 'undefined') start()
-  else close()
+  else fallback()
   return close
 }
