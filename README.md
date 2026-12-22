@@ -1,152 +1,101 @@
 # HomeHub
 
-HomeHub is a personal apartment automation system. It coordinates Philips Hue
-lighting, Sonos audio, presence and activity context, routines, and a custom
-dashboard for one home.
+HomeHub runs the lights and music in my apartment. When I leave my desk
+to watch something on the projector, the path lights can brighten while
+I move and dim once I'm on the couch. I can also adjust each lamp from my phone.
 
-The project is intentionally specific to my apartment and habits. It is not a
-general-purpose smart-home platform, but the repository may still be useful as
-an example of a small, local-first automation system.
+The dashboard runs on a kiosk and my phone. I use it to change the
+lights, control Sonos and look back through the Journal when an automation
+does something unexpected.
 
-## How it is arranged
+## A few things it does
 
-The current always-on host/server is a Dell Latitude running Ubuntu. It runs the
-FastAPI backend, scheduling and automation services, Hue and Sonos connections,
-and the SvelteKit dashboard in a Firefox kiosk. Its camera uses a YOLO/OpenVINO real-person authority gate with MediaPipe supporting living-room/Couch localization; it is not a bedroom or Bed-zone sensor.
+- **At the desk**, two lamps pick up colors from the edges of the screen.
+  A gradient lamp brings out highlights, like a fire in Valheim.
+- **On Colts game days**, HomeHub follows the game, announces plays and
+  celebrates scores with lights and sound. The desk can keep following a
+  game or movie while the rest of the room stays in Game Day mode.
+- **On the Home screen**, an illustrated view of the bedroom moves between
+  the desk and projector as activity changes. The light on the wall comes
+  from Hue readings. The view uses rendered artwork.
 
-A Windows desktop can run companion agents for calibrated Desk/Bed presence, process
-activity, screen colour, the active Blue Yeti ambient-audio path, and monitor or peripheral integration.
-Those signals enrich the system but are not required for the server, dashboard,
-or core Hue and Sonos controls to run. When a source is absent or stale, its
-authority should degrade explicitly rather than being treated as current truth.
-They report observations to the HomeHub backend over HTTP; they are not imported
-into or run inside the server process.
+## Try the lighting controls
 
-HomeHub separates **House State** (Away, Home, Winding Down, Sleeping) from **Activity** (General plus stronger contexts such as Working, Gaming, Watching, Relax, Cooking, Social, and Game Day). Legacy idle is detector/internal evidence rather than a target user-facing state. Travel is different again: it is a persistent HOME/TRAVEL host-lifecycle state above ordinary activity, not another activity classification. That lifecycle design is tracked separately from the
-open work to remove the portable Latitude and apartment DNS as single points of
-failure.
+The preview uses simulated rooms and lights. It runs without the server,
+a Hue bridge or a local configuration file. With Node.js 22 installed, run
+these commands from the repository root.
 
-At a high level:
-
-```text
-optional desktop context ----\
-Latitude context -------------+--> FastAPI automation/services --> Hue + Sonos
-time, weather, history -------/               |
-                                                +--> WebSocket/API --> dashboard
+```sh
+cd frontend-svelte
+npm ci
+npm run dev:lighting
 ```
 
-## What it does
+Open [the preview](http://127.0.0.1:4176) and try changing a lamp's brightness.
 
-- Adaptive Hue lighting with per-mode and time-of-day states, curated scenes,
-  protected-light rules, smooth transitions, external-change reconciliation,
-  and selected preference learning.
-- Presence- and context-aware automation that combines physical observations,
-  activity, time, weather, explicit overrides, away state, and source
-  freshness. Where the current authority gate is supported, fresh physical-room
-  evidence outranks software guesses; broader consumer adoption remains an
-  active rollout.
-- Sonos playback, favorites, mode-to-playlist mapping, text-to-speech,
-  contextual music selection, and optional weather ambience.
-- A Colts-focused Game Day experience with schedule and play data, automatic
-  mode timing, scoring celebrations, lighting and TTS choreography, and a 3D
-  field view.
-- A responsive SvelteKit dashboard and always-on kiosk with live WebSocket
-  updates, mode-aware visuals, controls, analytics, journal, guest, settings,
-  and Game Day views.
-- Optional contextual and ML layers, including fused confidence signals,
-  adaptive lighting, music selection, screen-colour extraction, and shadow-mode
-  predictors. These lanes have different authority levels; code presence alone
-  does not establish that a lane is configured, healthy, or effective live.
+## How it runs
 
-## Architecture
+A Dell Latitude running Ubuntu hosts the [FastAPI backend](backend/),
+a SQLite database and the [SvelteKit dashboard](frontend-svelte/).
+The backend decides when to act, sends commands to Hue and Sonos, and
+pushes updates to the dashboard over WebSockets.
 
-- Backend: Python, FastAPI, async services, WebSockets, SQLAlchemy, and SQLite.
-- Frontend: SvelteKit 2, Svelte 4, Vite, Three.js, and Threlte.
-- Device integrations: Philips Hue v1/v2 APIs and Sonos through SoCo.
-- Optional/contextual sensing: Latitude YOLO-gated person evidence with MediaPipe supporting localization, source-qualified Desktop Desk/Bed observations, desktop process/screen agents, Blue Yeti audio classification, weather, geofence events, and local routines.
-- Production: Ubuntu on the Latitude, with systemd user services and a locally
-  served static frontend on port 8000.
+[Companion apps on Windows](backend/services/pc_agent/) report desktop
+activity, screen colors and presence at the desk or bed. The Latitude
+covers the living room. The dashboard and basic controls still work when
+the desktop is off.
 
-The backend is the composition and policy boundary. It owns automation state,
-device writes, event logging, and WebSocket broadcasts. The frontend is a live
-control and explanation surface; optional agents report observations rather
-than becoming independent automation authorities.
+## Run the full app
 
-## Local development
+This setup is specific to my apartment. The full server listens on port
+8000 on all interfaces and can control configured devices. Use a trusted
+development network and keep real credentials out of test setups.
 
-CI currently uses Python 3.13 and Node.js 22. Copy the example environment file
-and provide only the integrations you intend to use; do not commit `.env`.
+Start at the repository root with Python 3.13 and Node.js 22. Create a
+virtual environment and activate it in your shell.
 
-```bash
-Copy-Item .env.example .env  # PowerShell; use `cp .env.example .env` on macOS/Linux
-
+```sh
 python -m venv .venv
-python -m pip install -r requirements.txt
+```
 
+| Shell | Activate |
+| --- | --- |
+| PowerShell | `.\.venv\Scripts\Activate.ps1` |
+| Bash or zsh | `source .venv/bin/activate` |
+
+If you need local settings, copy [`.env.example`](.env.example) to `.env`
+only if that file doesn't already exist. Configure the integrations you use.
+Keep credentials and private artwork out of Git.
+
+```sh
+python -m pip install -r requirements.txt
 cd frontend-svelte
 npm ci
 npm run build
 cd ..
-
 python run.py
 ```
 
-The backend serves the built frontend at `http://localhost:8000`.
-Local Hue, Sonos, and other integrations require their corresponding `.env`
-values.
+Open [HomeHub](http://localhost:8000). For frontend work, run `npm run dev`
+from `frontend-svelte` in a second terminal. [Vite](http://localhost:3001)
+forwards API and WebSocket requests to the backend.
 
-For frontend development, run the backend and Vite separately:
+## Checks
 
-```bash
-cd frontend-svelte
-npm run dev
-```
+Run these from the repository root with the virtual environment active.
 
-Vite listens on `http://localhost:3001` and proxies API and WebSocket traffic to
-port 8000.
-
-Operational notes: Hue v2 bridge HTTPS uses the bridge's self-signed
-certificate, and time-sensitive behavior uses the
-`America/Indiana/Indianapolis` timezone.
-
-Useful checks:
-
-```bash
+```sh
 python -m ruff check backend
-python -m pytest tests -v
-
+python -m pytest tests
 cd frontend-svelte
 npm run check
 npm run test:unit
 npm run build
 ```
 
-Hardware-dependent behavior should normally be exercised with tests or fakes
-unless a live-device check is explicitly intended.
+## Further reading
 
-## Documentation
+[How the apartment works](docs/PROJECT_SPEC.md) · [Game Day](docs/GAMEDAY_SPEC.md) · [Documentation](docs/README.md) · [Current work](docs/PROJECT_ADMIN_HUB.md)
 
-- [Project Admin Hub](docs/PROJECT_ADMIN_HUB.md) — start here for current work, authoritative decisions, acceptance gates, and GitHub planning views.
-- [Project specification](docs/PROJECT_SPEC.md) — authoritative cross-system
-  product direction, current architecture, status boundaries, and roadmap.
-- [Documentation index](docs/README.md) — subsystem specs, design notes,
-  historical audits, and operational references.
-- [Game Day specification](docs/GAMEDAY_SPEC.md) — detailed Game Day behavior
-  and implementation contract.
-
-Dated audits and incident notes are evidence from a point in time, not the
-current architecture by themselves.
-
-## Developer tooling
-
-The repository includes supporting automation for development and operations,
-including Codex-oriented guidance and an MCP integration for inspecting or
-controlling a configured HomeHub instance. These are developer conveniences,
-not the product's central feature or an independent source of automation
-policy.
-
-## Project note
-
-This is a personal project and is not affiliated with or endorsed by Philips
-Hue, Sonos, Apple, ESPN, the Indianapolis Colts, or the NFL. The repository does
-not currently include a license file.
+HomeHub is a personal project. It has no affiliation with Philips Hue, Sonos,
+Apple, ESPN, the Indianapolis Colts or the NFL. This repository has no license file.

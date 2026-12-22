@@ -175,7 +175,7 @@ def test_event_representation_should_not_reveal_personal_identifiers():
     value = event(
         event_id="PRIVATE_EVENT_123",
         session_key="PRIVATE_SESSION_456",
-        recording_key="PRIVATE_RECORDING_789",
+        recording_key="PRIVATE_TRACK",
         end_reason="PRIVATE_END_REASON",
     )
     for encoded in (repr(value), str(value)):
