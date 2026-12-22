@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/svelte'
-import { guestState, initGuestState } from '$lib/stores/guest.js'
+import { cleanup, render, screen, fireEvent } from '@testing-library/svelte'
 import GuestWelcome from '../../src/routes/guest/+page.svelte'
 import GuestBar from '../../src/routes/guest/bar/+page.svelte'
 import layout from '../../src/routes/guest/+layout@.svelte?raw'
@@ -8,52 +7,103 @@ import navigation from '../../src/lib/components/GuestBottomNav.svelte?raw'
 import wifi from '../../src/routes/guest/wifi/+page.svelte?raw'
 import vibe from '../../src/routes/guest/vibe/+page.svelte?raw'
 
-vi.mock('$lib/stores/guest.js', async () => {
-  const { writable } = await import('svelte/store')
-  return { guestState: writable({}), initGuestState: vi.fn(() => () => {}) }
-})
-
-const base = { mode: 'idle', source: null, manual_override: false, lights: [] }
+const key = 'homehub.guest.welcome.v1'
+const state = { status: 'ok', sonos: { state: 'disconnected' } }
+const reply = body => new Response(JSON.stringify(body))
+let api
 
 beforeEach(() => {
-  guestState.set({ ...base, sonos: { state: 'disconnected', has_art: false } })
-  vi.mocked(initGuestState).mockClear()
+  localStorage.clear()
+  api = vi.fn(async path => path.endsWith('/scenes')
+    ? reply({ scenes: [{ name: 'sunset', display_name: 'Sunset Strip' }, {name: 'extra', display_name: 'Other'}] })
+    : reply(state))
+  vi.stubGlobal('fetch', api)
 })
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
 
-it('provides explicit guest-only entry points without requiring a live speaker report', () => {
-  render(GuestWelcome)
-  expect(screen.getByRole('heading', { name: 'Welcome in.' })).toBeInTheDocument()
-  expect(screen.getByRole('link', { name: 'Connect to Wi-Fi' })).toHaveAttribute('href', '/guest/wifi')
-  expect(screen.getByRole('link', { name: /The bar/ })).toHaveAttribute('href', '/guest/bar')
-  expect(screen.getByRole('link', { name: /The plants/ })).toHaveAttribute('href', '/guest/plants')
-  expect(screen.getByRole('link', { name: /Set the vibe/ })).toHaveAttribute('href', '/guest/vibe')
-  expect(screen.getByRole('link', { name: /Music & atmosphere/ })).toHaveAttribute('href', '/guest/vibe')
+it('shows the illustration on the first accepted visit and controls on remount', async () => {
+  const first = render(GuestWelcome)
+  expect(await screen.findByRole('heading', { name: /In good/ })).toBeInTheDocument()
+  for (const [name, path] of [['Connect to Wi-Fi','wifi'],['The bar','bar'],['The plants','plants'],['Skip to lights & music','vibe']]) {
+    expect(screen.getByRole('link', { name })).toHaveAttribute('href', '/guest/' + path)
+  }
   expect(screen.getByText('Music status unavailable')).toBeInTheDocument()
-  expect(screen.getByRole('heading', { name: 'House notes' })).toBeInTheDocument()
   expect(screen.getAllByRole('listitem')).toHaveLength(4)
-  expect(initGuestState).toHaveBeenCalledOnce()
+  expect(localStorage.getItem(key)).toBe('1')
+  expect(api).toHaveBeenCalledTimes(1)
+  expect(document.querySelector('video')).toBeNull()
+  first.unmount()
+  render(GuestWelcome)
+  const scene = await screen.findByRole('button', { name: 'Sunset Strip' })
+  expect(screen.queryByText('Other')).toBeNull()
+  expect(screen.queryByRole('button', {name:'Play'})).toBeNull()
+  expect(screen.getByRole('button', {name:/Play welcome/})).toBeInTheDocument()
+  expect(api.mock.calls.some(([,o]) => o.method === 'POST')).toBe(false)
+  await fireEvent.click(scene)
+  expect(api).toHaveBeenCalledWith('/api/guest/scene/sunset', expect.objectContaining({method:'POST'}))
+  expect(await screen.findByText('Lights set to Sunset Strip')).toBeInTheDocument()
+  expect(scene).toBeDisabled()
+})
+
+it.each([null,'1'])('checks access before trusting a preference (%s)', async seen => {
+  if (seen) localStorage.setItem(key, seen)
+  api.mockResolvedValueOnce(new Response('', {status:401}))
+  render(GuestWelcome)
+  expect(await screen.findByText(/Guest access unavailable/)).toBeInTheDocument()
   expect(screen.queryByRole('button')).toBeNull()
+  expect(localStorage.getItem(key)).toBe(seen)
+  expect(api).toHaveBeenCalledTimes(1)
 })
 
-it('displays reported music and same-origin artwork, not a guessed track', () => {
-  guestState.set({ ...base, sonos: { state: 'PLAYING', track: 'A & B', artist: 'Artist', has_art: true } })
+it('waits for a visible first visit', async () => {
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
   render(GuestWelcome)
-  expect(screen.getByText('A & B')).toBeInTheDocument()
-  expect(screen.getByText('Artist')).toBeInTheDocument()
-  expect(screen.getByAltText('Album artwork')).toHaveAttribute('src', '/api/guest/art?track=A%20%26%20B')
-  expect(screen.queryByText('Music status unavailable')).toBeNull()
+  expect(api).not.toHaveBeenCalled()
+  expect(localStorage.getItem(key)).toBeNull()
+  hidden.mockReturnValue(false)
+  await fireEvent(document, new Event('visibilitychange'))
+  await screen.findByText(/Skip to lights/)
+  expect(localStorage.getItem(key)).toBe('1')
 })
 
-it('distinguishes stopped playback from unavailable metadata', () => {
-  guestState.set({ ...base, sonos: { state: 'STOPPED', has_art: false } })
-  const view = render(GuestWelcome)
-  expect(screen.getByText('Nothing playing right now')).toBeInTheDocument()
-  view.unmount()
-  guestState.set({ ...base, sonos: { state: 'PLAYING', has_art: false } })
+it('works without browser storage', async () => {
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error() })
   render(GuestWelcome)
-  expect(screen.getByText('Music is playing')).toBeInTheDocument()
-  expect(screen.getByText('Track information unavailable.')).toBeInTheDocument()
+  expect(await screen.findByText(/Skip to lights/)).toBeInTheDocument()
+})
+
+it('shows current music and passes only a deliberate pause to the guest API', async () => {
+  localStorage.setItem(key,'1')
+  api.mockResolvedValueOnce(reply({status:'ok',sonos:{state:'PLAYING',track:'A & B',artist:'Artist',has_art:true}}))
+  render(GuestWelcome)
+  await screen.findByText('Artist')
+  expect(screen.getByAltText('Album artwork')).toHaveAttribute('src','/api/guest/art?track=A%20%26%20B')
+  api.mockResolvedValueOnce(new Response('', {status:401}))
+  await fireEvent.click(screen.getByRole('button',{name:'Pause'}))
+  expect(api).toHaveBeenCalledWith('/api/guest/sonos/pause', expect.objectContaining({method:'POST'}))
+  await screen.findByText(/Guest access unavailable/)
+  expect(screen.queryByText('Artist')).toBeNull()
+})
+
+it('closes an optional film when the next state check fails', async () => {
+  vi.useFakeTimers()
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  const release = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+  render(GuestWelcome)
+  await vi.advanceTimersByTimeAsync(1)
+  await fireEvent.click(screen.getByRole('button',{name:/Play welcome/}))
+  expect(document.querySelector('video')).toHaveAttribute('src','/guest/welcome/welcome.mp4')
+  api.mockResolvedValueOnce(new Response('', {status:401}))
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(document.querySelector('dialog')).toBeNull()
+  expect(pause).toHaveBeenCalled()
+  expect(release).toHaveBeenCalled()
+  expect(screen.getByText(/Guest access unavailable/)).toBeInTheDocument()
 })
 
 it('keeps the established guest routes, owner return and guarded controls', () => {

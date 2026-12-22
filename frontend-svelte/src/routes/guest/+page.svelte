@@ -1,140 +1,255 @@
 <script>
   import { onMount } from 'svelte'
-  import { Music, Wifi, Wine, Sprout, Sparkles, ArrowUpRight, ChevronRight } from 'lucide-svelte'
-  import { guestState, initGuestState } from '$lib/stores/guest.js'
+  import { Play, ArrowRight, Pause, SkipForward } from 'lucide-svelte'
+  import GuestFilm from '$lib/components/GuestFilm.svelte'
 
-  const HOUSE_RULES = [
+  const seenKey = 'homehub.guest.welcome.v1'
+  const art = '/guest/welcome/'
+  const notes = [
     'Make yourself at home — fridge and bar are open.',
     'Bathroom is past the kitchen on the left.',
-    'Lights and music change with the room — that\'s normal.',
-    'Cheers — let\'s get fucked up.',
+    'Lights and music change with the room — that’s normal.',
+    'Cheers — let’s get fucked up.',
   ]
+  const choices = ['sunset', 'aurora', 'neon']
+  let returning = false
+  let checked = false
+  let unavailable = false
+  let busy = false
+  let message = ''
+  let cooling = false
+  let film = false
+  let sceneNames = new Map()
+  /** @type {import('$lib/stores/guest.js').GuestSonos | null} */
+  let sonos = null
+  let generation = 0
+  let visibilityVersion = 0
+  /** @type {ReturnType<typeof setTimeout>} */
+  let cooldown
+  $: playing = sonos?.state === 'PLAYING'
+  $: connected = ['PLAYING', 'PAUSED_PLAYBACK', 'PAUSED', 'STOPPED'].includes(sonos?.state ?? '')
+  $: track = (playing || sonos?.state?.startsWith('PAUSED')) && (sonos?.track || sonos?.artist)
 
-  $: sonos = $guestState.sonos
-  $: nowPlaying = sonos?.state === 'PLAYING' && (sonos?.track || sonos?.artist)
+  function forgetView() {
+    generation++
+    sonos = null
+    sceneNames = new Map()
+    busy = film = false
+    message = ''
+  }
 
-  onMount(() => initGuestState())
+  async function request(path, options = {}) {
+    const response = await fetch('/api/guest/' + path, { cache: 'no-store', ...options })
+    if (!response.ok) throw response
+    return response.json()
+  }
+
+  async function loadScenes(epoch) {
+    try {
+      const { scenes } = await request('scenes')
+      if (epoch === generation) sceneNames = new Map(scenes.map(s => [s.name, s.display_name]))
+    } catch (error) {
+      if (epoch === generation && error instanceof Response && [401, 403].includes(error.status)) {
+        forgetView()
+        unavailable = true
+      }
+    }
+  }
+
+  onMount(() => {
+    let alive = true
+    /** @type {ReturnType<typeof setTimeout>} */
+    let timer
+    async function check() {
+      const epoch = generation
+      const version = visibilityVersion
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 5000)
+      try {
+        const state = await request('state', { signal: controller.signal })
+        if (!alive || epoch !== generation) return
+        if (state?.status !== 'ok' || typeof state.sonos?.state !== 'string') throw new Error()
+        if (!checked) {
+          checked = true
+          try {
+            returning = localStorage.getItem(seenKey) === '1'
+            if (!returning) localStorage.setItem(seenKey, '1')
+          } catch { /* Storage is optional. Keep the welcome accessible. */ }
+        }
+        if (!sonos && returning) void loadScenes(epoch)
+        sonos = state.sonos
+        unavailable = false
+      } catch {
+        if (alive && epoch === generation) {
+          forgetView()
+          unavailable = true
+        }
+      } finally {
+        clearTimeout(timeout)
+        if (alive && !document.hidden && version === visibilityVersion) timer = setTimeout(check, 2000)
+      }
+    }
+    function visibility() {
+      visibilityVersion++
+      clearTimeout(timer)
+      forgetView()
+      if (!document.hidden) void check()
+    }
+    document.addEventListener('visibilitychange', visibility)
+    if (!document.hidden) void check()
+    return () => {
+      alive = false
+      forgetView()
+      clearTimeout(timer)
+      clearTimeout(cooldown)
+      document.removeEventListener('visibilitychange', visibility)
+    }
+  })
+
+  async function apply(action, scene = false) {
+    if (!sonos || busy || (scene && (cooling || !choices.includes(action) || !sceneNames.has(action)))) return
+    const epoch = generation
+    busy = true
+    message = ''
+    try {
+      const result = await request((scene ? 'scene/' : 'sonos/') + action, { method: 'POST' })
+      if (generation !== epoch) return
+      if (scene) {
+        if (result?.status !== 'ok') throw new Error()
+        message = 'Lights set to ' + sceneNames.get(action)
+        cooling = true
+        cooldown = setTimeout(() => cooling = false, (result.cooldown_seconds ?? 15) * 1000)
+        try {
+          sessionStorage.setItem('guest-vibe-tuning-v1', JSON.stringify({ activeScene: action }))
+        } catch { /* Optional tuning view. */ }
+      }
+    } catch (error) {
+      if (generation !== epoch) return
+      if (error instanceof Response && [401, 403].includes(error.status)) {
+        forgetView()
+        unavailable = true
+      } else {
+        message = error instanceof Response && error.status === 429 ? 'Give it a moment before trying again.' : 'Couldn’t confirm that change.'
+      }
+    } finally {
+      if (generation === epoch) busy = false
+    }
+  }
 </script>
 
-<svelte:head><title>Welcome — HomeHub</title></svelte:head>
+<svelte:head><title>Guest guide — HomeHub</title></svelte:head>
 
-<main class="welcome-page">
-  <section class="welcome-hero" aria-labelledby="welcome-title">
-    <div class="hero-arch" aria-hidden="true"></div>
-    <div class="hero-content">
-      <p class="eyebrow">Make yourself at home</p>
-      <h1 id="welcome-title">Welcome in<span>.</span></h1>
-      <p class="hero-copy">Get connected, find something to drink, and make yourself comfortable.</p>
-      <a class="wifi-cta" href="/guest/wifi">
-        <Wifi size={21} strokeWidth={1.7} aria-hidden="true" />
-        <span>Connect to Wi-Fi</span>
-        <ChevronRight size={19} aria-hidden="true" />
-      </a>
-    </div>
-  </section>
+{#if !sonos}
+  <p role="status">{unavailable ? 'Guest access unavailable. Check your connection or ask your host for a new invitation.' : 'Checking guest access…'}</p>
+{:else}
+  <main class="arrival" class:returning>
+    <p class="label">{returning ? "Welcome back" : "Make yourself at home"}</p>
+    {#if returning}
+      <h1>Set the <em>mood.</em></h1>
+    {:else}
+      <h1>In good<br /><em>company.</em></h1>
+      <button class="window" on:click={() => film = true}>
+        <span><Play size={15} /> Play welcome · 15 sec</span>
+      </button>
+      <a class="primary" href="/guest/vibe">Skip to lights &amp; music <ArrowRight size={18} /></a>
+    {/if}
 
-  <section class="music-feature" aria-labelledby="music-title">
-    <div class="feature-top">
-      <div>
-        <p class="eyebrow">The sound of the evening</p>
-        <h2 id="music-title">Now playing</h2>
-      </div>
-      <Music size={24} strokeWidth={1.5} aria-hidden="true" />
-    </div>
-    <div class="track">
-      {#if nowPlaying && sonos?.has_art}
-        <img class="art" src={`/api/guest/art?track=${encodeURIComponent(sonos?.track || '')}`} alt="Album artwork" />
-      {:else}
-        <div class="art art-placeholder" aria-hidden="true"><Music size={30} strokeWidth={1.35} /></div>
-      {/if}
-      <div class="track-copy">
-        {#if nowPlaying}
-          <strong>{sonos?.track || 'Track information unavailable'}</strong>
-          {#if sonos?.artist}<span>{sonos.artist}</span>{/if}
-        {:else if sonos?.state === 'disconnected' || !sonos?.state}
-          <strong>Music status unavailable</strong>
-          <span>Explore music and lighting in Vibe.</span>
-        {:else if sonos?.state === 'PLAYING'}
-          <strong>Music is playing</strong><span>Track information unavailable.</span>
+    <section aria-label="Music">
+      <p class="label">{playing ? 'Now playing' : 'Music'}</p>
+      <div class="track">
+        {#if track && sonos?.has_art}
+          <img src={'/api/guest/art?track=' + encodeURIComponent(sonos.track || '')} alt="Album artwork" />
         {:else}
-          <strong>Nothing playing right now</strong><span>Make the evening your own.</span>
+          <div class="sleeve"></div>
         {/if}
+        <div>
+          <strong>{track ? sonos?.track || 'Track information unavailable' : !connected ? 'Music status unavailable' : playing ? 'Music is playing' : 'Nothing playing right now'}</strong>
+          {#if track && sonos?.artist}<p>{sonos.artist}</p>{:else if playing && !track}<p>Track information unavailable.</p>{/if}
+          {#if returning && connected}
+            <div class="transport">
+              <button disabled={busy} aria-label={playing ? 'Pause' : 'Play'} on:click={() => apply(playing ? 'pause' : 'play')}>
+                {#if playing}<Pause size={19} />{:else}<Play size={19} />{/if}
+              </button>
+              <button disabled={busy} aria-label="Next track" on:click={() => apply('next')}><SkipForward size={19} /></button>
+            </div>
+          {/if}
+        </div>
       </div>
-    </div>
-    <a class="music-link" href="/guest/vibe">Music &amp; atmosphere <ArrowUpRight size={16} aria-hidden="true" /></a>
-  </section>
+    </section>
 
-  <section class="explore" aria-labelledby="explore-title">
-    <div class="section-heading"><p class="eyebrow">Your evening</p><h2 id="explore-title">Explore the apartment</h2></div>
-    <div class="destinations">
-      <a class="destination bar" href="/guest/bar">
-        <div class="destination-top"><Wine size={27} strokeWidth={1.5} aria-hidden="true" /><ArrowUpRight size={17} aria-hidden="true" /></div>
-        <div><h3>The bar</h3><p>Find your next drink</p></div>
-      </a>
-      <a class="destination plants" href="/guest/plants">
-        <div class="destination-top"><Sprout size={27} strokeWidth={1.5} aria-hidden="true" /><ArrowUpRight size={17} aria-hidden="true" /></div>
-        <div><h3>The plants</h3><p>See what's growing</p></div>
-      </a>
-      <a class="destination vibe" href="/guest/vibe">
-        <div class="destination-top"><Sparkles size={27} strokeWidth={1.5} aria-hidden="true" /><ArrowUpRight size={17} aria-hidden="true" /></div>
-        <div><h3>Set the vibe</h3><p>Lights, music and atmosphere</p></div>
-      </a>
-    </div>
-  </section>
+    {#if returning}
+      {#if sceneNames.size}
+        <section aria-label="Lights">
+          <h2>Lights</h2>
+          <div class="scenes">
+            {#each choices as name}
+              {#if sceneNames.has(name)}
+                <button disabled={busy || cooling} on:click={() => apply(name, true)}>
+                  <span style:background-image={'url(' + art + name + '.svg)'}></span>{sceneNames.get(name)}
+                </button>
+              {/if}
+            {/each}
+          </div>
+        </section>
+      {/if}
+      <p role="status">{message}</p>
+      <button class="replay" on:click={() => film = true}><Play size={18} /> Play welcome · 15 sec</button>
+      <a class="primary" href="/guest/vibe">All lights &amp; music <ArrowRight size={18} /></a>
+    {/if}
 
-  <section class="house-notes" aria-labelledby="notes-title">
-    <div class="section-heading"><p class="eyebrow">A few little things</p><h2 id="notes-title">House notes</h2></div>
-    <ul>
-      {#each HOUSE_RULES as rule}<li>{rule}</li>{/each}
-    </ul>
-  </section>
-</main>
+    <section class="notes">
+      <h2>House notes</h2>
+      <ul>{#each notes as note}<li>{note}</li>{/each}</ul>
+    </section>
+    <div class="links">
+      <a href="/guest/wifi">Connect to Wi-Fi</a>
+      <a href="/guest/bar">The bar</a>
+      <a href="/guest/plants">The plants</a>
+      <a href="/guest/vibe">Music &amp; atmosphere</a>
+    </div>
+    {#if film}<GuestFilm close={() => film = false} />{/if}
+  </main>
+{/if}
 
 <style>
-  .welcome-page {max-width:1000px;margin:0 auto;display:grid;gap:18px;min-width:0;}
-  .welcome-hero,.music-feature,.house-notes {position:relative;min-width:0;border:1px solid var(--guest-line);border-radius:24px;padding:clamp(20px,4vw,34px);}
-  .welcome-hero {overflow:hidden;isolation:isolate;min-height:286px;display:flex;align-items:center;background:radial-gradient(ellipse at 84% 8%,#53644a 0%,transparent 57%),linear-gradient(135deg,#263c31,#1a2822);}
-  .hero-arch {position:absolute;z-index:-1;inset:19px -38px -75px 53%;border:1px solid rgba(228,201,158,.24);border-radius:48% 48% 0 0;transform:rotate(-10deg);box-shadow:0 0 0 15px rgba(228,201,158,.035),0 0 0 31px rgba(228,201,158,.025);}
-  .hero-content {position:relative;max-width:420px;}
-  .eyebrow {font-size:10px;line-height:1.4;font-weight:750;letter-spacing:.15em;text-transform:uppercase;color:var(--guest-gold);margin:0 0 8px;}
-  h1,h2,h3,p {margin:0;}
-  h1 {font:400 clamp(46px,8vw,76px)/.99 var(--guest-display);letter-spacing:-.055em;color:var(--guest-ink);}
-  h1 span {color:var(--guest-gold);}
-  .hero-copy {font-size:15px;line-height:1.6;color:#e0e5d8;max-width:300px;margin-top:14px;}
-  .wifi-cta {display:inline-flex;align-items:center;justify-content:space-between;gap:12px;min-height:48px;max-width:100%;margin-top:24px;padding:12px 15px;background:var(--guest-gold);color:#233027;font-size:14px;font-weight:700;border-radius:13px;text-decoration:none;}
-  .wifi-cta:hover {background:#f4dcb2;}
-  .music-feature,.house-notes {background:var(--guest-surface);}
-  .music-feature {display:flex;flex-direction:column;gap:19px;}
-  .feature-top,.destination-top {display:flex;align-items:flex-start;justify-content:space-between;gap:10px;color:var(--guest-gold);}
-  h2 {font:400 clamp(25px,4vw,34px)/1.1 var(--guest-display);letter-spacing:-.025em;color:var(--guest-ink);}
-  .track {display:flex;align-items:center;gap:15px;min-width:0;flex:1;}
-  .art {width:76px;height:76px;border-radius:14px;object-fit:cover;flex:none;}
-  .art-placeholder {display:grid;place-items:center;color:#e4c99e;background:linear-gradient(145deg,#445c49,#283a31);}
-  .track-copy {display:grid;gap:6px;min-width:0;}
-  .track-copy strong {font-size:16px;line-height:1.35;overflow-wrap:anywhere;}
-  .track-copy span,.destination p {font-size:13px;line-height:1.45;color:var(--guest-muted);overflow-wrap:anywhere;}
-  .music-link {min-height:44px;display:flex;align-items:center;justify-content:space-between;gap:10px;text-decoration:none;color:var(--guest-gold);border-top:1px solid var(--guest-line);padding-top:10px;font-size:14px;font-weight:650;}
-  .explore {display:grid;gap:13px;min-width:0;}
-  .section-heading {padding:4px 2px;}
-  .destinations {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}
-  .destination {display:flex;flex-direction:column;justify-content:space-between;min-height:138px;gap:20px;padding:17px;min-width:0;border-radius:18px;border:1px solid var(--guest-line);color:var(--guest-ink);text-decoration:none;}
-  .destination:hover {filter:brightness(1.1);}
-  .destination h3 {font:400 clamp(22px,3vw,29px)/1.1 var(--guest-display);margin-bottom:5px;}
-  .destination.bar {background:linear-gradient(145deg,#52382d,#342820);}
-  .destination.bar .destination-top {color:#edc4a7;}
-  .destination.plants {background:linear-gradient(145deg,#344b38,#25362d);}
-  .destination.plants .destination-top {color:#bfd7b8;}
-  .destination.vibe {grid-column:1/-1;min-height:112px;background:linear-gradient(145deg,#433747,#292a35);}
-  .destination.vibe .destination-top {color:#e0c6ef;}
-  .house-notes ul {display:grid;gap:0;list-style:none;margin:12px 0 0;padding:0;}
-  .house-notes li {font-size:14px;line-height:1.55;color:var(--guest-muted);padding:12px 0;border-top:1px solid var(--guest-line);}
-  @media(min-width:760px) {
-    .welcome-page {grid-template-columns:minmax(0,1.32fr) minmax(0,1fr);gap:18px;}
-    .welcome-hero {min-height:320px;}
-    .explore,.house-notes {grid-column:1/-1;}
-    .destinations {grid-template-columns:repeat(3,minmax(0,1fr));}
-    .destination.vibe {grid-column:auto;min-height:138px;}
-    .house-notes ul {grid-template-columns:repeat(2,minmax(0,1fr));column-gap:26px;}
+  :global(.guest-shell:has(main.arrival:not(.returning))) {
+    --guest-canvas:#fcf0dc; --guest-ink:#3e2520; --guest-gold:#943b27; --guest-muted:#774332;
+    background:var(--guest-canvas);
   }
-  @media(max-width:360px) {.destination {padding:13px;}.welcome-hero,.music-feature,.house-notes {padding:18px;}.art {width:60px;height:60px;}}
+  :global(.guest-shell:has(main.arrival.returning)) {
+    --guest-canvas:#231521; --guest-ink:#ffefd9; --guest-gold:#ffc790; --guest-muted:#e8c4bc;
+    background:radial-gradient(ellipse at 85% 0,#602335,transparent 52%),var(--guest-canvas);
+  }
+  :global(.guest-shell:has(.arrival) .guest-nav) {--guest-muted:#e7ded5;--guest-gold:#ffdaaf;background:#30222a}
+  main {max-width:480px;margin:auto;color:var(--guest-ink);display:grid;gap:18px}
+  p,h1,h2,ul {margin:0}
+  h1,h2,strong {font-family:Georgia,serif;font-weight:400}
+  h1 {font-size:clamp(52px,14vw,76px);line-height:.92;letter-spacing:-.055em;margin:-6px 0 4px}
+  h1 em,.label {color:var(--guest-gold)}
+  .returning h1 {font-style:italic;font-size:clamp(38px,12vw,68px)}
+  .label {font-size:11px;letter-spacing:.15em;text-transform:uppercase;font-weight:750}
+  button,a,.window span {min-height:44px;display:flex;align-items:center;justify-content:center;gap:8px;
+    color:inherit;font:inherit;font-size:14px;font-weight:650;border:0;text-decoration:none;cursor:pointer;background:none}
+  button:disabled {opacity:.6;cursor:default}
+  .window {width:100%;padding:14px;aspect-ratio:360/230;background:#903c29 url('/guest/welcome/table.svg') center/cover;
+    align-items:end;justify-content:start;border-radius:50% 50% 18px 18px / 32% 32% 18px 18px}
+  .window span,.transport button {border-radius:40px;background:#fff2da;color:#472224;padding:0 16px}
+  .primary {border-radius:14px;color:var(--guest-canvas);background:var(--guest-gold);min-height:52px}
+  .track {display:flex;gap:18px;align-items:center;margin-top:10px;overflow-wrap:anywhere}
+  .track p {margin-top:5px;color:var(--guest-muted);font-size:14px}
+  strong {font-size:22px;line-height:1.1}
+  img,.sleeve {width:23%;aspect-ratio:1;object-fit:cover;border-radius:8px;flex:none}
+  .sleeve {background:#903c29 url('/guest/welcome/record.svg') left center/cover}
+  .returning :is(img,.sleeve) {width:38%}
+  .transport {display:flex;gap:10px;margin-top:10px}
+  .transport button {width:44px;padding:0}
+  .scenes {display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-top:10px}
+  .scenes button,.replay,.notes {border:1px solid #ac856464;border-radius:14px;background:#ffffff0d}
+  .scenes button {flex-direction:column;padding:6px 6px 12px;font-size:13px}
+  .scenes span {width:100%;aspect-ratio:2;background:linear-gradient(30deg,#874144,#dd9063) center/cover;border-radius:9px}
+  .notes {padding:18px;line-height:1.6}
+  ul {padding-left:18px;font-size:14px}
+  .links {display:grid;grid-template-columns:1fr 1fr}
+  .links a {text-decoration:underline;text-underline-offset:4px}
+  [role=status]:empty {display:none}
 </style>
