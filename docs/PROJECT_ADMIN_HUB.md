@@ -25,10 +25,12 @@ Take a short request through the next usable outcome. “Continue #504” means 
 
 ### Using the project board
 
-For a short request like “Continue #504”, resume the [owning issue](https://github.com/agatte/home-hub/issues/504)
-and its next unfinished step. The owner can follow **Active & Review** on
-[Project #1](https://github.com/users/agatte/projects/1) and open **Needs Approval**
-for decisions. Report important decisions directly even if a card is stale.
+Start with [Needs attention](https://github.com/users/agatte/projects/1/views/1)
+for current work and checks. [Needs Approval](https://github.com/users/agatte/projects/1/views/4)
+shows explicit approval requests. Check [Full inventory](https://github.com/users/agatte/projects/1/views/8)
+before opening a new issue. For a deferred idea, check the [roadmap](https://github.com/agatte/home-hub/issues/142)
+and its linked proposals first. A proposal closed after consolidation still
+carries its original constraints. Report important decisions directly even if a card is stale.
 Issues hold decisions and remaining work. PRs hold implementation and checks.
 Reuse the same issue as scope grows. Update it when the outcome or next action
 changes. Keep the project fields current where authorized. No owner card upkeep.
@@ -123,15 +125,16 @@ Keep **one project across workstreams** using existing GitHub issues, with these
 - **Next Gate:** None, Decision, Evidence, CI/Review, Approval, Deployment, Physical Acceptance, Dependency. This is the *next* gate, not a substitute for full acceptance criteria.
 - Reuse existing issue labels for priority, horizon, type and effort. Do not create a second priority/effort taxonomy in project fields.
 
-The board has seven **saved views**, verified from GitHub's live Projects API:
+The board has eight **saved views**.
 
-- **All Work** — unfiltered table across the linked issues.
+- **Needs attention** — `is:open -status:Backlog,Done -next-gate:Dependency`.
 - **Ready to Start** — `status:Ready`.
 - **Active & Review** — board view, `status:"In Progress","In Review"`.
-- **Needs Approval** — `next-gate:Approval`.
-- **Release & Physical Acceptance** — `next-gate:Deployment,"Physical Acceptance"`.
+- **Needs Approval** — `is:open next-gate:Approval`.
+- **Release & Physical Acceptance** — `is:open next-gate:Deployment,"Physical Acceptance"`.
 - **Waiting & Gates** — `status:Waiting` (all waiting items, including evidence, dependency, deployment, and physical acceptance).
 - **Parked/Research** — `status:Backlog`.
+- **Full inventory** — all unarchived cards, including Done.
 
 Initial conservative triage assigned a primary Workstream and Status to all 89 open issues (80 Backlog, 7 Waiting, 2 In Progress) and a specific Next Gate to 21. **No issue was marked Ready solely from horizon or priority labels.** Notable gates: [#334](https://github.com/agatte/home-hub/issues/334) Physical Acceptance, [#240](https://github.com/agatte/home-hub/issues/240) Evidence, and [#339](https://github.com/agatte/home-hub/issues/339) Approval for the remaining project-admin integration step. A merged PR is never itself proof of deployment or hands-on acceptance.
 
