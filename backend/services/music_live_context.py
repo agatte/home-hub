@@ -16,7 +16,14 @@ ACTIVE_MODE_TO_CONSUMER = {
     "social": "social",
     "gaming": "gaming",
 }
-GAME_SEMANTIC_INTENTS = {"valheim": "valheim"}
+GAME_SEMANTIC_INTENTS = {
+    "valheim": "valheim",
+    "league_of_legends": "league",
+    "league of legends": "league",
+    "league": "league",
+    "lol": "league",
+    "rust": "rust",
+}
 GAMEDAY_TIER_INTENTS = {
     "big_stakes": "gameday_big_stakes",
     "clutch": "gameday_clutch",
@@ -112,12 +119,22 @@ class MusicLiveContextService:
         if resolved.status != "active" or resolved.consumer is None:
             payload["status"] = resolved.status
             return payload
+        options = {}
+        if resolved.consumer == "gaming" and resolved.context is not None:
+            music = self._usable_fact(resolved.context, "local_period")
+            lighting = self._usable_fact(resolved.context, "lighting_period")
+            # Either quiet clock or missing clock data calls for calm tracks.
+            options["game_quiet"] = (
+                music not in ("morning", "day", "evening")
+                or lighting not in ("day", "evening")
+            )
         discovery = await self._discovery.preview(
             resolved.consumer,
             policy=policy,
             count=count,
             tracks_per_artist=tracks_per_artist,
             intent=resolved.semantic_request,
+            **options,
         )
         payload["status"] = discovery.status
         payload["discovery"] = discovery.to_dict()

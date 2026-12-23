@@ -53,6 +53,8 @@ class ModeVolumeService:
         ambient_sound_service: Optional[Any] = None,
         audio_ownership: Optional[Any] = None,
     ) -> None:
+        self.game_music_enabled = False
+        self.game_music_owned = lambda: False
         self._sonos = sonos_service
         self._automation = automation_engine
         self._tts = tts_service
@@ -69,6 +71,11 @@ class ModeVolumeService:
     async def on_mode_change(self, mode: str) -> None:
         """Mode-change callback. Single-arg contract per AutomationEngine."""
         self._request_generation += 1
+        if self.game_music_enabled and mode not in {"sleeping", "away"}:
+            # A volume claim during an ordinary exit would revoke the exact
+            # playback proof before the coordinator can pause its own queue.
+            if mode == "gaming" or self.game_music_owned():
+                return
         generation = self._request_generation
         request_token = None
         if self._audio_ownership is not None:

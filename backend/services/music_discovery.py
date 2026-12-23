@@ -274,6 +274,8 @@ class MusicDiscoveryService:
         tracks_per_artist: int = 3,
         intent: Optional[str] = None,
         explicit_user_intent: bool = False,
+        game_quiet: bool | None = None,
+        game_pool: bool = False,
         recent_listening: RecentListeningSeedAdapter | None = None,
         approval_service: MusicApprovalService | None = None,
     ) -> MusicDiscoveryResult:
@@ -301,6 +303,7 @@ class MusicDiscoveryService:
             and bool(intent and intent.strip())
             and semantic_intent.key == "relax"
         )
+        game_preview = mode == "gaming" and game_quiet is not None
         cache_key = (
             mode, count, tracks_per_artist,
             "explicit_relax" if explicit_relax else None,
@@ -310,6 +313,15 @@ class MusicDiscoveryService:
         cached = self._source_cache.get(cache_key)
         if self._recent_seed_only:
             raw = []
+        elif game_pool:
+            if not game_preview or intent not in ("league", "rust", "valheim"):
+                raise ValueError("game source requires a specific Gaming context")
+            raw = await asyncio.wait_for(
+                self._source.discover_game_candidates(
+                    intent, count=count, tracks_per_artist=tracks_per_artist,
+                ),
+                timeout=EXPLICIT_RELAX_SOURCE_TIMEOUT_SECONDS,
+            )
         elif cached is not None and now - cached[0] <= DISCOVERY_SOURCE_CACHE_TTL:
             raw = list(cached[1])
             source_cache_hit = True
@@ -345,7 +357,7 @@ class MusicDiscoveryService:
             if recent_listening is not None else None
         )
         use_recent_listening = (
-            recent_listening is not None and approval_service is not None
+            not game_preview and recent_listening is not None and approval_service is not None
             and callable(seeded_source) and not (intent and intent.strip())
         )
         if not raw and not use_recent_listening:
@@ -379,8 +391,9 @@ class MusicDiscoveryService:
         track_budget = EXPLICIT_RELAX_TRACK_BUDGET
         for candidate in raw:
             track_semantics = None
-            if explicit_relax:
-                qualify = getattr(self._semantic_analyzer, "analyze_track_calm", None)
+            if explicit_relax or game_preview:
+                method = "analyze_game_track" if game_preview else "analyze_track_calm"
+                qualify = getattr(self._semantic_analyzer, method, None)
                 if not callable(qualify):
                     continue
                 qualified = []
@@ -394,24 +407,33 @@ class MusicDiscoveryService:
                     if track_budget <= 0 or remaining <= 0:
                         break
                     track_budget -= 1
+                    options = {}
+                    if game_preview:
+                        options = {
+                            "game": intent, "quiet": game_quiet,
+                            "album_name": str(track.get("album_name") or ""),
+                        }
                     try:
                         match = await asyncio.wait_for(
                             qualify(
                                 artist_name=candidate.get("artist_name", ""),
                                 track_name=str(track["track_name"]).strip(),
+                                **options,
                             ),
                             timeout=min(EXPLICIT_RELAX_SEMANTIC_TIMEOUT_SECONDS, remaining),
                         )
                     except Exception:
                         continue
                     if match.available:
-                        qualified.append(track)
-                        track_semantics = track_semantics or match
+                        qualified.append((track, match))
                     if len(qualified) >= max(1, min(12, tracks_per_artist)):
                         break
                 if not qualified:
                     continue
-                candidate = {**candidate, "tracks": qualified}
+                if game_preview:
+                    qualified.sort(key=lambda pair: -pair[1].score)
+                track_semantics = qualified[0][1]
+                candidate = {**candidate, "tracks": [track for track, _ in qualified]}
             cluster = await self._build_cluster(
                 candidate,
                 mode=mode,
