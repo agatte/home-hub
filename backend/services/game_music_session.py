@@ -76,8 +76,8 @@ class GameMusicSession:
         """Observe an event or poll, including loss of eligibility.
 
         'neutral' requires a free, stopped and empty source. 'owned' means
-        exact lease and playing fingerprint. 'ended' additionally requires
-        positive proof of natural completion, never STOPPED by itself.
+        exact lease and playing fingerprint. Continuation is append-only
+        during owned playback. A stopped speaker never authorizes Play.
         'interrupt' retires authority without device commands. 'release' is
         clean handback only for the still-owned source. No extra stale grace.
         """
@@ -106,7 +106,7 @@ class GameMusicSession:
 
         if not gaming or game not in ("league_of_legends", "rust", "valheim"):
             if self._game:
-                if speaker not in ("owned", "ended"):
+                if speaker != "owned":
                     return self._interrupt()
                 return self._request("release", self._game)
             self._pending = None
@@ -127,12 +127,10 @@ class GameMusicSession:
                 return self._hold()
             return self._interrupt()
 
-        if speaker not in ("owned", "ended"):
+        if speaker != "owned":
             return self._interrupt()
         if game != self._game:
             return self._request("switch", game, target)
-        if speaker == "ended":
-            return self._request("continue", game, target)
         if target < volume:
             return self._request("adjust", game, target)
         self._pending = None

@@ -24,10 +24,13 @@ class Catalog:
     async def discover_game_candidates(self, intent, **kwargs):
         self.calls.append(intent)
         rows = []
-        for index in range(7):
-            identity = str({"league": 100, "valheim": 200, "rust": 300}[intent] + index)
-            artist, title = f"Artist {index}", f"{intent} {index}"
+        for index in range(getattr(self, "size", 7)):
+            batch = getattr(self, "batch", 0)
+            identity = str({"league": 100, "valheim": 200, "rust": 300}[intent] + batch * 10 + index)
+            artist, title = f"Artist {index // 2}", f"{intent} {index}"
             url = f"https://music.apple.com/us/album/example/1?i={identity}"
+            if batch and index >= 2:
+                title = f"{title} edition {batch}"
             self.items[identity] = VerifiedMusicCandidate(
                 "itunes_search", identity, "track", title, url, "test",
                 metadata={"artist_name": artist, "playback_verification": "live_verified",
@@ -38,12 +41,15 @@ class Catalog:
             rows.append({"artist_name": artist, "seed_artist": "test", "source_match": 1.0,
                          "tracks": [{"provider": "itunes_search", "provider_id": identity,
                                      "artist_name": artist, "track_name": title}]})
-        return rows
+        groups = {}
+        for row in rows:
+            groups.setdefault(row["artist_name"], {**row, "tracks": []})["tracks"].extend(row["tracks"])
+        return list(groups.values())
 
     async def get_semantic_tags(self, artist, *, track_name, **kwargs):
         style = {"league": "orchestral", "valheim": "nordic folk", "rust": "industrial ambient"}
         tags = [style[track_name.split()[0]], "ambient"]
-        if track_name.endswith("0"):
+        if track_name.endswith(" 0"):
             tags.append("intense battle")
         return [{"name": name} for name in tags]
 
@@ -61,6 +67,9 @@ class Player:
 
     def __init__(self):
         self.writes = []
+
+    def needs_refill(self):
+        return False
 
     def remaining_capacity(self):
         return 32
@@ -266,3 +275,91 @@ async def test_full_queue_switch_cannot_strand_old_music(music, remaining):
     else:
         assert music.player.writes[-1][0] == "valheim"
         assert len(music.player.writes[-1][1]) == remaining
+
+
+async def test_continuous_league_mix_only_records_heard_tracks(music, monkeypatch):
+    from backend.services.audio_ownership import AudioOwnershipService
+    from backend.services.game_music_sonos import GameMusicSonos
+    from tests.test_game_music_sonos import Speaker
+
+    now = 100
+    monkeypatch.setattr("backend.services.game_music_sonos.monotonic", lambda: now)
+    state = music.state
+    speaker = state.sonos = Speaker()
+    speaker.breaker_open = False
+    evidence = speaker._prepare_evidence_sync
+    speaker._prepare_evidence_sync = lambda: dict(evidence(), duration="0:00:12")
+    state.audio_ownership = AudioOwnershipService(
+        setting_loader=AsyncMock(return_value={}), setting_saver=AsyncMock(),
+    )
+    player = GameMusicSonos(speaker, state.audio_ownership)
+    service = GameMusic(state, player, music.load, music.save)
+    await service.tick()
+    assert len(speaker.songs) == 5
+    for position in range(1, 13):
+        for second in (1, 5, 9, 11):
+            now = 100 + (position - 1) * 12 + second - 1
+            speaker.track, speaker.pos = position, second
+            state.music_catalog.batch = len(state.music_catalog.calls)
+            await service.tick()
+            assert player.playing_owned()
+    assert len(speaker.songs) > 12 and len(set(speaker.songs)) == len(speaker.songs)
+    assert speaker.events.count("play") == 1 and "seek" not in speaker.events
+    assert [e["id"] for e in service.rotation.history()] == speaker.songs[:12]
+    assert sum(e["launch"] for e in service.rotation.history()) == 1
+    state.automation.current_mode = "working"
+    await service.tick()
+    assert speaker.events[-1] == "pause"
+
+
+@pytest.mark.parametrize("fault", ["sparse", "timeout", "manual", "exit", "quiet"])
+async def test_refill_discovery_is_bounded_and_interruptible(music, fault):
+    await music.tick()
+    player = music.player
+    player.needs_refill = lambda: True
+    player.playing_owned = lambda: True
+    player.refill = AsyncMock()
+    state = music.state
+    if fault != "sparse":
+        state.music_catalog.batch = 1
+
+    async def interrupt(*args):
+        if fault == "manual":
+            state.audio_ownership.capture_selected_manual_intent = lambda: 3
+        if fault == "exit":
+            state.automation.current_mode = "working"
+        if fault == "quiet":
+            state.automation.get_time_period = lambda: "night"
+        if fault == "timeout":
+            raise TimeoutError
+        return {}
+
+    if fault != "sparse":
+        state.music_approval.latest_actions.side_effect = interrupt
+    await music.tick()
+    await music.tick()
+    player.refill.assert_not_awaited()
+    assert len(state.music_catalog.calls) == 2
+    if fault == "exit":
+        assert player.writes[-1] == "pause"
+    elif fault == "quiet":
+        assert player.volume == 12
+    else:
+        assert len(player.writes) == 1
+
+
+async def test_revoked_results_cannot_consume_lookup_budget(music):
+    state = music.state
+    state.music_catalog.size = 12
+    state.music_approval.latest_actions.return_value = {
+        ("itunes_search", str(n)): "revoke" for n in range(101, 110)
+    }
+    await music.tick()
+    assert set(music.player.writes[0][1]) == {"110", "111"}
+
+
+async def test_revoke_while_looking_up_artist(music):
+    approvals = music.state.music_approval.latest_actions
+    approvals.side_effect = [{("itunes_search", "101"): "approve"}, {("itunes_search", "101"): "revoke"}]
+    await music.tick()
+    assert "101" not in music.player.writes[0][1]

@@ -14,6 +14,7 @@ from backend.services.music_curator import TZ, GamingContextAdapter
 from backend.services.music_live_context import GAME_SEMANTIC_INTENTS
 from backend.services.music_manual_policy import manual_music_reason
 from backend.services.music_mapper import _time_period
+from backend.services.playlist_catalog import VerifiedMusicCandidate
 
 _LOG = logging.getLogger(__name__)
 _HISTORY = "game_music_rotation"
@@ -29,6 +30,7 @@ class GameMusic:
         self.tracks = {}
         self.recorded = set()
         self.active = False
+        self.refill_attempt = None
         self.authority = state.audio_ownership
         self.sonos = state.sonos
 
@@ -61,18 +63,46 @@ class GameMusic:
             self.rotation = GameMusicRotation(history.get("plays"))
         intent = GAME_SEMANTIC_INTENTS[game]
         discovery = await self.state.music_discovery.preview(
-            "gaming", count=12, tracks_per_artist=3, intent=intent,
+            "gaming", count=6, tracks_per_artist=6, intent=intent,
             game_quiet=period in ("night", "late_night"), game_pool=True,
         )
         if not discovery.taste_available:
             return []
         preview = discovery.to_dict()
-        # Keep lookup costs bounded and re-check identities with the actual provider.
-        pool = self.rotation.select(preview, limit=10, eligible=lambda t: (
-            t["provider_id"] not in self.recorded and t.get("taste_preference", 0) >= 0
+
+        def title_key(track):
+            return tuple(" ".join(track[k].casefold().split()) for k in ("artist_name", "track_name"))
+
+        # A compilation can list the same performance with another catalog ID.
+        existing = {title_key(row) for row in self.tracks.values()}
+        pool = self.rotation.select(preview, limit=36, eligible=lambda t: (
+            t["provider_id"] not in self.tracks and title_key(t) not in existing
+            and t.get("taste_preference", 0) >= 0
         ))
+        if not pool:
+            return []
+        # Reserve lookup slots for trusted songs even when discovery ranked
+        # them below the first ten, then revalidate approvals after lookup.
+        actions = await self.state.music_approval.latest_actions([
+            VerifiedMusicCandidate(t["provider"], t["provider_id"], "track",
+                                   t["track_name"], "", "game_pool", verified=False)
+            for t in pool
+        ])
+        lookup = [t for t in pool if actions.get((t["provider"], t["provider_id"])) in (None, "approve")]
+
+        def trusted_first(t):
+            return not (t["taste_classification"] == "proven"
+                        or actions.get((t["provider"], t["provider_id"])) == "approve")
+
+        selected = {t["provider_id"] for t in sorted(lookup, key=trusted_first)[:5]}
+        for track in lookup:
+            if len(selected) >= 10:
+                break
+            selected.add(track["provider_id"])
         resolved = []
-        for row in pool:
+        for row in lookup:
+            if row["provider_id"] not in selected:
+                continue
             candidate = await self.state.music_catalog.get_by_identity(row["provider"], row["provider_id"])
             if (candidate and candidate.verified and candidate.playback_capable
                     and candidate.catalog_verified and candidate.media_type == "track"
@@ -89,15 +119,19 @@ class GameMusic:
         actions = await self.state.music_approval.latest_actions([item for _, item in resolved])
         trusted, new = [], []
         for row, item in resolved:
+            if title_key(row) in existing:
+                continue
             action = actions.get((item.provider, item.provider_id))
             match = snapshot.classify_candidate(item, mode="gaming")
             if action not in (None, "approve") or match.preference < 0 or match.classification == "rejected":
                 continue
             trust = self.state.music_trust_policy.decide(item, match, approval_action=action)
             if trust.playback_eligible:
+                existing.add(title_key(row))
                 trusted.append((row, item))
             elif match.classification in ("familiar", "exploratory") and action is None:
                 # Opt-in game discovery only. No global trust graduation or learning.
+                existing.add(title_key(row))
                 new.append((row, item))
         # Use discovery rank and play history to pick the opener even when
         # there is just one trusted song. Alternate the two pools afterwards.
@@ -137,6 +171,34 @@ class GameMusic:
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
+    async def _extend(self, signal, volume):
+        # One lookup per observed song. A sparse catalog is never a reason
+        # to repeat a song, seek, restart, or poll the provider every two seconds.
+        if not self.player.needs_refill():
+            return
+        attempt = self.player.played_ids
+        if not attempt or attempt == self.refill_attempt:
+            return
+        self.refill_attempt = attempt
+        try:
+            mix = await self._plan(signal, "owned", volume)
+        except Exception:
+            _LOG.warning("No game music refill available")
+            return
+
+        def current():
+            return self._signal() == signal and self.player.playing_owned()
+
+        if not mix or not current() or not self.player.needs_refill():
+            return
+        mix = mix[:self.player.remaining_capacity()]
+        if not mix:
+            return
+        appended = await self.player.refill(tuple(item for _, item in mix), current)
+        if appended:
+            self.tracks.update({row["provider_id"]: row for row, _ in mix[:appended]})
+            await self._remember()
+
     async def tick(self):
         if not self.active and self.state.automation.current_mode != "gaming":
             return
@@ -152,6 +214,9 @@ class GameMusic:
             allowed=allowed, manual_revision=revision, speaker=speaker, volume=volume,
         )
         if decision.action == "hold":
+            if (speaker == "owned" and game and game == decision.game
+                    and allowed and self.tracks and self._signal() == signal):
+                await self._extend(signal, volume)
             return
         if decision.action == "interrupt":
             self._forget()
@@ -188,6 +253,7 @@ class GameMusic:
             if decision.action == "adjust":
                 ok = result in ("lowered", "playing") and current()
             elif result == "started" and current():
+                self.refill_attempt = None
                 self.tracks = {row["provider_id"]: row for row, _ in mix}
                 self.recorded.clear()
                 ok = True

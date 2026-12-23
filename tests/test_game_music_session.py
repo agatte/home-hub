@@ -107,14 +107,11 @@ def test_expiry_invalidates_unsettled_start(session):
     assert not session.complete(pending, success=True)
 
 
-def test_only_verified_end_allows_continuation(session):
+@pytest.mark.parametrize("speaker", ["ended", "stopped"])
+def test_end_never_restarts_music(session, speaker):
     start(session)
-    end = observe(session, speaker="ended", period="night")
-    assert end.action == "continue" and end.volume == 12
-    assert observe(session, speaker="ended", period="night").action == "hold"
-    assert session.complete(end, success=True)
-    assert observe(session, speaker="owned", period="night", volume=12).action == "hold"
-    assert observe(session, speaker="stopped").action == "interrupt"
+    assert observe(session, speaker=speaker).action == "interrupt"
+    assert observe(session, speaker="neutral").action == "hold"
 
 
 @pytest.mark.parametrize("period,volume,expected", [

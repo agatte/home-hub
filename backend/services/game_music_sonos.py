@@ -14,7 +14,10 @@ from backend.services.music_favorite_execution import _prepared_queue, _queue_pr
 from backend.services.music_mix_execution import _item_matches
 from backend.services.music_queue_identity import play_source_fingerprint, same_manual_source
 from backend.services.music_selected_plan import _exact_song
-from backend.services.music_sustained_listening import QueueProof, continuous_progress, sample_cursor
+from backend.services.music_sustained_listening import (
+    MAX_SAMPLE_GAP, MAX_VALIDATION_AGE, NEAR_END_SECONDS, QueueProof,
+    _same_track, continuous_progress, sample_cursor, should_refill,
+)
 from backend.services.playlist_catalog import VerifiedMusicCandidate
 
 
@@ -23,8 +26,8 @@ def _require(condition):
         raise ValueError("Game playback proof unavailable")
 
 
-def _members(sonos, candidates):
-    _require(isinstance(candidates, tuple) and 2 <= len(candidates) <= 6)
+def _members(sonos, candidates, *, minimum=2):
+    _require(isinstance(candidates, tuple) and minimum <= len(candidates) <= 6)
     songs = []
     for member in candidates:
         _require(isinstance(member, VerifiedMusicCandidate))
@@ -53,6 +56,7 @@ class GameMusicSonos:
         self._generation += 1
         self._proof = self._cursor = self._token = self._device = self._manual = None
         self._paused = self._prefix = None
+        self._started_at = None
         self.game = None
         self.played_ids = ()
 
@@ -70,6 +74,105 @@ class GameMusicSonos:
 
     def remaining_capacity(self):
         return 32 - (self._proof.total_tracks if self._proof else 0)
+
+    def needs_refill(self) -> bool:
+        """A planning hint only. Require observed progress since the start."""
+        return bool(
+            self.playing_owned() and self.remaining_capacity() and self._cursor
+            and self._cursor.observed_at > self._started_at
+            and 0 <= monotonic() - self._cursor.observed_at <= MAX_SAMPLE_GAP
+            and should_refill(self._proof, self._cursor, started_at=self._started_at)
+        )
+
+    async def refill(self, candidates, current) -> int:
+        """Append once to an advancing mix. Never select, resume or change volume.
+
+        Return the confirmed append count. A declined plan keeps the old
+        receipt. A disputed source or uncertain submission retires it.
+        """
+        if not self.needs_refill():
+            return 0
+        generation, original, cursor = self._generation, self._proof, self._cursor
+        task = asyncio.current_task()
+        validated = monotonic()
+        attempted = disputed = confirmed = False
+
+        def valid():
+            return (not task.cancelling() and generation == self._generation
+                    and self._proof is original and self._cursor is cursor
+                    and self.playing_owned() and current() is True)
+
+        def append():
+            nonlocal attempted, disputed
+            proof, prefix, previous = original, self._prefix, cursor
+            sonos, device = self._sonos, self._device
+            if not valid():
+                return None
+            rows = _queue_prefix_sync(device, proof.total_tracks, proof.revision)
+            if rows != prefix:
+                disputed = True
+                return None
+            for member, song in zip(candidates, songs):
+                if not valid():
+                    return None
+                before = sonos._prepare_evidence_sync()
+                fresh = sample_cursor(proof, before, now=monotonic())
+                if not _same_track(previous, fresh) or not _same_track(cursor, fresh):
+                    disputed = True
+                    return None
+                if not valid():
+                    return None
+                if not attempted and not 0 <= monotonic() - validated <= MAX_VALIDATION_AGE:
+                    return None
+                if fresh.duration - fresh.position < NEAR_END_SECONDS:
+                    if not attempted:
+                        return None
+                    # Only time ran short. Recheck the verified prefix below.
+                    break
+
+                attempted = True
+                size = sonos._add_apple_music_share_link_sync(member.uri)
+                if type(size) is not int or size != proof.total_tracks + 1 or not valid():
+                    return None
+                after = sonos._prepare_evidence_sync()
+                revision = after["queue_update_id"]
+                if (not revision or revision == proof.revision
+                        or not same_manual_source(dict(before, queue_size=size, queue_update_id=revision), after)):
+                    return None
+                rows = _queue_prefix_sync(device, size, revision)
+                if (not rows or rows[:-1] != prefix
+                        or not _item_matches((revision, size, rows[-1]), song.provider_id, size)):
+                    return None
+                proof = replace(proof, revision=revision, songs=proof.songs + (song,))
+                prefix, previous = rows, fresh
+
+            # The final browse may itself overlap a stop or another writer.
+            evidence = sonos._prepare_evidence_sync()
+            last = sample_cursor(proof, evidence, now=monotonic())
+            if _same_track(previous, last) and _same_track(cursor, last) and valid():
+                return proof, prefix, last
+            return None
+
+        async def operation():
+            # Keep cancellation visible while the settled worker drains.
+            return await asyncio.create_task(self._sonos._safe_mutation_call(append))
+
+        try:
+            songs = _members(self._sonos, candidates, minimum=1)
+            if (len(songs) > self.remaining_capacity() or not valid()
+                    or {s.provider_id for s in songs}.intersection(s.provider_id for s in original.songs)):
+                return 0
+            allowed, result = await self._ownership.run_if_opportunistic(self._token, operation)
+            if not allowed or not result or not valid():
+                return 0
+            self._proof, self._prefix, self._cursor = result
+            confirmed = True
+            return self._proof.total_tracks - original.total_tracks
+        except Exception:
+            return 0
+        finally:
+            if generation == self._generation and (disputed or (attempted and not confirmed)):
+                self.forget()
 
     async def _same_queue(self):
         proof = self._proof
@@ -231,6 +334,7 @@ class GameMusicSonos:
             cursor = sample_cursor(proof, evidence, now=monotonic())
             _require(valid() and cursor and cursor.track == proof.offset + 1)
             self._proof, self._cursor, self.game = proof, cursor, game
+            self._started_at = cursor.observed_at
             self._prefix, self._paused = prefix, None
             self.played_ids = (songs[0].provider_id,)
             keep = True

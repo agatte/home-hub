@@ -328,3 +328,198 @@ async def test_no_pause_receipt_after_uncertain_or_external_pause(equipment):
     assert await player.stop(_yes) == "indeterminate"
     assert await player.observe() == ("paused", 15)
     assert not player.has_session()
+
+
+TAIL = (_song("33"), _song("44"))
+
+
+@pytest.fixture
+async def progressing(equipment, monkeypatch):
+    player, speaker, _ = equipment
+    clock = SimpleNamespace(now=10)
+    monkeypatch.setattr("backend.services.game_music_sonos.monotonic", lambda: clock.now)
+    assert await player.update("rust", PAIR, 15, _yes) == "started"
+    assert not player.needs_refill()
+    clock.now += 2
+    speaker.pos += 2
+    assert await player.observe() == ("owned", 15)
+    assert player.needs_refill()
+    return (*equipment, clock)
+
+
+async def test_refill_only_appends_and_preserves_release(progressing):
+    player, speaker, _, _clock = progressing
+    assert await player.refill(TAIL, _yes)
+    assert speaker.events == ["append", "append", "play", "append", "append"]
+    assert speaker.songs == ["11", "22", "33", "44"]
+    assert (speaker.track, speaker.volume, player.remaining_capacity()) == (1, 15, 28)
+    assert player.played_ids == ("11",)
+    assert not player.needs_refill() and not await player.refill((_song("55"),), _yes)
+    assert await player.observe() == ("owned", 15)
+    assert await player.stop(_yes) == "paused"
+
+
+@pytest.mark.parametrize("invalid", [(), (PAIR[1],), (TAIL[0], TAIL[0]),
+                                      (replace(TAIL[0], verified=False),), TAIL * 4])
+async def test_refill_rejected_pool_retains_control(progressing, invalid):
+    player, speaker, _, _clock = progressing
+    assert not await player.refill(invalid, _yes)
+    assert player.playing_owned() and await player.stop(_yes) == "paused"
+    assert speaker.events == ["append", "append", "play", "pause"]
+
+
+@pytest.mark.parametrize("event", ["manual", "stop", "paused", "volume", "prefix", "jump", "stale", "source"])
+async def test_refill_refuses_changed_proof(progressing, event):
+    player, speaker, owner, clock = progressing
+    if event == "manual":
+        owner.record_manual_intent(AUDIO_DIMENSIONS)
+    elif event == "stop":
+        speaker.state = "STOPPED"
+    elif event == "paused":
+        speaker.state = "PAUSED_PLAYBACK"
+    elif event == "volume":
+        speaker.volume += 1
+    elif event == "prefix":
+        speaker.songs[1] = "999"
+    elif event == "source":
+        speaker.track += 1
+    elif event == "stale":
+        clock.now += 13
+    else:
+        speaker.pos += 20
+    assert not await player.refill(TAIL, _yes)
+    assert speaker.events == ["append", "append", "play"]
+    assert not player.needs_refill()
+
+
+@pytest.mark.parametrize("event", ["timeout", "stop", "revision", "manual", "changed", "withdraw", "seek"])
+async def test_refill_uncertainty_no_later_command(progressing, event):
+    player, speaker, owner, _clock = progressing
+    allowed = True
+
+    def interrupt():
+        nonlocal allowed
+        if event == "timeout":
+            raise TimeoutError
+        elif event == "stop":
+            speaker.state = "STOPPED"
+        elif event == "revision":
+            speaker.revision -= 1
+        elif event == "manual":
+            owner.record_manual_intent(AUDIO_DIMENSIONS)
+        elif event == "changed":
+            speaker.songs[-1] = "999"
+        elif event == "seek":
+            speaker.pos += 10
+        else:
+            allowed = False
+
+    speaker.append_hook = interrupt
+    assert not await player.refill(TAIL, lambda: allowed)
+    assert not player.has_session()
+    assert not await player.refill(TAIL, _yes)
+    assert await player.stop(_yes) == "idle"
+    assert speaker.events == ["append", "append", "play", "append"]
+
+
+async def test_refill_stale_plan_and_prewrite_withdrawal_keep_original(progressing):
+    player, speaker, _, clock = progressing
+    assert not await player.refill(TAIL, lambda: False)
+    browse = speaker.Browse
+
+    def delayed(*args, **kwargs):
+        clock.now += 3.1
+        speaker.pos += 3
+        return browse(*args, **kwargs)
+
+    speaker.Browse = delayed
+    assert not await player.refill(TAIL, _yes)
+    speaker.Browse = browse
+    assert player.playing_owned() and await player.stop(_yes) == "paused"
+    assert speaker.events == ["append", "append", "play", "pause"]
+
+
+async def test_refill_honors_32_track_limit_across_switches(progressing):
+    player, speaker, _, clock = progressing
+    for n in range(5):
+        group = tuple(_song(str(100 + 6*n + i)) for i in range(6 if n < 4 else 3))
+        assert await player.update("valheim" if n % 2 == 0 else "rust", group, 15, _yes) == "started"
+    assert player.remaining_capacity() == 3
+    clock.now += 2
+    speaker.pos += 2
+    assert await player.observe() == ("owned", 15)
+    assert player.needs_refill()
+    assert not await player.refill(TAIL + (_song("55"), _song("66")), _yes)
+    assert await player.refill(TAIL + (_song("55"),), _yes)
+    assert player.remaining_capacity() == 0
+    assert not player.needs_refill() and len(speaker.songs) == 32
+
+
+async def test_stop_during_final_browse_never_confirms_refill(progressing):
+    player, speaker, _, _clock = progressing
+    browse = speaker.Browse
+
+    def stopped(*args, **kwargs):
+        rows = browse(*args, **kwargs)
+        if len(speaker.songs) == 3:
+            speaker.state = "STOPPED"
+        return rows
+
+    speaker.Browse = stopped
+    assert not await player.refill((TAIL[0],), _yes)
+    assert not player.has_session()
+    assert speaker.events == ["append", "append", "play", "append"]
+
+
+async def test_refill_near_boundary_retains_native_progress_and_release(equipment, monkeypatch):
+    player, speaker, _ = equipment
+    now = 10
+    monkeypatch.setattr("backend.services.game_music_sonos.monotonic", lambda: now)
+    original = speaker._prepare_evidence_sync
+    speaker._prepare_evidence_sync = lambda: dict(original(), duration="0:00:09")
+    assert await player.update("rust", PAIR, 15, _yes) == "started"
+    now += 2
+    speaker.pos = 3
+    assert await player.observe() == ("owned", 15)
+    assert player.needs_refill()
+    now += 1
+    speaker.pos = 4
+    assert not await player.refill(TAIL, _yes)
+    assert await player.observe() == ("owned", 15)
+    assert not player.needs_refill()
+    now += 6
+    speaker.track, speaker.pos = 2, 1
+    assert await player.observe() == ("owned", 15)
+    assert await player.refill((TAIL[0],), _yes)
+    now += 3
+    speaker.pos = 4
+    assert await player.observe() == ("owned", 15)
+    now += 6
+    speaker.track, speaker.pos = 3, 1
+    assert await player.observe() == ("owned", 15)
+    assert player.played_ids == ("11", "22", "33")
+    assert await player.stop(_yes) == "paused"
+    assert speaker.events == ["append", "append", "play", "append", "pause"]
+
+
+async def test_last_seconds_keep_only_the_confirmed_prefix(equipment, monkeypatch):
+    player, speaker, _ = equipment
+    clock = SimpleNamespace(now=10)
+    monkeypatch.setattr("backend.services.game_music_sonos.monotonic", lambda: clock.now)
+    original = speaker._prepare_evidence_sync
+    speaker._prepare_evidence_sync = lambda: dict(original(), duration="0:00:09")
+    assert await player.update("rust", PAIR, 15, _yes) == "started"
+    clock.now += 2
+    speaker.pos += 2
+    assert await player.observe() == ("owned", 15)
+
+    def advance():
+        clock.now += 1
+        speaker.pos += 1
+
+    speaker.append_hook = advance
+    assert await player.refill(TAIL, _yes) == 1
+    assert speaker.songs == ["11", "22", "33"]
+    assert player.playing_owned() and player.remaining_capacity() == 29
+    assert await player.stop(_yes) == "paused"
+    assert speaker.events == ["append", "append", "play", "append", "pause"]
