@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 
 from backend.services.camera_service import FACE_TRUST_THRESHOLD
 from backend.services.heartbeat import HeartbeatRegistry
+from backend.services.presence_fusion import STRONG_PRESENCE_FRESHNESS_S
 from backend.services.light_state_calculator import (
     KITCHEN_MODES as TRIGGER_MODES,
     KITCHEN_PERIODS as TRIGGER_PERIODS,
@@ -208,6 +209,9 @@ class DeskExitKitchenService:
         # RETURN_DESK_SUSTAIN_SECONDS). Distinct from the corridor's own
         # _corridor_return_streak_start.
         self._return_streak_start: Optional[datetime] = None
+        # Kitchen and corridor are mutually exclusive. Each new poll streak
+        # also starts a new capture span on the first confirmed reading.
+        self._first_return_capture: Optional[datetime] = None
         # When the kitchen-only path last deactivated — gates the re-fire
         # cooldown (see REFIRE_COOLDOWN_SECONDS).
         self._last_deactivated_at: Optional[datetime] = None
@@ -328,11 +332,10 @@ class DeskExitKitchenService:
                 # recovered face_present frame must not release the kitchen
                 # (that was the warm↔gaming strobe driver). Mirrors the
                 # corridor return-streak.
-                if self._return_streak_start is None:
-                    self._return_streak_start = now
-                elif (
-                    now - self._return_streak_start
-                ).total_seconds() >= RETURN_DESK_SUSTAIN_SECONDS:
+                self._return_streak_start, confirmed = self._desk_return(
+                    now, self._return_streak_start, RETURN_DESK_SUSTAIN_SECONDS,
+                )
+                if confirmed:
                     await self._deactivate("returned to desk")
                 return
             # Lost the fresh-desk signal again — reset the return streak so a
@@ -511,9 +514,10 @@ class DeskExitKitchenService:
         # A return can arrive while only the first stage is lit. Never
         # start the second stage on that evidence or on a blinded frame.
         if self._automation.is_at_desk_fresh():
-            if self._corridor_return_streak_start is None:
-                self._corridor_return_streak_start = now
-            elif (now - self._corridor_return_streak_start).total_seconds() >= CORRIDOR_RETURN_DESK_SECONDS:
+            self._corridor_return_streak_start, confirmed = self._desk_return(
+                now, self._corridor_return_streak_start, CORRIDOR_RETURN_DESK_SECONDS,
+            )
+            if confirmed:
                 await self._corridor_start_winddown("returned to desk")
             return
         self._corridor_return_streak_start = None
@@ -687,6 +691,32 @@ class DeskExitKitchenService:
         ):
             return zone
         return None
+
+    def _desk_return(
+        self, now: datetime, start: Optional[datetime], sustain: int,
+    ) -> tuple[Optional[datetime], bool]:
+        """Require a new Desk confirmation after the first positive poll.
+
+        is_at_desk_fresh uses a much longer localization window. Re-reading
+        that cached frame cannot demonstrate a sustained return. Preserve
+        the original timed debounce for adapters without PresenceFusion.
+        """
+        elapsed = (now - start).total_seconds() if start is not None else -1
+        if self._presence_fusion is None:
+            return (now, False) if elapsed < 0 else (start, elapsed >= sustain)
+
+        source = self._presence_fusion.get_at_desk_attribution()
+        reading = self._presence_fusion.get_source_reading(source) if source else None
+        if reading is None:
+            return None, False
+        captured = reading.captured_at
+        if not 0 <= (now - captured).total_seconds() <= STRONG_PRESENCE_FRESHNESS_S:
+            return None, False
+        first = self._first_return_capture
+        if elapsed < 0 or first is None or captured < first:
+            self._first_return_capture = captured
+            return now, False
+        return start, elapsed >= sustain and (captured - first).total_seconds() >= sustain
 
     def _at_desk_or_recent(self) -> bool:
         """Flicker-robust 'is Anthony at the desk?' for the arming paths.

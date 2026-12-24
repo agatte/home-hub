@@ -42,6 +42,7 @@ from backend.services.light_state_calculator import (
     path_light_brightness,
     presence_authority_ready,
 )
+from backend.services.presence_fusion import STRONG_PRESENCE_FRESHNESS_S
 
 logger = logging.getLogger("home_hub.transit_lighting")
 
@@ -231,6 +232,9 @@ class TransitLightingService:
         # fresh strong-presence observation. Continuous absence cannot create
         # repeated synthetic walks after a timeout/deactivation.
         self._presence_armed: bool = False
+        self._awaiting_desktop_since: Optional[datetime] = None
+        self._desktop_present_at: Optional[datetime] = None
+        self._latest_sighting_at: Optional[datetime] = None
         self._transit_origin: tuple[str, datetime] | None = None
         # When transit last deactivated — gates the re-fire cooldown so a
         # presence flicker can't immediately re-grab the lights (see
@@ -355,6 +359,8 @@ class TransitLightingService:
             self._transit_origin = None
             if self._active:
                 await self._deactivate("camera disabled")
+            self._desktop_present_at = None
+            self._latest_sighting_at = None
             self._record_block("camera disabled")
             return
 
@@ -392,8 +398,32 @@ class TransitLightingService:
         # at-desk, so reset the absent streak even if the Latitude camera
         # is flapping or wedged. Keeps the chair-back-FP defeat working
         # when the desktop sees Anthony head-on.
-        if not strongly_present and self._presence_fusion is not None:
-            strongly_present = self._presence_fusion.is_strongly_present_any()
+        if self._presence_fusion is not None:
+            # Track which view actually saw the person. A null observation
+            # can erase a zone, and a segmenter sees people without a zone.
+            # Neither one demonstrates that they left the Desktop view.
+            seen = self._presence_fusion.freshest_strong_presence()
+            if seen is not None:
+                strongly_present = True
+                # After a newer Couch observation clears, fusion can again
+                # expose an older Desk/Bed sample. It still blocks departure
+                # while fresh, but cannot replace a newer trip origin.
+                last = self._latest_sighting_at
+                if seen.captured_at <= now and (last is None or last < seen.captured_at or last > now):
+                    self._latest_sighting_at = seen.captured_at
+                    self._desktop_present_at = seen.captured_at if seen.source == "desktop" else None
+            elif strongly_present:
+                self._desktop_present_at = None
+                self._latest_sighting_at = now
+            if self._desktop_present_at is not None:
+                reading = self._presence_fusion.get_source_reading("desktop")
+                after = self._awaiting_desktop_since or self._desktop_present_at
+                if (
+                    reading is not None and reading.face_present is False and reading.zone is None
+                    and after < reading.captured_at <= now
+                    and (now - reading.captured_at).total_seconds() <= STRONG_PRESENCE_FRESHNESS_S
+                ):
+                    self._desktop_present_at = None
         if not presence_authority_ready(cam_status) or cam_status.get("paused") or mode not in TRIGGER_MODES:
             self._transit_origin = None
         elif strongly_present:
@@ -443,6 +473,10 @@ class TransitLightingService:
             # linger after he's clearly settled.
             # Latitude retains the Couch label after losing the person.
             # The lingering label alone cannot end the walk it just armed.
+            # Desktop localization can outlive a newer Latitude Couch visit.
+            # Return only on a fresh zone, never that retained Desktop label.
+            if fused_zone in {"bed", "desk"}:
+                zone = self._presence_fusion.latest_strong_zone()
             retained_couch = zone == "couch" and not strongly_present
             if desk_sticky or (zone in STATIONARY_ZONES and not retained_couch):
                 where = "desk" if desk_sticky else zone
@@ -482,6 +516,7 @@ class TransitLightingService:
         # stationary-zone gates below; those gates prevent activation, but
         # should not prevent the later present→absent edge from being known.
         if strongly_present and not self._presence_armed:
+            self._awaiting_desktop_since = None
             self._presence_armed = True
             self._camera_absent_since = None
             self._presence_during_absent_since = None
@@ -542,6 +577,20 @@ class TransitLightingService:
         # service became eligible again.
         self._record_unblock()
 
+        pending = self._awaiting_desktop_since
+        if pending is not None:
+            # The original dwell completed while Desktop was silent. Give
+            # that source one freshness window to explicitly confirm absence.
+            # No new dwell, extension on silence, or bypass of the gates above.
+            if 0 <= (now - pending).total_seconds() <= STRONG_PRESENCE_FRESHNESS_S:
+                if self._desktop_present_at is not None:
+                    return
+                self._awaiting_desktop_since = None
+                await self._activate(mode)
+                self._transit_origin = None
+                return
+            self._awaiting_desktop_since = None
+            self._transit_origin = None
         if not self._presence_armed:
             self._record_block("awaiting fresh presence before exit")
             return
@@ -578,6 +627,11 @@ class TransitLightingService:
 
         if (now - self._camera_absent_since).total_seconds() >= ABSENT_TRIGGER_SECONDS:
             self._presence_armed = False
+            # A Desktop-positive trip requires a later Desktop absence.
+            # Latitude silence alone cannot establish that departure.
+            if self._desktop_present_at is not None:
+                self._awaiting_desktop_since = now
+                return
             await self._activate(mode)
             self._transit_origin = None
 
@@ -588,6 +642,7 @@ class TransitLightingService:
         the instant the block lifts (e.g. mode flips away → working after
         the user has been gone for minutes).
         """
+        self._awaiting_desktop_since = None
         if reason != self._last_block_reason:
             logger.info("Transit: blocked (%s)", reason)
             self._last_block_reason = reason
