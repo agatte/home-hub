@@ -324,7 +324,7 @@ class TestComputeAccuracyBySource:
 
         result = await logger.compute_accuracy_by_source(days=14)
         assert result["process"] == pytest.approx(1.0)
-        assert result["camera"] == pytest.approx(0.5)
+        assert "camera" not in result
 
 
 @pytest.mark.asyncio
@@ -361,11 +361,62 @@ class TestComputePerSourceMetrics:
             "samples": 2,
             "correct": 2,
         }
-        assert rich["camera"] == {
-            "accuracy": pytest.approx(0.5),
-            "samples": 2,
-            "correct": 1,
+        assert "camera" not in rich
+
+    @pytest.mark.parametrize("correct", [0, 5, 10])
+    async def test_presence_quality_is_independent_of_mode_agreement(self, logger, ml_db, correct):
+        # Independent labels exist only in the test. Unknown means abstention,
+        # and a missing truth label cannot grade even a confident report.
+        labels = ["present", "absent"] * 5 + ["present", "unknown"]
+        opposite = {"present": "absent", "absent": "present"}
+        reports = [truth if i < correct else opposite[truth]
+                   for i, truth in enumerate(labels[:10])] + ["unknown", "present"]
+        judged = [(a, b) for a, b in zip(labels, reports) if "unknown" not in (a, b)]
+        assert len(judged) == 10
+        assert sum(a == b for a, b in judged) == correct
+        now = datetime.now(timezone.utc)
+        async with ml_db() as session:
+            for i, report in enumerate(reports):
+                mode = "idle" if i == 0 else "working"
+                details = {"process": {"mode": mode, "vote_status": "agrees"}}
+                if report != "unknown":
+                    details["camera"] = {
+                        "mode": "idle", "vote_status": "agrees" if i == 0 else "disagrees",
+                        "factors": [{"key": "presence", "value": report}],
+                    }
+                session.add(MLDecision(
+                    timestamp=now - timedelta(minutes=i + 1), predicted_mode=mode, actual_mode=mode,
+                    confidence=0.9, decision_source="fusion", applied=False,
+                    factors={"signal_details": details},
+                ))
+            await session.commit()
+        assert await logger.compute_per_source_metrics() == {
+            "process": {"accuracy": 1.0, "samples": 12, "correct": 12},
         }
+
+    async def test_malformed_vote_does_not_erase_other_samples(self, logger, ml_db):
+        now = datetime.now(timezone.utc)
+        async with ml_db() as session:
+            for i, status in enumerate(("agrees", ["bad"], {"bad": True})):
+                session.add(MLDecision(
+                    timestamp=now - timedelta(minutes=i + 1),
+                    predicted_mode="working", actual_mode="working",
+                    confidence=0.9, decision_source="fusion", applied=False,
+                    factors={"signal_details": {
+                        "process": {"mode": "working", "vote_status": status},
+                        "rule_engine": {"mode": "working", "vote_status": "agrees"},
+                    }},
+                ))
+            await session.commit()
+
+        assert await logger.compute_per_source_metrics() == {
+            "process": {"accuracy": 1.0, "samples": 1, "correct": 1},
+            "rule_engine": {"accuracy": 1.0, "samples": 3, "correct": 3},
+        }
+
+        comparison = await logger.compare_strategies()
+        assert comparison["process"]["total"] == 1
+        assert comparison["rule_engine"]["total"] == 3
 
     async def test_v2_abstentions_and_untrusted_lanes_do_not_train(self, logger, ml_db):
         now = datetime.now(timezone.utc)
@@ -434,7 +485,8 @@ class TestPersistAccuracyMetrics:
     async def test_writes_one_row_per_source(self, logger, ml_db):
         metrics = {
             "process": {"accuracy": 0.91, "samples": 200, "correct": 182},
-            "camera": {"accuracy": 0.42, "samples": 195, "correct": 82},
+            "camera": {"accuracy": 0.17, "samples": 100, "correct": 17},
+            "rule_engine": {"accuracy": 0.42, "samples": 195, "correct": 82},
             "audio_ml": {"accuracy": 0.55, "samples": 180, "correct": 99},
         }
         n = await logger.persist_accuracy_metrics(metrics, window_days=14)
@@ -447,24 +499,24 @@ class TestPersistAccuracyMetrics:
 
         assert len(rows) == 3
         names = [r.metric_name for r in rows]
-        assert names == ["accuracy_audio_ml", "accuracy_camera", "accuracy_process"]
-        camera = next(r for r in rows if r.metric_name == "accuracy_camera")
-        assert camera.value == pytest.approx(0.42)
-        assert camera.extra == {
+        assert names == ["accuracy_audio_ml", "accuracy_process", "accuracy_rule_engine"]
+        rule = next(r for r in rows if r.metric_name == "accuracy_rule_engine")
+        assert rule.value == pytest.approx(0.42)
+        assert rule.extra == {
             "samples": 195, "correct": 82, "window_days": 14,
         }
-        assert camera.date == datetime.now(timezone.utc).date()
+        assert rule.date == datetime.now(timezone.utc).date()
 
     async def test_idempotent_on_repeat_call(self, logger, ml_db):
         """Running twice in the same UTC day must leave one row per source,
         not two — delete-then-insert handles re-runs cleanly."""
         first = {
             "process": {"accuracy": 0.80, "samples": 100, "correct": 80},
-            "camera": {"accuracy": 0.50, "samples": 100, "correct": 50},
+            "rule_engine": {"accuracy": 0.50, "samples": 100, "correct": 50},
         }
         second = {
             "process": {"accuracy": 0.85, "samples": 110, "correct": 93},
-            "camera": {"accuracy": 0.55, "samples": 110, "correct": 60},
+            "rule_engine": {"accuracy": 0.55, "samples": 110, "correct": 60},
         }
 
         await logger.persist_accuracy_metrics(first, window_days=14)

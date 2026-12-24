@@ -361,8 +361,8 @@ class TestWeightLearning:
         acc["rule_engine"] = 0.0
         fusion.update_weights_from_accuracy(acc)
         floor = DEFAULT_WEIGHTS["rule_engine"] * WEIGHT_FLOOR_FRACTION
-        total = 0.5 * 3 + floor
-        assert fusion._weights["rule_engine"] == pytest.approx(floor / total, abs=1e-4)
+        total = 0.5 * 2 + floor
+        assert fusion._weights["rule_engine"] == pytest.approx(0.75 * floor / total, abs=1e-4)
         assert fusion._weights["rule_engine"] > 0.0
         assert sum(fusion._weights.values()) == pytest.approx(1.0, abs=1e-4)
 
@@ -377,24 +377,35 @@ class TestWeightLearning:
         )
         floored = {
             "process": 0.9,
-            "camera": DEFAULT_WEIGHTS["camera"] * WEIGHT_FLOOR_FRACTION,
             "audio_ml": DEFAULT_WEIGHTS["audio_ml"] * WEIGHT_FLOOR_FRACTION,
             "rule_engine": DEFAULT_WEIGHTS["rule_engine"] * WEIGHT_FLOOR_FRACTION,
         }
         total = sum(floored.values())
         for src, val in floored.items():
-            assert fusion._weights[src] == pytest.approx(val / total, abs=1e-4)
+            assert fusion._weights[src] == pytest.approx(0.75 * val / total, abs=1e-4)
         assert all(w > 0 for w in fusion._weights.values())
         assert fusion._weights["process"] < 0.80
         assert sum(fusion._weights.values()) == pytest.approx(1.0, abs=1e-4)
+
+    @pytest.mark.parametrize("process", [0.0, 0.5, 1.0])
+    def test_camera_share_independent_of_idle_fraction(self, process):
+        fusion = ConfidenceFusion()
+        fusion.update_weights_from_accuracy({"process": process})
+        expected = dict(fusion._weights)
+        assert expected["camera"] == DEFAULT_WEIGHTS["camera"]
+        for idle_fraction in (0, 0.1, 0.9, 1):
+            fusion.update_weights_from_accuracy({"process": process, "camera": idle_fraction})
+            assert fusion._weights == expected
+            fusion.update_weights_from_accuracy({"camera": idle_fraction})
+            assert fusion._weights == expected
 
     def test_missing_source_falls_back_to_default(self):
         fusion = ConfidenceFusion()
         fusion.update_weights_from_accuracy({"process": 0.9})
         raw_sum = 0.9 + sum(
-            DEFAULT_WEIGHTS[s] for s in SIGNAL_SOURCES if s != "process"
+            DEFAULT_WEIGHTS[s] for s in SIGNAL_SOURCES if s not in ("process", "camera")
         )
-        assert fusion._weights["process"] == pytest.approx(0.9 / raw_sum, abs=1e-4)
+        assert fusion._weights["process"] == pytest.approx(0.75 * 0.9 / raw_sum, abs=1e-4)
         assert sum(fusion._weights.values()) == pytest.approx(1.0, abs=1e-4)
 
     def test_all_zero_accuracy_keeps_weights_unchanged(self, caplog):
