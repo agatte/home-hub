@@ -401,6 +401,7 @@ async def lifespan(app: FastAPI):
         setting_loader=load_setting,
     )
     await music_mapper.load_from_db()
+    music_mapper.game_music_enabled = settings.GAME_MUSIC_AUTOPLAY
     app.state.music_mapper = music_mapper
 
     # Ambient sound service — takes weather_service via constructor for real
@@ -535,6 +536,7 @@ async def lifespan(app: FastAPI):
         ambient_sound_service=ambient_sound,
         audio_ownership=audio_ownership,
     )
+    mode_volume.game_music_enabled = music_mapper.game_music_enabled
     automation.register_on_mode_change(mode_volume.on_mode_change)
     app.state.mode_volume = mode_volume
 
@@ -1354,6 +1356,14 @@ async def lifespan(app: FastAPI):
     if sonos.connected:
         tasks.append(asyncio.create_task(sonos.poll_state_loop(ws_manager)))
         tasks.append(asyncio.create_task(app.state.music_listening_session.run_loop()))
+        if music_mapper.game_music_enabled:
+            from backend.services.game_music import GameMusic
+            from backend.services.game_music_sonos import GameMusicSonos
+
+            player = GameMusicSonos(sonos, audio_ownership)
+            mode_volume.game_music_owned = player.playing_owned
+            game_music = GameMusic(app.state, player, load_setting, save_setting)
+            tasks.append(asyncio.create_task(game_music.run(), name="game_music"))
 
     tasks.append(asyncio.create_task(scheduler.run_loop()))
     tasks.append(asyncio.create_task(rule_engine.run_generation_loop()))

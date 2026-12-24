@@ -384,7 +384,6 @@ class GamingContextAdapter:
     mapping_mode = "gaming"
     fallback_titles: tuple[str, ...] = ()
     _MAX_PROCESS_AGE_SECONDS = 30.0
-    _FOREGROUND_QUALIFICATIONS = {"foreground_game", "foreground_runelite_java"}
 
     def __init__(self, app_state: Any) -> None:
         self._app_state = app_state
@@ -394,7 +393,10 @@ class GamingContextAdapter:
         facts: dict[str, CuratorFact],
         now: datetime,
     ) -> Optional[str]:
-        del now
+        return self.current_facts(facts)
+
+    def current_facts(self, facts: dict[str, CuratorFact]) -> None:
+        """Also used synchronously at game playback mutation boundaries."""
         automation = getattr(self._app_state, "automation", None)
         if automation is None:
             facts["gaming_active"] = CuratorFact(False, "automation_engine")
@@ -415,11 +417,23 @@ class GamingContextAdapter:
             age = float(desktop.get("age_seconds"))
         except (TypeError, ValueError):
             age = float("inf")
+        # current_game is a lighting profile, absent for League and Valheim.
+        # The monitor also sees rejected observations. Require the same
+        # revision in accepted desktop evidence before using its label.
+        accepted = (context.get("process_evidence_by_device") or {}).get("desktop") or {}
+        monitor = getattr(self._app_state, "desk_monitor", None)
+        game = monitor.foreground_game(desktop.get("revision")) if monitor else None
         foreground = bool(
-            active
+            game and active
+            and context.get("current_activity_source_key") == "process:desktop"
+            and accepted.get("revision") == desktop.get("revision")
+            and accepted.get("committed_mode") == "gaming"
+            and desktop.get("observed_mode") == "gaming"
+            and desktop.get("source") == "process"
+            and desktop.get("device") == "desktop"
             and 0.0 <= age <= self._MAX_PROCESS_AGE_SECONDS
             and desktop.get("candidate_mode") == "gaming"
-            and qualification in self._FOREGROUND_QUALIFICATIONS
+            and qualification == "foreground_game"
         )
         facts["gaming_qualification"] = CuratorFact(
             qualification, "automation_engine:desktop_process", observed_at,
@@ -428,8 +442,16 @@ class GamingContextAdapter:
         facts["gaming_identity_trusted"] = CuratorFact(
             foreground, "automation_engine:desktop_process", observed_at,
         )
-        game = getattr(automation, "current_game", None)
-        if game:
+        # The lighting schedule can enter Night before the music clock.
+        try:
+            period = automation.get_time_period()
+        except Exception:
+            period = None
+        if period in ("day", "evening", "night", "late_night"):
+            facts["lighting_period"] = CuratorFact(period, "automation_engine")
+        if not foreground:
+            game = getattr(automation, "current_game", None)
+        if game in ("league_of_legends", "rust", "valheim"):
             facts["game"] = CuratorFact(
                 game,
                 "automation_engine:desktop_foreground_game" if foreground

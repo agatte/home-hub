@@ -50,6 +50,14 @@ SEMANTIC_TAG_CACHE_TTL = timedelta(days=7)
 SEMANTIC_TAG_EMPTY_CACHE_TTL = timedelta(hours=1)
 
 
+# Only fixed public style tags go to Last.fm. Never interpolate desktop context.
+_GAME_TAGS = {
+    "league": ("orchestral", "cinematic", "instrumental"),
+    "valheim": ("nordic folk", "nordic", "neofolk"),
+    "rust": ("industrial ambient", "dark ambient", "ambient industrial"),
+}
+
+
 class RecommendationService:
     """
     Generates per-mode music recommendations using Last.fm + iTunes APIs.
@@ -67,6 +75,7 @@ class RecommendationService:
         profile_session_factory=async_session, recent_seed_https: RecentHTTPS | None = None,
     ) -> None:
         self._lastfm_key = lastfm_api_key
+        self._game_turns = dict.fromkeys(_GAME_TAGS, 0)
         self._profile_session_factory = profile_session_factory
         self._recent_seed_https = recent_seed_https
         # The owner preview uses only the injected transport for seeded requests.
@@ -279,6 +288,69 @@ class RecommendationService:
             for track in (await self._search_itunes_tracks(name, limit=2))[:2]:
                 result.append({**track, "seed_artist": artist, "source_match": score})
         return result
+
+    async def discover_game_candidates(
+        self, intent: str, *, count: int = 8, tracks_per_artist: int = 3,
+    ) -> list[dict]:
+        """Nominate artists for automatic Gaming. Track qualification happens in discovery."""
+        if not self.enabled or intent not in _GAME_TAGS or count <= 0 or tracks_per_artist <= 0:
+            return []
+        count = min(count, 12)
+        turn = self._game_turns[intent]
+        self._game_turns[intent] += 1
+        tags = _GAME_TAGS[intent]
+        first = turn % len(tags)
+        groups = []
+        for tag in tags[first:] + tags[:first]:
+            try:
+                artists = await asyncio.wait_for(
+                    self._query_lastfm_tag_artists(tag, limit=8), timeout=3.3,
+                )
+            except TimeoutError:
+                continue
+            if artists:
+                groups.append((tag, artists[:8]))
+
+        # Interleave all three sources before the catalog budget can run out.
+        # Keep the original tag rank for scoring, independent of retrieval order.
+        candidates = {}
+        for offset in range(8):
+            for tag, artists in groups:
+                if offset >= len(artists):
+                    continue
+                rank = (turn + offset) % len(artists)
+                name = artists[rank].strip()
+                if name:
+                    candidates.setdefault(name.casefold(), (tag, rank, name))
+
+        results = []
+        remaining_tracks = 36
+        width = min(12, max(tracks_per_artist, 36 // count))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 4.0
+        for tag, rank, name in list(candidates.values())[:min(12, count + 3)]:
+            remaining = deadline - loop.time()
+            if remaining <= 0 or not remaining_tracks or len(results) >= count:
+                break
+            limit = min(width, remaining_tracks)
+            remaining_tracks -= limit
+            try:
+                tracks = await asyncio.wait_for(
+                    self._search_itunes_tracks(name, limit=limit), timeout=min(2.0, remaining),
+                )
+            except TimeoutError:
+                continue
+            tracks = tracks[:limit]
+            if tracks:
+                start = turn % len(tracks)
+                results.append({
+                    "artist_name": name,
+                    "seed_artist": f"tag:{tag}",
+                    "source_match": max(0.0, 0.75 - 0.035 * rank),
+                    "source": "lastfm_mood_tag+itunes_search",
+                    "tracks": tracks[start:] + tracks[:start],
+                })
+        return results
 
     async def discover_mood_candidates(
         self,

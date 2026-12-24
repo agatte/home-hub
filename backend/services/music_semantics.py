@@ -177,6 +177,30 @@ def _concept_strength(concept: str, tag_strengths: dict[str, float]) -> float:
     return best
 
 
+# Require one thematic tag. Additional instrumentation helps rank a match.
+_GAME_THEMES = {
+    "league": (
+        {"orchestra", "orchestral", "symphonic", "fantasy", "cinematic"},
+        {"strings", "piano", "instrumental", "violin", "cello", "soundtrack"},
+    ),
+    "valheim": (
+        {"norse", "nordic", "viking", "scandinavian", "neofolk"},
+        {"folk", "acoustic", "medieval", "atmospheric"},
+    ),
+    "rust": (
+        {"industrial", "survival", "postapocalyptic", "apocalyptic", "dystopian"},
+        {"atmospheric", "ambient", "electronic", "soundscape"},
+    ),
+}
+_BATTLE = re.compile(
+    r"battle|bossfight|combat|warzone|siege|skirmish|\b(?:boss|fight(?:ing)?|war|action|intense|intensity|aggressive)\b"
+)
+_GAME_CONFLICT = re.compile(
+    r"\b(?:heavy|metal|energetic|energy|fast|upbeat|uptempo|up tempo|edm|"
+    r"powerful|anthemic|trailer|not calm|not relaxing)\b"
+)
+
+
 class LastFmSemanticAnalyzer:
     """Metadata-only semantic analyzer backed by source-qualified Last.fm top tags."""
 
@@ -196,6 +220,62 @@ class LastFmSemanticAnalyzer:
         rows = await self._source.get_semantic_tags(
             artist_name, track_name=track_name, limit=15,
         )
+        return self._calm_match(rows)
+
+    async def analyze_game_track(
+        self, *, artist_name: str, track_name: str, album_name: str,
+        game: str, quiet: bool,
+    ) -> SemanticMusicMatch:
+        """Filter individual tracks, never inherit a mood from a sibling or artist."""
+        if not self.enabled or not track_name or (game != "gaming" and game not in _GAME_THEMES):
+            return SemanticMusicMatch(available=False)
+        rows = await self._source.get_semantic_tags(
+            artist_name, track_name=track_name, limit=15,
+        )
+        tags = tuple(
+            row["name"].strip() for row in rows[:15]
+            if isinstance(row, dict) and isinstance(row.get("name"), str)
+        )
+        if (quiet or game == "league") and not self._calm_match(rows).available:
+            return SemanticMusicMatch(available=False)
+        # A positive label cannot cancel "calm / intense boss battle".
+        labels = [_normalize_tag(value) for value in (*tags, track_name, album_name)]
+        if quiet or game in ("league", "rust", "gaming"):
+            if any(_BATTLE.search(label) for label in labels):
+                return SemanticMusicMatch(available=False)
+        if quiet or game in ("league", "rust"):
+            if any(_GAME_CONFLICT.search(label) for label in labels):
+                return SemanticMusicMatch(available=False)
+        words = set(_normalize_tag(" ".join(tags)).split())
+        if game == "league":
+            instruments = {"orchestra", "orchestral", "symphonic", "strings", "instrumental",
+                           "piano", "violin", "cello", "harp", "flute"}
+            if not words.intersection(instruments) or words.intersection({"not", "non", "no"}):
+                return SemanticMusicMatch(available=False)
+            if any(re.search(r"\b(?:epic|bombastic|martial|vocal[s]?|warfare|warlike)\b", label)
+                   for label in labels):
+                return SemanticMusicMatch(available=False)
+        if game == "rust" and not words.intersection({"ambient", "atmospheric", "soundscape"}):
+            return SemanticMusicMatch(available=False)
+        if game == "gaming":
+            # An ambiguous handoff must not bypass the battle veto.
+            if not words:
+                return SemanticMusicMatch(available=False)
+            return self._score_tags(
+                DeterministicSemanticIntentResolver().resolve(mode=game), [], rows,
+            )
+        theme, supporting = _GAME_THEMES[game]
+        if not words.intersection(theme):
+            return SemanticMusicMatch(available=False)
+        matches = tuple(sorted(words.intersection(theme | supporting)))
+        return SemanticMusicMatch(
+            available=True, score=min(1.0, 0.4 + 0.2 * len(matches)),
+            source="lastfm_track_tags", matched_concepts=matches, tags=tags,
+            provenance=("lastfm_track_tags",),
+        )
+
+    @staticmethod
+    def _calm_match(rows: list[dict]) -> SemanticMusicMatch:
         # Exact normalized labels avoid substring accidents such as "not calm"
         # or "soft rock". Acoustic/instrumental alone do not establish calm.
         positive = {
@@ -247,6 +327,12 @@ class LastFmSemanticAnalyzer:
             track_tags = await self._source.get_semantic_tags(
                 artist_name, track_name=track_name, limit=15,
             )
+        return self._score_tags(intent, artist_tags, track_tags)
+
+    @staticmethod
+    def _score_tags(
+        intent: SemanticIntent, artist_tags: list[dict], track_tags: list[dict],
+    ) -> SemanticMusicMatch:
         if not artist_tags and not track_tags:
             return SemanticMusicMatch(available=False)
 

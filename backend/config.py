@@ -81,6 +81,7 @@ class Settings(BaseSettings):
     LASTFM_SHADOW_ENABLED: bool = False
     LASTFM_SHADOW_USERNAME: str = ""
     LASTFM_SHADOW_POLL_MINUTES: int = 15
+    GAME_MUSIC_AUTOPLAY: bool = False
     APPLE_REPLAY_SYNC_ENABLED: bool = False
 
     # Plant App Integration

@@ -141,6 +141,7 @@ class MusicMapper:
         self._cache: dict[str, list[dict]] = {m: [] for m in SUPPORTED_MODES}
         # Tracks the most recent mode requested — used to skip stale auto-plays
         self._last_requested_mode: Optional[str] = None
+        self.game_music_enabled = False
         self._mode_request_revision = 0
         # Explicit requests survive activity changes, but never Away/Sleeping.
         self._manual_music_block_revision = 0
@@ -1034,6 +1035,8 @@ class MusicMapper:
             logger.debug("pregameday entry — silent build, no auto-play")
             return None
 
+        if mode == "gaming" and self.game_music_enabled:
+            return None  # Only the verified foreground soundtrack may start here.
         entry = self.pick_playlist(mode)
         if not entry or not entry.get("auto_play"):
             return None

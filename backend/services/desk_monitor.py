@@ -197,6 +197,13 @@ class DeskMonitor:
             game = _GAMES.get(foreground) if kind == "game" and isinstance(foreground, str) else None
             self._foreground = (revision, _category(kind, _FOREGROUND), game)
 
+    def foreground_game(self, revision: int) -> str | None:
+        """Return only the allowlisted game paired with this desktop observation."""
+        observed, kind, game = self._foreground
+        if type(revision) is int and revision > 0 and revision == observed and kind == "game":
+            return game
+        return None
+
     def begin(self, report):
         frame = report.desk_frame
         self.screen = ScreenSample(
