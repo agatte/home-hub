@@ -58,13 +58,12 @@ DEFAULT_WEIGHTS: dict[str, float] = {
     "rule_engine": 0.125,
 }
 
-# Floor applied by update_weights_from_accuracy: each lane keeps at least this
-# fraction of its DEFAULT_WEIGHTS value before re-normalization. The nightly
-# accuracy-based tuner otherwise starves the camera/audio_ml lanes — they vote
-# presence/ambient (correctly) rather than the dominant process mode, so their
-# raw mode-match accuracy is structurally low (~8-9%), which would drive process
-# toward ~0.62 and the other lanes toward zero, making fusion effectively
-# process-only. See digests/2026-05-25.md 15:45 ET fusion-lane audit.
+# The camera publishes the same Idle placeholder for presence and absence.
+# Reserve its configured share outside of mode-agreement tuning. Only these
+# explicit mode reporters can learn from comparisons with HomeHub's mode.
+MODE_ACCURACY_SOURCES = ("process", "audio_ml", "rule_engine")
+
+# Preserve the existing half-design floor before normalizing adaptive lanes.
 WEIGHT_FLOOR_FRACTION = 0.5
 
 AUTO_APPLY_THRESHOLD = 0.95
@@ -404,32 +403,35 @@ class ConfidenceFusion:
     def update_weights_from_accuracy(
         self, accuracy_by_source: dict[str, float],
     ) -> None:
-        """Update signal weights based on measured accuracy.
+        """Tune the shadow ensemble from agreement with the active mode.
 
-        Normalizes the provided accuracy values so weights sum to 1.0.
-        Sources not present in *accuracy_by_source* fall back to their
-        DEFAULT_WEIGHTS value.
-
-        Args:
-            accuracy_by_source: Mapping of source name to accuracy (0-1).
+        This is descriptive agreement, not independently labelled accuracy.
+        Keep the configured camera share fixed even when an old caller passes
+        camera statistics. Freshness, trust and nighttime decay still apply
+        separately at prediction time.
         """
-        raw: dict[str, float] = {}
-        for src in SIGNAL_SOURCES:
-            raw[src] = accuracy_by_source.get(src, DEFAULT_WEIGHTS[src])
-
+        measured = {
+            src: value for src, value in accuracy_by_source.items()
+            if src in MODE_ACCURACY_SOURCES
+            and type(value) in (int, float) and 0 <= value <= 1
+        }
+        if not measured:
+            return
+        raw = {src: measured.get(src, DEFAULT_WEIGHTS[src]) for src in MODE_ACCURACY_SOURCES}
         if sum(raw.values()) <= 0:
             logger.warning("All accuracy values zero — keeping current weights")
             return
 
-        # Floor each lane at half its design weight before normalizing, so a
-        # structurally-low-accuracy lane (camera/audio_ml measure presence, not
-        # mode) can't be starved toward zero by a high-accuracy process lane.
         floored = {
             src: max(val, DEFAULT_WEIGHTS[src] * WEIGHT_FLOOR_FRACTION)
             for src, val in raw.items()
         }
         total = sum(floored.values())
-        self._weights = {src: val / total for src, val in floored.items()}
+        budget = 1.0 - DEFAULT_WEIGHTS["camera"]
+        self._weights = {
+            **DEFAULT_WEIGHTS,
+            **{src: budget * val / total for src, val in floored.items()},
+        }
         logger.info(
             "Fusion weights updated: %s",
             {s: round(w, 3) for s, w in self._weights.items()},

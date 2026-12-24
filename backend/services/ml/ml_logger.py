@@ -17,6 +17,7 @@ from sqlalchemy import Integer, delete, func, select, update
 
 from backend.database import async_session
 from backend.models import ActivityEvent, MLDecision, MLMetric
+from backend.services.ml.confidence_fusion import MODE_ACCURACY_SOURCES
 from backend.services.ml.feature_builder import PREDICTABLE_MODES
 
 logger = logging.getLogger("home_hub.ml")
@@ -346,10 +347,10 @@ class MLDecisionLogger:
 
         Walks ``ml_decisions`` rows where ``decision_source='fusion'`` and
         ``factors`` contains a ``signal_details`` dict (added by the
-        automation engine at each fusion log site). For each signal source
-        (process / camera / audio_ml / rule_engine), computes how often that
-        source's per-decision mode vote matched the eventual ``actual_mode``.
-        Stale signals are excluded.
+        automation engine at each fusion log site). Compare fresh, trusted
+        mode votes against HomeHub's mode for that window. This measures
+        agreement, not independent ground truth. Never grade physical presence
+        against an activity label, even on historical rows.
 
         Returns ``{src: {"accuracy": float, "samples": int, "correct": int}}``
         — the richer shape needed for the ml_metrics dashboard. Sources with
@@ -376,12 +377,15 @@ class MLDecisionLogger:
                 if not factors or not isinstance(factors, dict):
                     continue
                 signal_details = factors.get("signal_details") or {}
-                for src, sig in signal_details.items():
+                if not isinstance(signal_details, dict):
+                    continue
+                for src in MODE_ACCURACY_SOURCES:
+                    sig = signal_details.get(src)
                     if not isinstance(sig, dict):
                         continue
                     vote_status = sig.get("vote_status")
                     if vote_status is not None:
-                        if vote_status not in {"agrees", "disagrees"}:
+                        if vote_status not in ("agrees", "disagrees"):
                             continue
                     elif sig.get("stale") or sig.get("untrusted"):
                         continue
@@ -442,6 +446,7 @@ class MLDecisionLogger:
             Number of rows written. ``0`` if the input is empty or on
             DB error.
         """
+        metrics = {src: row for src, row in metrics.items() if src in MODE_ACCURACY_SOURCES}
         if not metrics:
             return 0
         today = datetime.now(timezone.utc).date()
@@ -587,7 +592,7 @@ class MLDecisionLogger:
                         continue
                     vote_status = sig.get("vote_status")
                     if vote_status is not None:
-                        if vote_status not in {"agrees", "disagrees"}:
+                        if vote_status not in ("agrees", "disagrees"):
                             continue
                     elif sig.get("stale") or sig.get("untrusted"):
                         continue
