@@ -10,8 +10,9 @@ re-raised so ML logging never disrupts the automation loop.
 """
 
 import logging
+from collections import deque
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from sqlalchemy import Integer, delete, func, select, update
 
@@ -36,11 +37,21 @@ class MLDecisionLogger:
         # Populated by on_mode_change; prior mode + its start time.
         self._last_mode: Optional[str] = None
         self._last_transition_at: Optional[datetime] = None
+        # Only committed shadow forecasts observed by this logger before
+        # its first callback. Bound memory even if Idle lasts for days.
+        self._startup_shadow_ids: deque[int] = deque(maxlen=512)
+        self._forecast_exit_reader: Optional[Callable[[], Optional[tuple[datetime, datetime, str]]]] = None
         # SourceTrust registry — injected in bootstrap. When a decision's
         # source is untrusted at log time, the row is stamped quarantined so
         # it stays for forensics but drops out of training. None → fail-open
         # (every row trusted), so tests + minimal wiring keep logging.
         self._source_trust: Any = None
+
+    def set_forecast_exit_reader(
+        self, reader: Callable[[], Optional[tuple[datetime, datetime, str]]],
+    ) -> None:
+        """Bind the engine's direct Idle edge independently of callback order."""
+        self._forecast_exit_reader = reader
 
     def set_source_trust_registry(self, registry: Any) -> None:
         """Inject the SourceTrust registry (called from bootstrap)."""
@@ -71,6 +82,9 @@ class MLDecisionLogger:
         Returns:
             The decision row ID, or None on failure.
         """
+        # SQLAlchemy's default runs at flush, which can cross several
+        # transitions. Bind a forecast to the interval that produced it.
+        forecast_at = datetime.now(timezone.utc) if decision_source == "ml" else None
         # Quarantine gate: if the originating source is currently untrusted
         # (SourceTrust verdict), stamp the row so it stays for forensics but
         # is excluded from every learner's training set. Fail-open — an
@@ -98,9 +112,17 @@ class MLDecisionLogger:
                     applied=applied,
                     quarantined=quarantined,
                 )
+                if forecast_at is not None:
+                    decision.timestamp = forecast_at
                 session.add(decision)
                 await session.commit()
                 await session.refresh(decision)
+                if (
+                    self._last_mode is None and decision_source == "ml"
+                    and not applied and not quarantined and isinstance(factors, dict)
+                    and factors.get("idle_shadow") is True
+                ):
+                    self._startup_shadow_ids.append(decision.id)
 
                 if broadcast:
                     await self._ws_manager.broadcast(
@@ -193,9 +215,10 @@ class MLDecisionLogger:
             return 0
 
     async def backfill_predictor_actual_range(
-        self, new_mode: str, since: Optional[datetime],
+        self, new_mode: str, since: Optional[datetime], *,
+        until: Optional[datetime] = None, startup_ids: Optional[tuple[int, ...]] = None,
     ) -> int:
-        """Tag predictor rows in [since, now] with the mode being entered.
+        """Tag predictor rows in [since, until) with the mode being entered.
 
         The behavioral predictor is gated to log only when the engine's
         current mode is ``idle`` (see ``automation_engine.py:~2124``).
@@ -212,20 +235,20 @@ class MLDecisionLogger:
         Returns the number of rows updated (0 on error or empty window).
         """
         try:
-            now = datetime.now(timezone.utc)
+            now = until or datetime.now(timezone.utc)
             cap_cutoff = now - timedelta(hours=self._BACKFILL_MAX_HOURS)
             effective_since = max(since, cap_cutoff) if since else cap_cutoff
 
+            statement = update(MLDecision).where(
+                MLDecision.decision_source == "ml",
+                MLDecision.actual_mode.is_(None),
+                MLDecision.timestamp >= effective_since,
+                MLDecision.timestamp < now,
+            )
+            if startup_ids is not None:
+                statement = statement.where(MLDecision.id.in_(startup_ids))
             async with async_session() as session:
-                result = await session.execute(
-                    update(MLDecision)
-                    .where(
-                        MLDecision.decision_source == "ml",
-                        MLDecision.actual_mode.is_(None),
-                        MLDecision.timestamp >= effective_since,
-                    )
-                    .values(actual_mode=new_mode)
-                )
+                result = await session.execute(statement.values(actual_mode=new_mode))
                 await session.commit()
                 return result.rowcount or 0
         except Exception as exc:
@@ -255,21 +278,30 @@ class MLDecisionLogger:
            (sleeping, retired modes) so predictor rows stay NULL rather
            than getting a meaningless tag.
 
-        The first call after startup has no previous mode to backfill —
-        it just records state.
+        Before the first callback only this session's explicit Idle
+        shadow forecasts can qualify. Never infer a previous mode for
+        ordinary lanes or include forecasts from an earlier process.
         """
         now = datetime.now(timezone.utc)
-        if self._last_mode is not None:
-            await self.backfill_actual_range(
-                self._last_mode, self._last_transition_at,
-                exclude_sources=("ml",),
-            )
-            if self._last_mode == "idle" and new_mode in PREDICTABLE_MODES:
-                await self.backfill_predictor_actual_range(
-                    new_mode, self._last_transition_at,
-                )
+        previous, since = self._last_mode, self._last_transition_at
+        edge = self._forecast_exit_reader() if self._forecast_exit_reader else None
+        startup_ids = tuple(self._startup_shadow_ids)
+        self._startup_shadow_ids.clear()
         self._last_mode = new_mode
         self._last_transition_at = now
+        if previous is not None:
+            await self.backfill_actual_range(previous, since, exclude_sources=("ml",))
+        if new_mode in PREDICTABLE_MODES:
+            if self._forecast_exit_reader is not None:
+                if edge is None or edge[2] != new_mode:
+                    return
+                since, now, _ = edge
+            if previous == "idle":
+                await self.backfill_predictor_actual_range(new_mode, since, until=now)
+            elif previous is None and startup_ids and edge is not None:
+                await self.backfill_predictor_actual_range(
+                    new_mode, since, until=now, startup_ids=startup_ids,
+                )
 
     async def get_recent(self, limit: int = 10) -> list[dict]:
         """Return recent decisions for the API."""
