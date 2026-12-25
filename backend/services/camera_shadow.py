@@ -120,6 +120,9 @@ class InMemoryShadowResultSink:
 
     results: list[ShadowResult] = field(default_factory=list)
 
+    def prepare(self, result: ShadowResult) -> None:
+        """Optional in-memory preparation outside the commit lock. Never publish here."""
+
     def accept(self, result: ShadowResult) -> None:
         self.results.append(result)
 
@@ -206,6 +209,7 @@ def _worker_main(adapters: tuple[ShadowModelAdapter, ...], commands: Any, result
         if command[0] == "stop":
             return
         _, job_id, adapter_index, frame, metadata, expires_at, dispatched_at = command
+        command = None  # Do not retain the frame tuple across the next blocking get.
         if time.monotonic() >= expires_at:
             frame = None
             results.put(("expired", job_id, adapter_index))
@@ -247,6 +251,7 @@ class ShadowCoordinator:
             raise ValueError("timeouts must be positive and at most three seconds")
         self._adapters = tuple(adapters)
         self._sink = sink
+        self._batch = threading.local()
         self._mp_context = mp.get_context("spawn")  # never inherit camera FDs via fork
         self._run_id = run_id or f"camera-shadow-{uuid.uuid4().hex}"
         self._adapter_timeout_s = adapter_timeout_s
@@ -295,7 +300,28 @@ class ShadowCoordinator:
         with self._lock:
             return self._generation
 
-    def submit(self, frame: Any, *, captured_at: datetime, width: int, height: int) -> bool:
+    def capture_ticket(self) -> int | None:
+        """Never delay an authoritative read for optional processing."""
+        if not self._adapters or not self._lock.acquire(blocking=False):
+            return None
+        try:
+            return None if self._stopped or self._sleeping else self._generation
+        finally:
+            self._lock.release()
+
+    def invalidate_capture(self) -> None:
+        """Retire an old camera handle without waking a sleeping coordinator."""
+        with self._lock:
+            self._generation += 1
+            self._pending = None
+            self._drop_notices.clear()
+            self._active_adapter = None
+            self._terminate_worker_locked()
+        self._wake.set()
+
+    def submit(self, frame: Any, *, captured_at: datetime, width: int, height: int,
+               expected_generation: int | None = None,
+               captured_monotonic: float | None = None) -> bool:
         """Non-blocking latest-frame-wins offer from CameraService."""
         if not self._adapters or self._stopped or self._sleeping:
             return False
@@ -305,13 +331,23 @@ class ShadowCoordinator:
         try:
             if self._stopped or self._sleeping:
                 return False
+            if expected_generation is not None and expected_generation != self._generation:
+                return False
+            # An append-only disk sink cannot revoke an in-flight write.
+            if not isinstance(self._sink, InMemoryShadowResultSink):
+                self.shadow_errors += 1
+                return False
+            now = time.monotonic()
+            started = now if captured_monotonic is None else captured_monotonic
+            if not 0 <= now - started < self._max_frame_lifetime_s:
+                return False
             self._frame_seq += 1
             metadata = ShadowFrameMetadata(self._run_id, self._frame_seq, captured_at, width, height)
             if self._pending is not None:
                 self._drop_notices.append((self._pending[1], self._pending[2]))
                 self._pending = None
                 self.shadow_drops += 1
-            self._pending = (frame, metadata, self._generation, time.monotonic())
+            self._pending = (frame, metadata, self._generation, started)
             if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(target=self._run, name="camera-shadow", daemon=True)
                 self._thread.start()
@@ -383,16 +419,23 @@ class ShadowCoordinator:
                     return
                 drop_notices = tuple(self._drop_notices)
                 self._drop_notices.clear()
-                pending, self._pending = self._pending, None
             for drop_notice in drop_notices:
                 self._emit(self._drop_result(drop_notice[0]), drop_notice[1])
+            with self._lock:
+                pending, self._pending = self._pending, None
             if pending is None:
                 continue
             frame, metadata, generation, captured_monotonic = pending
+            pending = None
+            batch = self._batch.results = []
             try:
                 self._process_frame(frame, metadata, generation, captured_monotonic)
             finally:
                 frame = None
+                del self._batch.results
+            for result, owner in batch:
+                self._emit(result, owner)
+            batch.clear()
 
     def _process_frame(self, frame: Any, metadata: ShadowFrameMetadata, generation: int, captured_monotonic: float) -> None:
         expires_at = captured_monotonic + self._max_frame_lifetime_s
@@ -567,7 +610,19 @@ class ShadowCoordinator:
     def _emit(self, result: ShadowResult, generation: int) -> None:
         if not self._valid_generation(generation):
             return
+        batch = getattr(self._batch, "results", None)
+        if batch is not None:
+            batch.append((result, generation))
+            return
+        if not isinstance(self._sink, InMemoryShadowResultSink):
+            self.shadow_errors += 1
+            return
         try:
-            self._sink.accept(result)
+            self._sink.prepare(result)
+            target = self._sink.results
+            # No overridable callback or I/O in the commit section.
+            with self._lock:
+                if not self._stopped and not self._sleeping and self._generation == generation:
+                    list.append(target, result)
         except Exception:
             self.shadow_errors += 1
