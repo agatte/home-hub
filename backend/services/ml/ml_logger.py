@@ -289,14 +289,21 @@ class MLDecisionLogger:
         self._startup_shadow_ids.clear()
         self._last_mode = new_mode
         self._last_transition_at = now
-        if previous is not None:
+        # A physical Desk release can enter Idle without notifying listeners.
+        # Never stamp the pre-release activity across the intervening Idle.
+        missed_idle = (
+            previous not in (None, "idle") and since is not None
+            and edge is not None and edge[2] == new_mode
+            and since <= edge[0] < edge[1] <= now
+        )
+        if previous is not None and not missed_idle:
             await self.backfill_actual_range(previous, since, exclude_sources=("ml",))
         if new_mode in PREDICTABLE_MODES:
             if self._forecast_exit_reader is not None:
                 if edge is None or edge[2] != new_mode:
                     return
                 since, now, _ = edge
-            if previous == "idle":
+            if previous == "idle" or missed_idle:
                 await self.backfill_predictor_actual_range(new_mode, since, until=now)
             elif previous is None and startup_ids and edge is not None:
                 await self.backfill_predictor_actual_range(

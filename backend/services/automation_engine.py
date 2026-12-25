@@ -3516,6 +3516,7 @@ class AutomationEngine:
             return False
         if new_mode not in {"idle", "working", "gaming", "watching", "social"}:
             return False
+        previous_mode = self.current_mode
         LightingSemanticField.advance_owner_revision(self)
         now = self._now()
         self._current_mode = new_mode
@@ -3552,6 +3553,17 @@ class AutomationEngine:
             logger.exception("Physical Desk Activity handoff apply failed")
         if self._mode_transition_is_current(new_mode, revision):
             await self._broadcast_mode()
+            # Preserve the predecessor as well as the release. A change of
+            # source alone is not a mode transition. Never replay callbacks.
+            if (
+                self._event_logger and previous_mode != new_mode
+                and self._mode_transition_is_current(new_mode, revision)
+            ):
+                await self._event_logger.log_mode_change(
+                    mode=new_mode, previous_mode=previous_mode,
+                    source="time" if released else "process", enrich=False,
+                    occurred_at=self._forecast_idle_since if released else now.astimezone(timezone.utc),
+                )
         return True
 
     async def notify_presence_observation(self, reading: Any) -> None:
@@ -5176,6 +5188,11 @@ class AutomationEngine:
                     return
                 await self._broadcast_mode()
                 await self._dispatch_mode_change_if_current("idle", clear_revision)
+                if self._event_logger and self._mode_transition_is_current("idle", clear_revision):
+                    await self._event_logger.log_mode_change(
+                        mode="idle", previous_mode="sleeping", source="user_auto", enrich=False,
+                        occurred_at=self._forecast_idle_since,
+                    )
                 return
 
             # Non-explicit clears keep the historical safety contract: the

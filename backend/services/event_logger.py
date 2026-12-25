@@ -167,9 +167,12 @@ class EventLogger:
         mode: str,
         previous_mode: Optional[str],
         source: str,
+        *,
+        enrich: bool = True,
+        occurred_at: Optional[datetime] = None,
     ) -> None:
         """
-        Record a mode transition.
+        Record a mode transition. History-only transitions skip sensor lookups.
 
         Also backfills duration_seconds on the previous event by computing
         the elapsed time since it was written. The `captured_now` is frozen
@@ -181,9 +184,10 @@ class EventLogger:
         at call time so retries log the context as it was during the transition,
         not as it is at retry time.
         """
-        captured_now = datetime.now(timezone.utc)
-        zone, posture, lux = self._snapshot_camera_state()
-        audio_class = await self._lookup_recent_audio_class()
+        # Owner validation may finish after a forecast was already made.
+        captured_now = occurred_at or datetime.now(timezone.utc)
+        zone, posture, lux = self._snapshot_camera_state() if enrich else (None, None, None)
+        audio_class = await self._lookup_recent_audio_class() if enrich else None
 
         async def _write(session) -> None:
             # Backfill duration on the most recent prior undurated event.
@@ -205,6 +209,9 @@ class EventLogger:
                     prev_ts = datetime.fromisoformat(str(prev_ts))
                 if prev_ts.tzinfo is None:
                     prev_ts = prev_ts.replace(tzinfo=timezone.utc)
+                if occurred_at is not None and prev_ts >= captured_now:
+                    # An older delayed observation cannot close a newer row.
+                    return
                 elapsed = int((captured_now - prev_ts).total_seconds())
                 await session.execute(
                     update(ActivityEvent)
