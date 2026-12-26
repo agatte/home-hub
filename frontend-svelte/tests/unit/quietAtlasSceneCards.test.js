@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { sceneCards, scenePalette, sceneCardBackground, sceneTemperatureColor, sceneBackgroundForId } from '../../src/lib/quietAtlas/sceneCards.js'
 
