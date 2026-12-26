@@ -222,6 +222,76 @@ it('keeps only historical freshness while hidden or after an invalid read, even 
   expect(apiPost).not.toHaveBeenCalled()
 })
 
+it('suspends hidden index checks, then refreshes on Overview, Back and resize without resetting controls', async () => {
+  vi.useFakeTimers()
+  const narrow = Object.assign(new EventTarget(), { matches: true })
+  const off = vi.spyOn(narrow, 'removeEventListener')
+  vi.stubGlobal('matchMedia', vi.fn(() => narrow))
+  const { rerender, unmount } = render(OverviewSection, { indexView: true })
+  await vi.advanceTimersByTimeAsync(300000)
+  expect(fetch).not.toHaveBeenCalled()
+  expect(matchMedia).toHaveBeenCalledWith('(max-width: 1120px)')
+
+  // Opening just before the old tick should start a fresh 30-second cadence.
+  await vi.advanceTimersByTimeAsync(29999)
+  await rerender({ indexView: false })
+  expect(fetch).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  const action = Promise.withResolvers()
+  vi.mocked(apiPost).mockReturnValueOnce(action.promise)
+  await fireEvent.click(screen.getByText('Diagnostics'))
+  const test = screen.getByRole('button', { name: 'Test TTS' })
+  await fireEvent.click(test)
+
+  const late = Promise.withResolvers()
+  vi.mocked(fetch).mockReturnValueOnce(late.promise)
+  await vi.advanceTimersByTimeAsync(29999)
+  expect(fetch).toHaveBeenCalledTimes(2)
+  const signal = vi.mocked(fetch).mock.lastCall?.[1]?.signal
+  await rerender({ indexView: true })
+  expect(signal?.aborted).toBe(true)
+  expect(connectionRow('Hue Bridge').getByText('Unknown')).toBeInTheDocument()
+  await vi.advanceTimersByTimeAsync(30000)
+  expect(fetch).toHaveBeenCalledTimes(2)
+
+  narrow.matches = false
+  narrow.dispatchEvent(new Event('change'))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(fetch).toHaveBeenCalledTimes(3)
+  late.resolve(new Response(JSON.stringify({ status: 'degraded' })))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(connectionRow('Server').getByText('Reachable')).toBeInTheDocument()
+  expect(test).toBeDisabled()
+  action.resolve({})
+  await vi.advanceTimersByTimeAsync(0)
+  expect(screen.getByText('TTS sent to Sonos')).toBeInTheDocument()
+  expect(apiPost).toHaveBeenCalledTimes(1)
+
+  narrow.matches = true
+  narrow.dispatchEvent(new Event('change'))
+  await vi.advanceTimersByTimeAsync(30000)
+  expect(fetch).toHaveBeenCalledTimes(3)
+  unmount()
+  expect(off).toHaveBeenCalledWith('change', expect.any(Function))
+})
+
+it.each([
+  { support: 'missing', media: undefined },
+  { support: 'partial', media: () => ({ matches: true }) },
+])('keeps index polling with $support matchMedia support and respects hidden tabs', async ({ media }) => {
+  vi.useFakeTimers()
+  vi.stubGlobal('matchMedia', media)
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  render(OverviewSection, { indexView: true })
+  await vi.advanceTimersByTimeAsync(300000)
+  expect(fetch).toHaveBeenCalledTimes(11)
+  visibility.mockReturnValue('hidden')
+  await fireEvent(document, new Event('visibilitychange'))
+  await vi.advanceTimersByTimeAsync(30000)
+  expect(fetch).toHaveBeenCalledTimes(11)
+})
+
 it('aborts a pending health read when the section is unmounted', async () => {
   vi.mocked(fetch).mockImplementation(() => new Promise(() => {}))
   const { unmount } = render(OverviewSection)
