@@ -11,7 +11,6 @@ import pytest
 from backend.config import settings
 from backend.services.camera_service import CameraService
 from backend.services.camera_shadow import ShadowFrameMetadata
-from backend.services.camera_shadow_capture import JsonlShadowResultSink
 from backend.services.camera_shadow_yolo import (
     MODEL_OUTPUT_COLUMNS,
     MODEL_OUTPUT_ROWS,
@@ -41,18 +40,16 @@ def test_yolo_registration_is_still_gated_by_bakeoff(monkeypatch):
     assert service._shadow_coordinator is None
 
 
-def test_yolo_registration_is_lazy_and_import_safe(monkeypatch, tmp_path):
+def test_legacy_recording_flags_stay_inactive(monkeypatch):
     monkeypatch.setattr(settings, "CAMERA_SHADOW_BAKEOFF_ENABLED", True)
     monkeypatch.setattr(settings, "CAMERA_SHADOW_YOLO_ENABLED", True)
     monkeypatch.setattr(settings, "CAMERA_SHADOW_YOLO_MODEL_PATH", "C:/models/yolo26")
     monkeypatch.setattr(settings, "CAMERA_SHADOW_CAPTURE_LABEL", "unit-test")
-    monkeypatch.setattr(settings, "CAMERA_SHADOW_CAPTURE_DIR", str(tmp_path))
+    monkeypatch.setattr(settings, "CAMERA_SHADOW_CAPTURE_DIR", "unused")
     service = CameraService(object(), object())
     coordinator = service._shadow_coordinator
     assert coordinator is not None
-    assert len(coordinator._adapters) == 1
-    assert isinstance(coordinator._adapters[0], Yolo26OpenVinoPoseAdapter)
-    assert isinstance(coordinator._sink, JsonlShadowResultSink)
+    assert coordinator._adapters == ()
     assert not coordinator.worker_alive
 
 

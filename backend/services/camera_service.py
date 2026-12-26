@@ -30,6 +30,7 @@ import inspect
 import logging
 import os
 import signal
+import time
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -336,45 +337,11 @@ class CameraService:
         self._ml_logger = ml_logger
         self._shadow_coordinator = shadow_coordinator
         if self._shadow_coordinator is None and settings.CAMERA_SHADOW_BAKEOFF_ENABLED:
-            shadow_adapters = []
-            if settings.CAMERA_SHADOW_YOLO_ENABLED:
-                model_path = settings.CAMERA_SHADOW_YOLO_MODEL_PATH.strip()
-                if model_path:
-                    from backend.services.camera_shadow_yolo import Yolo26OpenVinoPoseAdapter
-                    shadow_adapters.append(Yolo26OpenVinoPoseAdapter(
-                        model_path,
-                        person_confidence_threshold=settings.CAMERA_SHADOW_YOLO_PERSON_CONFIDENCE,
-                        keypoint_confidence_threshold=settings.CAMERA_SHADOW_YOLO_KEYPOINT_CONFIDENCE,
-                    ))
-                else:
-                    logger.warning(
-                        "camera shadow YOLO enabled without a model path; challenger disabled"
-                    )
-            shadow_sink = InMemoryShadowResultSink()
-            if shadow_adapters:
-                capture_label = settings.CAMERA_SHADOW_CAPTURE_LABEL.strip()
-                if not capture_label:
-                    logger.warning(
-                        "camera shadow challenger configured without a capture label; challenger disabled"
-                    )
-                    shadow_adapters = []
-                else:
-                    try:
-                        from backend.services.camera_shadow_capture import JsonlShadowResultSink
-                        shadow_sink = JsonlShadowResultSink(
-                            label=capture_label,
-                            output_dir=settings.CAMERA_SHADOW_CAPTURE_DIR,
-                            max_records=settings.CAMERA_SHADOW_CAPTURE_MAX_RECORDS,
-                        )
-                        logger.info("camera shadow capture enabled: %s", shadow_sink.path)
-                    except Exception:
-                        logger.exception(
-                            "camera shadow capture sink failed; challenger disabled"
-                        )
-                        shadow_adapters = []
-                        shadow_sink = InMemoryShadowResultSink()
+            # #402: the append-only recorder cannot revoke an in-flight write.
+            # Do not construct a file, model or worker even if legacy flags are set.
+            logger.warning("Optional camera recording unavailable pending privacy review")
             self._shadow_coordinator = ShadowCoordinator(
-                adapters=shadow_adapters, sink=shadow_sink,
+                adapters=[], sink=InMemoryShadowResultSink(),
             )
 
         self._yolo_authority_enabled = bool(
@@ -1460,6 +1427,18 @@ class CameraService:
             return work(*args)
         return None
 
+    def _shadow_lifecycle(self, operation) -> None:
+        """An optional worker failure cannot prevent primary camera cleanup."""
+        try:
+            operation()
+        except Exception:
+            logger.error("Optional camera analysis failed during lifecycle change")
+            shadow, self._shadow_coordinator = self._shadow_coordinator, None
+            try:
+                shadow.stop(timeout_s=0)
+            except Exception:
+                logger.error("Optional camera worker termination unconfirmed")
+
     async def _replace_capture(self) -> bool:
         """Only the newest open in the current awake period may install a handle."""
         if self._paused or self._closed or self._sleeping():
@@ -1467,6 +1446,8 @@ class CameraService:
         self._capture_revision += 1
         revision = self._capture_revision
         old, self._cap = self._cap, None
+        if self._shadow_coordinator is not None and old is not None:
+            self._shadow_lifecycle(self._shadow_coordinator.invalidate_capture)
         if old is None:
             cap = await self._open_capture_async()
         else:
@@ -2321,6 +2302,13 @@ class CameraService:
         """
         import cv2
 
+        shadow = self._shadow_coordinator
+        ticket = None
+        if shadow is not None:
+            try:
+                ticket = shadow.capture_ticket()
+            except Exception:
+                logger.debug("Optional camera ticket unavailable")
         cap, revision = self._cap, self._capture_revision
         with self._cap_lock:
             if cap is None or cap is not self._cap or not cap.isOpened():
@@ -2330,6 +2318,7 @@ class CameraService:
             return None
         if not ret or frame is None:
             return None
+        captured_tick = time.monotonic()
         captured_at = datetime.now(timezone.utc)
 
         try:
@@ -2341,12 +2330,13 @@ class CameraService:
                 frame = cv2.resize(frame, (FRAME_WIDTH, FRAME_HEIGHT))
 
             # Shadow challengers observe this exact authoritative frame.
-            shadow = self._shadow_coordinator
-            if shadow is not None:
+            if (ticket is not None and shadow is self._shadow_coordinator
+                    and cap is self._cap and not self._open_invalid(revision)):
                 try:
                     frame_h, frame_w = frame.shape[:2]
                     shadow.submit(
                         frame, captured_at=captured_at, width=frame_w, height=frame_h,
+                        expected_generation=ticket, captured_monotonic=captured_tick,
                     )
                 except Exception:
                     logger.debug("camera shadow submit failed", exc_info=True)
@@ -2780,7 +2770,7 @@ class CameraService:
                 old, self._cap = self._cap, None
                 try:
                     if self._shadow_coordinator is not None:
-                        self._shadow_coordinator.on_sleeping()
+                        self._shadow_lifecycle(self._shadow_coordinator.on_sleeping)
                     if self._heartbeat is not None:
                         self._heartbeat.deregister("camera")
                     if self._source_trust is not None:
@@ -2795,7 +2785,7 @@ class CameraService:
                 if not self._enabled:
                     return
                 if self._shadow_coordinator is not None:
-                    self._shadow_coordinator.on_resume()
+                    self._shadow_lifecycle(self._shadow_coordinator.on_resume)
                 if self._heartbeat is not None:
                     self._heartbeat.register("camera", float(POLL_INTERVAL))
                 self._register_camera_sanity()
@@ -2822,7 +2812,7 @@ class CameraService:
         self._capture_revision += 1
         self._enabled = False
         if self._shadow_coordinator is not None:
-            self._shadow_coordinator.stop()
+            self._shadow_lifecycle(self._shadow_coordinator.stop)
         if self._heartbeat is not None:
             self._heartbeat.deregister("camera")
         if self._source_trust is not None:

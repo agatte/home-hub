@@ -174,6 +174,26 @@ feeds `PresenceFusion` directly, while the off-host camera observation API is
 scoped to the Windows `desktop` source. That migration work is now deferred,
 not part of the accepted current-hardware solution.
 
+### Optional camera analysis cutoff (#402, local candidate)
+
+Keep optional recording disabled, including when legacy capture flags are set.
+The camera path must not open a capture file. Direct offline writer tests
+do not qualify a disk sink for camera use. The independent presence detector
+and its Sleep and wake controls remain separate.
+
+For synthetic in-memory analysis, pin the owner before capture. Discard
+expired offers and invalidate pending work on handle replacement, Sleep or
+stop. Wake cannot restore old work. Prepare derived results without holding
+the camera or publication lock. Only the final in-memory append under the
+same lock as generation revocation commits a result. An earlier check does
+not authorize a later file write. Release frame references before preparing
+results and before waiting for the next worker command.
+
+Cancellation prevents delivery. A blocked native operation may still hold
+its input until it returns. Require independent lifetime and disk review,
+isolated Linux checks and operator-present hardware verification before
+enabling optional recording.
+
 ### Autonomy, trust, and interaction
 
 **SHIPPED/CURRENT.** Committed code contains confidence fusion, fixed

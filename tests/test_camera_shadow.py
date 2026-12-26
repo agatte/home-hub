@@ -316,8 +316,8 @@ def test_stop_clears_pending_and_leaves_no_live_worker():
 
 
 def test_sink_failure_cannot_escape_or_create_authority_path():
-    class FailingSink:
-        def accept(self, result: ShadowResult) -> None:
+    class FailingSink(InMemoryShadowResultSink):
+        def prepare(self, result: ShadowResult) -> None:
             raise RuntimeError("intentional sink failure")
 
     coordinator = ShadowCoordinator([FakeDeterministicAdapter()], FailingSink())
