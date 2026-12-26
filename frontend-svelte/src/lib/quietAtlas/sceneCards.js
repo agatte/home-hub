@@ -64,6 +64,9 @@ export function sceneCards(input, filters = {}) {
     const existing = cards.get(key)
     if (existing) {
       existing.variants.push(variant)
+    } else if (scene.source === 'bridge') {
+      // Native Hue cards always stay neutral, so no getter needs to retain the raw row.
+      cards.set(key, { ...scene, key, palette: [], variants: [variant] })
     } else {
       // The browser shows 12 cards at a time. Compute each palette on first display.
       /** @type {string[] | undefined} */

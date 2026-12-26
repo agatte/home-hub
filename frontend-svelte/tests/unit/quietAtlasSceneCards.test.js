@@ -26,8 +26,10 @@ describe('Scene library presentation', () => {
     expect(sceneBackgroundForId([preset], 'unknown')).toBe('')
   })
   it('groups Hue duplicate names but retains each independent target ID', () => {
-    const cards = sceneCards([preset, hue('scene-a', 'group-a'), hue('scene-b', 'group-b')])
+    const first = { ...hue('scene-a', 'group-a'), lights: preset.lights }
+    const cards = sceneCards([preset, first, hue('scene-b', 'group-b')])
     expect(cards).toHaveLength(2)
+    expect(Object.getOwnPropertyDescriptor(cards[1], 'palette')?.value).toEqual([])
     expect(cards[1].variants.map(v => v.id)).toEqual(['scene-a', 'scene-b'])
     expect(cards[1].variants[0].label).not.toEqual(cards[1].variants[1].label)
     expect(sceneCards([preset, hue('scene-a', 'group-a')], { search: 'Ocean', category: 'bridge' })).toHaveLength(1)
