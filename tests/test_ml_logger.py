@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncResult
 
 from backend.models import ActivityEvent, MLDecision, MLMetric
 from backend.services.ml.ml_logger import MLDecisionLogger
@@ -489,6 +490,68 @@ class TestComputeAccuracyBySource:
         result = await logger.compute_accuracy_by_source(days=14)
         assert result["process"] == pytest.approx(1.0)
         assert "camera" not in result
+
+
+@pytest.mark.asyncio
+class TestFusionHistory:
+    @pytest.fixture
+    async def history(self, ml_db):
+        now = datetime.now(timezone.utc)
+        row = dict(
+            timestamp=now, predicted_mode="working", actual_mode="working",
+            applied=False, decision_source="fusion", quarantined=False,
+            factors={"signal_details": {
+                "process": {"mode": "working", "vote_status": "agrees"},
+                "rule_engine": {"mode": "relax", "stale": False},
+            }},
+        )
+        async with ml_db() as session:
+            await session.execute(MLDecision.__table__.insert(), [
+                *([row] * 256),
+                dict(row, actual_mode="relax"),
+                dict(row, actual_mode=None),
+                dict(row, timestamp=now - timedelta(days=15)),
+                dict(row, quarantined=True),
+                dict(row, decision_source="ml"),
+            ])
+            await session.commit()
+
+    async def test_accumulates_all_batches_and_filters_the_same_rows(self, logger, history):
+        assert await logger.compute_per_source_metrics() == {
+            "process": {"samples": 257, "correct": 256, "accuracy": 256 / 257},
+            "rule_engine": {"samples": 257, "correct": 1, "accuracy": 1 / 257},
+        }
+        assert await logger.compare_strategies() == {
+            "fusion": {"total": 257, "correct": 256, "accuracy": 256 / 257},
+            "process": {"total": 257, "correct": 256, "accuracy": 256 / 257},
+            "rule_engine": {"total": 257, "correct": 1, "accuracy": 1 / 257},
+        }
+
+    @pytest.mark.parametrize("method", ["compute_per_source_metrics", "compare_strategies"])
+    async def test_interrupted_read_closes_stream_and_discards_counts(
+        self, logger, history, ml_db, monkeypatch, method,
+    ):
+        session = ml_db()
+        monkeypatch.setattr("backend.services.ml.ml_logger.async_session", lambda: session)
+        partitions = AsyncResult.partitions
+        streams = []
+
+        async def interrupt(result, *args, **kwargs):
+            async for rows in partitions(result, *args, **kwargs):
+                streams.append((result, len(rows)))
+                yield rows
+                raise ConnectionError("interrupted after the first batch")
+
+        monkeypatch.setattr(AsyncResult, "partitions", interrupt)
+        if method == "compute_per_source_metrics":
+            assert await logger.compute_per_source_metrics() == {}
+        else:
+            with pytest.raises(ConnectionError, match="interrupted"):
+                await logger.compare_strategies()
+        (stream, size), = streams
+        assert 0 < size < 257
+        assert stream.closed
+        assert not session.in_transaction()
 
 
 @pytest.mark.asyncio

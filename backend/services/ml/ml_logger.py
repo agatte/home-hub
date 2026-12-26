@@ -11,6 +11,7 @@ re-raised so ML logging never disrupts the automation loop.
 
 import logging
 from collections import deque
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
@@ -22,6 +23,28 @@ from backend.services.ml.confidence_fusion import MODE_ACCURACY_SOURCES
 from backend.services.ml.feature_builder import PREDICTABLE_MODES
 
 logger = logging.getLogger("home_hub.ml")
+
+
+@asynccontextmanager
+async def _fusion_batches(cutoff: datetime, *columns):
+    """Keep a single read snapshot without retaining weeks of decoded JSON."""
+    batch_size = 64
+    query = (
+        select(*columns)
+        .where(
+            MLDecision.decision_source == "fusion",
+            MLDecision.actual_mode.isnot(None),
+            MLDecision.quarantined.is_(False),
+            MLDecision.timestamp >= cutoff,
+        )
+        .execution_options(yield_per=batch_size)
+    )
+    async with async_session() as session:
+        result = await session.stream(query)
+        try:
+            yield result.partitions(batch_size)
+        finally:
+            await result.close()
 
 
 class MLDecisionLogger:
@@ -398,42 +421,34 @@ class MLDecisionLogger:
         """
         try:
             cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-            async with async_session() as session:
-                result = await session.execute(
-                    select(MLDecision.factors, MLDecision.actual_mode)
-                    .where(
-                        MLDecision.decision_source == "fusion",
-                        MLDecision.actual_mode.isnot(None),
-                        MLDecision.quarantined.is_(False),
-                        MLDecision.timestamp >= cutoff,
-                    )
-                )
-                rows = result.all()
-
             totals: dict[str, int] = {}
             correct: dict[str, int] = {}
-            for factors, actual in rows:
-                if not factors or not isinstance(factors, dict):
-                    continue
-                signal_details = factors.get("signal_details") or {}
-                if not isinstance(signal_details, dict):
-                    continue
-                for src in MODE_ACCURACY_SOURCES:
-                    sig = signal_details.get(src)
-                    if not isinstance(sig, dict):
-                        continue
-                    vote_status = sig.get("vote_status")
-                    if vote_status is not None:
-                        if vote_status not in ("agrees", "disagrees"):
+            async with _fusion_batches(
+                cutoff, MLDecision.factors, MLDecision.actual_mode,
+            ) as batches:
+                async for rows in batches:
+                    for factors, actual in rows:
+                        if not factors or not isinstance(factors, dict):
                             continue
-                    elif sig.get("stale") or sig.get("untrusted"):
-                        continue
-                    mode = sig.get("mode")
-                    if not mode:
-                        continue
-                    totals[src] = totals.get(src, 0) + 1
-                    if mode == actual:
-                        correct[src] = correct.get(src, 0) + 1
+                        signal_details = factors.get("signal_details") or {}
+                        if not isinstance(signal_details, dict):
+                            continue
+                        for src in MODE_ACCURACY_SOURCES:
+                            sig = signal_details.get(src)
+                            if not isinstance(sig, dict):
+                                continue
+                            vote_status = sig.get("vote_status")
+                            if vote_status is not None:
+                                if vote_status not in ("agrees", "disagrees"):
+                                    continue
+                            elif sig.get("stale") or sig.get("untrusted"):
+                                continue
+                            mode = sig.get("mode")
+                            if not mode:
+                                continue
+                            totals[src] = totals.get(src, 0) + 1
+                            if mode == actual:
+                                correct[src] = correct.get(src, 0) + 1
 
             return {
                 src: {
@@ -595,52 +610,40 @@ class MLDecisionLogger:
         """
         try:
             cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-            async with async_session() as session:
-                result = await session.execute(
-                    select(
-                        MLDecision.predicted_mode,
-                        MLDecision.actual_mode,
-                        MLDecision.factors,
-                    )
-                    .where(
-                        MLDecision.decision_source == "fusion",
-                        MLDecision.actual_mode.isnot(None),
-                        MLDecision.quarantined.is_(False),
-                        MLDecision.timestamp >= cutoff,
-                    )
-                )
-                rows = result.all()
-
             strategies = ("fusion", "rule_engine", "process")
             totals = {s: 0 for s in strategies}
             correct = {s: 0 for s in strategies}
 
-            for predicted, actual, factors in rows:
-                # fusion: compare the decision's chosen mode to actual.
-                totals["fusion"] += 1
-                if predicted == actual:
-                    correct["fusion"] += 1
+            async with _fusion_batches(
+                cutoff, MLDecision.predicted_mode, MLDecision.actual_mode, MLDecision.factors,
+            ) as batches:
+                async for rows in batches:
+                    for predicted, actual, factors in rows:
+                        # fusion: compare the decision's chosen mode to actual.
+                        totals["fusion"] += 1
+                        if predicted == actual:
+                            correct["fusion"] += 1
 
-                if not factors or not isinstance(factors, dict):
-                    continue
-                signal_details = factors.get("signal_details") or {}
-
-                for strat in ("rule_engine", "process"):
-                    sig = signal_details.get(strat)
-                    if not isinstance(sig, dict):
-                        continue
-                    vote_status = sig.get("vote_status")
-                    if vote_status is not None:
-                        if vote_status not in ("agrees", "disagrees"):
+                        if not factors or not isinstance(factors, dict):
                             continue
-                    elif sig.get("stale") or sig.get("untrusted"):
-                        continue
-                    mode = sig.get("mode")
-                    if not mode:
-                        continue
-                    totals[strat] += 1
-                    if mode == actual:
-                        correct[strat] += 1
+                        signal_details = factors.get("signal_details") or {}
+
+                        for strat in ("rule_engine", "process"):
+                            sig = signal_details.get(strat)
+                            if not isinstance(sig, dict):
+                                continue
+                            vote_status = sig.get("vote_status")
+                            if vote_status is not None:
+                                if vote_status not in ("agrees", "disagrees"):
+                                    continue
+                            elif sig.get("stale") or sig.get("untrusted"):
+                                continue
+                            mode = sig.get("mode")
+                            if not mode:
+                                continue
+                            totals[strat] += 1
+                            if mode == actual:
+                                correct[strat] += 1
 
             return {
                 strat: {
