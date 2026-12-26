@@ -251,6 +251,106 @@ class _FakeCameraService:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("prior", ["watching", "sleeping"])
+async def test_idle_history_and_forecast_agree_across_exit(
+    prior, ml_db, monkeypatch, mock_hue, mock_hue_v2, mock_ws,
+):
+    from datetime import datetime
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy import select
+
+    from backend.models import ActivityEvent, MLDecision
+    from backend.services.ml import ml_logger
+    from tests.test_kitchen_navigation_handoff import Walk
+    from tests.test_watching_path_release import _depart
+
+    walk = Walk(monkeypatch, mock_hue, mock_hue_v2, mock_ws)
+    walk.start = walk.start.replace(hour=21)
+    walk.now = walk.start
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return walk.now_at(tz)
+
+    monkeypatch.setattr(event_logger_module, "datetime", Clock)
+    monkeypatch.setattr(ml_logger, "datetime", Clock)
+    engine = walk.engine
+    engine._current_mode = "idle"
+    engine._persist_override_state = AsyncMock()
+    engine._event_logger = EventLogger()
+    logger = ml_logger.MLDecisionLogger(mock_ws)
+    logger.set_forecast_exit_reader(engine.forecast_exit)
+    engine.register_on_mode_change(logger.on_mode_change)
+
+    async def delayed_broadcast():
+        if engine.current_mode == "idle":
+            from datetime import timedelta
+            walk.now += timedelta(seconds=2)
+
+    engine._broadcast_mode = delayed_broadcast
+    try:
+        if prior == "watching":
+            await _depart(walk)
+            await walk.tick(32, "couch")
+            assert await engine._reconcile_desk_activity_from_physical_source()
+        else:
+            await engine.set_manual_override("sleeping", source="api:test")
+            await walk.tick(32)
+            await engine.clear_override(source="api:test", user_requested_auto=True)
+        assert engine.current_mode == "idle"
+        await walk.tick(36)
+        key = await logger.log_decision(
+            "watching", 0.7, "ml", broadcast=False, factors={"idle_shadow": True},
+        )
+        await walk.tick(45, "desk")
+        await engine.report_activity("working", "process", factors=[{"key": "device", "value": "desktop"}])
+        async with ml_db() as session:
+            rows = list(await session.scalars(select(ActivityEvent).order_by(ActivityEvent.id)))
+            assert [r.mode for r in rows] == [prior, "idle", "working"]
+            assert rows[1].previous_mode == prior
+            assert rows[1].duration_seconds == 13
+            assert rows[2].previous_mode == "idle"
+            forecast = await session.get(MLDecision, key)
+            assert rows[1].timestamp <= forecast.timestamp < rows[2].timestamp
+            assert forecast.actual_mode == "working"
+    finally:
+        await engine.close()
+
+
+@pytest.mark.asyncio
+async def test_history_only_idle_skips_sensors_and_closes_previous_interval(ml_db):
+    from sqlalchemy import select
+
+    from backend.models import ActivityEvent
+
+    writer = EventLogger()
+    with (
+        patch.object(writer, "_snapshot_camera_state") as camera,
+        patch.object(writer, "_lookup_recent_audio_class") as audio,
+    ):
+        for mode, prior, source in (
+            ("working", "watching", "process"),
+            ("idle", "working", "time"),
+            ("sleeping", "idle", "process"),
+            ("idle", "sleeping", "user_auto"),
+        ):
+            await writer.log_mode_change(mode, prior, source, enrich=False)
+        camera.assert_not_called()
+        audio.assert_not_called()
+
+    async with ml_db() as session:
+        rows = list(await session.scalars(select(ActivityEvent).order_by(ActivityEvent.id)))
+    assert [r.mode for r in rows] == ["working", "idle", "sleeping", "idle"]
+    assert all((r.zone, r.posture, r.lux, r.audio_class) == (None,) * 4 for r in rows)
+    for before, after in zip(rows, rows[1:], strict=False):
+        assert after.previous_mode == before.mode
+        assert before.duration_seconds == int((after.timestamp - before.timestamp).total_seconds())
+    assert rows[-1].duration_seconds is None
+
+
+@pytest.mark.asyncio
 async def test_log_mode_change_enriches_with_camera_state(ml_db):
     """zone/posture/lux from the camera service land on the new ActivityEvent row."""
     from sqlalchemy import select as sa_select

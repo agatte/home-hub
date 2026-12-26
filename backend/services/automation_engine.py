@@ -446,6 +446,22 @@ class ExternalOffLitSnapshot:
     pending_dark: _PendingExternalOffRead | None = None
 
 
+class _ForecastModeField(LightingSemanticField):
+    """Remember the latest effective mode edge before asynchronous callbacks."""
+
+    def __set__(self, instance, value):
+        before = instance.current_mode
+        super().__set__(instance, value)
+        after = instance.current_mode
+        if before != after:
+            now = datetime.now(timezone.utc)
+            started = instance.__dict__.get("_forecast_idle_since")
+            instance._forecast_idle_since = now if after == "idle" else None
+            instance._forecast_exit = (
+                (started, now, after) if before == "idle" and started is not None else None
+            )
+
+
 class AutomationEngine:
     """
     Combines time-of-day rules and activity reports to control lights.
@@ -478,10 +494,10 @@ class AutomationEngine:
             state["_desk_owner_generation"] = state.get("_desk_owner_generation", 0) + 1
 
     # Publish semantic authority immediately, even when physical targets dedup.
-    _current_mode = LightingSemanticField(mode_transition=True, underlying_mode=True)
+    _current_mode = _ForecastModeField(mode_transition=True, underlying_mode=True)
     _current_game = LightingSemanticField(mode_transition=True, underlying_mode=True)
-    _manual_override = LightingSemanticField(mode_transition=True)
-    _override_mode = LightingSemanticField(mode_transition=True)
+    _manual_override = _ForecastModeField(mode_transition=True)
+    _override_mode = _ForecastModeField(mode_transition=True)
     _override_source = LightingSemanticField(mode_transition=True)
     _external_off_detected = LightingSemanticField(
         mode_transition=True, reset_on_change="_external_off_lit_snapshot",
@@ -885,6 +901,10 @@ class AutomationEngine:
     # ------------------------------------------------------------------
     # Properties
     # ------------------------------------------------------------------
+
+    def forecast_exit(self) -> tuple[datetime, datetime, str] | None:
+        """Most recent direct Idle exit, invalidated by another mode change."""
+        return self.__dict__.get("_forecast_exit")
 
     @property
     def current_mode(self) -> str:
@@ -3496,6 +3516,7 @@ class AutomationEngine:
             return False
         if new_mode not in {"idle", "working", "gaming", "watching", "social"}:
             return False
+        previous_mode = self.current_mode
         LightingSemanticField.advance_owner_revision(self)
         now = self._now()
         self._current_mode = new_mode
@@ -3532,6 +3553,17 @@ class AutomationEngine:
             logger.exception("Physical Desk Activity handoff apply failed")
         if self._mode_transition_is_current(new_mode, revision):
             await self._broadcast_mode()
+            # Preserve the predecessor as well as the release. A change of
+            # source alone is not a mode transition. Never replay callbacks.
+            if (
+                self._event_logger and previous_mode != new_mode
+                and self._mode_transition_is_current(new_mode, revision)
+            ):
+                await self._event_logger.log_mode_change(
+                    mode=new_mode, previous_mode=previous_mode,
+                    source="time" if released else "process", enrich=False,
+                    occurred_at=self._forecast_idle_since if released else now.astimezone(timezone.utc),
+                )
         return True
 
     async def notify_presence_observation(self, reading: Any) -> None:
@@ -5156,6 +5188,11 @@ class AutomationEngine:
                     return
                 await self._broadcast_mode()
                 await self._dispatch_mode_change_if_current("idle", clear_revision)
+                if self._event_logger and self._mode_transition_is_current("idle", clear_revision):
+                    await self._event_logger.log_mode_change(
+                        mode="idle", previous_mode="sleeping", source="user_auto", enrich=False,
+                        occurred_at=self._forecast_idle_since,
+                    )
                 return
 
             # Non-explicit clears keep the historical safety contract: the
@@ -8511,6 +8548,7 @@ class AutomationEngine:
                         latest_audio_class,
                     )
                     camera = self._camera_service
+                    forecast_revision = self._mode_transition_revision
                     prediction = await predictor.predict(
                         current_mode=self._current_mode,
                         zone=(
@@ -8587,13 +8625,13 @@ class AutomationEngine:
                                     factors=prediction.get("factors"),
                                     applied=False,
                                 )
-                    elif prediction and prediction.get("shadow") and ml_logger:
-                        # Shadow mode: log but don't act
+                    elif ml_logger and forecast_revision == self._mode_transition_revision:
+                        # Only tag shadow forecasts from this same Idle interval.
                         await ml_logger.log_decision(
                             predicted_mode=prediction["predicted_mode"],
                             confidence=prediction["confidence"],
                             decision_source="ml",
-                            factors=prediction.get("factors"),
+                            factors={**(prediction.get("factors") or {}), "idle_shadow": True},
                             applied=False,
                         )
 
