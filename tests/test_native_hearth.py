@@ -1,6 +1,7 @@
 """Native Fire through the real Desk routes and an isolated Hue transport."""
 from copy import deepcopy
 from dataclasses import replace
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -430,7 +431,10 @@ async def test_conflicting_status_blocks_renewal_without_claiming_cleanup(rig, r
         assert rig.calls[-1][1] == {"effects": {"effect": "no_effect"}}
 
 
-async def test_verified_owner_change_allows_a_new_cue_after_watchdog_discovers_stop(rig):
+async def test_verified_owner_change_allows_a_new_cue_after_watchdog_discovers_stop(rig, monkeypatch):
+    # The simulated bridge applies writes immediately. Check both waits explicitly.
+    settle = AsyncMock(return_value=None)
+    monkeypatch.setattr(rig.v1, "wait_for_transition_settle", settle)
     lamp = await setup(rig)
     assert await send(rig)
     rig.primary["effects"]["status"] = "no_effect"
@@ -443,6 +447,7 @@ async def test_verified_owner_change_allows_a_new_cue_after_watchdog_discovers_s
     assert await send(rig)
     assert rig.calls[-1][1]["effects"]["effect"] == "fire"
     assert "on" not in rig.calls[-1][1]
+    assert settle.await_args_list == [call({"1"}), call({"1"})]
 
 
 @pytest.mark.parametrize("takeover", ["no_effect", "candle"])
