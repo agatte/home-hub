@@ -242,7 +242,14 @@ async def build_training_data(days: int = 60) -> list[dict]:
     )
 
     rows: list[dict] = []
+    transitions_by_day: dict[str, int] = {}
     for i, ev in enumerate(events):
+        # Count all prior events on this local day, including modes that
+        # are not training targets. The current event counts only for later rows.
+        day_key = _to_local(ev.timestamp).strftime("%Y-%m-%d")
+        transitions_today = transitions_by_day.get(day_key, 0)
+        transitions_by_day[day_key] = transitions_today + 1
+
         if ev.mode not in MODE_ENCODING:
             continue
 
@@ -256,15 +263,9 @@ async def build_training_data(days: int = 60) -> list[dict]:
         if i > 0 and events[i - 1].duration_seconds:
             prev_duration = events[i - 1].duration_seconds
 
-        day_key = _to_local(ts).strftime("%Y-%m-%d")
         wake = wake_times.get(day_key)
         minutes_since_wake = (
             (ts - wake).total_seconds() / 60 if wake and ts > wake else 0
-        )
-
-        transitions_today = sum(
-            1 for e in events[:i]
-            if _to_local(e.timestamp).strftime("%Y-%m-%d") == day_key
         )
 
         features.update({

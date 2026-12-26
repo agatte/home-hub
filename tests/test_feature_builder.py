@@ -155,6 +155,35 @@ class TestBuildTrainingData:
             assert "previous_mode" in row
             assert "manual_override_count_7d" in row
 
+    async def test_prior_transitions_follow_local_day_across_fall_back(self, ml_db, monkeypatch):
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz):
+                return datetime(2026, 11, 3, tzinfo=timezone.utc).astimezone(tz)
+
+        monkeypatch.setattr(fb, "datetime", Clock)
+        events = [
+            (1, 3, 59, "working"),  # October 31, 23:59 local
+            (1, 4, 0, "idle"),      # local midnight
+            (1, 5, 30, "cooking"),  # 01:30 EDT, counted but not a target
+            (1, 6, 30, "gaming"),   # 01:30 EST
+            (2, 0, 1, "watching"),  # still November 1 locally
+            (2, 5, 0, "working"),   # local midnight
+        ]
+        async with ml_db() as session:
+            for day, hour, minute, mode in events:
+                session.add(ActivityEvent(
+                    timestamp=datetime(2026, 11, day, hour, minute, tzinfo=timezone.utc),
+                    mode=mode, source="automation",
+                ))
+            await session.commit()
+
+        rows = await fb.build_training_data(days=3)
+        assert [(row["target"], row["mode_transitions_today"]) for row in rows] == [
+            ("working", 0), ("idle", 0), ("gaming", 2), ("watching", 3), ("working", 0),
+        ]
+        assert rows[2]["minutes_since_wake"] == 60
+
     async def test_window_filter(self, ml_db):
         """Events older than the window are excluded."""
         now = datetime.now(timezone.utc)
