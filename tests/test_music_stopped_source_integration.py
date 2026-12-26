@@ -3,7 +3,6 @@ import asyncio
 import threading
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import patch
 from urllib.parse import unquote
 
 import pytest
@@ -17,6 +16,9 @@ from backend.services.music_session_service import ListeningSessionService
 from backend.services.sonos_service import SonosService
 from tests.test_music_favorite_execution import candidate as favorite_candidate
 from tests.test_music_selected_plan import request, song
+
+
+pytestmark = pytest.mark.usefixtures("fast_simulated_sonos_poll")
 
 
 class Device:
@@ -169,14 +171,6 @@ class Device:
         self.writes.append("Play")
 
 
-class SimulatedSonos(SonosService):
-    # Device.GetPositionInfo advances on each read. Keep the real verifier,
-    # including the second sample and deadline, with a shorter yield between reads.
-    @patch("backend.services.sonos_service.ASSISTED_START_POLL_SECONDS", 0.001)
-    async def _verify_queue_playback_started(self, *args, **kwargs):
-        return await super()._verify_queue_playback_started(*args, **kwargs)
-
-
 async def make_session(kind):
     async def load(_):
         return {}
@@ -185,7 +179,7 @@ async def make_session(kind):
         pass  # Explicit manual intent persists its ownership revision.
 
     device = Device()
-    sonos = SimulatedSonos()
+    sonos = SonosService()
     sonos._connected, sonos._device = True, device
     state = SimpleNamespace(
         sonos=sonos,
@@ -276,6 +270,29 @@ async def test_cap_refusal_stops_all_following_writes(change):
     expected = {"readback": ["Append:11", "Append:12", "Volume:18"], "volume": ["Append:11"]}
     assert device.writes == expected.get(change, [])
     assert "Play" not in device.writes
+
+
+@pytest.mark.asyncio
+async def test_independent_simulated_starts_can_verify_at_the_same_time(monkeypatch):
+    # Synchronize the first playing samples on the two fake speaker threads.
+    # Both verifiers must be active together, regardless of scheduling order.
+    playing = threading.Barrier(2, timeout=2)
+    get_position = Device.GetPositionInfo
+
+    def synchronized_position(self, *args, **kwargs):
+        if self.state == "PLAYING" and self.position == 0:
+            playing.wait()
+        return get_position(self, *args, **kwargs)
+
+    monkeypatch.setattr(Device, "GetPositionInfo", synchronized_position)
+    _, artist, _, start_artist = await make_session("artist_mix")
+    _, favorite, _, start_favorite = await make_session("favorite")
+    results = await asyncio.gather(start_artist(), start_favorite())
+
+    assert [result.status for result in results] == ["started", "started"]
+    for device in (artist, favorite):
+        assert device.position >= 2
+        assert device.writes.count("Play") == 1
 
 
 @pytest.mark.asyncio

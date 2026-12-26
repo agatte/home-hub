@@ -84,9 +84,9 @@ def orientation(a: Point, b: Point, c: Point) -> Fraction:
 
 def on_segment(point: Point, start: Point, end: Point) -> bool:
     return (
-        orientation(start, end, point) == 0
-        and min(start.x, end.x) <= point.x <= max(start.x, end.x)
+        min(start.x, end.x) <= point.x <= max(start.x, end.x)
         and min(start.y, end.y) <= point.y <= max(start.y, end.y)
+        and orientation(start, end, point) == 0
     )
 
 
@@ -98,6 +98,15 @@ class SegmentRelation:
 
 def classify_segments(a: Point, b: Point, c: Point, d: Point) -> SegmentRelation:
     """Classify exact segment interaction (proper/contact/overlap/disjoint)."""
+    # Strict separation on either axis rules out intersection. A shared
+    # boundary still needs the exact contact and overlap checks below.
+    if (
+        max(a.x, b.x) < min(c.x, d.x)
+        or max(c.x, d.x) < min(a.x, b.x)
+        or max(a.y, b.y) < min(c.y, d.y)
+        or max(c.y, d.y) < min(a.y, b.y)
+    ):
+        return SegmentRelation("disjoint")
     ab_c, ab_d = orientation(a, b, c), orientation(a, b, d)
     cd_a, cd_b = orientation(c, d, a), orientation(c, d, b)
     if ab_c * ab_d < 0 and cd_a * cd_b < 0:
