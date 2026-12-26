@@ -8,9 +8,10 @@ for the Phase 3 learning engine, analytics dashboard, and nudge system.
 import logging
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
-from sqlalchemy import func, select
+from sqlalchemy import Row, Select, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import async_session
 from backend.models import ActivityEvent, LightAdjustment, SceneActivation, SonosPlaybackEvent
@@ -24,6 +25,26 @@ def _since(days: int) -> datetime:
     """Return a UTC datetime `days` ago, clamped to MAX_DAYS."""
     days = min(max(days, 1), MAX_DAYS)
     return datetime.now(timezone.utc) - timedelta(days=days)
+
+
+async def _event_page(
+    session: AsyncSession, query: Select, limit: int, offset: int,
+) -> tuple[int, Sequence[Row]]:
+    """Return a newest-first page and its total for the same filters."""
+    # The uncorrelated count runs once and leaves the timestamp index
+    # available for the limited page scan.
+    count_query = select(func.count()).select_from(query.subquery())
+    page = (
+        query.add_columns(count_query.scalar_subquery().label("total"))
+        .order_by(query.selected_columns.timestamp.desc()).limit(limit).offset(offset)
+    )
+    rows = (await session.execute(page)).all()
+    if rows:
+        return rows[0].total, rows
+    if offset or limit == 0:
+        # An empty page past the end can still have matching events.
+        return (await session.scalar(count_query)) or 0, rows
+    return 0, rows
 
 
 class EventQueryService:
@@ -189,18 +210,16 @@ class EventQueryService:
         since = _since(days)
 
         async with async_session() as session:
-            query = select(ActivityEvent).where(ActivityEvent.timestamp >= since)
+            query = select(
+                ActivityEvent.id, ActivityEvent.timestamp, ActivityEvent.mode,
+                ActivityEvent.previous_mode, ActivityEvent.source, ActivityEvent.duration_seconds,
+            ).where(ActivityEvent.timestamp >= since)
             if mode:
                 query = query.where(ActivityEvent.mode == mode)
             if source:
                 query = query.where(ActivityEvent.source == source)
 
-            # Total count for pagination
-            count_query = select(func.count()).select_from(query.subquery())
-            total = (await session.execute(count_query)).scalar() or 0
-
-            query = query.order_by(ActivityEvent.timestamp.desc()).limit(limit).offset(offset)
-            rows = (await session.execute(query)).scalars().all()
+            total, rows = await _event_page(session, query, limit, offset)
 
         return {
             "total": total,
@@ -342,17 +361,19 @@ class EventQueryService:
         since = _since(days)
 
         async with async_session() as session:
-            query = select(LightAdjustment.__table__).where(LightAdjustment.timestamp >= since)
+            light = LightAdjustment.__table__.c
+            query = select(
+                light.id, light.timestamp, light.light_id, light.light_name,
+                light.bri_before, light.bri_after, light.hue_before, light.hue_after,
+                light.sat_before, light.sat_after, light.ct_before, light.ct_after,
+                light.mode_at_time, light.trigger,
+            ).where(light.timestamp >= since)
             if light_id:
-                query = query.where(LightAdjustment.light_id == light_id)
+                query = query.where(light.light_id == light_id)
             if trigger:
-                query = query.where(LightAdjustment.trigger == trigger)
+                query = query.where(light.trigger == trigger)
 
-            count_query = select(func.count()).select_from(query.subquery())
-            total = (await session.execute(count_query)).scalar() or 0
-
-            query = query.order_by(LightAdjustment.timestamp.desc()).limit(limit).offset(offset)
-            rows = (await session.execute(query)).all()
+            total, rows = await _event_page(session, query, limit, offset)
 
         return {
             "total": total,
@@ -390,15 +411,15 @@ class EventQueryService:
         since = _since(days)
 
         async with async_session() as session:
-            query = select(SonosPlaybackEvent).where(SonosPlaybackEvent.timestamp >= since)
+            query = select(
+                SonosPlaybackEvent.id, SonosPlaybackEvent.timestamp, SonosPlaybackEvent.event_type,
+                SonosPlaybackEvent.favorite_title, SonosPlaybackEvent.mode_at_time,
+                SonosPlaybackEvent.volume, SonosPlaybackEvent.triggered_by,
+            ).where(SonosPlaybackEvent.timestamp >= since)
             if event_type:
                 query = query.where(SonosPlaybackEvent.event_type == event_type)
 
-            count_query = select(func.count()).select_from(query.subquery())
-            total = (await session.execute(count_query)).scalar() or 0
-
-            query = query.order_by(SonosPlaybackEvent.timestamp.desc()).limit(limit).offset(offset)
-            rows = (await session.execute(query)).scalars().all()
+            total, rows = await _event_page(session, query, limit, offset)
 
         return {
             "total": total,
