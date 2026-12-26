@@ -8,9 +8,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import event, func, select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from backend.models import ActivityEvent, Base, LightAdjustment, SceneActivation, SonosPlaybackEvent
+from backend.models import ActivityEvent, LightAdjustment, SceneActivation, SonosPlaybackEvent
 from backend.services.event_query_service import EventQueryService, _since
 
 
@@ -19,13 +19,9 @@ from backend.services.event_query_service import EventQueryService, _since
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
-async def seeded_db(monkeypatch):
+async def seeded_db(monkeypatch, db_engine):
     """Create an in-memory DB with event data and patch async_session."""
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-
-    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    session_factory = async_sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
 
     now = datetime.now(timezone.utc)
 
@@ -74,8 +70,7 @@ async def seeded_db(monkeypatch):
         await session.commit()
 
     monkeypatch.setattr("backend.services.event_query_service.async_session", session_factory)
-    yield engine
-    await engine.dispose()
+    return db_engine
 
 
 @pytest.fixture
