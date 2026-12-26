@@ -89,11 +89,14 @@ async def get_mood_history(hours: int = 24) -> dict:
 
     async with async_session() as session:
         result = await session.execute(
-            select(MoodSample)
+            select(
+                MoodSample.timestamp, MoodSample.valence, MoodSample.arousal,
+                MoodSample.focus, MoodSample.confidence,
+            )
             .where(MoodSample.timestamp >= cutoff)
             .order_by(MoodSample.timestamp.asc())
         )
-        rows = result.scalars().all()
+        rows = result.all()
 
     return {
         "hours": hours,
