@@ -30,13 +30,17 @@ LightingAuthority = authority_module.LightingAuthority
 Field = authority_module.LightingSemanticField
 TREE = ast.parse((ROOT / 'backend/services/automation_engine.py').read_text(encoding='utf-8'))
 CLASS = next(n for n in TREE.body if isinstance(n, ast.ClassDef) and n.name == 'AutomationEngine')
+# Load the actual descriptor subclass and effective mode projection without app imports.
+forecast_field = next(n for n in TREE.body if isinstance(n, ast.ClassDef) and n.name == '_ForecastModeField')
+policy = ast.parse((ROOT / 'backend/services/navigation_activity_policy.py').read_text(encoding='utf-8'))
+project = next(n for n in policy.body if isinstance(n, ast.FunctionDef) and n.name == 'project_current_mode')
 # Real engine descriptors and Desk setter; do not construct the application graph.
 selected = [n for n in CLASS.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
-            and isinstance(n.value.func, ast.Name) and n.value.func.id == 'LightingSemanticField'
-            or getattr(n, 'name', None) == '_desk_activity_owner']
+            and isinstance(n.value.func, ast.Name) and n.value.func.id in ('LightingSemanticField', '_ForecastModeField')
+            or getattr(n, 'name', None) in ('_desk_activity_owner', 'current_mode')]
 mini = ast.ClassDef(name='Engine', bases=[], keywords=[], body=selected, decorator_list=[])
-scope = dict(LightingSemanticField=Field)
-exec(compile(ast.fix_missing_locations(ast.Module(body=[mini], type_ignores=[])), 'engine-publication', 'exec'), scope)
+scope = dict(LightingSemanticField=Field, datetime=datetime, timezone=timezone)
+exec(compile(ast.fix_missing_locations(ast.Module(body=[project, forecast_field, mini], type_ignores=[])), 'engine-publication', 'exec'), scope)
 Engine = scope['Engine']
 
 

@@ -500,6 +500,7 @@ async def lifespan(app: FastAPI):
     # no callback ordering surgery needed. See docs/GAMEDAY_SPEC.md §3.2.
     automation.register_on_mode_change(music_mapper.on_mode_change_wrapper)
     automation.register_on_mode_change(ambient_sound.on_mode_change_wrapper)
+    ml_logger.set_forecast_exit_reader(automation.forecast_exit)
     automation.register_on_mode_change(ml_logger.on_mode_change)
 
     # League champion → bedroom-lamp color override. Service is gaming-mode-

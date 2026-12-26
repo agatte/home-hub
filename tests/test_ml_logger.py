@@ -107,6 +107,170 @@ class TestOnModeChangePredictor:
     tagged actual_mode='idle' and predicted != actual would always hold.
     """
 
+    @pytest.mark.parametrize("changed", [False, True])
+    async def test_shadow_tick_before_first_callback(self, logger, ml_db, changed):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        from tests.test_bedroom_gradient import Room, _single_lighting_tick
+
+        room = Room(bind=False, hour=14)
+        engine = room.engine
+        engine._current_mode = "idle"
+        logger.set_forecast_exit_reader(engine.forecast_exit)
+        engine._idle_entered_at = room.now
+        engine._ml_logger = logger
+        factors = {"features": {}}
+
+        async def predict(**kwargs):
+            assert kwargs["current_mode"] == "idle"
+            if changed:
+                engine._mode_transition_revision += 1
+            return dict(predicted_mode="working", confidence=0.72, shadow=True, factors=factors)
+
+        engine._behavioral_predictor = SimpleNamespace(predict=predict)
+        try:
+            with patch("backend.services.ml.feature_builder.latest_audio_class", AsyncMock(return_value=None)):
+                await _single_lighting_tick(room)
+            engine._current_mode = "watching"
+            await logger.on_mode_change("watching")
+            async with ml_db() as session:
+                rows = list(await session.scalars(select(MLDecision).where(MLDecision.decision_source == "ml")))
+            assert len(rows) == (0 if changed else 1)
+            if rows:
+                assert rows[0].factors == {"features": {}, "idle_shadow": True}
+                assert rows[0].actual_mode == "watching"
+            assert factors == {"features": {}}
+        finally:
+            await engine.close()
+
+    async def test_slow_commit_does_not_move_forecast_into_later_idle(self, logger, ml_db, monkeypatch):
+        import asyncio
+        from sqlalchemy.ext.asyncio import AsyncSession
+
+        from tests.test_bedroom_gradient import Room
+
+        engine = Room(bind=False).engine
+        engine._current_mode = "idle"
+        logger.set_forecast_exit_reader(engine.forecast_exit)
+        await logger.on_mode_change("idle")
+        started, release = asyncio.Event(), asyncio.Event()
+        original = AsyncSession.commit
+
+        async def delayed(session):
+            if session.new:
+                started.set()
+                await release.wait()
+            return await original(session)
+
+        monkeypatch.setattr(AsyncSession, "commit", delayed)
+        pending = asyncio.create_task(logger.log_decision(
+            "working", 0.8, "ml", broadcast=False, factors={"idle_shadow": True},
+        ))
+        try:
+            await asyncio.wait_for(started.wait(), 3)
+            for mode in ("working", "idle"):
+                engine._current_mode = mode
+                await logger.on_mode_change(mode)
+            release.set()
+            key = await pending
+            engine._current_mode = "gaming"
+            await logger.on_mode_change("gaming")
+            async with ml_db() as session:
+                assert (await session.get(MLDecision, key)).actual_mode is None
+        finally:
+            release.set()
+            await pending
+            await engine.close()
+
+    @pytest.mark.parametrize("startup", [True, False])
+    async def test_overtaken_exit_cannot_label_later_mode(self, logger, ml_db, startup):
+        import asyncio
+
+        from tests.test_bedroom_gradient import Room
+
+        engine = Room(bind=False).engine
+        engine._current_mode = "idle"
+        logger.set_forecast_exit_reader(engine.forecast_exit)
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_callback(mode):
+            if mode == "working":
+                started.set()
+                await release.wait()
+
+        engine.register_on_mode_change(slow_callback)
+        engine.register_on_mode_change(logger.on_mode_change)
+        if not startup:
+            await logger.on_mode_change("idle")
+        key = await logger.log_decision(
+            "gaming", 0.8, "ml", broadcast=False, factors={"idle_shadow": True},
+        )
+        first = asyncio.create_task(engine.report_activity("working", "process"))
+        try:
+            await asyncio.wait_for(started.wait(), 3)
+            await engine.report_activity("gaming", "process")
+            assert engine.current_mode == "gaming"
+            assert logger._last_mode == "gaming"
+        finally:
+            release.set()
+            await first
+            await engine.close()
+        async with ml_db() as session:
+            assert (await session.get(MLDecision, key)).actual_mode is None
+
+    @pytest.mark.parametrize("destination", ["watching", "sleeping"])
+    async def test_first_exit_only_owns_current_startup_shadow(self, logger, ml_db, destination):
+        async def forecast(owner, marked):
+            return await owner.log_decision(
+                "working", 0.8, "ml", broadcast=False,
+                factors={"idle_shadow": True} if marked else {},
+            )
+
+        start = datetime.now(timezone.utc)
+        logger.set_forecast_exit_reader(lambda: (start, datetime.now(timezone.utc), destination))
+        old = await forecast(MLDecisionLogger(None), True)
+        current = await forecast(logger, True)
+        other = await forecast(logger, False)
+        await logger.on_mode_change(destination)
+        await logger.on_mode_change("gaming")
+        async with ml_db() as session:
+            assert (await session.get(MLDecision, old)).actual_mode is None
+            assert (await session.get(MLDecision, other)).actual_mode is None
+            expected = "watching" if destination == "watching" else None
+            assert (await session.get(MLDecision, current)).actual_mode == expected
+
+    async def test_delayed_backfill_respects_exit_time(self, logger, ml_db, monkeypatch):
+        import backend.services.ml.ml_logger as module
+
+        exit_time = datetime.now(timezone.utc)
+        clock = [exit_time]
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock[0]
+
+        monkeypatch.setattr(module, "datetime", Clock)
+        logger._last_mode = "idle"
+        logger._last_transition_at = exit_time - timedelta(hours=3)
+        async with ml_db() as session:
+            for seconds in (-7201, -7200, -1, 0, 1):
+                session.add(MLDecision(
+                    timestamp=exit_time + timedelta(seconds=seconds),
+                    predicted_mode="working", decision_source="ml", applied=False,
+                ))
+            await session.commit()
+
+        async def slow_update(*args, **kwargs):
+            clock[0] += timedelta(seconds=5)
+
+        monkeypatch.setattr(logger, "backfill_actual_range", slow_update)
+        await logger.on_mode_change("gaming")
+        async with ml_db() as session:
+            labels = await session.scalars(select(MLDecision.actual_mode).order_by(MLDecision.id))
+            assert list(labels) == [None, "gaming", "gaming", None, None]
+
     async def test_idle_to_working_tags_ml_rows_with_working(
         self, logger, ml_db,
     ):
