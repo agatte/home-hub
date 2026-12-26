@@ -1,11 +1,13 @@
 """
 Tests for MLDecisionLogger — DB writes, broadcast, accuracy, override rate.
 """
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncResult
+from sqlalchemy import CursorResult, select, text, update
+from sqlalchemy.ext.asyncio import AsyncConnection, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from backend.models import ActivityEvent, MLDecision, MLMetric
 from backend.services.ml.ml_logger import MLDecisionLogger
@@ -518,51 +520,161 @@ class TestFusionHistory:
         )
         async with ml_db() as session:
             await session.execute(MLDecision.__table__.insert(), [
-                *([row] * 256),
+                *([row] * 512),
                 dict(row, actual_mode="relax"),
                 dict(row, actual_mode=None),
                 dict(row, timestamp=now - timedelta(days=15)),
                 dict(row, quarantined=True),
                 dict(row, decision_source="ml"),
             ])
+            # Put a tied legacy timestamp without fractions across page boundaries.
+            await session.execute(text("UPDATE ml_decisions SET timestamp = substr(timestamp, 1, 19)"))
             await session.commit()
 
     async def test_accumulates_all_batches_and_filters_the_same_rows(self, logger, history):
         assert await logger.compute_per_source_metrics() == {
-            "process": {"samples": 257, "correct": 256, "accuracy": 256 / 257},
-            "rule_engine": {"samples": 257, "correct": 1, "accuracy": 1 / 257},
+            "process": {"samples": 513, "correct": 512, "accuracy": 512 / 513},
+            "rule_engine": {"samples": 513, "correct": 1, "accuracy": 1 / 513},
         }
         assert await logger.compare_strategies() == {
-            "fusion": {"total": 257, "correct": 256, "accuracy": 256 / 257},
-            "process": {"total": 257, "correct": 256, "accuracy": 256 / 257},
-            "rule_engine": {"total": 257, "correct": 1, "accuracy": 1 / 257},
+            "fusion": {"total": 513, "correct": 512, "accuracy": 512 / 513},
+            "process": {"total": 513, "correct": 512, "accuracy": 512 / 513},
+            "rule_engine": {"total": 513, "correct": 1, "accuracy": 1 / 513},
         }
 
+    async def test_pending_transaction_rollback_cannot_mix_pages(
+        self, logger, history, ml_db, monkeypatch,
+    ):
+        async with ml_db() as writer:
+            # These pending changes predate the scan. Rolling them back does
+            # not advance either data_version or total_changes.
+            await writer.execute(
+                update(MLDecision).where(MLDecision.actual_mode.isnot(None))
+                .values(actual_mode="gaming")
+            )
+            execute = AsyncConnection.execute
+
+            async def read(conn, statement, *args, **kwargs):
+                result = await execute(conn, statement, *args, **kwargs)
+                if statement.is_select and writer.in_transaction():
+                    await writer.rollback()
+                return result
+
+            monkeypatch.setattr(AsyncConnection, "execute", read)
+            result = await logger.compare_strategies()
+            assert not writer.in_transaction()
+            assert result["fusion"]["total"] == 513
+            assert result["process"]["correct"] == result["rule_engine"]["correct"] == 0
+
+        # A new report should see all the original labels again.
+        assert (await logger.compare_strategies())["process"]["correct"] == 512
+
+    async def test_commit_on_another_connection_restarts_the_scan(self, logger, monkeypatch):
+        # Separate SQLite connections to one transient database. Only
+        # data_version sees the other connection's commit.
+        engine = create_async_engine(
+            "sqlite+aiosqlite:///file:fusion_history?mode=memory&cache=shared&uri=true",
+            poolclass=NullPool,
+        )
+        monkeypatch.setattr("backend.services.ml.ml_logger.async_session", async_sessionmaker(engine))
+        monkeypatch.setattr("backend.services.ml.ml_logger._FUSION_PAGE_SIZE", 1)
+        try:
+            async with engine.connect() as writer:
+                await writer.run_sync(MLDecision.__table__.create)
+                row = dict(predicted_mode="working", actual_mode="working",
+                           applied=False, decision_source="fusion")
+                await writer.execute(MLDecision.__table__.insert(), [row, row])
+                await writer.commit()
+                execute = AsyncConnection.execute
+                changed = False
+
+                async def read(conn, statement, *args, **kwargs):
+                    nonlocal changed
+                    result = await execute(conn, statement, *args, **kwargs)
+                    if statement.is_select and not changed:
+                        changed = True
+                        await writer.execute(update(MLDecision).values(actual_mode="gaming"))
+                        await writer.commit()
+                    return result
+
+                monkeypatch.setattr(AsyncConnection, "execute", read)
+                result = await logger.compare_strategies()
+                assert result["fusion"] == {"total": 2, "correct": 0, "accuracy": 0.0}
+        finally:
+            await engine.dispose()
+
     @pytest.mark.parametrize("method", ["compute_per_source_metrics", "compare_strategies"])
-    async def test_interrupted_read_closes_stream_and_discards_counts(
-        self, logger, history, ml_db, monkeypatch, method,
+    @pytest.mark.parametrize("writes", [1, 2])
+    async def test_discards_changed_scans_and_bounds_retries(
+        self, logger, history, ml_db, monkeypatch, method, writes,
+    ):
+        # These sessions share the in-memory SQLite connection. Change a row
+        # already counted on page one, once or on both paged attempts.
+        reads = []
+        execute = AsyncConnection.execute
+
+        async def read(conn, statement, *args, **kwargs):
+            if statement.is_select:
+                reads.append("LIMIT" in str(statement))
+                if len(reads) in (2, 4) and len(reads) // 2 <= writes:
+                    async with ml_db() as writer:
+                        await writer.execute(
+                            update(MLDecision).where(MLDecision.id == len(reads) // 2)
+                            .values(actual_mode="relax")
+                        )
+                        await writer.commit()
+            return await execute(conn, statement, *args, **kwargs)
+
+        monkeypatch.setattr(AsyncConnection, "execute", read)
+        result = await getattr(logger, method)()
+        # Two complete attempts, then a single unpaged statement if needed.
+        assert reads == [True] * 4 + ([False] if writes == 2 else [])
+        assert result["process"]["correct"] == 512 - writes
+        assert result["rule_engine"]["correct"] == 1 + writes
+        if method == "compute_per_source_metrics":
+            assert result["process"]["samples"] == 513
+        else:
+            assert result["fusion"]["total"] == 513
+            assert result["fusion"]["correct"] == 512 - writes
+
+    @pytest.mark.parametrize("method", ["compute_per_source_metrics", "compare_strategies"])
+    @pytest.mark.parametrize("error", [ConnectionError, asyncio.CancelledError])
+    async def test_interrupted_read_closes_result_and_discards_counts(
+        self, logger, history, ml_db, monkeypatch, method, error,
     ):
         session = ml_db()
         monkeypatch.setattr("backend.services.ml.ml_logger.async_session", lambda: session)
-        partitions = AsyncResult.partitions
-        streams = []
+        partitions = CursorResult.partitions
+        results = []
 
-        async def interrupt(result, *args, **kwargs):
-            async for rows in partitions(result, *args, **kwargs):
-                streams.append((result, len(rows)))
+        def interrupt(result, *args, **kwargs):
+            for rows in partitions(result, *args, **kwargs):
+                results.append((result, len(rows)))
                 yield rows
-                raise ConnectionError("interrupted after the first batch")
+                raise error("interrupted after the first batch")
 
-        monkeypatch.setattr(AsyncResult, "partitions", interrupt)
-        if method == "compute_per_source_metrics":
+        monkeypatch.setattr(CursorResult, "partitions", interrupt)
+        if method == "compute_per_source_metrics" and error is ConnectionError:
             assert await logger.compute_per_source_metrics() == {}
         else:
-            with pytest.raises(ConnectionError, match="interrupted"):
-                await logger.compare_strategies()
-        (stream, size), = streams
-        assert 0 < size < 257
-        assert stream.closed
+            with pytest.raises(error, match="interrupted"):
+                await getattr(logger, method)()
+        (result, size), = results
+        assert 0 < size < 512
+        assert result.closed
         assert not session.in_transaction()
+
+    async def test_malformed_details_keep_each_reports_failure_policy(self, logger, ml_db):
+        async with ml_db() as session:
+            session.add(MLDecision(
+                predicted_mode="working", actual_mode="working", applied=False,
+                decision_source="fusion", factors={"signal_details": ["bad"]},
+            ))
+            await session.commit()
+
+        assert await logger.compute_per_source_metrics() == {}
+        with pytest.raises(AttributeError):
+            await logger.compare_strategies()
 
 
 @pytest.mark.asyncio
