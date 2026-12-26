@@ -94,7 +94,7 @@ async def test_speak_restores_volume_when_play_uri_raises(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
-async def test_speak_succeeds_and_still_restores(tmp_path: Path) -> None:
+async def test_speak_succeeds_and_still_restores(tmp_path: Path, immediate_sleep: None) -> None:
     """Happy path: play_uri succeeds, finally still runs cleanly."""
     sonos = AsyncMock()
     sonos.connected = True
@@ -122,7 +122,7 @@ async def test_speak_succeeds_and_still_restores(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_speak_restores_even_when_idle(tmp_path: Path) -> None:
+async def test_speak_restores_even_when_idle(tmp_path: Path, immediate_sleep: None) -> None:
     """Snapshot is captured even when the speaker is idle/paused —
     restore_playback must fire so the TTS clip gets parked and the
     transport returns to its prior state (the bedtime-TTS gap)."""
@@ -151,7 +151,7 @@ async def test_speak_restores_even_when_idle(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_speak_skips_restore_when_snapshot_capture_fails(tmp_path: Path) -> None:
+async def test_speak_skips_restore_when_snapshot_capture_fails(tmp_path: Path, immediate_sleep: None) -> None:
     """Snapshot capture failed (breaker open / UPnP error → None) →
     TTS still speaks, no restore_playback, volume still reset."""
     sonos = AsyncMock()
