@@ -104,8 +104,16 @@ async def test_lighting_read_preserves_journal(db_engine, journal_session, day, 
             orm_rows = (await session.execute(orm_light_query(start, end))).scalars().all()
     assert [key for key in orm_loads if key in (80, 90)] == [80, 90]
     assert len(orm_loads) == 8
-    assert statements[1:2] == orm_statements
-    assert statements[1][1] == tuple(ts.strftime("%Y-%m-%d %H:%M:%S.%f") for ts in (start, end))
+    sql, params = statements[1]
+    [(orm_sql, orm_params)] = orm_statements
+    assert sql.partition("FROM ")[2] == orm_sql.partition("FROM ")[2]
+    assert params == orm_params == tuple(ts.strftime("%Y-%m-%d %H:%M:%S.%f") for ts in (start, end))
+    async with db_engine.connect() as conn:
+        async def plan(statement):
+            rows = await conn.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, params)
+            return [row[3] for row in rows]
+
+        assert await plan(sql) == await plan(orm_sql)
 
     expected = {
         "total": 8,
@@ -123,10 +131,58 @@ async def test_lighting_read_preserves_journal(db_engine, journal_session, day, 
     assert "**Crépuscule** at 11:59pm" in markdown
 
 
+async def test_light_batches_preserve_first_name_and_tied_leader(
+    db_engine, journal_session, monkeypatch,
+):
+    from aiosqlite import Cursor
+
+    day = date(2026, 11, 1)
+    start, end = day_bounds(day)
+    service = journal.JournalService.__new__(journal.JournalService)
+    empty = await service._collect_sections(start, end, day)
+    assert empty["lights"] == {"total": 0}
+
+    # Two ScreenSync lamps per sample. Later names and a tie across the
+    # batch boundary must not replace the first observed lamp or its name.
+    count = journal._LIGHT_BATCH_SIZE + 1
+    async with db_engine.begin() as conn:
+        await conn.execute(LightAdjustment.__table__.insert(), [
+            dict(timestamp=start + timedelta(seconds=5 * i), light_id=light,
+                 light_name="First" if i == 0 and light == "5" else "Later",
+                 trigger="rest" if i == count - 1 else "screen_sync")
+            for i in range(count) for light in ("5", "2")
+        ])
+
+    sizes = []
+    fetchmany = Cursor.fetchmany
+
+    async def observe_batch(cursor, *args, **kwargs):
+        rows = await fetchmany(cursor, *args, **kwargs)
+        if any(col[0] == "light_id" for col in cursor.description or ()):
+            sizes.append(len(rows))
+        return rows
+
+    monkeypatch.setattr(Cursor, "fetchmany", observe_batch)
+    sections = await service._collect_sections(start, end, day)
+    assert sum(size > 0 for size in sizes) >= 2
+    assert max(sizes) <= journal._LIGHT_BATCH_SIZE
+    assert sections["lights"] == {
+        "total": count * 2,
+        "top_light": {"name": "First", "count": count},
+        "manual_count": 2,
+        "automation_count": 0,
+        "scene_count": 0,
+    }
+
+
 async def test_lighting_read_preserves_malformed_timestamp_error(db_engine, journal_session):
     day = date(2026, 3, 8)
     start, end = day_bounds(day)
     async with db_engine.begin() as conn:
+        # A bad timestamp after the first batch still invalidates the whole read.
+        await conn.execute(LightAdjustment.__table__.insert(), [
+            dict(timestamp=start, light_id="A") for _ in range(journal._LIGHT_BATCH_SIZE + 1)
+        ])
         await conn.exec_driver_sql(
             "INSERT INTO light_adjustments (timestamp, light_id) VALUES (?, ?)",
             ("2026-03-08 12:invalid", "A"),
