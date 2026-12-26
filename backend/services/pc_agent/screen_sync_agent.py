@@ -777,6 +777,8 @@ def run_agent(
                         if (score >= DAMAGE_POST_FLOOR
                                 and now - last_damage_post >= DAMAGE_POST_MIN_INTERVAL):
                             last_damage_post = now
+                            if not need_color and not rust_sample:
+                                arr = None  # Only the score is needed during the request.
                             try:
                                 stage("event_http")
                                 client.post(event_endpoint,
@@ -822,6 +824,8 @@ def run_agent(
                                     arr, payload["foreground_media"], content_signal,
                                     now, captured_wall,
                                 )
+                            # The RGB view keeps the full capture alive until released.
+                            arr = None
                             try:
                                 if "desk_frame" in payload:
                                     # A slow final focus read can exhaust either sample's lifetime.
