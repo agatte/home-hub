@@ -7,6 +7,7 @@ so tests never touch real hardware or the production database.
 from typing import Any, Optional
 
 import pytest
+from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from backend.models import Base
@@ -16,14 +17,30 @@ from backend.models import Base
 # In-memory database
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(scope="session")
+def empty_sqlite_schema():
+    """Build the schema once per worker, before any test can insert rows."""
+    template = create_engine("sqlite:///:memory:")
+    try:
+        Base.metadata.create_all(template)
+        with template.connect() as conn:
+            return "\n".join(conn.connection.driver_connection.iterdump())
+    finally:
+        template.dispose()
+
+
 @pytest.fixture
-async def db_engine():
-    """Create a fresh in-memory SQLite engine with all tables."""
+async def db_engine(empty_sqlite_schema):
+    """Only the SQL text is shared. Every test owns a new database and connection."""
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    yield engine
-    await engine.dispose()
+    try:
+        async with engine.connect() as conn:
+            raw = await conn.get_raw_connection()
+            cursor = await raw.driver_connection.executescript(empty_sqlite_schema)
+            await cursor.close()
+        yield engine
+    finally:
+        await engine.dispose()
 
 
 @pytest.fixture
