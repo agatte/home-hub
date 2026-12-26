@@ -3,8 +3,10 @@ Tests for feature_builder — the pure-functional layer that the lighting
 learner and behavioral predictor depend on.
 """
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 import pytest
+from sqlalchemy import event
 
 from backend.models import ActivityEvent
 from backend.services.ml import feature_builder as fb
@@ -206,6 +208,37 @@ class TestBuildRuntimeFeatures:
         # Temporal features still populated even without rows.
         assert "hour" in features
         assert features["previous_mode"] == fb.MODE_ENCODING["working"]
+
+    async def test_one_read_preserves_history_boundaries(self, ml_db):
+        # Spring forward: local midnight was 05:00 UTC, before the offset changed.
+        now = datetime(2026, 3, 8, 14, tzinfo=timezone.utc)
+        midnight = now.replace(hour=5)
+        week_ago = now - timedelta(days=7)
+        tick = timedelta(microseconds=1)
+        async with ml_db() as session:
+            session.add_all([
+                ActivityEvent(timestamp=week_ago - tick, mode="gaming", source="manual"),
+                ActivityEvent(timestamp=week_ago, mode="working", source="manual"),
+                ActivityEvent(timestamp=midnight - tick, mode="working", source="process"),
+                ActivityEvent(timestamp=midnight, mode="idle", source="process"),
+                ActivityEvent(timestamp=now - timedelta(hours=1), mode="working",
+                              source="process", zone="desk"),
+            ])
+            await session.commit()
+            statements = []
+            event.listen(session.bind.sync_engine, "before_cursor_execute",
+                         lambda conn, cursor, sql, *args: statements.append(sql))
+
+        with patch.object(fb, "datetime") as clock:
+            clock.now.return_value = now
+            features = await fb.build_runtime_features(current_mode="working")
+
+        assert features["mode_transitions_today"] == 2
+        assert features["manual_override_count_7d"] == 1
+        assert features["minutes_since_wake"] == 60
+        assert features["previous_mode_duration_min"] == 60
+        assert features["previous_zone_enc"] == fb.ZONE_ENCODING["desk"]
+        assert len(statements) == 1
 
     async def test_history_populates_features(self, ml_db):
         # Anchor every "today" event off today_start (apartment-local
