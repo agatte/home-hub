@@ -11,7 +11,7 @@ from backend.services.pc_agent.desk_palette import desk_palette
 from tests.test_valheim_fire import _fire, _scene, _spot, _vary_core
 
 
-def _scheduled(monkeypatch, regular, previews, *, rust=False, stop_at=None, browser=False):
+def _scheduled(monkeypatch, regular, previews, *, rust=False, stop_at=None, browser=False, on_post=None):
     """Run the actual cadence with a fake MSS surface and controlled interruptions."""
     from mss.screenshot import ScreenShot
 
@@ -59,6 +59,8 @@ def _scheduled(monkeypatch, regular, previews, *, rust=False, stop_at=None, brow
         return e.get("overlay")
 
     def post(url, *, json):
+        if on_post is not None:
+            on_post(url)
         if url.endswith("/rust-event"):
             clock.damage.append(clock.t)
         else:
@@ -213,6 +215,28 @@ def test_preview_does_not_move_the_previous_post_freshness_deadline(monkeypatch)
 def test_stop_before_preview_does_not_grab_or_post(monkeypatch):
     run = _scheduled(monkeypatch, [_scene(), _fire()], [_fire()], stop_at=1.9)
     assert [t for t, _ in run.grabs] == [t for t, _ in run.posts] == [0]
+
+
+def test_finished_frames_are_released_before_http_waits(monkeypatch):
+    import weakref
+
+    grab = agent._grab_array
+    frames, color, damage = [], [], []
+
+    def track(capture):
+        frame = grab(capture)
+        frames.append(weakref.ref(frame))
+        return frame
+
+    def observe(url):
+        samples = damage if url.endswith("/rust-event") else color
+        samples.append(any(ref() is not None for ref in frames))
+
+    monkeypatch.setattr(agent, "_grab_array", track)
+    _scheduled(monkeypatch, [_scene(), _scene()], [_scene()], rust=True, on_post=observe)
+    # The first damage tick only needs its score. The last also supplies color.
+    assert damage[0] is False
+    assert color == [False, False]
 
 
 def test_existing_rust_ticks_supply_the_preview_without_extra_grabs_or_posts(monkeypatch):
