@@ -35,4 +35,33 @@ describe('Scene library presentation', () => {
     const rows = [preset, { ...preset, id: 'other', source: 'custom' }, { ...preset, id: 'another' }]
     expect(sceneCards(rows).map(c => c.id)).toEqual(['deep_focus', 'other', 'another'])
   })
+  it('keeps the first raw match by source and ID even when the first label is invalid', () => {
+    const raw = { id: 'dup', source: 'custom', name: '', group_name: 'First', lights: preset.lights }
+    const valid = { ...raw, name: 'Lamp', group_name: 'Second', lights: {} }
+    const cards = sceneCards([null, { ...raw, source: 'bridge', group_name: 'Other' }, raw, valid, valid])
+    expect(cards).toHaveLength(1)
+    expect(cards[0].name).toBe('Lamp')
+    expect(cards[0].variants).toEqual([{ id: 'dup', label: 'First' }])
+    expect(cards[0].palette).toEqual(scenePalette(raw))
+  })
+  it('indexes rows once and reads colors only as cards come into view', () => {
+    let idReads = 0
+    const painted = new Set()
+    const rows = Array.from({ length: 500 }, (_, i) => ({
+      get id() { idReads++; return 'custom_' + i },
+      name: 'Lamp ' + i, source: 'custom',
+      get lights() { painted.add(i); return preset.lights },
+    }))
+    const cards = sceneCards(rows)
+    expect(cards).toHaveLength(rows.length)
+    expect(painted.size).toBe(0)
+    const page = cards.slice(0, 12).map(card => card.palette)
+    expect(page[0]).toEqual(scenePalette(preset))
+    expect(painted.size).toBe(12)
+    expect(cards[0].palette).toBe(page[0])
+    expect(cards[12].palette).toEqual(page[0])
+    expect(painted.size).toBe(13)
+    // A find per scene would read over 125,000 IDs here.
+    expect(idReads).toBeLessThan(rows.length * 20)
+  })
 })

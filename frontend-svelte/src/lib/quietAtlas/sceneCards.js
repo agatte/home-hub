@@ -40,9 +40,20 @@ export function scenePalette(raw) {
  */
 export function sceneCards(input, filters = {}) {
   const rows = Array.isArray(input) ? input : []
+  const scenes = filterScenes(rows, filters)
+  if (!scenes.length) return []
+
+  // Filtering de-duplicates IDs. Match each one to its first raw row from
+  // the same source, including when an earlier row had an invalid label.
+  const matches = new Map()
+  for (const scene of scenes) matches.set(scene.id, { source: scene.source, raw: null })
+  for (const row of rows) {
+    const match = matches.get(row?.id)
+    if (match && row.source === match.source) match.raw ??= row
+  }
   const cards = new Map()
-  for (const scene of filterScenes(rows, filters)) {
-    const raw = rows.find(row => row?.id === scene.id && row?.source === scene.source)
+  for (const scene of scenes) {
+    const raw = matches.get(scene.id).raw
     const key = scene.source === 'bridge' ? 'bridge:' + scene.name.toLocaleLowerCase() : scene.source + ':' + scene.id
     const group = typeof raw?.group_name === 'string' && raw.group_name.trim()
       ? raw.group_name.trim()
@@ -54,7 +65,14 @@ export function sceneCards(input, filters = {}) {
     if (existing) {
       existing.variants.push(variant)
     } else {
-      cards.set(key, { ...scene, key, palette: scenePalette(raw), variants: [variant] })
+      // The browser shows 12 cards at a time. Compute each palette on first display.
+      /** @type {string[] | undefined} */
+      let palette
+      cards.set(key, {
+        ...scene, key,
+        get palette() { return palette ??= scenePalette(raw) },
+        variants: [variant],
+      })
     }
   }
   return [...cards.values()]
