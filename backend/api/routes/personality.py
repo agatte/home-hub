@@ -19,7 +19,7 @@ from backend.api._guards import clamp_client_timestamp
 from backend.api.auth import require_api_key, source_from_request
 from backend.api.routes.routines import load_setting, save_setting
 from backend.database import async_session
-from backend.models import MoodCalibration, MoodSample
+from backend.models import AppSetting, MoodCalibration, MoodSample
 from backend.services.personality.mood_palette import mood_to_hsv
 
 logger = logging.getLogger("home_hub.personality")
@@ -343,26 +343,25 @@ class PersonalitySettings(BaseModel):
 
 @router.get("/settings")
 async def get_settings() -> dict:
+    # Desktop polls these together every 30s. Read one fresh snapshot per request.
+    toggles = (
+        SETTING_PERSONALITY_ENABLED,
+        SETTING_EMOTION_ENABLED,
+        SETTING_DESKTOP_EMOTION_ENABLED,
+        SETTING_DESKTOP_PRESENCE_ENABLED,
+        SETTING_MOOD_RING_ENABLED,
+    )
+    keys = (*toggles, SETTING_MOOD_RING_LIGHT_ID, SETTING_CALIBRATION_BIAS)
+    async with async_session() as session:
+        result = await session.execute(
+            select(AppSetting.key, AppSetting.value).where(AppSetting.key.in_(keys))
+        )
+        values = dict(result.all())
+
     return {
-        "personality_enabled": (
-            (await load_setting(SETTING_PERSONALITY_ENABLED)) or {}
-        ).get("enabled", False),
-        "emotion_enabled": (
-            (await load_setting(SETTING_EMOTION_ENABLED)) or {}
-        ).get("enabled", False),
-        "desktop_emotion_enabled": (
-            (await load_setting(SETTING_DESKTOP_EMOTION_ENABLED)) or {}
-        ).get("enabled", False),
-        "desktop_presence_enabled": (
-            (await load_setting(SETTING_DESKTOP_PRESENCE_ENABLED)) or {}
-        ).get("enabled", False),
-        "mood_ring_enabled": (
-            (await load_setting(SETTING_MOOD_RING_ENABLED)) or {}
-        ).get("enabled", False),
-        "mood_ring_light_id": (
-            (await load_setting(SETTING_MOOD_RING_LIGHT_ID)) or {}
-        ).get("light_id", "1"),
-        "calibration_bias": await load_setting(SETTING_CALIBRATION_BIAS) or {
+        **{key: (values.get(key) or {}).get("enabled", False) for key in toggles},
+        "mood_ring_light_id": (values.get(SETTING_MOOD_RING_LIGHT_ID) or {}).get("light_id", "1"),
+        "calibration_bias": values.get(SETTING_CALIBRATION_BIAS) or {
             "valence": 0.0, "arousal": 0.0, "focus": 0.0,
         },
     }
