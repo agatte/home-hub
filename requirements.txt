@@ -46,7 +46,8 @@ scikit-learn==1.8.0       # K-means (screen sync) + IsotonicRegression (predicto
 lightgbm==4.6.0           # Behavioral mode prediction
 ai-edge-litert==2.1.4     # TFLite runtime for YAMNet audio classification
 mediapipe==0.10.33        # Face detection + BlazePose (camera presence)
-opencv-python-headless==4.13.0.92  # Camera capture (headless = no GUI deps on kiosk)
+# MediaPipe requires contrib. Use a fresh environment, see docs/DESKTOP_CAMERA_DEPENDENCIES.md.
+opencv-contrib-python==4.13.0.92
 
 # Utilities
 aiofiles==25.1.0          # Async file operations
