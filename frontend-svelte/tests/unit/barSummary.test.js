@@ -1,4 +1,5 @@
-﻿import { describe, expect, it } from 'vitest'
+﻿// @vitest-environment node
+import { describe, expect, it } from 'vitest'
 import { reportedCount } from '../../src/lib/barSummary.js'
 
 describe('reported bar counts', () => {

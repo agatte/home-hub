@@ -6,20 +6,16 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.api.auth import require_api_key, require_localhost
 from backend.api.routes import sleep_evidence
-from backend.models import Base
 
 
 @pytest.fixture
-async def client(monkeypatch):
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+async def client(monkeypatch, db_engine):
     session_factory = async_sessionmaker(
-        engine, class_=AsyncSession, expire_on_commit=False,
+        db_engine, class_=AsyncSession, expire_on_commit=False,
     )
     monkeypatch.setattr(sleep_evidence, "async_session", session_factory)
 
@@ -34,7 +30,6 @@ async def client(monkeypatch):
         base_url="http://testserver",
     ) as http_client:
         yield http_client
-    await engine.dispose()
 
 
 def _payload(

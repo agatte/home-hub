@@ -49,6 +49,18 @@ def compiled() -> dict:
     return compile_geometry_scene(bundle, load_topology_authority(CONTRACTS))
 
 
+@pytest.fixture(scope="module")
+def compiled_scene():
+    """Compile the unchanged contracts once for the structural assertions."""
+    return compiled()
+
+
+@pytest.fixture
+def scene(compiled_scene):
+    # Isolate nested mutable values. Determinism and drift tests compile afresh.
+    return deepcopy(compiled_scene)
+
+
 def slice1() -> dict:
     bundle = load_contracts(CONTRACTS)
     return compile_wall_body_slice1(
@@ -63,8 +75,7 @@ def _exact_tokens(points) -> list[list[str]]:
     return [Point.from_value(point).to_tokens() for point in canonical_points]
 
 
-def test_schema_status_and_pinned_separated_upstream_provenance():
-    scene = compiled()
+def test_schema_status_and_pinned_separated_upstream_provenance(scene):
     assert scene["schema"] == SCHEMA
     assert scene["status"] == STATUS
     assert scene["algorithm"] == ALGORITHM
@@ -92,9 +103,8 @@ def test_schema_status_and_pinned_separated_upstream_provenance():
     assert scene["fingerprint"] == geometry_scene_fingerprint(scene)
 
 
-def test_every_accepted_visible_wall_body_polygon_is_extruded_exactly_once():
+def test_every_accepted_visible_wall_body_polygon_is_extruded_exactly_once(scene):
     source = slice1()["wall_body"]["polygons"]
-    scene = compiled()
     extrusions = scene["wall_extrusions"]
     assert {item["source_polygon_id"] for item in extrusions} == {item["id"] for item in source}
     assert len(extrusions) == len(source)
@@ -108,11 +118,11 @@ def test_every_accepted_visible_wall_body_polygon_is_extruded_exactly_once():
         assert extrusion["z_status"] == "provisional_whitebox_default"
 
 
-def test_accepted_floor_and_balcony_footprints_are_preserved_as_separate_slabs():
+def test_accepted_floor_and_balcony_footprints_are_preserved_as_separate_slabs(scene):
     authority = load_topology_authority(CONTRACTS).to_dict()
     bundle = load_contracts(CONTRACTS)
     balcony = deep_thaw(bundle.patch)["contract_amendments"]["balcony_semantics"]
-    slabs = {slab["id"]: slab for slab in compiled()["floor_slabs"]}
+    slabs = {slab["id"]: slab for slab in scene["floor_slabs"]}
     apartment = slabs[authority["apartment_slab"]["id"]]
     balcony_slab = slabs[balcony["id"]]
     assert apartment["source_ring_gu"] == authority["apartment_slab"]["ring_gu"]
@@ -124,10 +134,10 @@ def test_accepted_floor_and_balcony_footprints_are_preserved_as_separate_slabs()
     assert all(slab["z_status"] == "provisional_whitebox_default" for slab in slabs.values())
 
 
-def test_all_registered_apertures_are_exact_opening_descriptors_without_guessed_geometry():
+def test_all_registered_apertures_are_exact_opening_descriptors_without_guessed_geometry(scene):
     registry = deep_thaw(load_contracts(CONTRACTS).aperture_registry)
     source = {aperture["id"]: aperture for aperture in registry["apertures"]}
-    openings = compiled()["openings"]
+    openings = scene["openings"]
     assert {opening["source_aperture_id"] for opening in openings} == set(source)
     assert len(openings) == len(source)
     for opening in openings:
@@ -141,10 +151,10 @@ def test_all_registered_apertures_are_exact_opening_descriptors_without_guessed_
     assert any(opening["source_aperture_id"] == "balcony_door" for opening in openings)
 
 
-def test_semantic_host_wall_faces_are_forwarded_exactly_for_renderer_binding():
+def test_semantic_host_wall_faces_are_forwarded_exactly_for_renderer_binding(scene):
     bundle = load_contracts(CONTRACTS)
     source = deep_thaw(bundle.patch)["contract_amendments"]["semantic_wall_volumes"]
-    volumes = {item["id"]: item for item in compiled()["semantic_wall_volumes"]}
+    volumes = {item["id"]: item for item in scene["semantic_wall_volumes"]}
 
     assert set(volumes) == {item["id"] for item in source}
     for source_volume in source:
@@ -160,14 +170,14 @@ def test_semantic_host_wall_faces_are_forwarded_exactly_for_renderer_binding():
             assert face["role"] == expected["role"]
 
     faces = {face["id"] for volume in volumes.values() for face in volume["faces"]}
-    for opening in compiled()["openings"]:
+    for opening in scene["openings"]:
         assert opening["parent_wall_id"] in volumes
         assert opening["host_face_id"] in faces
 
 
-def test_inspection_annotations_only_forward_accepted_room_and_object_xy():
+def test_inspection_annotations_only_forward_accepted_room_and_object_xy(scene):
     source = deep_thaw(load_contracts(CONTRACTS).geometry)
-    annotations = compiled()["inspection_annotations"]
+    annotations = scene["inspection_annotations"]
     assert annotations["status"] == "accepted_annotation_forwarding_for_local_debug_only"
     rooms = {room["id"]: room for room in annotations["rooms"]}
     for source_room in source["rooms"]:
@@ -187,9 +197,8 @@ def test_inspection_annotations_only_forward_accepted_room_and_object_xy():
         assert item["source"] == source_object["source"]
 
 
-def test_camera_and_named_visibility_treatments_bind_the_accepted_contracts():
+def test_camera_and_named_visibility_treatments_bind_the_accepted_contracts(scene):
     bundle = load_contracts(CONTRACTS)
-    scene = compiled()
     assert scene["camera"] == deep_thaw(bundle.camera)
     treatments = {item["id"]: item for item in scene["visibility_treatments"]}
     cutaway = treatments["visibility.global_cutaway"]
@@ -216,8 +225,7 @@ def test_camera_and_named_visibility_treatments_bind_the_accepted_contracts():
     assert bedroom["selector"]["face_id"] in faces
 
 
-def test_all_new_vertical_values_are_explicitly_provisional():
-    scene = compiled()
+def test_all_new_vertical_values_are_explicitly_provisional(scene):
     assert scene["z_policy"]["status"] == "provisional"
     assert scene["z_policy"]["wall_body"]["height_gu"] == "240/1"
     assert scene["z_policy"]["floor_slab"]["thickness_gu"] == "4/1"

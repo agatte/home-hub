@@ -7,9 +7,9 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from backend.models import ActivityEvent, Base, LearnedRule, RuleSuggestion
+from backend.models import ActivityEvent, LearnedRule, RuleSuggestion
 from backend.services.rule_engine_service import RuleEngineService
 
 TZ = ZoneInfo("America/Indiana/Indianapolis")
@@ -36,13 +36,9 @@ class MockNotifier:
 
 
 @pytest.fixture
-async def db_and_service(monkeypatch):
+async def db_and_service(monkeypatch, db_engine):
     """In-memory DB with predictable activity events + RuleEngineService."""
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-
-    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    session_factory = async_sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
     monkeypatch.setattr("backend.services.rule_engine_service.async_session", session_factory)
 
     # Tests run at unpredictable wall-clock times — clear the office-hours
@@ -85,8 +81,7 @@ async def db_and_service(monkeypatch):
 
     ws = MockWS()
     service = RuleEngineService(ws_manager=ws, min_confidence=0.70, min_samples=3)
-    yield engine, service, ws, session_factory
-    await engine.dispose()
+    return db_engine, service, ws, session_factory
 
 
 # ---------------------------------------------------------------------------

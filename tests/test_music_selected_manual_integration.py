@@ -6,6 +6,9 @@ from backend.services.music_sustained_listening import started_queue_proof, samp
 from tests.test_music_stopped_source_integration import Device, make_session
 
 
+pytestmark = pytest.mark.usefixtures("fast_simulated_sonos_poll")
+
+
 class ManualDevice(Device):
     resource_scheme = "x-sonosapi-hls-static"
 
