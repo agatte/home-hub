@@ -3,6 +3,7 @@ import asyncio
 import threading
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.parse import unquote
 
 import pytest
@@ -168,6 +169,14 @@ class Device:
         self.writes.append("Play")
 
 
+class SimulatedSonos(SonosService):
+    # Device.GetPositionInfo advances on each read. Keep the real verifier,
+    # including the second sample and deadline, with a shorter yield between reads.
+    @patch("backend.services.sonos_service.ASSISTED_START_POLL_SECONDS", 0.001)
+    async def _verify_queue_playback_started(self, *args, **kwargs):
+        return await super()._verify_queue_playback_started(*args, **kwargs)
+
+
 async def make_session(kind):
     async def load(_):
         return {}
@@ -176,7 +185,7 @@ async def make_session(kind):
         pass  # Explicit manual intent persists its ownership revision.
 
     device = Device()
-    sonos = SonosService()
+    sonos = SimulatedSonos()
     sonos._connected, sonos._device = True, device
     state = SimpleNamespace(
         sonos=sonos,
