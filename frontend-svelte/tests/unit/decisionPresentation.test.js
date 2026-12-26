@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { matchingFusionConfidence, decisionDisplayMode, decisionModeLabel, fusionConfidenceLabel } from '../../src/lib/components/sector-board/decisionPresentation.js'
 
