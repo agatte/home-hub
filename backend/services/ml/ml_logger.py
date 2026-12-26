@@ -139,7 +139,6 @@ class MLDecisionLogger:
                     decision.timestamp = forecast_at
                 session.add(decision)
                 await session.commit()
-                await session.refresh(decision)
                 if (
                     self._last_mode is None and decision_source == "ml"
                     and not applied and not quarantined and isinstance(factors, dict)

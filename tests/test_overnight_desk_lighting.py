@@ -262,6 +262,7 @@ async def test_overnight_idle_report_respects_stronger_whole_home_owners(overnig
         engine._override_source = "api:test"
     else:
         period = engine._get_time_period()
+        s.hue.wait_for_transition_settle = AsyncMock(return_value=None)
         engine._scene_overrides["idle"] = {period: "overnight_scene"}
         engine._hue_v2.activate_scene = AsyncMock(return_value=True)
     before = {light_id: lamp.copy() for light_id, lamp in s.lamps.items()}
@@ -271,6 +272,7 @@ async def test_overnight_idle_report_respects_stronger_whole_home_owners(overnig
     if owner == "scene":
         assert all(command != {"on": False} for _, command in s.writes)
         engine._hue_v2.activate_scene.assert_awaited_once_with("overnight_scene")
+        s.hue.wait_for_transition_settle.assert_awaited_once_with(set(ALL_LIGHT_IDS))
         assert engine._active_scene_override_key == ("idle", period, "overnight_scene", "bridge")
     else:
         assert s.writes == []

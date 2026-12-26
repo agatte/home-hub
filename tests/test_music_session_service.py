@@ -350,6 +350,7 @@ async def test_stale_start_validation_waiting_for_writer_lock_abstains(monkeypat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["artist_mix", "favorite"])
+@pytest.mark.usefixtures("fast_simulated_sonos_poll")
 async def test_explicit_selection_starts_verified_stopped_source_once(kind):
     from tests.test_music_stopped_source_integration import make_session
     _, device, _, play = await make_session(kind)

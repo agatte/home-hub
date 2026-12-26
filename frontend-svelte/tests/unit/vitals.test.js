@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { buildVitalChips, latestVitalRefresh, vitalStatus, normalizeVitalReport } from '../../src/lib/vitals.js'
 
