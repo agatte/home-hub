@@ -6,14 +6,16 @@ monitor (Blue Yeti mic). Provides the frontend with current automation state
 and manual override controls.
 """
 import asyncio
+import gzip
 import logging
 import time
 from datetime import datetime, timezone
 from functools import partial
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 
 from backend.api.auth import (
     TUNNEL_ORIGIN_HEADER, require_api_key, require_owner_or_explicit_key, source_from_request,
@@ -726,7 +728,43 @@ async def clear_dnd_route(request: Request) -> dict:
     return {"status": "ok", **state}
 
 
-@router.get("/pipeline")
+def _accepts_gzip(request: Request) -> bool:
+    # Only opt in explicitly. A substring match also accepts gzip;q=0 and x-gzip.
+    for field in request.headers.getlist("accept-encoding"):
+        for item in field.lower().split(","):
+            coding, sep, weight = item.partition(";")
+            if coding.strip() != "gzip":
+                continue
+            if not sep:
+                return True
+            key, _, value = weight.partition("=")
+            try:
+                return key.strip() == "q" and 0 < float(value) <= 1
+            except ValueError:
+                return False
+    return False
+
+
+class _PipelineRoute(APIRoute):
+    """Compress only the dashboard's snapshot ring after FastAPI serializes it."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def respond(request: Request) -> Response:
+            response = await handler(request)
+            response.headers.add_vary_header("Accept-Encoding")
+            if len(response.body) >= 4096 and _accepts_gzip(request):
+                response.body = await asyncio.to_thread(
+                    gzip.compress, response.body, compresslevel=5, mtime=0,
+                )
+                response.headers["Content-Encoding"] = "gzip"
+                response.headers["Content-Length"] = str(len(response.body))
+            return response
+
+        return respond
+
+
 async def get_pipeline(request: Request) -> dict:
     """Get the current decision pipeline state and recent history."""
     engine = getattr(request.app.state, "automation", None)
@@ -748,6 +786,11 @@ async def get_pipeline(request: Request) -> dict:
         "history": list(engine.pipeline_history),
         "living_room_context": living_room_context,
     }
+
+
+router.add_api_route(
+    "/pipeline", get_pipeline, methods=["GET"], route_class_override=_PipelineRoute,
+)
 
 
 @router.get(

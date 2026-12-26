@@ -1,5 +1,7 @@
 """Read-only API consistency and health behavior for the living-room gate."""
 
+import gzip
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -212,3 +214,36 @@ def test_recovered_current_pipeline_health_and_history_agree() -> None:
     assert gate_health["status"] == "healthy"
     assert gate_health["outcome"] == "eligible"
     assert gate_health["reason_codes"] == []
+
+
+def test_pipeline_gzip_preserves_full_history_and_honors_client_preferences() -> None:
+    with _client()[0] as client:
+        history = [
+            {"timestamp": i, "output": {"lights": {str(j): {"bri": i + j} for j in range(6)}}}
+            for i in range(30)
+        ]
+        client.app.state.automation.pipeline_history = history
+        path = "/api/automation/pipeline"
+        plain = client.get(path, headers={"Accept-Encoding": "identity"})
+        assert plain.json()["history"] == history
+        assert "Accept-Encoding" in plain.headers["vary"]
+        assert "content-encoding" not in plain.headers
+        for accepted in ("deflate, gzip, br", "GZip; q=0.5"):
+            with client.stream("GET", path, headers={"Accept-Encoding": accepted}) as response:
+                wire = b"".join(response.iter_raw())
+                assert response.headers["content-encoding"] == "gzip"
+                assert "Accept-Encoding" in response.headers["vary"]
+                assert len(wire) == int(response.headers["content-length"]) < len(plain.content)
+                assert gzip.decompress(wire) == plain.content
+        for refused in ("", "br", "x-gzip", "gzip;q=0, *", "gzip;q=invalid"):
+            response = client.get(path, headers={"Accept-Encoding": refused})
+            assert "content-encoding" not in response.headers
+            assert response.content == plain.content
+
+
+def test_pipeline_skips_compression_for_small_responses() -> None:
+    with _client()[0] as client:
+        response = client.get("/api/automation/pipeline", headers={"Accept-Encoding": "gzip"})
+        assert response.status_code == 200
+        assert "content-encoding" not in response.headers
+        assert response.json()["history"] == []
