@@ -8,6 +8,7 @@ and manual override controls.
 import asyncio
 import gzip
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from functools import partial
@@ -728,21 +729,31 @@ async def clear_dnd_route(request: Request) -> dict:
     return {"status": "ok", **state}
 
 
-def _accepts_gzip(request: Request) -> bool:
-    # Only opt in explicitly. A substring match also accepts gzip;q=0 and x-gzip.
+def _pipeline_encoding(request: Request, size: int) -> str | None:
+    weights: dict[str, float] = {}
     for field in request.headers.getlist("accept-encoding"):
         for item in field.lower().split(","):
             coding, sep, weight = item.partition(";")
-            if coding.strip() != "gzip":
+            coding = coding.strip()
+            if coding not in {"gzip", "identity", "*"}:
                 continue
-            if not sep:
-                return True
-            key, _, value = weight.partition("=")
-            try:
-                return key.strip() == "q" and 0 < float(value) <= 1
-            except ValueError:
-                return False
-    return False
+            quality = 1.0
+            if sep:
+                match = re.fullmatch(r"q\s*=\s*(0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)", weight.strip())
+                if not match:
+                    continue
+                quality = float(match[1])
+            # An explicit refusal wins even across repeated header fields.
+            weights[coding] = min(quality, weights.get(coding, 1.0))
+
+    gzip_q = weights.get("gzip", weights.get("*", 0.0))
+    identity_q = weights.get("identity", weights.get("*"))
+    if gzip_q == 0:
+        return None if identity_q == 0 else "identity"
+    if identity_q is not None and identity_q != gzip_q:
+        return "gzip" if gzip_q > identity_q else "identity"
+    # No explicit preference between the two. Skip small dashboard snapshots.
+    return "gzip" if size >= 4096 else "identity"
 
 
 class _PipelineRoute(APIRoute):
@@ -753,8 +764,11 @@ class _PipelineRoute(APIRoute):
 
         async def respond(request: Request) -> Response:
             response = await handler(request)
+            encoding = _pipeline_encoding(request, len(response.body))
+            if encoding is None:
+                return Response(status_code=406, headers={"Vary": "Accept-Encoding"})
             response.headers.add_vary_header("Accept-Encoding")
-            if len(response.body) >= 4096 and _accepts_gzip(request):
+            if encoding == "gzip":
                 response.body = await asyncio.to_thread(
                     gzip.compress, response.body, compresslevel=5, mtime=0,
                 )
