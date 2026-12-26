@@ -37,12 +37,23 @@ class TestLogDecision:
         assert row.factors == {"why": "test"}
         assert row.applied is True
 
-    async def test_broadcast_true_emits_ws(self, logger, ml_db, mock_ws):
-        await logger.log_decision(
+    async def test_broadcast_uses_inserted_id_without_rereading(self, logger, ml_db, mock_ws):
+        from sqlalchemy import event
+
+        operations = []
+
+        @event.listens_for(ml_db.kw["bind"].sync_engine, "before_cursor_execute")
+        def record_sql(conn, cursor, statement, *args):
+            operations.append(statement.split()[0])
+
+        decision_id = await logger.log_decision(
             predicted_mode="working", confidence=0.8,
             decision_source="ml", broadcast=True,
         )
-        assert any(t == "ml_decision" for t, _ in mock_ws.broadcasts)
+        assert operations == ["INSERT"]
+        async with ml_db() as session:
+            assert decision_id == await session.scalar(select(MLDecision.id))
+        assert [(t, data["id"]) for t, data in mock_ws.broadcasts] == [("ml_decision", decision_id)]
 
     async def test_broadcast_false_no_ws(self, logger, ml_db, mock_ws):
         await logger.log_decision(
