@@ -543,6 +543,12 @@ class _PreviewProbe(WindowsMediaSessionProbe):
             return []
 
 
+def _rgb_view(shot):
+    """Read MSS's owned BGRA buffer as RGB without packing a second image."""
+    pixels = np.frombuffer(memoryview(shot.raw).toreadonly(), dtype=np.uint8)
+    return pixels.reshape(shot.height, shot.width, 4)[:, :, 2::-1]
+
+
 def _pre_sample(sct, stop, due, previous):
     window = _desk_window()
     if window is None:
@@ -574,10 +580,7 @@ def _pre_sample(sct, stop, due, previous):
         return
     if (shot.width, shot.height) != (x1 - x0, y1 - y0):
         return
-    # MSS exposes BGRA directly. A view avoids converting a full second
-    # monitor image to RGB. Only the bounded desk grids feed the detectors.
-    pixels = np.frombuffer(shot.raw, dtype=np.uint8).reshape(y1 - y0, x1 - x0, 4)
-    picture = _without_overlay(pixels[:, :, 2::-1], region, overlay)
+    picture = _without_overlay(_rgb_view(shot), region, overlay)
     if picture is None or not desk_palette(picture):
         return
     _, candidate = _desk_candidate(window, activity, picture, captured_at + 2 * PRE_SAMPLE_LEAD, previous)
@@ -621,8 +624,7 @@ def _grab_array(sct: "mss.mss") -> Optional["np.ndarray"]:
         shot = sct.grab(sct.monitors[1])
         if before != _overlay_bounds():
             return None  # Skip a frame spanning show, move or close.
-        frame = np.frombuffer(shot.rgb, dtype=np.uint8).reshape(shot.height, shot.width, 3)
-        return _without_overlay(frame, sct.monitors[1], before)
+        return _without_overlay(_rgb_view(shot), sct.monitors[1], before)
     except Exception as e:
         logger.error(f"Screen grab error: {e}")
         return None
