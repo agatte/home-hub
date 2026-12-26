@@ -89,6 +89,33 @@ The [documentation index](README.md) routes to subsystem material. [Roadmap issu
 2. Publish the scoped PR. Follow required checks on its current head, handle review findings, merge when eligible and verify the integrated result. Match the Actions event, SHA, run and attempt (`pull_request` for the head, `push` for master). An empty filtered response is inconclusive. Do not force a ref, bypass protection, retry a denial or create another watcher.
 3. Verify use where authorized. Give the owner the outcome, any remaining limitation and the smallest decision that matters. Follow [knowledge guidance](KNOWLEDGE_WORKFLOW.md) once if the next person needs information absent from the PR.
 
+### Batch local Git reads during review
+
+For a multi-file review, use the existing checkout and group independent
+reads in one shell call. Pin the base and head commit IDs first. For example,
+these two commands replace a pair of tree lookups and a hash per file.
+
+```text
+git --no-replace-objects --literal-pathspecs diff --no-ext-diff --no-textconv --raw --no-abbrev --no-renames -z BASE HEAD_SHA --
+git --no-replace-objects --literal-pathspecs hash-object -- PATH1 PATH2 ...
+```
+
+- Run from the repository root. Read the first result as bytes. Each NUL-ended
+  header gives both modes, both object IDs and the status, followed by a
+  NUL-ended path. Compare the **entire** path set with the intended changes
+  case-sensitively. Filtering the diff to expected files hides extra changes.
+- For ordinary modified files with unchanged modes, pass the reviewed paths
+  as separate arguments to the second command. Check one hash per input in
+  order against the new object IDs. Review additions, deletions, links,
+  submodules and mode changes separately. Stop on errors or missing records.
+- To read several committed files, use `git --no-replace-objects cat-file --batch -Z`
+  with a binary pipe where supported. Send one NUL-terminated `HEAD_SHA:path`
+  per file. Verify each blob ID and type, then read the declared byte count
+  and trailing NUL. Use individual reads if the client lacks `-Z`.
+
+Keep the normal working tree, diff, review and CI checks. Repeat affected reads
+if the head or local files change.
+
 ### December 10 delivery audit and proposed CI gate (#504)
 
 The [audit and rollout sequence](https://github.com/agatte/home-hub/blob/5135f323c41416b7edbc137c6674bf8c29089951/docs/PROJECT_ADMIN_HUB.md#december-10-delivery-audit-and-proposed-ci-gate-504) is historical. [Required CI was activated](https://github.com/agatte/home-hub/issues/504#issuecomment-7607723250). Honor the current ruleset.
