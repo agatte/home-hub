@@ -167,6 +167,38 @@ class TestActivity:
         assert result["total"] == 10
         assert len(result["events"]) == 10
 
+    async def test_activity_page_includes_filtered_total_in_one_read(self, seeded_db, service):
+        reads = []
+
+        @event.listens_for(seeded_db.sync_engine, "before_cursor_execute")
+        def capture(conn, cursor, statement, *args):
+            reads.append(statement)
+
+        page = await service.get_activity(limit=6)
+        assert len(reads) == 1
+        assert page["total"] == 10
+        assert len(page["events"]) == 6
+        assert "activity_events.zone" not in reads[0]
+
+        filtered = await service.get_activity(mode="working", source="manual", limit=1, offset=1)
+        assert len(reads) == 2
+        assert filtered["total"] == 2
+        assert [row["id"] for row in filtered["events"]] == [4]
+
+        empty = await service.get_activity(mode="missing")
+        assert len(reads) == 3
+        assert empty["total"] == 0
+        assert empty["events"] == []
+
+        beyond = await service.get_activity(mode="working", source="manual", offset=2)
+        assert beyond["total"] == 2
+        assert beyond["events"] == []
+        assert len(reads) == 5
+
+        zero = await service.get_activity(limit=0)
+        assert zero == {"total": 10, "limit": 0, "offset": 0, "events": []}
+        assert len(reads) == 7
+
     async def test_filter_by_mode(self, seeded_db, service):
         result = await service.get_activity(days=7, mode="gaming")
         assert all(e["mode"] == "gaming" for e in result["events"])
@@ -244,7 +276,7 @@ class TestLightEvents:
         result = await service.get_light_events(days=7, light_id="2")
         assert all(e["light_id"] == "2" for e in result["events"])
 
-    async def test_filtered_pages_match_orm_sql_and_order_without_entity_loads(
+    async def test_filtered_pages_match_orm_filters_binds_and_order_without_entity_loads(
         self, seeded_db, service, monkeypatch
     ):
         since = _since(7)
@@ -289,17 +321,37 @@ class TestLightEvents:
                 expected_ids = [row.id for row in rows]
                 assert loaded_ids == expected_ids
                 assert len(statements) == 2
-                orm_statements = statements.copy()
+                (count_sql, count_params), (page_sql, page_params) = statements
+                count_tail = count_sql[count_sql.index("FROM light_adjustments"):]
+                page_tail = page_sql[page_sql.index("FROM light_adjustments"):]
 
                 statements.clear()
                 loaded_ids.clear()
                 page = await service.get_light_events(
                     light_id="1", trigger="ws", limit=2, offset=offset
                 )
-                assert statements == orm_statements
+                # Compare both filters and ordering to the original ORM statements.
+                assert len(statements) == (1 if rows else 2)
+                sql, params = statements[0]
+                assert params == count_params + page_params
+                assert sql.count("SELECT count(*)") == 1
+                assert count_tail in sql
+                assert sql.endswith(page_tail)
+                omitted = ("zone_at_time", "posture_at_time", "weather_class")
+                assert all(name not in sql for name in omitted)
+                if not rows:
+                    fallback_sql, fallback_params = statements[1]
+                    assert fallback_sql.endswith(count_tail)
+                    assert fallback_params == count_params
                 assert loaded_ids == []
                 assert (page["total"], page["limit"], page["offset"]) == (total, 2, offset)
                 assert [item["id"] for item in page["events"]] == expected_ids
+                for item, row in zip(page["events"], rows):
+                    assert item == {
+                        col.name: (row.timestamp.isoformat() if col.name == "timestamp"
+                                   else getattr(row, col.name))
+                        for col in LightAdjustment.__table__.columns if col.name not in omitted
+                    }
                 pages.append(page)
         finally:
             event.remove(LightAdjustment, "load", record_load)
@@ -338,5 +390,14 @@ class TestSonosEvents:
         assert result["total"] == 4
 
     async def test_filter_by_type(self, seeded_db, service):
-        result = await service.get_sonos_events(days=7, event_type="auto_play")
-        assert all(e["event_type"] == "auto_play" for e in result["events"])
+        reads = []
+
+        @event.listens_for(seeded_db.sync_engine, "before_cursor_execute")
+        def capture(conn, cursor, statement, *args):
+            reads.append(statement)
+
+        result = await service.get_sonos_events(event_type="auto_play", limit=1, offset=1)
+        assert len(reads) == 1
+        assert "session_id" not in reads[0] and "ownership_lease_id" not in reads[0]
+        assert result["total"] == 2
+        assert [(e["id"], e["event_type"]) for e in result["events"]] == [(2, "auto_play")]
