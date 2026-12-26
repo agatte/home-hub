@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { bedroomReport, palettePaint, readHueFixtures, validHueAction } from '../../src/lib/quietAtlas/gradientLights.js'
 import { buildLightingOverview } from '../../src/lib/quietAtlas/lightingModel.js'

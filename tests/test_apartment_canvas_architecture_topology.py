@@ -76,6 +76,23 @@ def test_exact_kernel_uses_canonical_decimal_tokens_and_never_tolerances():
     ).kind == "disjoint"
 
 
+@pytest.mark.parametrize(("start", "end", "kind"), [
+    ((2, 0), (3, 0), "contact"),
+    ((1, 0), (1, 2), "contact"),
+    ((1, 0), (3, 0), "overlap"),
+    ((2 + Fraction(1, 10**20), 0), (3, 0), "disjoint"),
+    ((1, Fraction(1, 10**20)), (1, 1), "disjoint"),
+])
+def test_exact_segment_bounds_preserve_touches_and_tiny_gaps(start, end, kind):
+    a, b, c, d = map(Point.from_value, ((0, 0), (2, 0), start, end))
+    for first in ((a, b), (b, a)):
+        for second in ((c, d), (d, c)):
+            relation = classify_segments(*first, *second)
+            assert relation.kind == kind
+            assert relation.point == (c if kind == "contact" else None)
+            assert classify_segments(*second, *first) == relation
+
+
 def test_scan_slab_witness_handles_rectangle_concave_self_crossing_nested_and_touching():
     fixtures = [
         [square("r", 0, 0, 4, 3)],

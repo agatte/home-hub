@@ -213,7 +213,7 @@ def pipeline(monkeypatch):
 
 
 @pytest.fixture
-def listening(pipeline, monkeypatch):
+def listening(pipeline, monkeypatch, provider_delays):
     from contextlib import asynccontextmanager
 
     def seeded_catalog(request, *, still_authorized):
