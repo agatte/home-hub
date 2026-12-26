@@ -25,7 +25,41 @@ Block rollout on missing libraries or if the host must stay Qt-free.
 Any service change, hardware test or host package install needs separate
 approval. Verify a switch back to the original environment in staging.
 
-## Side-by-side rehearsal
+### Linux staging and rollback acceptance
+
+Use a matching, isolated Linux image with no camera or speaker attached.
+Keep the original build (A) intact. Build B separately from the reviewed
+base plus `requirements-camera-shadow.txt`. Verify both environments before
+the switch. A clean rebuild of the previous requirements can install two
+OpenCV providers. If A has this problem, stop until a working fallback is
+available. Do not fix either environment in place.
+
+1. In each build verify the dependency inventory and the imported location
+   of `cv2`. Exactly one distribution may provide the module. Check both Haar
+   classifiers with synthetic frames. Test PyAudio import, MediaPipe and
+   OpenVINO inference with synthetic input and the approved camera model.
+   Disable OpenVINO telemetry per the profile instructions. Check native
+   dependencies on the display-free image, including GLESv2 and Qt. Keep
+   the lean headless test profile separate.
+2. Rehearse A to B and back to the untouched A. Check every enabled Python
+   service on both switches. The shared interpreter is used by the backend,
+   ambient, Latitude streaming, guest gateway and tunnel. Keep disabled
+   services disabled. A requirements-only deployment can leave old workers
+   running. Rollback also needs to cover the tunnel. Neither direction of
+   the current deploy script installs the separate camera profile. Its
+   historical shadow filename includes the active #198 runtime.
+3. For every active worker compare its fresh activation, actual executable,
+   environment prefix, loaded module origins and running application code
+   with the intended build. Compare the backend startup revision as well.
+   Check inside the running worker. A configured launch path, a new process
+   in a shell or a file on disk can all look right while the old code runs.
+   Record results privately and stop if any worker or check is missing,
+   ambiguous or stale.
+
+This rehearsal requires separate authorization for builds and service
+switches. Synthetic profile and identity tests alone cannot clear the hold.
+
+## Windows side-by-side rehearsal
 
 From a development checkout use an unused candidate path. Keep the original
 environment intact. Invoke each interpreter explicitly. Stop on any failure.
