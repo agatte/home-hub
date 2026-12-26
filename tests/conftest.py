@@ -122,6 +122,13 @@ class MockHueV2Service:
         return True
 
 
+@pytest.fixture
+def fast_simulated_sonos_poll(monkeypatch):
+    """The simulated speaker advances on each position read, regardless of elapsed time."""
+    # Share a single patch across all concurrent verifications in this test.
+    monkeypatch.setattr("backend.services.sonos_service.ASSISTED_START_POLL_SECONDS", 0.001)
+
+
 class MockSonosService:
     """Minimal mock for SonosService."""
 
