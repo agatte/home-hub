@@ -39,6 +39,30 @@ async def db_session(db_engine):
 # Mock services
 # ---------------------------------------------------------------------------
 
+@pytest.fixture
+def provider_delays(monkeypatch):
+    """Yield instead of pacing synthetic Last.fm and iTunes responses."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from backend.services import recommendation_service
+
+    delays = []
+
+    async def sleep(delay, result=None):
+        if delay in (0.2, 0.5):
+            delays.append(delay)
+            delay = 0
+        return await asyncio.sleep(delay, result)
+
+    # Scope the replacement to this service. Keep real deadlines, cancellation
+    # and scheduling in the callers and the rest of the event loop.
+    local_asyncio = SimpleNamespace(**vars(asyncio))
+    local_asyncio.sleep = sleep
+    monkeypatch.setattr(recommendation_service, "asyncio", local_asyncio)
+    return delays
+
+
 class MockHueService:
     """Minimal mock for HueService — no bridge calls."""
 
