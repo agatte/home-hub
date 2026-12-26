@@ -28,6 +28,21 @@ Read the relevant current instructions, issue and spec. Check newer decisions
 and the actual task or PR before acting on an older note. Fetch more history
 only to resolve a gap. Keep Project references in their approved context.
 
+### Keeping an investigation within the available compute
+
+A [lighting audit](audits/LIGHTING_AUTHORITY_AUDIT_2026_10_04.md#9-audit-integrity)
+ran out of model usage before synthesis. For a broad review, return the first
+verified finding with its source revision, reproduction and remaining doubt
+before widening the search. A lead can reuse that evidence if the worker stops.
+Give each helper a distinct question and the relevant paths. Use a fresh,
+independent check for consequential decisions.
+
+On a follow-up, compare the affected inputs with the reviewed revision first.
+Read changed sections and the failing step, expanding to dependencies when
+needed. Run focused tests while iterating and the required checks on the
+actual PR head. For visual comparisons, reuse an unchanged baseline and
+match the camera and settings before spending another full render.
+
 ### Cross-agent handoff
 
 On interruption, inspect the last uncertain operation before retrying.

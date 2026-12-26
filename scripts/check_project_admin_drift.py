@@ -118,9 +118,16 @@ def fetch_issues(repository: str = REPO) -> dict[int, dict]:
             raise ValueError(f"GitHub issue read unavailable ({type(exc).__name__})") from None
         if not isinstance(payload, list):
             raise ValueError("GitHub did not return an issue list")
-        issues.extend(item for item in payload if isinstance(item, dict))
+        # Drop bodies and nested API objects before fetching another page.
+        # Pagination counts every row, including PRs that we do not report.
+        fields = ("number", "issue_number", "state", "title", "updated_at")
+        issues.extend(
+            {key: item[key] for key in fields if key in item}
+            for item in payload if isinstance(item, dict) and "pull_request" not in item
+        )
         if len(payload) < 100:
             return normalize_issues(issues)
+        del payload
     raise ValueError("Issue pagination limit exceeded; refusing partial results")
 
 
