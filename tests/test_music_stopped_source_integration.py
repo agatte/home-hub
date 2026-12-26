@@ -18,6 +18,9 @@ from tests.test_music_favorite_execution import candidate as favorite_candidate
 from tests.test_music_selected_plan import request, song
 
 
+pytestmark = pytest.mark.usefixtures("fast_simulated_sonos_poll")
+
+
 class Device:
     """UPnP simulator with exact queue revision, source and advancing position."""
     uid = "speaker"
@@ -267,6 +270,29 @@ async def test_cap_refusal_stops_all_following_writes(change):
     expected = {"readback": ["Append:11", "Append:12", "Volume:18"], "volume": ["Append:11"]}
     assert device.writes == expected.get(change, [])
     assert "Play" not in device.writes
+
+
+@pytest.mark.asyncio
+async def test_independent_simulated_starts_can_verify_at_the_same_time(monkeypatch):
+    # Synchronize the first playing samples on the two fake speaker threads.
+    # Both verifiers must be active together, regardless of scheduling order.
+    playing = threading.Barrier(2, timeout=2)
+    get_position = Device.GetPositionInfo
+
+    def synchronized_position(self, *args, **kwargs):
+        if self.state == "PLAYING" and self.position == 0:
+            playing.wait()
+        return get_position(self, *args, **kwargs)
+
+    monkeypatch.setattr(Device, "GetPositionInfo", synchronized_position)
+    _, artist, _, start_artist = await make_session("artist_mix")
+    _, favorite, _, start_favorite = await make_session("favorite")
+    results = await asyncio.gather(start_artist(), start_favorite())
+
+    assert [result.status for result in results] == ["started", "started"]
+    for device in (artist, favorite):
+        assert device.position >= 2
+        assert device.writes.count("Play") == 1
 
 
 @pytest.mark.asyncio

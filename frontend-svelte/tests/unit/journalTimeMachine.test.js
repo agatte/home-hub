@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { assert, test } from 'vitest'
 import { journalInstant, parseJournalFeed } from '../../src/lib/quietAtlas/journalMoments.js'
 import { exactTime, inspectMoment, privateHistory, timeline, timelineBounds } from '../../src/lib/quietAtlas/journalTimeMachine.js'
