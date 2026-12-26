@@ -69,7 +69,7 @@ class Response(io.BytesIO):
 
 
 @pytest.fixture
-def mocked_providers(monkeypatch):
+def mocked_providers(monkeypatch, provider_delays):
     class Opener:
         requests = []
         setups = []
@@ -255,7 +255,7 @@ def test_preview_tls_ignores_environment_overrides(snapshot, mocked_providers, m
     assert not key_log.exists()
 
 
-def test_source_limits(snapshot, mocked_providers, monkeypatch, capsys):
+def test_source_limits(snapshot, mocked_providers, monkeypatch, capsys, provider_delays):
     mocked_providers.page = [
         history_row(PRIVATE_SEED, age=20), history_row(SECOND_SEED, age=30),
         history_row("Third Seed", age=40), history_row("Recently Playing", now_playing=True),
@@ -268,6 +268,7 @@ def test_source_limits(snapshot, mocked_providers, monkeypatch, capsys):
 
     mocked_providers.open_callback = adjacency
     assert terminal(monkeypatch, snapshot) == 0
+    assert provider_delays == [0.2] * 2 + [0.5] * 8
     requests = [row[3] for row in mocked_providers.requests]
     assert [params["artist"] for params in requests if "artist" in params] == [
         PRIVATE_SEED, SECOND_SEED,
