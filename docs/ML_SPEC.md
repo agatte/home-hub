@@ -744,6 +744,18 @@ class FeatureBuilder:
 
 ### Model Versioning
 
+`validation_accuracy` measures raw booster accuracy on the last 15% of rows in
+chronological order. Older metadata calls the same score `accuracy_7d`. The
+predictor status retains that legacy key as null. The separate
+`/api/learning/accuracy?days=7` endpoint measures labeled, applied decisions
+across sources.
+
+The predictor rejects a model whose saved binding conflicts with its file or
+ordered labels. Missing or unverified calibration limits predictions to shadow
+logging, even when the stored preference is active. Only a matching fit can
+supply actionable confidence. Filtering new quarantined audio labels cannot
+recover the source trust of older labels already copied into activity history.
+
 Models are stored in `data/models/` with a metadata file:
 
 ```json
@@ -751,7 +763,7 @@ Models are stored in `data/models/` with a metadata file:
 {
     "mode_predictor": {
         "version": "2026-04-20T04:00:00",
-        "accuracy_7d": 0.82,
+        "validation_accuracy": 0.82,
         "training_rows": 1847,
         "training_window_days": 60,
         "status": "active"  // or "shadow", "demoted"
