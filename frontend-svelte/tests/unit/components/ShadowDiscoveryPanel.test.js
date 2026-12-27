@@ -1,8 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { apiGet, apiPost } from '$lib/api.js'
 
 import ShadowDiscoveryPanel from '$lib/components/ShadowDiscoveryPanel.svelte'
+import panelSource from '$lib/components/ShadowDiscoveryPanel.svelte?raw'
+import { compile } from 'svelte/compiler'
+
+// Vitest normally omits the scoped CSS that hides diagnostics in the compact #269 view.
+const style = document.createElement('style')
+beforeAll(() => {
+  style.textContent = compile(panelSource, { css: 'external' }).css.code
+  document.head.append(style)
+})
+afterAll(() => { style.remove() })
 
 vi.mock('$lib/api.js', () => ({
   apiGet: vi.fn(),
@@ -108,12 +118,12 @@ describe('ShadowDiscoveryPanel', () => {
     expect(parsed.searchParams.get('policy')).toBe('explore')
     expect(parsed.searchParams.get('intent')).toBe('Valheim')
 
-    expect(await screen.findByText('Wardruna')).toBeInTheDocument()
-    expect(screen.getByText('76% semantic fit')).toBeInTheDocument()
-    expect(screen.getByText(/matched norse, folk, epic/)).toBeInTheDocument()
-    expect(screen.getByText('Helvegen')).toBeInTheDocument()
-    expect(screen.getByText('Catalog verified · metadata only')).toBeInTheDocument()
-    expect(screen.getByText('Suggestion only')).toBeInTheDocument()
+    expect(await screen.findByText('Wardruna')).toBeVisible()
+    expect(screen.getByText('76% semantic fit')).not.toBeVisible()
+    expect(screen.getByText(/matched norse, folk, epic/)).not.toBeVisible()
+    expect(screen.getByText('Helvegen')).toBeVisible()
+    expect(screen.getByText('Catalog verified · metadata only')).not.toBeVisible()
+    expect(screen.getByText('Suggestion only')).not.toBeVisible()
     expect(screen.queryByRole('button', { name: 'Approve for future playback' })).not.toBeInTheDocument()
   })
 
@@ -167,7 +177,7 @@ describe('ShadowDiscoveryPanel', () => {
     await screen.findByText(/Live: gaming/)
     await fireEvent.click(screen.getByText('Adjust context'))
     await fireEvent.click(screen.getByRole('button', { name: 'Use current HomeHub context' }))
-    expect(await screen.findByText('Live gaming')).toBeInTheDocument()
+    expect(await screen.findByText('Live gaming')).not.toBeVisible()
     const liveCall = vi.mocked(apiPost).mock.calls.find(([url]) => String(url).startsWith('/api/music/live-context/preview'))
     expect(liveCall).toBeTruthy()
     await fireEvent.click(screen.getByRole('button', { name: 'Explore' }))
@@ -200,7 +210,7 @@ describe('ShadowDiscoveryPanel', () => {
     const liveButton = screen.getByRole('button', { name: 'Use current HomeHub context' })
     expect(liveButton).not.toBeDisabled()
     await fireEvent.click(liveButton)
-    expect(await screen.findByText('Live gaming')).toBeInTheDocument()
+    expect(await screen.findByText('Live gaming')).not.toBeVisible()
   })
 
   it('reuses the same event id when retrying an uncertain feedback save', async () => {

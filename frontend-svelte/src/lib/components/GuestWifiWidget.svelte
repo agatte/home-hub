@@ -3,6 +3,7 @@
   import QRCode from 'qrcode'
   import { Wifi } from 'lucide-svelte'
   import { apiGet } from '$lib/api.js'
+  import { portal } from '$lib/utils/portal.js'
 
   export let cardClickable = false
   export let quietAtlas = false
@@ -15,15 +16,6 @@
   let opening = false
   /** @type {HTMLButtonElement | undefined} */
   let closeBtn
-
-  function portal(node) {
-    document.body.appendChild(node)
-    return {
-      destroy() {
-        if (node.parentNode === document.body) document.body.removeChild(node)
-      },
-    }
-  }
 
   /** @param {KeyboardEvent} e */
   function handleKeydown(e) {

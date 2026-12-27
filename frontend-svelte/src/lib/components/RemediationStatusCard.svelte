@@ -81,7 +81,7 @@
     justify-content: space-between;
     gap: 8px;
   }
-  .rem-mode {
+  .rem-mode, .rem-result {
     padding: 2px 8px;
     border-radius: 10px;
     font-size: 10px;
@@ -90,17 +90,17 @@
     letter-spacing: 0.5px;
     border: 1px solid transparent;
   }
-  .rem-mode-propose_only {
+  .rem-mode-propose_only, .rem-result-proposed {
     color: var(--accent, #4a6cf7);
     border-color: color-mix(in srgb, var(--accent, #4a6cf7) 50%, transparent);
     background: color-mix(in srgb, var(--accent, #4a6cf7) 12%, transparent);
   }
-  .rem-mode-autonomous {
+  .rem-mode-autonomous, .rem-result-executed {
     color: #4ade80;
     border-color: rgba(74, 222, 128, 0.4);
     background: rgba(74, 222, 128, 0.08);
   }
-  .rem-mode-disabled {
+  .rem-mode-disabled, .rem-result-skipped {
     color: var(--text-muted);
     border-color: var(--border, rgba(255, 255, 255, 0.1));
   }
@@ -135,29 +135,6 @@
     flex: 1;
     font-weight: 600;
     text-transform: capitalize;
-  }
-  .rem-result {
-    padding: 2px 8px;
-    border-radius: 10px;
-    font-size: 10px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    border: 1px solid transparent;
-  }
-  .rem-result-executed {
-    color: #4ade80;
-    border-color: rgba(74, 222, 128, 0.4);
-    background: rgba(74, 222, 128, 0.08);
-  }
-  .rem-result-proposed {
-    color: var(--accent, #4a6cf7);
-    border-color: color-mix(in srgb, var(--accent, #4a6cf7) 50%, transparent);
-    background: color-mix(in srgb, var(--accent, #4a6cf7) 12%, transparent);
-  }
-  .rem-result-skipped {
-    color: var(--text-muted);
-    border-color: var(--border, rgba(255, 255, 255, 0.1));
   }
   .rem-result-error {
     color: #e25c5c;

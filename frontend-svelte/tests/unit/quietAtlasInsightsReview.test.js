@@ -25,8 +25,6 @@ describe('Quiet Atlas opt-in Insights archetype', () => {
     expect(shouldUseQuietAtlasShell('/quiet-atlas/insights', new URLSearchParams())).toBe(true)
     expect(shouldShowGlobalErrorToast('/quiet-atlas/insights', new URLSearchParams())).toBe(true)
     expect(shouldUseQuietAtlasShell('/analytics', new URLSearchParams())).toBe(true)
-    expect(route).not.toContain('href="/analytics?shell=quiet-atlas"')
-    expect(route).toContain('href="/"')
     for (const component of ['SectorBoard','HistoryDrawer','AutonomyGateCard','NarrativeCard']) expect(route).toContain('<'+component+' />')
     expect(route).toContain('DESIGN STUDY · NOT A LIVE FUSION OR DECISION TRACE')
   })

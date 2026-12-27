@@ -1,4 +1,6 @@
 import { automationStateFromStatus, houseStateLabel, activityLabel } from '$lib/stores/automation.js'
+import { validTicket } from './readTicket.js'
+export { beginRead as beginHomeContextRead } from './readTicket.js'
 
 // A successful REST read confirms what HomeHub reported at receipt time. It
 // does not certify underlying sensor freshness, presence, or a physical room.
@@ -38,22 +40,6 @@ export function homeContextConnectionChanged(state, connected) {
 /** Invalidate a read on tab suspension; previous report remains historical. */
 export function invalidateHomeContextRead(state) {
   return { ...state, generation: state.generation + 1, pending: false, receivedAt: null }
-}
-
-/** @param {ReturnType<typeof newHomeContextSnapshot>} state */
-export function beginHomeContextRead(state) {
-  if (!state.connected || state.pending) return { state, ticket: null }
-  const requestId = state.requestId + 1
-  return {
-    state: { ...state, requestId, pending: true, failed: false },
-    ticket: { generation: state.generation, requestId },
-  }
-}
-
-/** @param {ReturnType<typeof newHomeContextSnapshot>} state @param {{generation:number,requestId:number}|null} ticket */
-function validTicket(state, ticket) {
-  return !!(ticket && state.connected && state.pending && state.generation === ticket.generation &&
-    state.requestId === ticket.requestId)
 }
 
 /** @param {ReturnType<typeof newHomeContextSnapshot>} state

@@ -20,6 +20,7 @@ describe('SceneBrowser provenance and fetch states', () => {
   it('shows loading instead of empty results while each request is pending', async () => {
     vi.mocked(apiGet).mockReturnValue(new Promise(() => {}))
     render(SceneBrowser)
+    expect(vi.mocked(apiGet).mock.calls).toEqual([['/api/scenes'], ['/api/scenes/effects']])
     expect(screen.getByText('Loading scenes…')).toBeInTheDocument()
     expect(screen.queryByText(/No scenes returned/)).not.toBeInTheDocument()
     await fireEvent.click(screen.getByRole('button', { name: 'Effects' }))
@@ -34,9 +35,7 @@ describe('SceneBrowser provenance and fetch states', () => {
       { id: 'bridge-a', name: 'Dusk', source: 'bridge', status: 'active' },
       { id: 'bridge-b', name: 'Dusk', source: 'bridge', status: 'inactive' },
     ], effects: [] })
-    const { component } = render(SceneBrowser)
-    await component.loadScenes()
-    await component.loadEffects()
+    render(SceneBrowser)
     await screen.findByText('HomeHub preset')
     expect(screen.getByText('HomeHub custom')).toBeInTheDocument()
     expect(apiPost).not.toHaveBeenCalled()
@@ -52,8 +51,7 @@ describe('SceneBrowser provenance and fetch states', () => {
 
   it('reports a scene request failure and recovers through a read-only retry', async () => {
     vi.mocked(apiGet).mockRejectedValueOnce(new Error('offline'))
-    const { component } = render(SceneBrowser)
-    await component.loadScenes()
+    render(SceneBrowser)
     await screen.findByRole('alert')
     expect(screen.queryByText(/No scenes returned/)).not.toBeInTheDocument()
     await fireEvent.click(screen.getByRole('button', { name: 'Retry scenes' }))
@@ -66,8 +64,7 @@ describe('SceneBrowser provenance and fetch states', () => {
     vi.mocked(apiGet).mockImplementation((url) => Promise.resolve(
       url === '/api/scenes' ? { scenes: [] } : {}
     ))
-    const { component } = render(SceneBrowser)
-    await component.loadEffects()
+    render(SceneBrowser)
     await fireEvent.click(screen.getByRole('button', { name: 'Effects' }))
     await screen.findByRole('alert')
     expect(screen.queryByText(/not connected/)).not.toBeInTheDocument()

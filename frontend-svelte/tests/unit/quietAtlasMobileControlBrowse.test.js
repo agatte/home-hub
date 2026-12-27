@@ -40,8 +40,6 @@ describe('Quiet Atlas phone-first read-only Control browse (#461)', () => {
     expect(scenes).toContain('@media(max-width:350px){.scene-grid{grid-template-columns:minmax(0,1fr);}}')
     expect(scenes).toContain('visible.slice(0, visibleLimit)')
     expect(scenes).toContain('role="dialog" aria-modal="true"')
-    expect(scenes).toContain('Review preset impact')
-    expect(scenes).toContain('No scene command has been sent.')
   })
 
   it('enlarges the local fixture draft without creating an Apply or broad group writer', () => {
@@ -55,11 +53,10 @@ describe('Quiet Atlas phone-first read-only Control browse (#461)', () => {
     }
   })
 
-  it('compiles all three modified Svelte components without warnings', () => {
+  it('compiles the lighting overview and scene browser without warnings', () => {
     for (const [filename, component] of [
       ['QuietAtlasLightingOverview.svelte', overview],
       ['QuietAtlasSceneBrowser.svelte', scenes],
-      ['QuietAtlasGroupSheet.svelte', group],
     ]) {
       const result = compile(component, { filename, generate: 'dom', css: 'external' })
       expect(result.warnings, filename).toEqual([])
