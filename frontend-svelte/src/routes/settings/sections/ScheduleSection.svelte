@@ -1,13 +1,14 @@
 <script>
   import { onMount } from 'svelte'
   import { Calendar } from 'lucide-svelte'
-  import { apiGet, apiPut } from '$lib/api.js'
+  import { apiGet, apiPost } from '$lib/api.js'
   import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
   import SettingGroup from '$lib/components/settings/SettingGroup.svelte'
   import SettingRow from '$lib/components/settings/SettingRow.svelte'
   import SettingToggle from '$lib/components/settings/SettingToggle.svelte'
   import SettingButton from '$lib/components/settings/SettingButton.svelte'
   import Slider from '$lib/components/Slider.svelte'
+  import { routineReport } from '$lib/components/routinePresentation.js'
 
   const RAMP_OPTIONS = [30, 60, 90, 120]
 
@@ -20,52 +21,101 @@
   /** @type {string | null} */
   let saving = null
 
+  let scheduleMessage = ''
+  let routineMessage = ''
+  const VALID_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/
   $: currentSchedule = scheduleConfig?.[scheduleDay]
 
   onMount(async () => {
-    try { scheduleConfig = await apiGet('/api/automation/schedule') } catch {}
     try {
-      const data = /** @type {any} */ (await apiGet('/api/routines'))
-      const morning = (data.routines || []).find((/** @type {any} */ r) => r.name === 'morning_routine')
-      if (morning) {
-        const [h, m] = morning.time.split(':').map(Number)
-        routineConfig = { hour: h, minute: m, enabled: morning.enabled, volume: morning.volume ?? 40 }
-      }
-    } catch {}
+      const schedule = await apiGet('/api/automation/schedule')
+      if (!schedule?.weekday || !schedule?.weekend) throw new Error()
+      scheduleConfig = schedule
+    } catch {
+      scheduleMessage = 'Light schedule unavailable.'
+    }
+    try {
+      const data = routineReport(await apiGet('/api/routines'))
+      const morning = data.routines.find(r => r.name === 'morning_routine')
+      if (!morning || !VALID_TIME.test(morning.time) || typeof morning.enabled !== 'boolean' ||
+          !Number.isInteger(morning.volume) || morning.volume < 0 || morning.volume > 100) throw new Error()
+      const [hour, minute] = morning.time.split(':').map(Number)
+      routineConfig = { hour, minute, enabled: morning.enabled, volume: morning.volume }
+    } catch {
+      routineMessage = 'Morning routine unavailable.'
+    }
   })
 
-  /** @param {Record<string, any>} updates */
+  /** @param {Record<string, number>} updates */
   async function saveScheduleConfig(updates) {
-    if (!scheduleConfig) return
-    scheduleConfig = {
-      ...scheduleConfig,
-      [scheduleDay]: { ...scheduleConfig[scheduleDay], ...updates },
+    if (!currentSchedule || saving) return
+    const day = { ...currentSchedule, ...updates }
+    if (day.ramp_start_hour < day.wake_hour) {
+      scheduleMessage = 'Ramp start must be at or after wake-up.'
+      return
+    }
+    if (day.ramp_start_hour >= day.evening_start_hour) {
+      scheduleMessage = 'Ramp start must be before evening.'
+      return
+    }
+    if (day.evening_start_hour >= day.winddown_start_hour || day.winddown_start_hour > day.late_night_start_hour) {
+      scheduleMessage = 'Wind-down must follow evening and start by ' + pad(day.late_night_start_hour) + ':00.'
+      return
     }
     saving = 'schedule'
-    try { await apiPut('/api/automation/schedule', scheduleConfig) } catch {}
-    saving = null
+    scheduleMessage = 'Saving light schedule…'
+    try {
+      const result = await apiPost('/api/automation/schedule/' + scheduleDay, updates)
+      if (result?.status !== 'ok' || !result.config?.weekday || !result.config?.weekend) throw new Error()
+      scheduleConfig = result.config
+      scheduleMessage = 'Light schedule saved.'
+    } catch {
+      scheduleMessage = 'Light schedule save unconfirmed. Showing the last confirmed times.'
+    } finally {
+      saving = null
+    }
   }
 
-  /** @param {Record<string, any>} updates */
+  /** @param {Record<string, number | boolean>} updates */
   async function saveRoutineConfig(updates) {
-    routineConfig = { ...routineConfig, ...updates }
+    if (!routineConfig || saving) return
     saving = 'routine'
-    try { await apiPut('/api/routines/morning/config', routineConfig) } catch {}
-    saving = null
+    routineMessage = 'Saving morning routine…'
+    try {
+      const result = await apiPost('/api/routines/morning/config', updates)
+      if (result?.status !== 'ok' || !result.config) throw new Error()
+      routineConfig = result.config
+      routineMessage = 'Morning routine saved.'
+    } catch {
+      routineMessage = 'Morning routine save unconfirmed. Showing the last confirmed settings.'
+    } finally {
+      saving = null
+    }
   }
 
   /** @param {Event} e @param {string} key */
   function onTimeHourChange(e, key) {
     const target = /** @type {HTMLInputElement} */ (e.target)
-    const h = parseInt(target.value.split(':')[0])
-    saveScheduleConfig({ [key]: h })
+    const time = target.value
+    target.value = pad(currentSchedule[key]) + ':00'
+    if (!VALID_TIME.test(time) || !time.endsWith(':00')) {
+      scheduleMessage = 'Choose a whole hour for lighting.'
+      return
+    }
+    saveScheduleConfig({ [key]: Number(time.slice(0, 2)) })
   }
 
   /** @param {Event} e */
   function onMorningTimeChange(e) {
     const target = /** @type {HTMLInputElement} */ (e.target)
-    const [h, m] = target.value.split(':').map(Number)
-    saveRoutineConfig({ hour: h, minute: m })
+    const time = target.value
+    target.value = pad(routineConfig.hour) + ':' + pad(routineConfig.minute)
+    if (!VALID_TIME.test(time)) {
+      routineMessage = 'Choose a complete morning routine time.'
+      return
+    }
+    const [hour, minute] = time.split(':').map(Number)
+    saveRoutineConfig({ hour, minute })
   }
 
   /** @param {number} n */
@@ -91,6 +141,7 @@
       <button
         role="tab"
         class="day-tab"
+        disabled={!!saving}
         class:active={scheduleDay === 'weekday'}
         aria-selected={scheduleDay === 'weekday'}
         on:click={() => (scheduleDay = 'weekday')}
@@ -98,28 +149,43 @@
       <button
         role="tab"
         class="day-tab"
+        disabled={!!saving}
         class:active={scheduleDay === 'weekend'}
         aria-selected={scheduleDay === 'weekend'}
         on:click={() => (scheduleDay = 'weekend')}
       >Weekends</button>
     </div>
 
-    <SettingGroup title="Light schedule">
-      <SettingRow label="Wake-up" hint="Lights begin a warm dim ramp">
+    <SettingGroup title="Light schedule" hint="Lighting times use whole hours. To move wake-up past the ramp, change ramp start first.">
+      <SettingRow label="Wake-up" hint="End of late-night lighting">
         <input
           type="time"
           class="time-input"
           value={`${pad(currentSchedule.wake_hour)}:00`}
+          step="3600"
+          disabled={!!saving}
           on:change={(e) => onTimeHourChange(e, 'wake_hour')}
           aria-label="{scheduleDay} wake-up time"
         />
       </SettingRow>
 
+      <SettingRow label="Ramp start" hint="Brightening begins at or after wake-up">
+        <input
+          type="time"
+          class="time-input"
+          value={pad(currentSchedule.ramp_start_hour) + ':00'}
+          step="3600"
+          disabled={!!saving}
+          on:change={(e) => onTimeHourChange(e, 'ramp_start_hour')}
+          aria-label="{scheduleDay} ramp start time"
+        />
+      </SettingRow>
+
       <SettingRow label="Morning ramp" hint="How long to brighten from dim warm to full">
         <div class="stepper">
-          <SettingButton variant="ghost" title="Shorten morning ramp" on:click={() => stepRamp(-1)}>−</SettingButton>
+          <SettingButton variant="ghost" title="Shorten morning ramp" disabled={!!saving} on:click={() => stepRamp(-1)}>−</SettingButton>
           <span class="stepper-val">{currentSchedule.ramp_duration_minutes}m</span>
-          <SettingButton variant="ghost" title="Lengthen morning ramp" on:click={() => stepRamp(1)}>+</SettingButton>
+          <SettingButton variant="ghost" title="Lengthen morning ramp" disabled={!!saving} on:click={() => stepRamp(1)}>+</SettingButton>
         </div>
       </SettingRow>
 
@@ -128,6 +194,8 @@
           type="time"
           class="time-input"
           value={`${pad(currentSchedule.evening_start_hour)}:00`}
+          step="3600"
+          disabled={!!saving}
           on:change={(e) => onTimeHourChange(e, 'evening_start_hour')}
           aria-label="{scheduleDay} evening start time"
         />
@@ -138,6 +206,8 @@
           type="time"
           class="time-input"
           value={`${pad(currentSchedule.winddown_start_hour)}:00`}
+          step="3600"
+          disabled={!!saving}
           on:change={(e) => onTimeHourChange(e, 'winddown_start_hour')}
           aria-label="{scheduleDay} wind-down start time"
         />
@@ -145,11 +215,14 @@
     </SettingGroup>
   {/if}
 
+  {#if scheduleMessage}<p role="status">{scheduleMessage}</p>{/if}
+
   {#if routineConfig}
-    <SettingGroup title="Morning routine" hint="Weather + traffic TTS on Sonos. Weekdays only (Mon–Fri).">
+    <SettingGroup title="Morning routine" hint="Weekday briefing on Sonos. The bedroom sunrise starts 30 minutes earlier.">
       <SettingRow label="Enabled" hint="Play the morning briefing at the scheduled time">
         <SettingToggle
           label="Morning routine enabled"
+          disabled={!!saving}
           checked={!!routineConfig.enabled}
           onChange={(v) => saveRoutineConfig({ enabled: v })}
         />
@@ -159,23 +232,30 @@
           type="time"
           class="time-input"
           value={`${pad(routineConfig.hour)}:${pad(routineConfig.minute)}`}
+          disabled={!!saving}
           on:change={onMorningTimeChange}
           aria-label="Morning routine time"
         />
       </SettingRow>
       <SettingRow label="Volume" hint="{routineConfig.volume}%" stacked>
-        <Slider
-          value={routineConfig.volume}
-          min={10}
-          max={100}
-          onChange={(v) => saveRoutineConfig({ volume: v })}
-        />
+        <fieldset disabled={!!saving} aria-label="Morning volume">
+          <Slider
+            label="Briefing volume"
+            value={routineConfig.volume}
+            min={0}
+            max={100}
+            liveUpdate={false}
+            onChange={(v) => saveRoutineConfig({ volume: v })}
+          />
+        </fieldset>
       </SettingRow>
     </SettingGroup>
   {/if}
+  {#if routineMessage}<p role="status">{routineMessage}</p>{/if}
 </SettingsSection>
 
 <style>
+  fieldset { margin: 0; border: 0; padding: 0; min-width: 0; width: 100%; }
   .day-tabs {
     display: inline-flex;
     padding: 4px;

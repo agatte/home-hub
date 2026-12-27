@@ -47,8 +47,6 @@ describe('phone-native functional Settings controls (#461)', () => {
     expect(schedule).toContain('label="Morning routine enabled"')
     expect(schedule).toContain('title="Shorten morning ramp"')
     expect(schedule).toContain('title="Lengthen morning ramp"')
-    expect(schedule).toContain("try { await apiPut('/api/automation/schedule', scheduleConfig) } catch {}")
-    expect(schedule).toContain("try { await apiPut('/api/routines/morning/config', routineConfig) } catch {}")
   })
 
   it('compiles all four touched Svelte components without warnings', () => {

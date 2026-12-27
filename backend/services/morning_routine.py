@@ -9,9 +9,12 @@ lamp over 30 minutes before the routine fires — warm candlelight to daylight.
 """
 import asyncio
 import logging
+from functools import partial
 from typing import Optional
 
 import httpx
+
+from backend.services.scheduler import AsyncScheduler, ScheduledTask
 
 logger = logging.getLogger("home_hub.morning")
 
@@ -46,56 +49,78 @@ class MorningRoutineService:
         self._home_address = home_address
         self._work_address = work_address
         self._morning_volume = morning_volume
-        self._sunrise_active = False
+        self._sunrise_active: asyncio.Task | None = None
+        self._briefing_active = False
+        self.schedule_lock = asyncio.Lock()
+        self._revision = 0
+        self.wake_job = ScheduledTask("morning_routine", 0, 0, persist_before_run=True)
+        self.sunrise_job = ScheduledTask("sunrise_ramp", 0, 0, persist_before_run=True)
 
-    async def execute(self) -> bool:
-        """
-        Run the full morning routine.
+    def configure_schedule(
+        self, scheduler: AsyncScheduler, *, hour: int, minute: int, enabled: bool, volume: int,
+    ) -> None:
+        """Publish both jobs without yielding or replacing their run history."""
+        self._morning_volume = volume
+        wake, sunrise = self.wake_job, self.sunrise_job
+        if self._revision and (hour, minute, enabled) == (wake.hour, wake.minute, wake.enabled):
+            return
 
-        Returns:
-            True if the routine completed successfully.
-        """
+        self._revision += 1
+        # Cancel only the delayed lamp writer. An admitted Sonos interruption
+        # must be allowed to finish duck/restore under its own ownership rules.
+        if self._sunrise_active is not None and not self._sunrise_active.cancelling():
+            self._sunrise_active.cancel()
+
+        wake.hour, wake.minute = hour, minute
+        wake.enabled = sunrise.enabled = enabled
+        day_shift, start = divmod(hour * 60 + minute - 30, 1440)
+        sunrise.hour, sunrise.minute = divmod(start, 60)
+        sunrise.weekdays = sorted((day + day_shift) % 7 for day in wake.weekdays)
+        wake.callback = partial(self.execute, revision=self._revision)
+        sunrise.callback = partial(self.sunrise_ramp, revision=self._revision)
+        if self._revision == 1:
+            scheduler.add_task(sunrise)
+            scheduler.add_task(wake)
+
+    async def _current(self, revision: int | None) -> bool:
+        # Manual Test is independent of whether the weekday job is enabled.
+        if revision is None:
+            return True
+        async with self.schedule_lock:
+            return self.wake_job.enabled and revision == self._revision
+
+    async def execute(self, *, revision: int | None = None) -> bool:
+        """Run one briefing and lighting pass. Never retry a partial effect."""
+        if not await self._current(revision) or self._briefing_active:
+            return False
         if self._automation is not None and self._automation.is_dnd_active():
-            logger.info("Morning routine skipped — DND active")
             return False
-
-        logger.info("Executing morning routine")
-
-        # Build the greeting
-        parts = ["Good morning Anthony."]
-
-        # Weather
-        weather = await self._fetch_weather()
-        if weather:
-            parts.append(weather)
-
-        # Traffic
-        traffic = await self._fetch_traffic()
-        if traffic:
-            parts.append(traffic)
-
-        greeting = " ".join(parts)
-        logger.info(f"Morning greeting: {greeting}")
-
-        # Play TTS on Sonos
+        self._briefing_active = True
         try:
-            await self._tts.speak(greeting, volume=self._morning_volume)
-        except Exception as e:
-            logger.error(f"Morning TTS failed: {e}")
-            return False
+            weather = await self._fetch_weather()
+            traffic = await self._fetch_traffic()
+            greeting = " ".join(part for part in ("Good morning Anthony.", weather, traffic) if part)
+            if not await self._current(revision) or (
+                self._automation is not None and self._automation.is_dnd_active()
+            ):
+                return False
+            try:
+                spoken = await self._tts.speak(greeting, volume=self._morning_volume)
+            except Exception:
+                logger.exception("Morning TTS failed")
+                return False
 
-        # Trigger morning light ramp
-        try:
-            if self._automation:
+            if self._automation is None or not await self._current(revision) or self._automation.is_dnd_active():
+                return False
+            try:
                 from backend.services.automation_engine import _morning_ramp
-                state = _morning_ramp(minute_in_window=0)
-                await self._automation._apply_state(state)
-                logger.info("Morning light ramp triggered")
-        except Exception as e:
-            logger.error(f"Morning light ramp failed: {e}")
-
-        logger.info("Morning routine complete")
-        return True
+                result = await self._automation._apply_state(_morning_ramp(minute_in_window=0))
+            except Exception:
+                logger.exception("Morning light ramp failed")
+                return False
+            return spoken is True and not result.failed and bool(result.successful or result.deduplicated)
+        finally:
+            self._briefing_active = False
 
     async def _fetch_weather(self) -> Optional[str]:
         """Fetch current weather from the NWS-backed weather service.
@@ -126,7 +151,7 @@ class MorningRoutineService:
             logger.error("Weather fetch failed: %s", e)
             return None
 
-    async def sunrise_ramp(self) -> bool:
+    async def sunrise_ramp(self, *, revision: int | None = None) -> bool:
         """
         Gradual 30-minute bedroom lamp ramp simulating sunrise.
 
@@ -141,9 +166,11 @@ class MorningRoutineService:
         # return promptly, rather than queue a second thirty-minute ramp.
         if self._sunrise_active or self._automation is None:
             return False
-        self._sunrise_active = True
+        self._sunrise_active = asyncio.current_task()
         try:
             for step in range(16):
+                if not await self._current(revision):
+                    return False
                 progress = step / 15
                 state = {
                     "on": True,
@@ -170,7 +197,7 @@ class MorningRoutineService:
             logger.exception("Sunrise ramp failed")
             return False
         finally:
-            self._sunrise_active = False
+            self._sunrise_active = None
 
     async def _fetch_traffic(self) -> Optional[str]:
         """

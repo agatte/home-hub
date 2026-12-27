@@ -158,6 +158,8 @@ class DayScheduleSchema(BaseModel):
         """Ensure hours are in a logical order."""
         if self.ramp_start_hour < self.wake_hour:
             raise ValueError("Ramp must start at or after wake time")
+        if self.ramp_start_hour >= self.evening_start_hour:
+            raise ValueError("Ramp must start before evening")
         if self.evening_start_hour >= self.winddown_start_hour:
             raise ValueError("Wind-down must start after evening")
         if self.late_night_start_hour < self.winddown_start_hour:

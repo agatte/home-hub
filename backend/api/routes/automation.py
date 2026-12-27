@@ -12,11 +12,13 @@ import re
 import time
 from datetime import datetime, timezone
 from functools import partial
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from pydantic import ValidationError
 
 from backend.api.auth import (
     TUNNEL_ORIGIN_HEADER, require_api_key, require_owner_or_explicit_key, source_from_request,
@@ -25,7 +27,7 @@ from backend.api.routes import host
 from backend.config import settings
 from backend.rate_limit import limiter
 
-from backend.api.routes.routines import load_setting, save_setting
+from backend.api.routes.routines import load_setting, persist_schedule, save_setting
 from backend.api.schemas.automation import (
     ActivityReport,
     AutomationConfig,
@@ -61,6 +63,7 @@ from backend.services.presence_fusion import DEFAULT_FRESHNESS_S, PresenceFusion
 from backend.services.agent_health_monitor import SUPERVISOR_SILENT_SECONDS
 
 SCHEDULE_CONFIG_KEY = "time_schedule_config"
+_schedule_lock = asyncio.Lock()
 BRIGHTNESS_CONFIG_KEY = "mode_brightness_config"
 SCREEN_SYNC_LAPTOP_KEY = "screen_sync_laptop_enabled"
 WATCHING_POSTURE_KEY = "watching_posture_config"
@@ -1723,25 +1726,42 @@ async def get_schedule(request: Request) -> dict:
     }
 
 
-@router.put("/schedule", dependencies=[Depends(require_api_key)])
-async def update_schedule(config: TimeScheduleConfig, request: Request) -> dict:
-    """Update the time-based lighting schedule."""
+async def _save_schedule(request: Request, config: TimeScheduleConfig) -> dict:
     engine = getattr(request.app.state, "automation", None)
     if not engine:
         raise HTTPException(status_code=503, detail="Automation engine not initialized")
-
-    # Convert to engine dataclass
-    schedule = ScheduleConfig(
-        weekday=DaySchedule(**config.weekday.model_dump()),
-        weekend=DaySchedule(**config.weekend.model_dump()),
+    values = config.model_dump()
+    schedule = _dict_to_schedule_config(values)
+    await persist_schedule(
+        save_setting(SCHEDULE_CONFIG_KEY, values),
+        lambda: engine.update_schedule_config(schedule),
     )
-    engine.update_schedule_config(schedule)
-
-    # Persist to database
-    await save_setting(SCHEDULE_CONFIG_KEY, config.model_dump())
-
     logger.info("Time schedule updated")
-    return {"status": "ok"}
+    return {"status": "ok", "config": values}
+
+
+@router.put("/schedule", dependencies=[Depends(require_api_key)])
+async def update_schedule(config: TimeScheduleConfig, request: Request) -> dict:
+    """Replace the time-based lighting schedule."""
+    async with _schedule_lock:
+        return await _save_schedule(request, config)
+
+
+@router.post("/schedule/{day}", dependencies=[Depends(require_api_key)])
+async def edit_schedule(
+    day: Literal["weekday", "weekend"], updates: dict[str, int], request: Request,
+) -> dict:
+    """Merge a dashboard edit with the latest committed schedule."""
+    async with _schedule_lock:
+        values = await get_schedule(request)
+        if not updates or updates.keys() - values[day].keys():
+            raise HTTPException(status_code=422, detail="Expected lighting schedule fields")
+        values[day].update(updates)
+        try:
+            config = TimeScheduleConfig.model_validate(values)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail="Invalid lighting schedule") from exc
+        return await _save_schedule(request, config)
 
 
 # ---------------------------------------------------------------------------
