@@ -10,20 +10,26 @@ const origin = 'https://example.invalid'
 const script = '/_app/immutable/entry/app.123aB-_o.js'
 const style = '/_app/immutable/assets/home-surface.ABCD1234.css'
 
+function makeCache() {
+  const data = new Map()
+  return {
+    data,
+    match: async request => data.get(request.url)?.clone(),
+    put: vi.fn(async (request, response) => { data.set(request.url ?? request, response) }),
+    keys: async () => [...data.keys()].map(url => new Request(url)),
+    delete: async key => data.delete(key.url),
+  }
+}
+
 function worker() {
   const listeners = new Map()
-  const data = new Map()
-  const cache = {
-    match: async request => data.get(request.url)?.clone(),
-    put: async (request, response) => { data.set(request.url, response) },
-    keys: async () => [...data.keys()],
-    delete: async key => data.delete(key),
-  }
+  const cache = makeCache()
+  const shell = makeCache()
   const caches = {
-    open: vi.fn(async () => cache),
-    keys: async () => ['home-hub-v1', 'home-hub-v3', 'home-hub-immutable-v1', 'unrelated'],
+    open: vi.fn(async name => name === 'home-hub-v4' ? shell : cache),
+    keys: async () => ['home-hub-v1', 'home-hub-v3', 'home-hub-v4', 'home-hub-immutable-v1', 'unrelated'],
     delete: vi.fn(),
-    match: vi.fn(async () => new Response('installed shell')),
+    match: async (request, options) => options.cacheName === 'home-hub-v4' && shell.match(request),
   }
   const fetch = vi.fn(async request => new Response(request.url, {
     headers: { 'Content-Type': request.url.endsWith('.css') ? 'text/css' : 'text/javascript; charset=utf-8' },
@@ -31,17 +37,28 @@ function worker() {
   const self = {
     location: new URL('/sw.js', origin),
     clients: { claim() {} },
+    skipWaiting() {},
     addEventListener: (name, listener) => listeners.set(name, listener),
   }
   runInNewContext(source, { self, caches, fetch, URL })
+
+  async function lifecycle(name) {
+    let task
+    listeners.get(name)({ waitUntil: promise => { task = promise } })
+    await task
+  }
 
   async function load(path, init = {}) {
     /** @type {Promise<unknown>[]} */
     const pending = []
     /** @type {Promise<Response> | undefined} */
     let response
+    const request = new Request(new URL(path, origin), init)
+    if (path === '/' || path.startsWith('/?') || path === '/settings' || path.endsWith('.html')) {
+      Object.defineProperty(request, 'mode', { value: 'navigate' })
+    }
     listeners.get('fetch')({
-      request: new Request(new URL(path, origin), init),
+      request,
       respondWith: promise => { response = promise },
       waitUntil: promise => pending.push(promise),
     })
@@ -49,7 +66,7 @@ function worker() {
     await Promise.all(pending)
     return /** @type {Response} */ (result)
   }
-  return { load, fetch, cache, caches, data, listeners }
+  return { load, fetch, cache, caches, data: cache.data, shell, lifecycle }
 }
 
 it('reuses scripts and styles on a repeat visit and a dropped connection, but fetches new hashes', async () => {
@@ -66,17 +83,46 @@ it('reuses scripts and styles on a repeat visit and a dropped connection, but fe
   await expect(load('/_app/immutable/nodes/0.CCCCCCCC.js')).rejects.toThrow('offline')
 })
 
-it('keeps HTML network-first and falls back to the installed shell only on failure', async () => {
-  const { load, fetch, caches } = worker()
-  expect(await (await load('/')).text()).toBe(origin + '/')
-  fetch.mockRejectedValue(new Error('offline'))
-  expect(await (await load('/')).text()).toBe('installed shell')
-  expect(caches.match).toHaveBeenCalledTimes(1)
+const html = (body, headers = {}) => new Response(body, { headers: { 'Content-Type': 'text/html', ...headers } })
+
+it('refreshes the installed root through deploys, even when an older navigation finishes late', async () => {
+  const { load, fetch, lifecycle } = worker()
+  fetch.mockResolvedValueOnce(html('A'))
+  await lifecycle('install')
+  fetch.mockRejectedValueOnce(new Error('offline'))
+  expect(await (await load('/')).text()).toBe('A')
+
+  const slow = /** @type {PromiseWithResolvers<Response>} */ (Promise.withResolvers())
+  fetch.mockReturnValueOnce(slow.promise).mockResolvedValueOnce(html('B'))
+  const old = load('/')
+  expect(await (await load('/')).text()).toBe('B')
+  slow.resolve(html('A'))
+  await old
+  fetch.mockResolvedValueOnce(new Response('', { status: 503 })).mockRejectedValueOnce(new Error('offline'))
+  expect((await load('/')).status).toBe(503)
+  expect(await (await load('/')).text()).toBe('B')
+  fetch.mockResolvedValueOnce(html('C'))
+  expect(await (await load('/')).text()).toBe('C')
+})
+
+it('does not persist redirects, non-HTML or explicitly controlled roots during install or refresh', async () => {
+  const { load, fetch, lifecycle, shell } = worker()
+  const redirect = html('redirected')
+  Object.defineProperty(redirect, 'redirected', { value: true })
+  for (const response of [redirect, html('private', { 'Cache-Control': 'no-store' }), new Response('not HTML')]) {
+    fetch.mockResolvedValueOnce(response).mockResolvedValueOnce(response)
+    await lifecycle('install')
+    expect(await load('/')).toBe(response)
+  }
+  expect(shell.put).not.toHaveBeenCalled()
+  shell.put.mockRejectedValueOnce(new Error('storage full'))
+  fetch.mockResolvedValueOnce(html('online'))
+  expect(await (await load('/')).text()).toBe('online')
 })
 
 it('leaves mutable and live data, other origins and explicit cache bypasses alone', async () => {
   const { load, fetch, caches } = worker()
-  for (const path of ['/api/lights', '/health', '/ws', '/static/tts/a.mp3', '/_app/version.json',
+  for (const path of ['/?auth=test', '/settings', '/index.html', '/api/lights', '/health', '/ws', '/static/tts/a.mp3', '/_app/version.json',
     '/_app/immutable/entry/app.js', script + '?v=1', 'https://other.invalid' + script]) {
     expect(await load(path)).toBeUndefined()
   }
@@ -84,6 +130,7 @@ it('leaves mutable and live data, other origins and explicit cache bypasses alon
     { headers: { Range: 'bytes=0-10' } }, { headers: { 'Cache-Control': 'no-cache' } },
     { headers: { Authorization: 'synthetic' } }]) {
     expect(await load(script, init)).toBeUndefined()
+    expect(await load('/', init)).toBeUndefined()
   }
   expect(fetch).not.toHaveBeenCalled()
   expect(caches.open).not.toHaveBeenCalled()
@@ -107,19 +154,30 @@ it('delivers a successful fetch even when storage is unavailable or full', async
   const { load, cache, caches } = worker()
   caches.open.mockRejectedValueOnce(new Error('no storage'))
   expect(await (await load(script)).text()).toBe(origin + script)
-  cache.put = async () => { throw new Error('quota') }
+  cache.put.mockRejectedValueOnce(new Error('quota'))
   expect(await (await load(script)).text()).toBe(origin + script)
 })
 
-it('bounds old deploys and leaves unrelated caches untouched on activation', async () => {
-  const { load, data, listeners, caches } = worker()
-  for (let i = 0; i < 256; i++) data.set('old-' + i, null)
-  await Promise.all([load(script), load(style)])
+it('keeps shared hits without rewriting them while retiring older build files', async () => {
+  const { load, data, cache, lifecycle, caches } = worker()
+  await load(script)
+  for (let build = 0; build < 7; build++) {
+    await load(script)
+    await Promise.all(Array.from({ length: 45 }, (_, i) =>
+      load('/_app/immutable/chunks/' + String(build * 45 + i).padStart(8, '0') + '.js')))
+  }
   expect(data.size).toBe(256)
-  expect(data.has('old-0')).toBe(false)
-  expect(data.has(origin + style)).toBe(true)
-  let activation
-  listeners.get('activate')({ waitUntil: promise => { activation = promise } })
-  await activation
-  expect(caches.delete.mock.calls).toEqual([['home-hub-v1']])
+  expect(data.has(origin + '/_app/immutable/chunks/00000000.js')).toBe(false)
+  expect(data.has(origin + script)).toBe(true)
+  expect(cache.put).toHaveBeenCalledTimes(316)
+  await lifecycle('activate')
+  expect(caches.delete.mock.calls).toEqual([['home-hub-v1'], ['home-hub-v3']])
+})
+
+it('pauses new asset writes if the worker cannot trim its own cache', async () => {
+  const { load, cache } = worker()
+  cache.keys = async () => { throw new Error('storage unavailable') }
+  await load(script)
+  expect(await (await load(style)).text()).toBe(origin + style)
+  expect(cache.put).toHaveBeenCalledTimes(1)
 })
