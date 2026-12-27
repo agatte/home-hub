@@ -76,6 +76,14 @@ def _patch_setting(monkeypatch, mapping: Optional[dict[str, Any]]) -> AsyncMock:
     return loader
 
 
+def _ahri_service(monkeypatch):
+    hue = _FakeHue()
+    engine = _FakeEngine(mode="gaming", period="night")
+    svc = LoLChampionService(hue_service=hue, automation_engine=engine)
+    _patch_setting(monkeypatch, {"Ahri": {"r": 255, "g": 105, "b": 180}})
+    return svc, hue, engine
+
+
 def _report(mode: str = "gaming", champion: Optional[str] = "Ahri") -> ActivityReport:
     factors: list[dict] = []
     if champion is not None:
@@ -95,11 +103,7 @@ def _report(mode: str = "gaming", champion: Optional[str] = "Ahri") -> ActivityR
 
 @pytest.mark.asyncio
 async def test_known_champion_uses_mapped_color(monkeypatch):
-    hue = _FakeHue()
-    engine = _FakeEngine(mode="gaming", period="night")
-    svc = LoLChampionService(hue_service=hue, automation_engine=engine)
-
-    _patch_setting(monkeypatch, {"Ahri": {"r": 255, "g": 105, "b": 180}})
+    svc, hue, _engine = _ahri_service(monkeypatch)
 
     await svc.apply("Ahri")
 
@@ -305,10 +309,7 @@ async def test_champion_write_serializes_on_shared_transition_boundary(monkeypat
 
 @pytest.mark.asyncio
 async def test_clear_reapplies_released_lamps_from_engine_current_plan(monkeypatch):
-    hue = _FakeHue()
-    engine = _FakeEngine()
-    svc = LoLChampionService(hue_service=hue, automation_engine=engine)
-    _patch_setting(monkeypatch, {"Ahri": {"r": 255, "g": 105, "b": 180}})
+    svc, _hue, engine = _ahri_service(monkeypatch)
 
     await svc.apply("Ahri")
     await svc.clear()
@@ -322,11 +323,7 @@ async def test_clear_reapplies_released_lamps_from_engine_current_plan(monkeypat
 
 @pytest.mark.asyncio
 async def test_on_activity_report_applies_in_gaming(monkeypatch):
-    hue = _FakeHue()
-    engine = _FakeEngine(mode="gaming", period="night")
-    svc = LoLChampionService(hue_service=hue, automation_engine=engine)
-
-    _patch_setting(monkeypatch, {"Ahri": {"r": 255, "g": 105, "b": 180}})
+    svc, hue, _engine = _ahri_service(monkeypatch)
 
     await svc.on_activity_report(_report(mode="gaming", champion="Ahri"))
 
@@ -351,11 +348,7 @@ async def test_on_activity_report_noop_outside_gaming(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_on_activity_report_noop_without_champion_factor(monkeypatch):
-    hue = _FakeHue()
-    engine = _FakeEngine(mode="gaming", period="night")
-    svc = LoLChampionService(hue_service=hue, automation_engine=engine)
-
-    _patch_setting(monkeypatch, {"Ahri": {"r": 255, "g": 105, "b": 180}})
+    svc, hue, _engine = _ahri_service(monkeypatch)
 
     # Report has mode=gaming but no champion factor — League not in match,
     # or PC agent's Live Client poll returned 404.
@@ -366,11 +359,7 @@ async def test_on_activity_report_noop_without_champion_factor(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_on_activity_report_idempotent_same_champion(monkeypatch):
-    hue = _FakeHue()
-    engine = _FakeEngine(mode="gaming", period="night")
-    svc = LoLChampionService(hue_service=hue, automation_engine=engine)
-
-    _patch_setting(monkeypatch, {"Ahri": {"r": 255, "g": 105, "b": 180}})
+    svc, hue, _engine = _ahri_service(monkeypatch)
 
     report = _report(mode="gaming", champion="Ahri")
     await svc.on_activity_report(report)
@@ -462,10 +451,7 @@ async def test_same_champion_schedule_change_writes_once_then_deduplicates(monke
 
 @pytest.mark.asyncio
 async def test_manual_release_makes_only_newly_eligible_lamp_retry(monkeypatch):
-    engine = _FakeEngine()
-    hue = _FakeHue()
-    svc = LoLChampionService(hue_service=hue, automation_engine=engine)
-    _patch_setting(monkeypatch, {"Ahri": {"r": 255, "g": 105, "b": 180}})
+    svc, hue, engine = _ahri_service(monkeypatch)
     await svc.apply("Ahri")
     engine.manual_light_overrides = {"5"}
     await svc.apply("Ahri")
@@ -479,10 +465,7 @@ async def test_manual_release_makes_only_newly_eligible_lamp_retry(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_rejected_missing_champion_does_not_release_accepted_does(monkeypatch):
-    engine = _FakeEngine()
-    hue = _FakeHue()
-    svc = LoLChampionService(hue_service=hue, automation_engine=engine)
-    _patch_setting(monkeypatch, {"Ahri": {"r": 255, "g": 105, "b": 180}})
+    svc, _hue, _engine = _ahri_service(monkeypatch)
     await svc.apply("Ahri")
 
     missing = _report(champion=None)
@@ -510,10 +493,7 @@ async def test_rejected_missing_champion_does_not_release_accepted_does(monkeypa
 
 @pytest.mark.asyncio
 async def test_failed_reclaim_keeps_champion_ownership_retryable(monkeypatch):
-    engine = _FakeEngine()
-    hue = _FakeHue()
-    svc = LoLChampionService(hue_service=hue, automation_engine=engine)
-    _patch_setting(monkeypatch, {"Ahri": {"r": 255, "g": 105, "b": 180}})
+    svc, _hue, engine = _ahri_service(monkeypatch)
     await svc.apply("Ahri")
     engine.reclaim_result = LightApplyResult(successful={"2"}, failed={"5"})
 
@@ -531,11 +511,7 @@ async def test_failed_reclaim_keeps_champion_ownership_retryable(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_on_mode_change_clears_when_leaving_gaming(monkeypatch):
-    hue = _FakeHue()
-    engine = _FakeEngine(mode="gaming", period="night")
-    svc = LoLChampionService(hue_service=hue, automation_engine=engine)
-
-    _patch_setting(monkeypatch, {"Ahri": {"r": 255, "g": 105, "b": 180}})
+    svc, _hue, _engine = _ahri_service(monkeypatch)
 
     await svc.apply("Ahri")
     assert svc.active_lights() == set(TARGET_LIGHT_IDS)
@@ -549,11 +525,7 @@ async def test_on_mode_change_clears_when_leaving_gaming(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_on_mode_change_keeps_state_when_staying_in_gaming(monkeypatch):
-    hue = _FakeHue()
-    engine = _FakeEngine(mode="gaming", period="night")
-    svc = LoLChampionService(hue_service=hue, automation_engine=engine)
-
-    _patch_setting(monkeypatch, {"Ahri": {"r": 255, "g": 105, "b": 180}})
+    svc, _hue, _engine = _ahri_service(monkeypatch)
 
     await svc.apply("Ahri")
     await svc.on_mode_change("gaming")  # callback may fire for non-mode events too

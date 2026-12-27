@@ -13,8 +13,9 @@ import pytest
 from backend.replay import isolated_child
 from tests.test_replay_bundle import _write_bundle
 from tests.test_replay_navigation_root import (
-    _backend_event,
     _make_absent_ready,
+    _make_overdue_transit,
+    _make_stale_expiry,
     _root,
 )
 
@@ -49,14 +50,14 @@ async def test_trace_jsonl_is_deterministic_and_synthetic_labeled(tmp_path):
     assert len({record["run_id"] for record in decoded}) == 1
 
 
-def test_trace_jsonl_is_stable_across_hash_seeds():
+def test_trace_jsonl_is_stable_across_hash_seeds(tmp_path):
     repo = Path(__file__).resolve().parents[1]
     script = """
 import asyncio
-import tempfile
+import sys
 from pathlib import Path
 from tests.test_replay_navigation_root import _make_absent_ready, _root
-root = _root(Path(tempfile.mkdtemp()) / "fixture", _make_absent_ready)
+root = _root(Path(sys.argv[1]), _make_absent_ready)
 asyncio.run(root.run_until(1_000_000_000))
 print(root.trace.to_jsonl(), end="")
 """
@@ -65,7 +66,7 @@ print(root.trace.to_jsonl(), end="")
         env = os.environ.copy()
         env["PYTHONHASHSEED"] = seed
         completed = subprocess.run(
-            [sys.executable, "-c", script],
+            [sys.executable, "-c", script, str(tmp_path / seed)],
             cwd=repo,
             env=env,
             check=True,
@@ -185,21 +186,7 @@ async def test_simulated_failure_is_distinct_from_successful_cache_ownership(tmp
 
 @pytest.mark.asyncio
 async def test_hard_timeout_trace_precedes_working_restoration_requests(tmp_path):
-    def scenario(parts):
-        _make_absent_ready(parts)
-        transit = parts["initial"]["transit"]["value"]
-        transit.update(
-            active=True,
-            transit_start="2026-09-22T11:49:00Z",
-            owned_lights=["1"],
-            camera_absent_since=None,
-        )
-        state = parts["initial"]["engine_state"]["value"]
-        state["transit_light_overrides"] = {"1": "2026-09-22T12:10:00Z"}
-        state["transit_light_targets"] = {"1": {"on": True, "bri": 120, "ct": 360}}
-        state["last_applied_per_light"] = {"1": {"on": True, "bri": 120, "ct": 360}}
-
-    root = _root(tmp_path, scenario)
+    root = _root(tmp_path, _make_overdue_transit)
     await root.run_until(1_000_000_000)
 
     timeout = _records(
@@ -216,14 +203,7 @@ async def test_hard_timeout_trace_precedes_working_restoration_requests(tmp_path
 
 @pytest.mark.asyncio
 async def test_expiry_defer_and_no_refire_have_stable_reason_codes(tmp_path):
-    def stale_expiry(parts):
-        engine = parts["initial"]["engine"]["value"]
-        engine["override_time"] = "2026-09-22T07:00:00Z"
-        engine["idle_entered_at"] = "2026-09-22T11:30:00Z"
-        engine["last_mode_source_report_at"] = {"synthetic": "2026-09-22T07:00:00Z"}
-        parts["inputs"] = [_backend_event(parts, "engine_tick", 1_000_000_000)]
-
-    expiry = _root(tmp_path / "expiry", stale_expiry)
+    expiry = _root(tmp_path / "expiry", _make_stale_expiry)
     await expiry.run_until(1_000_000_000)
     assert (
         len(
@@ -276,21 +256,7 @@ async def test_absence_dwell_is_explicit_in_trace(tmp_path):
 
 @pytest.mark.asyncio
 async def test_camera_disabled_release_is_not_mislabeled_as_hard_timeout(tmp_path):
-    def scenario(parts):
-        _make_absent_ready(parts)
-        transit = parts["initial"]["transit"]["value"]
-        transit.update(
-            active=True,
-            transit_start="2026-09-22T11:49:00Z",
-            owned_lights=["1"],
-            camera_absent_since=None,
-        )
-        state = parts["initial"]["engine_state"]["value"]
-        state["transit_light_overrides"] = {"1": "2026-09-22T12:10:00Z"}
-        state["transit_light_targets"] = {"1": {"on": True, "bri": 120, "ct": 360}}
-        state["last_applied_per_light"] = {"1": {"on": True, "bri": 120, "ct": 360}}
-
-    root = _root(tmp_path, scenario)
+    root = _root(tmp_path, _make_overdue_transit)
     root.camera.update_status({"enabled": False})
     await root.run_until(1_000_000_000)
 

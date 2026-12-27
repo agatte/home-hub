@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -79,6 +80,7 @@ class FakeTasteProvider:
 class FakeBandit:
     def __init__(self):
         self.calls = 0
+        self.record_reward = Mock()
 
     def get_status(self):
         self.calls += 1
@@ -224,7 +226,7 @@ async def test_bandit_evidence_ranks_without_mutation():
     assert [s.candidate.title for s in result.suggestions][:1] == ["Known Favorite"]
     assert result.suggestions[0].bandit_mean == 0.9
     assert bandit.calls >= 1
-    assert not hasattr(bandit, "record_reward")
+    bandit.record_reward.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -334,21 +336,19 @@ async def test_preview_cache_reuses_same_context_without_second_intent_provider_
     provider = FakeIntentProvider()
     catalog = FakeCatalog([_candidate("Verified", match=0.7)])
 
-    class Builder:
-        supported_modes = ("social",)
-
-        async def build(self, mode):
-            return _context(mode, facts={
-                "local_period": CuratorFact("evening", "home_clock"),
-            })
-
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    mapper = SimpleNamespace(mapping={"social": []})
+    builder = MusicCuratorContextBuilder(
+        SimpleNamespace(music_mapper=mapper), now_fn=lambda: now,
+    )
     curator = MusicCurator(
-        context_builder=Builder(),
+        context_builder=builder,
         intent_provider=provider,
         catalog=catalog,
     )
 
     first = await curator.preview("social", limit=3)
+    now += timedelta(microseconds=1)
     second = await curator.preview("social", limit=3)
 
     assert first.cache_hit is False
@@ -356,6 +356,30 @@ async def test_preview_cache_reuses_same_context_without_second_intent_provider_
     assert provider.calls == 1
     assert catalog.calls == 1
     assert second.suggestions == first.suggestions
+    assert second.context.generated_at == now
+    assert first.context.facts["local_hour"].observed_at != second.context.facts["local_hour"].observed_at
+
+    mapper.mapping["social"] = [{"favorite_title": "Verified", "vibe": "mellow"}]
+    assert not (await curator.preview("social", limit=3)).cache_hit
+    now += timedelta(hours=2)
+    assert not (await curator.preview("social", limit=3)).cache_hit
+    assert provider.calls == catalog.calls == 3
+
+
+@pytest.mark.asyncio
+async def test_preview_hit_cannot_hide_a_stale_context():
+    from unittest.mock import AsyncMock
+
+    builder = FakeContextBuilder()
+    builder.build = AsyncMock(side_effect=[_context("social"), _context("social", age_seconds=960)])
+    curator = MusicCurator(
+        context_builder=builder,
+        intent_provider=FakeIntentProvider(),
+        catalog=FakeCatalog([_candidate("Verified")]),
+    )
+    await curator.preview("social")
+    with pytest.raises(MusicCuratorError, match="stale"):
+        await curator.preview("social")
 
 
 @pytest.mark.asyncio

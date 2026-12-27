@@ -201,16 +201,16 @@ async def test_dnd_suppresses_emit(notifier, ws, engine):
 
 
 @pytest.mark.asyncio
-async def test_boot_suppression(ws, engine):
-    """Within the boot window, nothing fires."""
-    n = NotifierService(
-        ws_manager=ws, automation_engine=engine, ntfy_topic=None,
-    )
-    # Default boot_at is now → in the suppression window.
+async def test_boot_suppression(notifier, ws, engine):
+    await notifier._maybe_emit(reason="poll")
+    assert notifier._state.last_mode == "working"
+    notifier._state.boot_at = time.time()
     engine.current_mode = "relax"
-    await n._maybe_emit(reason="mode_change")
+    await notifier._maybe_emit(reason="mode_change")
     assert ws.calls == []
-    await n.close()
+    notifier._state.boot_at -= BOOT_SUPPRESS_S + 1
+    await notifier._maybe_emit(reason="poll")
+    assert [data["title"] for _, data in ws.calls] == ["working → relax"]
 
 
 @pytest.mark.asyncio
@@ -224,16 +224,17 @@ async def test_coalesce_window(notifier, ws, engine):
     await notifier._maybe_emit(reason="mode_change")
     assert len(ws.calls) == 1
 
-    # Immediately follow with a brightness shift — within coalesce window,
-    # should NOT fire again.
+    engine.current_mode = "watching"
     for state in engine._last_applied_per_light.values():
         state["bri"] = 60
-    await notifier._maybe_emit(reason="poll")
+    await notifier._maybe_emit(reason="mode_change")
     assert len(ws.calls) == 1
-
-    # But: the snapshot must have been updated so the next fire-after-window
-    # compares against post-burst state, not pre-burst.
     assert notifier._state.last_brightness < 0.3
+
+    notifier._state.last_emit_at -= COALESCE_WINDOW_S + 1
+    engine.current_mode = "cooking"
+    await notifier._maybe_emit(reason="mode_change")
+    assert [data["title"] for _, data in ws.calls] == ["working → relax", "watching → cooking"]
 
 
 @pytest.mark.asyncio

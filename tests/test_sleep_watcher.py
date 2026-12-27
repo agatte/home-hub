@@ -30,7 +30,6 @@ with patch("pathlib.Path.mkdir"), patch(
     from backend.services.pc_agent import sleep_watcher
 
 from backend.services.pc_agent.sleep_watcher import (
-    SLEEP_DELAY_SECONDS,
     _get_local_input_idle_seconds,
     _fetch_mode,
     _suspend_pc,

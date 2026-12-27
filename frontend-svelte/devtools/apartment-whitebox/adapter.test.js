@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import scene from './generated/geometry-scene.json'
 import {
   adaptGeometryScene,
+  geometryBounds,
   horizontalFovToVertical,
   parseRational,
   perspectiveCandidate,
@@ -254,13 +255,15 @@ describe('Apartment Canvas whitebox adapter', () => {
     }
   })
 
-  it('treats overlay visibility as presentation-only and leaves adapted XY immutable', () => {
-    const before = JSON.stringify(scene)
-    const overlayVisibility = { rooms: false, fixtures: false, primaryBlockers: true, secondaryBlockers: false, objectLabels: false, openings: true, architecture: true }
-    overlayVisibility.primaryBlockers = false
-    overlayVisibility.secondaryBlockers = true
-    expect(overlayVisibility).toMatchObject({ primaryBlockers: false, secondaryBlockers: true })
-    expect(JSON.stringify(scene)).toBe(before)
+  it('frames the same geometry with or without inspection overlays', () => {
+    const source = structuredClone(scene)
+    const adapted = adaptGeometryScene(source)
+    const architecture = { slabs: adapted.slabs, walls: adapted.walls }
+    expect(adapted.blockers.map(item => item.id)).toEqual([...primaryBlockerIds, ...secondaryBlockerIds])
+    expect(adapted.bounds).toEqual(geometryBounds(architecture))
+    adapted.rooms[0].position.x = adapted.bounds.maxX + 1000
+    expect(geometryBounds(adapted)).toEqual(adapted.bounds)
+    expect(source).toEqual(scene)
   })
 
   it('binds accepted north cutaway and Bedroom C only through their named wall/face selectors', () => {

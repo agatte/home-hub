@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from copy import deepcopy
 
 import pytest
 
@@ -14,17 +13,7 @@ from backend.services.audio_ownership import (
     AudioOwnershipService,
 )
 from backend.services.sonos_service import SonosService
-
-
-class MemorySettings:
-    def __init__(self) -> None:
-        self.value: dict = {}
-
-    async def load(self, _key: str) -> dict:
-        return deepcopy(self.value)
-
-    async def save(self, _key: str, value: dict) -> None:
-        self.value = deepcopy(value)
+from tests.support.audio import MemorySettings
 
 
 @pytest.mark.asyncio

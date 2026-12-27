@@ -23,11 +23,6 @@ export function lightingDetailOrigin(searchParams) {
   return searchParams?.get('from') === 'home' ? 'home' : 'control'
 }
 
-/** Existing callers now receive the same non-modal detail destination. */
-export function controlGroupHref(groupId) {
-  return lightingDetailHref(groupId, 'control')
-}
-
 /** Validate exactly one read-only detail target, never an arbitrary scene or device command. */
 export function parseControlIntent(searchParams) {
   if (!searchParams || typeof searchParams.getAll !== 'function') return null
@@ -43,42 +38,36 @@ export const MORE_DESTINATIONS = [
   {
     id: 'settings',
     label: 'Settings',
-    description: 'Automation, schedules, modes, and integrations.',
     href: '/quiet-atlas/settings',
     shell: false,
   },
   {
     id: 'journal',
     label: 'Activity journal',
-    description: 'History and nightly summaries.',
     href: '/quiet-atlas/journal',
     shell: false,
   },
   {
     id: 'personality',
     label: 'Personalization',
-    description: 'Mood, preferences, and learning tools.',
     href: '/quiet-atlas/personalization',
     shell: false,
   },
   {
     id: 'apartment',
     label: 'Household',
-    description: 'Apartment overview, routines, plants, bar, Guest Wi-Fi, ambient sound and network.',
     href: '/quiet-atlas/household',
     shell: false,
   },
   {
     id: 'gameday',
     label: 'Game Day',
-    description: 'The existing edge-to-edge stadium experience.',
     href: '/gameday',
     shell: false,
   },
   {
     id: 'guest',
     label: 'Guest experience',
-    description: 'Visitor Wi-Fi and guest-specific tools.',
     href: '/guest',
     shell: false,
   },

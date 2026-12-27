@@ -25,8 +25,6 @@ describe('Quiet Atlas opt-in Insights archetype', () => {
     expect(shouldUseQuietAtlasShell('/quiet-atlas/insights', new URLSearchParams())).toBe(true)
     expect(shouldShowGlobalErrorToast('/quiet-atlas/insights', new URLSearchParams())).toBe(true)
     expect(shouldUseQuietAtlasShell('/analytics', new URLSearchParams())).toBe(true)
-    expect(route).not.toContain('href="/analytics?shell=quiet-atlas"')
-    expect(route).toContain('href="/"')
     for (const component of ['SectorBoard','HistoryDrawer','AutonomyGateCard','NarrativeCard']) expect(route).toContain('<'+component+' />')
     expect(route).toContain('DESIGN STUDY · NOT A LIVE FUSION OR DECISION TRACE')
   })
@@ -41,15 +39,7 @@ describe('Quiet Atlas opt-in Insights archetype', () => {
     expect(route).not.toMatch(/\b(apiPost|apiPut|activateScene|setLight|hueWrite)\s*\(/)
   })
 
-  it('reads only bounded recorded events and revokes late, disconnected replies', () => {
-    expect(route).toContain("fetch('/api/events/activity?days=1&limit=6&offset=0'")
-    expect(route).toContain("cache: 'no-store'")
-    expect(route).toContain('new AbortController()')
-    expect(route).toContain('invalidateRecentActivity(activityLog)')
-    expect(route).toContain('document.visibilityState')
-    expect(route).toContain('window.clearInterval(ageTimer)')
-    expect(route).toContain('window.clearInterval(pollTimer)')
-
+  it('shows recent activities only while the report is current and connected', () => {
     const online = recentActivityConnectionChanged(newRecentActivityLog(), true)
     const { state, ticket } = beginRecentActivityRead(online)
     const recent = acceptRecentActivityRead(state, ticket, {

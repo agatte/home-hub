@@ -77,7 +77,6 @@ class RecoveryTests(unittest.TestCase):
 
     def test_subprocess_crash_after_first_rename_never_auto_repairs(self):
         import subprocess
-        import sys
         child = (
             "import os,sys\n"
             "os.rename(sys.argv[1],sys.argv[2])\n"

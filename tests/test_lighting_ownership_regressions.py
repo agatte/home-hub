@@ -21,6 +21,39 @@ def _engine(mock_hue, mock_hue_v2, mock_ws) -> AutomationEngine:
     )
 
 
+def _register_game_lighting(engine, mock_hue, mock_ws, monkeypatch):
+    sync = ScreenSyncService(
+        mock_hue,
+        target_light_ids=["2", "5"],
+        transition_boundary=engine._transition_boundary,
+    )
+    engine._screen_sync = sync
+    league = LoLChampionService(mock_hue, engine, mock_ws)
+    engine.register_external_light_owner(league)
+    monkeypatch.setattr(
+        "backend.api.routes.routines.load_setting",
+        AsyncMock(return_value={"Ahri": {"r": 255, "g": 105, "b": 180}}),
+    )
+    return sync, league
+
+
+async def _apply_gaming_frames(engine, mock_hue):
+    sync = ScreenSyncService(
+        mock_hue,
+        target_light_ids=["2", "5", "1", "3", "4"],
+        transition_boundary=engine._transition_boundary,
+    )
+    engine._screen_sync = sync
+    sync.publish_accepted_gaming_state(resolve_activity_state("gaming", "day"))
+
+    for light_id in ("2", "5"):
+        await sync.apply_color(
+            light_id, 255, 255, 255,
+            mode="gaming", source="desktop", period="day",
+        )
+    return sync
+
+
 class _ExternalOwner:
     owner_name = "test_external"
 
@@ -105,22 +138,7 @@ async def test_screen_sync_protection_tracks_fresh_lights_not_capability_list(
 ):
     engine = _engine(mock_hue, mock_hue_v2, mock_ws)
     engine._current_mode = "gaming"
-    sync = ScreenSyncService(
-        mock_hue,
-        target_light_ids=["2", "5", "1", "3", "4"],
-        transition_boundary=engine._transition_boundary,
-    )
-    engine._screen_sync = sync
-    sync.publish_accepted_gaming_state(resolve_activity_state("gaming", "day"))
-
-    await sync.apply_color(
-        "2", 255, 255, 255,
-        mode="gaming", source="desktop", period="day",
-    )
-    await sync.apply_color(
-        "5", 255, 255, 255,
-        mode="gaming", source="desktop", period="day",
-    )
+    sync = await _apply_gaming_frames(engine, mock_hue)
 
     assert sync.target_lights == ["2", "5", "1", "3", "4"]
     assert sync.fresh_owned_light_ids() == {"2", "5"}
@@ -199,18 +217,7 @@ async def test_league_release_reclaims_accepted_plan_despite_fresh_screen_sync(
 ):
     engine = _engine(mock_hue, mock_hue_v2, mock_ws)
     monkeypatch.setattr(engine, "_get_time_period", lambda now=None: "day")
-    sync = ScreenSyncService(
-        mock_hue,
-        target_light_ids=["2", "5"],
-        transition_boundary=engine._transition_boundary,
-    )
-    engine._screen_sync = sync
-    league = LoLChampionService(mock_hue, engine, mock_ws)
-    engine.register_external_light_owner(league)
-    monkeypatch.setattr(
-        "backend.api.routes.routines.load_setting",
-        AsyncMock(return_value={"Ahri": {"r": 255, "g": 105, "b": 180}}),
-    )
+    sync, league = _register_game_lighting(engine, mock_hue, mock_ws, monkeypatch)
 
     await engine.report_activity("gaming", source="pc_agent")
     accepted = {
@@ -260,18 +267,7 @@ async def test_away_invalidation_drops_league_and_screen_claims_without_writes(
     mock_hue, mock_hue_v2, mock_ws, monkeypatch,
 ):
     engine = _engine(mock_hue, mock_hue_v2, mock_ws)
-    sync = ScreenSyncService(
-        mock_hue,
-        target_light_ids=["2", "5"],
-        transition_boundary=engine._transition_boundary,
-    )
-    engine._screen_sync = sync
-    league = LoLChampionService(mock_hue, engine, mock_ws)
-    engine.register_external_light_owner(league)
-    monkeypatch.setattr(
-        "backend.api.routes.routines.load_setting",
-        AsyncMock(return_value={"Ahri": {"r": 255, "g": 105, "b": 180}}),
-    )
+    sync, league = _register_game_lighting(engine, mock_hue, mock_ws, monkeypatch)
     engine._current_mode = "gaming"
     sync.publish_accepted_gaming_state(resolve_activity_state("gaming", "day"))
     for light_id in ("2", "5"):
@@ -295,18 +291,7 @@ async def test_soft_external_off_clears_league_and_arrival_restores_current_plan
 ):
     engine = _engine(mock_hue, mock_hue_v2, mock_ws)
     monkeypatch.setattr(engine, "_get_time_period", lambda now=None: "day")
-    sync = ScreenSyncService(
-        mock_hue,
-        target_light_ids=["2", "5"],
-        transition_boundary=engine._transition_boundary,
-    )
-    engine._screen_sync = sync
-    league = LoLChampionService(mock_hue, engine, mock_ws)
-    engine.register_external_light_owner(league)
-    monkeypatch.setattr(
-        "backend.api.routes.routines.load_setting",
-        AsyncMock(return_value={"Ahri": {"r": 255, "g": 105, "b": 180}}),
-    )
+    _sync, league = _register_game_lighting(engine, mock_hue, mock_ws, monkeypatch)
     await engine.report_activity("gaming", source="pc_agent")
     accepted = {
         light_id: engine._last_gaming_target[light_id].copy()
@@ -353,18 +338,7 @@ async def test_native_gaming_scene_releases_league_and_screen_authority(
 ):
     engine = _engine(mock_hue, mock_hue_v2, mock_ws)
     monkeypatch.setattr(engine, "_get_time_period", lambda now=None: "evening")
-    sync = ScreenSyncService(
-        mock_hue,
-        target_light_ids=["2", "5"],
-        transition_boundary=engine._transition_boundary,
-    )
-    engine._screen_sync = sync
-    league = LoLChampionService(mock_hue, engine, mock_ws)
-    engine.register_external_light_owner(league)
-    monkeypatch.setattr(
-        "backend.api.routes.routines.load_setting",
-        AsyncMock(return_value={"Ahri": {"r": 255, "g": 105, "b": 180}}),
-    )
+    sync, league = _register_game_lighting(engine, mock_hue, mock_ws, monkeypatch)
     await engine.report_activity("gaming", source="pc_agent")
     await league.apply("Ahri")
     engine._scene_overrides = {"gaming": {"evening": "native-scene"}}
@@ -383,18 +357,7 @@ async def test_gaming_scene_takeover_blocks_league_reacquire_gap(
 ):
     engine = _engine(mock_hue, mock_hue_v2, mock_ws)
     monkeypatch.setattr(engine, "_get_time_period", lambda now=None: "evening")
-    sync = ScreenSyncService(
-        mock_hue,
-        target_light_ids=["2", "5"],
-        transition_boundary=engine._transition_boundary,
-    )
-    engine._screen_sync = sync
-    league = LoLChampionService(mock_hue, engine, mock_ws)
-    engine.register_external_light_owner(league)
-    monkeypatch.setattr(
-        "backend.api.routes.routines.load_setting",
-        AsyncMock(return_value={"Ahri": {"r": 255, "g": 105, "b": 180}}),
-    )
+    sync, league = _register_game_lighting(engine, mock_hue, mock_ws, monkeypatch)
     await engine.report_activity("gaming", source="pc_agent")
     await league.apply("Ahri")
     engine._scene_overrides = {"gaming": {"evening": "native-scene"}}
@@ -424,18 +387,7 @@ async def test_league_to_another_game_restores_new_accepted_composition(
 ):
     engine = _engine(mock_hue, mock_hue_v2, mock_ws)
     monkeypatch.setattr(engine, "_get_time_period", lambda now=None: "day")
-    sync = ScreenSyncService(
-        mock_hue,
-        target_light_ids=["2", "5"],
-        transition_boundary=engine._transition_boundary,
-    )
-    engine._screen_sync = sync
-    league = LoLChampionService(mock_hue, engine, mock_ws)
-    engine.register_external_light_owner(league)
-    monkeypatch.setattr(
-        "backend.api.routes.routines.load_setting",
-        AsyncMock(return_value={"Ahri": {"r": 255, "g": 105, "b": 180}}),
-    )
+    _sync, league = _register_game_lighting(engine, mock_hue, mock_ws, monkeypatch)
     await engine.report_activity("gaming", source="pc_agent")
     await league.apply("Ahri")
 
@@ -595,22 +547,7 @@ async def test_transit_clear_reapplies_living_room_with_fresh_desktop_sync(
 
     mock_hue.set_light = AsyncMock(return_value=True)
 
-    sync = ScreenSyncService(
-        mock_hue,
-        target_light_ids=["2", "5", "1", "3", "4"],
-        transition_boundary=engine._transition_boundary,
-    )
-    engine._screen_sync = sync
-    sync.publish_accepted_gaming_state(resolve_activity_state("gaming", "day"))
-
-    await sync.apply_color(
-        "2", 255, 255, 255,
-        mode="gaming", source="desktop", period="day",
-    )
-    await sync.apply_color(
-        "5", 255, 255, 255,
-        mode="gaming", source="desktop", period="day",
-    )
+    await _apply_gaming_frames(engine, mock_hue)
     assert engine._protected_light_ids() == {"2", "5"}
 
     path_state = {

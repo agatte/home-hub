@@ -12,7 +12,6 @@ const scenes = readFileSync(new URL('../../src/lib/components/CustomSceneEditor.
 const fn = (text, start, end) => text.slice(text.indexOf(start), text.indexOf(end, text.indexOf(start)))
 
 test('actual setLight sends correlated commands without patching reported state', () => {
-  const lights = { '3': { bri: 50 }, '4': { bri: 60 } }
   const sent = []
   let number = 0
   const tracker = createLightCommandReceiptTracker({ onUpdate() {}, generateId: () => `command_${++number}` })
@@ -29,8 +28,6 @@ test('actual setLight sends correlated commands without patching reported state'
   assert.deepEqual(sent.map(x => x.light_id), ['3', '4'])
   tracker.receive({ command_id: sent[0].command_id, light_id: '3', status: 'denied' })
   tracker.receive({ command_id: sent[1].command_id, light_id: '4', status: 'acknowledged' })
-  assert.equal(lights['3'].bri, 50)
-  assert.equal(lights['4'].bri, 60)
   setLight('3', { bri: 150 })
   assert.equal(tracker.receive({ command_id: sent[0].command_id, light_id: '3', status: 'denied' }), false)
   assert.equal(tracker.snapshot()['3'].status, 'pending')
@@ -40,27 +37,36 @@ test('actual setLight sends correlated commands without patching reported state'
   assert.equal(sent.length, 3)
 })
 
-test('actual drag handlers preview motion and cancel without sending', () => {
+test('actual drag handlers preview locally and only commit on release', () => {
   const handlers = fn(card, '  function onPointerDown(e)', '  /** @param {KeyboardEvent} e */')
   const result = runInNewContext(`
     let light = { light_id: '3', reachable: true, on: true, bri: 50 };
     let commandPending = false, controlUnavailable = false, dragging = false, activePointerId = null;
     let dragStartX = 0, didDrag = false, dragOrigin = null, pendingBri = null, optimisticBri = null;
-    let throttleTimer = null, pendingState = null, writes = 0;
+    const writes = [];
     const DRAG_THRESHOLD_PX = 4;
     const individualFixture = true, linkedIds = [];
     const cardEl = { setPointerCapture(){}, releasePointerCapture(){}, getBoundingClientRect(){ return {left:0,width:100} } };
     function clampedBriFromX(x) { return Math.round(x * 2) }
-    function flushBrightness() { writes++ }
+    ${fn(card, '  function setBri(bri)', '  // ---- Derived display values')}
+    function fanout(id, state) { writes.push(state.bri) }
+    function setTimeout() {}
     ${handlers}
     onPointerDown({pointerId:1, pointerType:'mouse', clientX:10});
     onPointerMove({pointerId:1, clientX:80});
     onPointerCancel({pointerId:1});
-    ({writes, dragging, optimisticBri})
+    const cancelled = { dragging, optimisticBri };
+    onPointerDown({pointerId:2, pointerType:'mouse', clientX:10});
+    onPointerMove({pointerId:2, clientX:70});
+    const preview = optimisticBri, beforeRelease = writes.length;
+    onPointerEnd({pointerId:2});
+    ({writes, cancelled, preview, beforeRelease})
   `)
-  assert.equal(result.writes, 0)
-  assert.equal(result.dragging, false)
-  assert.equal(result.optimisticBri, null)
+  assert.equal(result.cancelled.dragging, false)
+  assert.equal(result.cancelled.optimisticBri, null)
+  assert.equal(result.preview, 140)
+  assert.equal(result.beforeRelease, 0)
+  assert.deepEqual([...result.writes], [140])
 })
 
 test('only individual fixture cards opt in through the real fanout and WS helper', () => {

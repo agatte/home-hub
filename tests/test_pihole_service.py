@@ -69,10 +69,7 @@ class TestAuth:
 
     async def test_returns_false_on_network_error(self):
         svc = _make_service()
-        mock_client = AsyncMock()
-        mock_client.post = AsyncMock(side_effect=Exception("connection refused"))
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client = _mock_client(Exception("connection refused"))
         with patch("backend.services.pihole_service.httpx.AsyncClient", return_value=mock_client):
             result = await svc._authenticate()
         assert result is False
@@ -96,16 +93,13 @@ class TestRequest:
         auth_client = _mock_client([auth_resp])
         data_client = _mock_client([data_resp])
 
-        call_count = 0
-        def client_factory(*args, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1:
-                return auth_client
-            return data_client
-
-        with patch("backend.services.pihole_service.httpx.AsyncClient", side_effect=client_factory):
+        with patch(
+            "backend.services.pihole_service.httpx.AsyncClient",
+            side_effect=[auth_client, data_client],
+        ):
             result = await svc._request("GET", "/api/stats/summary")
+        auth_client.post.assert_awaited_once()
+        data_client.request.assert_awaited_once()
         assert result is not None
 
     async def test_retries_on_401(self):
@@ -118,23 +112,15 @@ class TestRequest:
         auth_resp = _auth_response(valid=True)
         data_resp = _ok_response({"queries": {"total": 100}})
 
-        call_count = 0
-        def client_factory(*args, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1:
-                # First request client returns 401, then success after re-auth
-                c = AsyncMock()
-                c.request = AsyncMock(side_effect=[unauthorized, data_resp])
-                c.__aenter__ = AsyncMock(return_value=c)
-                c.__aexit__ = AsyncMock(return_value=False)
-                return c
-            # Auth client
-            return _mock_client([auth_resp])
-
-        with patch("backend.services.pihole_service.httpx.AsyncClient", side_effect=client_factory):
+        retry_client = _mock_client([unauthorized, data_resp])
+        auth_client = _mock_client([auth_resp])
+        with patch(
+            "backend.services.pihole_service.httpx.AsyncClient",
+            side_effect=[retry_client, auth_client],
+        ):
             result = await svc._request("GET", "/api/stats/summary")
-        # Should have re-authenticated and returned the retried response.
+        auth_client.post.assert_awaited_once()
+        assert retry_client.request.await_count == 2
         assert svc._sid == "test-sid-123"
         assert result["queries"]["total"] == 100
 
@@ -150,7 +136,9 @@ class TestSummary:
         svc = _make_service()
         svc._summary_cache = {"total_queries": 500, "cached": True}
         svc._summary_cache_time = time.time()
-        result = await svc.get_summary()
+        with patch.object(svc, "_request") as request:
+            result = await svc.get_summary()
+        request.assert_not_awaited()
         assert result["cached"] is True
 
     async def test_cache_expired_fetches(self):
@@ -181,10 +169,7 @@ class TestSummary:
         svc._sid = "test-sid"
         svc._reachable = True
 
-        fail_client = AsyncMock()
-        fail_client.request = AsyncMock(side_effect=Exception("timeout"))
-        fail_client.__aenter__ = AsyncMock(return_value=fail_client)
-        fail_client.__aexit__ = AsyncMock(return_value=False)
+        fail_client = _mock_client(Exception("timeout"))
         with patch("backend.services.pihole_service.httpx.AsyncClient", return_value=fail_client):
             result = await svc.get_summary()
         assert result["stale"] is True
@@ -261,26 +246,19 @@ class TestUnreachableError:
         unauthorized.status_code = 401
 
         # First request: stale 401. Re-auth client returns valid=False.
-        first_client = AsyncMock()
-        first_client.request = AsyncMock(return_value=unauthorized)
-        first_client.__aenter__ = AsyncMock(return_value=first_client)
-        first_client.__aexit__ = AsyncMock(return_value=False)
+        first_client = _mock_client([unauthorized])
 
         reauth_fail = _auth_response(valid=False)
         reauth_client = _mock_client([reauth_fail])
 
-        call_count = 0
-        def client_factory(*args, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            return first_client if call_count == 1 else reauth_client
-
         with patch(
             "backend.services.pihole_service.httpx.AsyncClient",
-            side_effect=client_factory,
+            side_effect=[first_client, reauth_client],
         ):
             with pytest.raises(PiholeUnreachableError):
                 await svc._request("GET", "/api/stats/summary")
+        first_client.request.assert_awaited_once()
+        reauth_client.post.assert_awaited_once()
 
     async def test_persistent_401_after_reauth_raises_typed_error(self):
         svc = _make_service()
@@ -290,37 +268,23 @@ class TestUnreachableError:
         unauthorized.status_code = 401
 
         # First request 401, re-auth succeeds, retry still 401 → bad key.
-        retry_client = AsyncMock()
-        retry_client.request = AsyncMock(
-            side_effect=[unauthorized, unauthorized],
-        )
-        retry_client.__aenter__ = AsyncMock(return_value=retry_client)
-        retry_client.__aexit__ = AsyncMock(return_value=False)
+        retry_client = _mock_client([unauthorized, unauthorized])
         reauth_client = _mock_client([_auth_response(valid=True)])
-
-        call_count = 0
-        def client_factory(*args, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            return retry_client if call_count == 1 else reauth_client
 
         with patch(
             "backend.services.pihole_service.httpx.AsyncClient",
-            side_effect=client_factory,
+            side_effect=[retry_client, reauth_client],
         ):
             with pytest.raises(PiholeUnreachableError):
                 await svc._request("GET", "/api/stats/summary")
+        assert retry_client.request.await_count == 2
+        reauth_client.post.assert_awaited_once()
 
     async def test_network_error_raises_typed_error_with_cause(self):
         svc = _make_service()
         svc._sid = "test-sid"
 
-        fail_client = AsyncMock()
-        fail_client.request = AsyncMock(
-            side_effect=ConnectionError("network unreachable"),
-        )
-        fail_client.__aenter__ = AsyncMock(return_value=fail_client)
-        fail_client.__aexit__ = AsyncMock(return_value=False)
+        fail_client = _mock_client(ConnectionError("network unreachable"))
 
         with patch(
             "backend.services.pihole_service.httpx.AsyncClient",
@@ -337,12 +301,7 @@ class TestUnreachableError:
         svc = _make_service()
         svc._sid = "test-sid"
 
-        fail_client = AsyncMock()
-        fail_client.request = AsyncMock(
-            side_effect=ConnectionError("boom"),
-        )
-        fail_client.__aenter__ = AsyncMock(return_value=fail_client)
-        fail_client.__aexit__ = AsyncMock(return_value=False)
+        fail_client = _mock_client(ConnectionError("boom"))
 
         import logging as _logging
         caplog.set_level(_logging.DEBUG, logger="home_hub.pihole")
@@ -391,10 +350,7 @@ class TestUnreachableError:
         svc._summary_cache_time = time.time() - SUMMARY_CACHE_TTL - 1
         svc._sid = "test-sid"
 
-        fail_client = AsyncMock()
-        fail_client.request = AsyncMock(side_effect=ConnectionError("down"))
-        fail_client.__aenter__ = AsyncMock(return_value=fail_client)
-        fail_client.__aexit__ = AsyncMock(return_value=False)
+        fail_client = _mock_client(ConnectionError("down"))
 
         with patch(
             "backend.services.pihole_service.httpx.AsyncClient",
@@ -410,10 +366,7 @@ class TestUnreachableError:
         svc._sid = "test-sid"
         # No cache pre-populated.
 
-        fail_client = AsyncMock()
-        fail_client.request = AsyncMock(side_effect=ConnectionError("down"))
-        fail_client.__aenter__ = AsyncMock(return_value=fail_client)
-        fail_client.__aexit__ = AsyncMock(return_value=False)
+        fail_client = _mock_client(ConnectionError("down"))
 
         with patch(
             "backend.services.pihole_service.httpx.AsyncClient",

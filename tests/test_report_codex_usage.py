@@ -77,7 +77,7 @@ def test_bounded_event_lines_preserve_boundaries_and_escaped_types(tmp_path, mon
         + event.ljust(limit)  # Final record has no newline.
     ).encode("utf-8"))
     assert report._usage_logs(folder) == (
-        {"input_tokens": 9, "cached_input_tokens": 3, "output_tokens": 6}, 3,
+        {"input_tokens": 9, "cached_input_tokens": 3, "output_tokens": 6}, 3, True,
     )
 
 
@@ -94,7 +94,7 @@ def test_unrelated_events_bypass_json_decoding(tmp_path, monkeypatch):
 
     monkeypatch.setattr(report.json, "loads", record)
     assert report._usage_logs(folder)[1] == 1
-    assert len(decoded) == 1
+    assert [loads(line)["type"] for line in decoded] == ["turn.started", "turn.completed"]
 
 
 def test_window_and_zero_token_reporting(tmp_path):
@@ -209,3 +209,146 @@ def test_cli_outputs_json_only(tmp_path, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["tasks"] == 1
     assert payload["tokens"]["uncached_input_tokens"] == 10
+
+
+USAGE = {"input_tokens": 50, "cached_input_tokens": 40, "output_tokens": 9}
+
+
+@pytest.mark.parametrize("missing", ["directory", "started", "truncated", "gap"])
+def test_partial_retries_keep_prior_usage(tmp_path, missing):
+    task = make_task(tmp_path, 1, usage=USAGE)
+    state = {"status": "completed", "attempts": 2 if missing in ("directory", "gap") else 1}
+    (task / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    log = task / "attempt-001" / "events.jsonl"
+    if missing == "gap":
+        retry = task / "attempt-003"
+        retry.mkdir()
+        (retry / "events.jsonl").write_bytes(log.read_bytes())
+    elif missing != "directory":
+        with log.open("a", encoding="utf-8") as out:
+            out.write('{"type":"turn.started"}\n' if missing == "started" else '{"type":"turn.co')
+    current = report.summarize(tmp_path, NOW)
+    assert current["turns_with_usage"] == (2 if missing == "gap" else 1)
+    assert current["tasks_with_partial_logs"] == 1
+
+
+def test_compare_rechecks_logs_once_even_when_task_stays_completed(tmp_path, capsys, monkeypatch):
+    earlier = datetime.now(timezone.utc) - timedelta(minutes=5)
+    task = make_task(tmp_path, 1, created=earlier, usage=USAGE)
+    prior = report.summarize(tmp_path, earlier)
+    saved = tmp_path / "PRIVATE-report.json"
+    saved.write_text(json.dumps(prior), encoding="utf-8-sig")
+    scans = []
+    summarize = report.summarize
+
+    def count(*args):
+        scans.append(1)
+        return summarize(*args)
+
+    monkeypatch.setattr(report, "summarize", count)
+
+    def compare(expected):
+        scans.clear()
+        assert report.main(["--registry", str(tmp_path), "--compare-with", str(saved)]) == 0
+        captured = capsys.readouterr()
+        assert scans == [1]
+        assert not captured.err
+        for secret in ("PRIVATE", "SECRET", task.name, str(tmp_path)):
+            assert secret not in captured.out
+        result = json.loads(captured.out)
+        assert result["comparison"] == expected
+        assert result["aggregate_changed"] is (expected == "changed")
+        return result
+
+    same = compare("unchanged")
+    assert prior["window_utc"] != same["window_utc"]
+    assert prior["aggregate_version"] == same["aggregate_version"]
+    event = json.dumps({"type": "turn.completed", "usage": USAGE}) + "\n"
+    with (task / "attempt-001" / "events.jsonl").open("a", encoding="utf-8") as log:
+        log.write(event)
+    fresh = compare("changed")
+    assert fresh["aggregate_version"] != same["aggregate_version"]
+    assert fresh["turns_with_usage"] == 2
+    assert fresh["tokens"]["input_tokens"] == 100
+    assert json.loads(saved.read_text(encoding="utf-8-sig")) == prior
+
+    saved.write_text(json.dumps(fresh), encoding="utf-8")
+    assert compare("unchanged")["turns_with_usage"] == 2
+    retry = task / "attempt-002"
+    retry.mkdir()
+    (retry / "events.jsonl").write_text(event, encoding="utf-8")
+    assert compare("changed")["turns_with_usage"] == 3
+
+
+@pytest.mark.parametrize("problem", [
+    "empty", "missing", "invalid", "partial", "unlogged retry", "running", "unknown",
+])
+def test_comparison_with_incomplete_data_on_either_side(tmp_path, capsys, problem):
+    now = datetime.now(timezone.utc)
+    sound = tmp_path / "sound"
+    sound.mkdir()
+    make_task(sound, 1, created=now, usage=USAGE)
+    if problem != "empty":
+        status = problem if problem in ("unknown", "running") else "completed"
+        task = make_task(tmp_path, 1, created=now, status=status,
+                         usage=None if problem == "missing" else USAGE)
+        if problem == "invalid":
+            (tmp_path / f"{2:032x}").mkdir()
+        if problem == "partial":
+            with (task / "attempt-001" / "events.jsonl").open("a", encoding="utf-8") as log:
+                log.write('{"type":"turn.completed","usage":null}\n')
+        if problem == "unlogged retry":
+            (task / "attempt-002").mkdir()
+    for baseline, registry in ((sound, tmp_path), (tmp_path, sound), (tmp_path, tmp_path)):
+        saved = tmp_path / "previous.json"
+        saved.write_text(json.dumps(report.summarize(baseline, now)), encoding="utf-8")
+        assert report.main(["--registry", str(registry), "--compare-with", str(saved)]) == 0
+        current = json.loads(capsys.readouterr().out)
+        assert current["comparison"] == "inconclusive"
+        assert current["aggregate_changed"] is (baseline != registry)
+        if registry == tmp_path and problem in ("partial", "unlogged retry"):
+            assert current["tasks_with_partial_logs"] == 1
+            assert current["turns_with_usage"] == 1
+
+
+@pytest.mark.parametrize("problem", [
+    "absent", "bad JSON", "too large", "wrong period", "future", "incomplete", "edited",
+])
+def test_compare_rejects_bad_reports_without_disclosing_input(tmp_path, capsys, problem):
+    now = datetime.now(timezone.utc)
+    saved = tmp_path / "PRIVATE-path.json"
+    if problem == "bad JSON":
+        saved.write_text("{PRIVATE-data", encoding="utf-8")
+    elif problem == "too large":
+        saved.write_text("X" * (report.MAX_METADATA_BYTES + 1), encoding="utf-8")
+    elif problem != "absent":
+        previous = report.summarize(tmp_path, now + timedelta(days=int(problem == "future")),
+                                    days=5 if problem == "wrong period" else 7)
+        if problem == "incomplete":
+            previous.pop("modes")
+        elif problem == "edited":
+            previous["tokens"] = "PRIVATE-data"
+        saved.write_text(json.dumps(previous), encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        report.main(["--registry", str(tmp_path), "--compare-with", str(saved)])
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "matching --days" in captured.err
+    assert "PRIVATE" not in captured.err
+
+
+def test_rolling_window_can_change_day_counts_with_identical_tokens(tmp_path, capsys):
+    now = datetime.now(timezone.utc)
+    earlier = now - timedelta(hours=2)
+    make_task(tmp_path, 1, created=earlier - timedelta(days=7) + timedelta(hours=1), usage=USAGE)
+    make_task(tmp_path, 2, created=now - timedelta(hours=1), usage=USAGE)
+    previous = report.summarize(tmp_path, earlier)
+    saved = tmp_path / "previous.json"
+    saved.write_text(json.dumps(previous), encoding="utf-8")
+    assert report.main(["--registry", str(tmp_path), "--compare-with", str(saved)]) == 0
+    current = json.loads(capsys.readouterr().out)
+    assert current["tasks"] == previous["tasks"] == 1
+    assert current["tokens"] == previous["tokens"]
+    assert current["tasks_by_utc_day"] != previous["tasks_by_utc_day"]
+    assert current["comparison"] == "changed"

@@ -41,7 +41,6 @@
   }
 
   onMount(() => {
-    restoreSavedAttempt()
     void checkPlaybackAccess()
   })
 

@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import random
 
-import pytest
-
 from backend.services.fg_tts_picker import (
     BIG_KICK_THRESHOLD_YARDS,
     _POOLS,

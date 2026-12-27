@@ -9,7 +9,7 @@ const end = source.indexOf('  /** @param {KeyboardEvent} e */', start)
 assert.ok(start >= 0 && end > start, 'the cancelled-gesture handler exists')
 const fn = source.slice(start, end).trim()
 
-function simulateCancel({ queued = false } = {}) {
+function simulateCancel() {
   return runInNewContext(`
     let dragging = true
     let activePointerId = 7
@@ -17,16 +17,13 @@ function simulateCancel({ queued = false } = {}) {
     let dragOrigin = { lightId: '3', on: false }
     let pendingBri = 210
     let optimisticBri = 210
-    let pendingState = ${queued ? '{ bri: 210 }' : 'null'}
-    let throttleTimer = ${queued ? '42' : 'null'}
     const cardEl = { releasePointerCapture: () => {} }
-    let canceledTimers = 0, writes = 0
-    function clearTimeout() { canceledTimers++ }
-    function fanout() { writes++ }
+    let writes = 0
+    function setBri() { writes++ }
     ${fn}
     onPointerCancel({ pointerId: 7 });
     ({ dragging, activePointerId, didDrag, dragOrigin,
-       pendingBri, optimisticBri, pendingState, throttleTimer, canceledTimers, writes })
+       pendingBri, optimisticBri, writes })
   `)
 }
 
@@ -40,12 +37,4 @@ test('cancelled dragged inline slider discards preview without a light write', (
   assert.equal(x.activePointerId, null)
   assert.equal(x.pendingBri, null)
   assert.equal(x.optimisticBri, null)
-})
-
-test('cancel clears Classic queued throttle instead of flushing a new write', () => {
-  const x = simulateCancel({ queued: true })
-  assert.equal(x.writes, 0)
-  assert.equal(x.canceledTimers, 1)
-  assert.equal(x.throttleTimer, null)
-  assert.equal(x.pendingState, null)
 })

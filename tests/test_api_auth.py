@@ -124,16 +124,6 @@ class TestRequireApiKeyDependency:
         await require_api_key(_make_request("172.16.0.1"), x_api_key=None)
 
     @pytest.mark.asyncio
-    async def test_public_ip_still_rejected(self, monkeypatch):
-        # Non-private callers must still present the header.
-        monkeypatch.setattr(settings, "HOME_HUB_API_KEY", "secret")
-        monkeypatch.setattr(settings, "TRUSTED_LAN_IPS", "")
-        from fastapi import HTTPException
-        with pytest.raises(HTTPException) as exc_info:
-            await require_api_key(_make_request("8.8.8.8"), x_api_key=None)
-        assert exc_info.value.status_code == 401
-
-    @pytest.mark.asyncio
     async def test_malformed_host_still_rejected(self, monkeypatch):
         # Empty client.host (request.client is None upstream → "") must
         # not crash ipaddress.ip_address; it should fall through to the

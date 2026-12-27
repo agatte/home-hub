@@ -39,9 +39,20 @@ independent check for consequential decisions.
 
 On a follow-up, compare the affected inputs with the reviewed revision first.
 Read changed sections and the failing step, expanding to dependencies when
-needed. Run focused tests while iterating and the required checks on the
-actual PR head. For visual comparisons, reuse an unchanged baseline and
-match the camera and settings before spending another full render.
+needed. Run focused tests while iterating. Expand coverage for shared changes,
+failures and integration. When several PRs must be current with the same base,
+review them in parallel but stagger final branch updates so one merge does
+not invalidate the next run. Verify required checks on each final PR head
+and the corresponding push to the default branch.
+
+Before starting a large build, render or local model run, check other work
+on that machine. If CPU or memory is tight, reduce your worker count or run
+heavy jobs in sequence. Continue lighter work without stopping other sessions
+or closing the owner's apps.
+
+For visual changes, try a small representative scene or a short frame sample
+first. Reuse a baseline only while its inputs match. Compare promising changes
+in the full scene at the intended size with the same camera and settings.
 
 ### Cross-agent handoff
 

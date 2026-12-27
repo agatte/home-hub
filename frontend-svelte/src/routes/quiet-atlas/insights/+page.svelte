@@ -11,11 +11,8 @@
 
   export let diagnosticsInitiallyOpen = false
   let diagnosticsOpen = diagnosticsInitiallyOpen
-  import {
-    newRecentActivityLog, recentActivityConnectionChanged, invalidateRecentActivity,
-    beginRecentActivityRead, acceptRecentActivityRead, failRecentActivityRead,
-    recentActivityPresentation, recentActivityTime,
-  } from '$lib/quietAtlas/recentActivityLog.js'
+  import { newRecentActivityLog, recentActivityPresentation, recentActivityTime } from '$lib/quietAtlas/recentActivityLog.js'
+  import { createRecentActivityReader } from '$lib/quietAtlas/recentActivityReader.js'
 
   let activityLog = newRecentActivityLog()
   let nowMs = 0
@@ -23,94 +20,19 @@
   $: activity = recentActivityPresentation(activityLog, nowMs)
 
   onMount(() => {
-    let mounted = true
-    /** @type {AbortController | null} */
-    let controller = null
-    let failures = 0
-    let nextPollAt = 0
-
-    function abortRead() {
-      controller?.abort()
-      controller = null
-    }
-
-    async function refresh() {
-      if (!mounted || !activityLog.connected || document.visibilityState !== 'visible') return
-      const next = beginRecentActivityRead(activityLog)
-      activityLog = next.state
-      if (!next.ticket) return
-      const ticket = next.ticket
-      controller = new AbortController()
-      const currentController = controller
-      const timeout = window.setTimeout(() => currentController.abort(), 8000)
-      nextPollAt = Date.now() + 60000
-      try {
-        const response = await fetch('/api/events/activity?days=1&limit=6&offset=0', {
-          signal: currentController.signal, cache: 'no-store',
-        })
-        if (!response.ok) throw new Error('Activity history unavailable')
-        const body = await response.json()
-        if (!mounted) return
-        const accepted = acceptRecentActivityRead(activityLog, ticket, body, Date.now())
-        if (accepted !== activityLog) {
-          activityLog = accepted
-          nowMs = Date.now()
-          failures = accepted.failed ? Math.min(3, failures + 1) : 0
-          nextPollAt = nowMs + (accepted.failed ? 30000 * failures : 60000)
-        }
-      } catch {
-        if (!mounted) return
-        const failed = failRecentActivityRead(activityLog, ticket)
-        if (failed !== activityLog) {
-          activityLog = failed
-          nowMs = Date.now()
-          failures = Math.min(3, failures + 1)
-          nextPollAt = nowMs + Math.min(120000, 30000 * failures)
-        }
-      } finally {
-        window.clearTimeout(timeout)
-        if (controller === currentController) controller = null
-      }
-    }
-
-    function connectionChanged(available) {
-      if (!mounted) return
-      abortRead()
-      const wasConnected = activityLog.connected
-      activityLog = recentActivityConnectionChanged(activityLog, available)
-      nowMs = Date.now()
-      if (available && !wasConnected && document.visibilityState === 'visible') {
-        failures = 0
-        nextPollAt = 0
-        void refresh()
-      }
-    }
-
-    function visibilityChanged() {
-      if (!mounted) return
-      abortRead()
-      activityLog = invalidateRecentActivity(activityLog)
-      nowMs = Date.now()
-      if (document.visibilityState === 'visible' && activityLog.connected) {
-        nextPollAt = 0
-        void refresh()
-      }
-    }
-
-    const unsubscribe = connected.subscribe(connectionChanged)
-    document.addEventListener('visibilitychange', visibilityChanged)
+    const reader = createRecentActivityReader(activityLog, (log, at = nowMs) => {
+      activityLog = log
+      nowMs = at
+    })
+    const unsubscribe = connected.subscribe(reader.connectionChanged)
+    document.addEventListener('visibilitychange', reader.visibilityChanged)
     const ageTimer = window.setInterval(() => { nowMs = Date.now() }, 1000)
-    const pollTimer = window.setInterval(() => {
-      if (!activityLog.pending && activityLog.connected &&
-          document.visibilityState === 'visible' && Date.now() >= nextPollAt) void refresh()
-    }, 15000)
+    const pollTimer = window.setInterval(reader.poll, 15000)
 
     return () => {
-      mounted = false
-      abortRead()
-      activityLog = invalidateRecentActivity(activityLog)
+      reader.dispose()
       unsubscribe()
-      document.removeEventListener('visibilitychange', visibilityChanged)
+      document.removeEventListener('visibilitychange', reader.visibilityChanged)
       window.clearInterval(ageTimer)
       window.clearInterval(pollTimer)
     }

@@ -195,28 +195,21 @@ def test_health_match_rejects_all_candidates_when_identity_is_not_exact():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def _mocked_script(*, enable_fails: bool, launcher_fails: bool) -> str:
+def _failed_launch(*, enable_fails: bool) -> str:
     enable_body = (
         "[Console]::WriteLine('RESTORE_ATTEMPTED'); throw 'reenable failed'"
         if enable_fails
         else "[Console]::WriteLine('RESTORE_ATTEMPTED'); $global:taskState = 'Ready'"
     )
-    start_body = "throw 'launcher failed'" if launcher_fails else "$global:launched = $true"
     return f"""
+$env:LOCALAPPDATA = [IO.Path]::GetTempPath()
 $global:taskState = 'Ready'
-$global:launched = $false
-$global:replacement = [pscustomobject]@{{
-    ProcessId = 4567
-    CreationDate = [DateTime]::Now.AddSeconds(2)
-    CommandLine = 'pythonw.exe -m backend.services.pc_agent.supervisor --active'
-}}
 function Get-ScheduledTask {{ param($TaskName, $ErrorAction) [pscustomobject]@{{ State = $global:taskState }} }}
 function Disable-ScheduledTask {{ param($TaskName, $ErrorAction) $global:taskState = 'Disabled' }}
 function Enable-ScheduledTask {{ param($TaskName, $ErrorAction) {enable_body} }}
 function Stop-ScheduledTask {{ param($TaskName, $ErrorAction) }}
 function Get-CimInstance {{
     param($ClassName, $Filter, $ErrorAction)
-    if ($Filter -eq "Name = 'pythonw.exe'" -and $global:launched) {{ $global:replacement }}
 }}
 function Test-Path {{
     param($LiteralPath)
@@ -224,21 +217,21 @@ function Test-Path {{
     return $false
 }}
 function Remove-Item {{ throw 'test attempted a real file removal' }}
-function Start-Process {{ param($FilePath, $ArgumentList, $WorkingDirectory, $WindowStyle) {start_body} }}
+function Start-Process {{ param($FilePath, $ArgumentList, $WorkingDirectory, $WindowStyle) throw 'launcher failed' }}
 function Start-Sleep {{ param($Milliseconds, $Seconds) }}
 function Invoke-RestMethod {{
     param($Uri, $TimeoutSec)
-    $identity = "$($global:replacement.ProcessId):$($global:replacement.CreationDate.ToUniversalTime().ToFileTimeUtc())"
-    [pscustomobject]@{{ supervisor_pid = 4567; supervisor_instance = $identity }}
+    throw 'health check reached after failed launch'
 }}
 & '{_quoted_path()}'
 """
 
 
 def test_reenable_failure_is_nonzero_and_never_prints_final_ok():
-    result = _run(_mocked_script(enable_fails=True, launcher_fails=True))
+    result = _run(_failed_launch(enable_fails=True))
     output = result.stdout + result.stderr
-    assert result.returncode != 0
+    assert result.returncode == 1
+    assert "launcher failed" in output
     assert "RESTORE_ATTEMPTED" in output
     normalized = " ".join(output.split())
     assert "Scheduled Task restoration failed: reenable failed" in normalized
@@ -246,8 +239,9 @@ def test_reenable_failure_is_nonzero_and_never_prints_final_ok():
 
 
 def test_earlier_replacement_failure_still_attempts_task_restoration():
-    result = _run(_mocked_script(enable_fails=False, launcher_fails=True))
+    result = _run(_failed_launch(enable_fails=False))
     output = result.stdout + result.stderr
-    assert result.returncode != 0
+    assert result.returncode == 1
+    assert "launcher failed" in output
     assert "RESTORE_ATTEMPTED" in output
     assert "OK: replacement supervisor" not in output

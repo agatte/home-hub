@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from pathlib import Path
+import hashlib
 import json
 import os
 import subprocess
@@ -54,6 +55,10 @@ class FilewiseTransactionTests(unittest.TestCase):
             suffix=SUFFIX, **kw
         )
 
+    def interrupt_publish(self):
+        with self.assertRaises(FixtureInterrupted):
+            self.run_publish(interrupt_after=1)
+
     def inspect(self):
         return inspect_fixture_recovery(
             vault=self.vault, expected_vault=self.vault,
@@ -87,8 +92,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_interrupted_after_one_replace_is_detected_and_restorable(self):
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         r = self.inspect()
         self.assertEqual(r.state, "interrupted_mixed")
         self.assertTrue(r.backup_verified)
@@ -143,8 +147,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_tampered_backup_refuses_recovery_without_changes(self):
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         backup, _, _, _ = _paths(self.vault, SUFFIX)
         (backup / "AGENTS.md").write_bytes(b"tampered backup")
         report = self.inspect()
@@ -155,8 +158,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_incomplete_journal_temp_abstains(self):
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         _, _, _, pending = _paths(self.vault, SUFFIX)
         pending.write_bytes(b"incomplete")
         r = self.inspect()
@@ -165,8 +167,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_unknown_new_managed_file_preserved_and_recovery_refused(self):
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         additional = self.managed / "docs" / "personal addition.md"
         additional.write_bytes(b"someone's work")
         with self.assertRaisesRegex(ValueError, "unknown_managed_file_refuse_restore"):
@@ -175,8 +176,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_forged_journal_drive_path_never_reaches_restore(self):
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         _, _, journal, _ = _paths(self.vault, SUFFIX)
         record = json.loads(journal.read_bytes())
         record["new_paths"] = sorted(set(record["new_paths"]) | {"D:outside.md"})
@@ -187,8 +187,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_forged_journal_safe_extra_path_rejected_against_sealed_stage(self):
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         _, _, journal, _ = _paths(self.vault, SUFFIX)
         record = json.loads(journal.read_bytes())
         record["new_paths"] = sorted(set(record["new_paths"]) | {"docs/FORGED.md"})
@@ -208,8 +207,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_exact_interrupted_file_copy_artifact_preserved_and_restored(self):
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         target = self.managed / "docs" / "PROJECT_SPEC.md"
         artifact = target.parent / f".{target.name}.filewise-{SUFFIX}.tmp"
         artifact.write_bytes(b"incomplete transfer bytes")
@@ -224,8 +222,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_manifest_temp_artifact_preserved_outside_vault(self):
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         temp_manifest = self.managed / f".{MANIFEST}.filewise-{SUFFIX}.tmp"
         temp_manifest.write_bytes(b"incomplete manifest bytes")
         restored = self.restore(operator_confirmed=True)
@@ -236,8 +233,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_similar_unknown_temp_artifact_still_refuses(self):
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         unknown = self.managed / "docs" / f".UNRELATED.md.filewise-{SUFFIX}.tmp"
         unknown.write_bytes(b"not our transaction")
         with self.assertRaisesRegex(ValueError, "unknown_managed_file_refuse_restore"):
@@ -246,9 +242,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_evidence_collision_refuses_without_overwriting(self):
-        import hashlib
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         target = self.managed / "docs" / "PROJECT_SPEC.md"
         artifact = target.parent / f".{target.name}.filewise-{SUFFIX}.tmp"
         artifact.write_bytes(b"incomplete")
@@ -264,9 +258,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_existing_valid_evidence_allows_idempotent_restore(self):
-        import hashlib
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         evidence = self.parent / f".{self.vault.name}-homehub-filewise-artifacts-{SUFFIX}"
         evidence.mkdir()
         name = hashlib.sha256(b"docs/PROJECT_SPEC.md").hexdigest() + "-attempt-1.preserved"
@@ -283,8 +275,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_known_old_managed_file_user_edit_refuses_without_loss(self):
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         changed = self.managed / "docs" / "PROJECT_SPEC.md"
         changed.write_bytes(b"human edited this Markdown")
         with self.assertRaisesRegex(ValueError, "unexpected_known_managed_file_bytes"):
@@ -293,8 +284,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_known_new_only_file_unexpected_edit_refuses_without_loss(self):
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         changed = self.managed / "docs" / "NEW.md"
         changed.write_bytes(b"human wrote something different")
         with self.assertRaisesRegex(ValueError, "unexpected_known_managed_file_bytes"):
@@ -303,9 +293,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_second_restore_attempt_uses_distinct_evidence_slot(self):
-        import hashlib
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         _, _, journal, _ = _paths(self.vault, SUFFIX)
         record = json.loads(journal.read_bytes())
         record["phase"] = "restoring"
@@ -348,8 +336,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_restore_attempt_limit_invalid_journal_abstains(self):
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         _, _, journal, _ = _paths(self.vault, SUFFIX)
         baseline = json.loads(journal.read_bytes())
         for count in (True, -1, 11, 1.5, "2"):
@@ -368,9 +355,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_future_attempt_artifact_refuses_even_with_intact_backup(self):
-        import hashlib
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         evidence = self.parent / f".{self.vault.name}-homehub-filewise-artifacts-{SUFFIX}"
         evidence.mkdir()
         digest = hashlib.sha256(b"docs/PROJECT_SPEC.md").hexdigest()
@@ -398,8 +383,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_restored_old_seal_with_unfinished_journal_needs_review(self):
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         status = self.restore(operator_confirmed=True)
         self.assertEqual(status.state, "old_intact")
         _, _, journal, _ = _paths(self.vault, SUFFIX)
@@ -414,8 +398,7 @@ class FilewiseTransactionTests(unittest.TestCase):
 
     def test_real_child_exit_mid_restore_then_second_attempt_recovers(self):
         """A terminated fixture restore leaves a valid backup and journal."""
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         script = (
             "import os,sys\\n"
             "from pathlib import Path\\n"
@@ -458,9 +441,7 @@ class FilewiseTransactionTests(unittest.TestCase):
 
     def test_real_child_exit_after_exact_artifact_preservation_recovers(self):
         """Preserved attempt-1 evidence survives a subsequent restore."""
-        import hashlib as digestlib
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         source = self.managed / "docs" / f".PROJECT_SPEC.md.filewise-{SUFFIX}.tmp"
         source.write_bytes(b"partial publisher bytes")
         script = (
@@ -487,7 +468,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         record = json.loads(journal.read_bytes())
         self.assertEqual(record["restore_attempts"], 1)
         evidence = self.parent / f".{self.vault.name}-homehub-filewise-artifacts-{SUFFIX}"
-        evidence_name = digestlib.sha256(b"docs/PROJECT_SPEC.md").hexdigest() + "-attempt-1.preserved"
+        evidence_name = hashlib.sha256(b"docs/PROJECT_SPEC.md").hexdigest() + "-attempt-1.preserved"
         preserved = evidence / evidence_name
         self.assertEqual(preserved.read_bytes(), b"partial publisher bytes")
         self.assertFalse(source.exists())
@@ -503,8 +484,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_resealed_old_backup_with_same_commit_refused_against_original_manifest(self):
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         backup, stage, _, _ = _paths(self.vault, SUFFIX)
         original_bytes = (backup / "AGENTS.md").read_bytes()
         (backup / "AGENTS.md").write_bytes(b"modified and resealed old snapshot")
@@ -521,8 +501,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_resealed_stage_with_same_commit_refused_against_original_manifest(self):
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         backup, stage, _, _ = _paths(self.vault, SUFFIX)
         (stage / "AGENTS.md").write_bytes(b"modified and resealed new snapshot")
         (stage / MANIFEST).unlink()
@@ -549,8 +528,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_restored_old_content_with_published_phase_still_requires_review(self):
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         self.restore(operator_confirmed=True)
         _, _, journal, _ = _paths(self.vault, SUFFIX)
         record = json.loads(journal.read_bytes())
@@ -582,8 +560,7 @@ class FilewiseTransactionTests(unittest.TestCase):
         self.check_private()
 
     def test_resealed_restored_managed_tree_fails_independent_journal_digest(self):
-        with self.assertRaises(FixtureInterrupted):
-            self.run_publish(interrupt_after=1)
+        self.interrupt_publish()
         self.restore(operator_confirmed=True)
         backup, stage, journal, _ = _paths(self.vault, SUFFIX)
         self.assertEqual(verify_sealed(backup)["source_commit"], OLD)

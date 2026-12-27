@@ -14,18 +14,9 @@ Two layers are exercised:
 """
 from __future__ import annotations
 
-import pytest
-from fastapi.testclient import TestClient
-
 from backend.config import settings
 from backend.main import app
 from backend.services.sonos_service import is_allowed_play_uri
-
-
-@pytest.fixture(scope="module")
-def client():
-    with TestClient(app, raise_server_exceptions=False) as c:
-        yield c
 
 
 class TestIsAllowedPlayUri:

@@ -7,23 +7,20 @@ export const userIdle = writable(false)
 
 let timeout = null
 
-function resetIdle() {
+export function wakeActivity() {
   userIdle.set(false)
   clearTimeout(timeout)
   timeout = setTimeout(() => userIdle.set(true), IDLE_TIMEOUT_MS)
 }
 
-// Restart the existing idle timer on a swallowed ambient wake.
-export function wakeActivity() { resetIdle() }
-
 /** Call once on mount to start tracking user activity. Returns cleanup fn. */
 export function initActivityTracking() {
   const events = ['mousemove', 'mousedown', 'touchstart', 'keydown', 'scroll']
-  events.forEach((e) => window.addEventListener(e, resetIdle, { passive: true }))
-  resetIdle()
+  events.forEach((e) => window.addEventListener(e, wakeActivity, { passive: true }))
+  wakeActivity()
 
   return () => {
-    events.forEach((e) => window.removeEventListener(e, resetIdle))
+    events.forEach((e) => window.removeEventListener(e, wakeActivity))
     clearTimeout(timeout)
   }
 }

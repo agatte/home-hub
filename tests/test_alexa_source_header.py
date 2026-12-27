@@ -49,36 +49,31 @@ def _real_request(
     return Request(scope)
 
 
-def _request(headers: dict[str, str] | None = None) -> Request:
-    """Minimal real Request for source_from_request unit tests."""
-    return _real_request(headers=headers)
-
-
 # ---------------------------------------------------------------------------
 # source_from_request — unit tests on the helper directly
 # ---------------------------------------------------------------------------
 
 class TestSourceFromRequest:
     def test_header_present_overrides_fallback(self):
-        req = _request({"X-Source": "alexa:SetModeIntent"})
+        req = _real_request({"X-Source": "alexa:SetModeIntent"})
         assert source_from_request(req, "api:127.0.0.1") == "alexa:SetModeIntent"
 
     def test_header_missing_uses_fallback(self):
-        req = _request({})
+        req = _real_request({})
         assert source_from_request(req, "api:127.0.0.1") == "api:127.0.0.1"
 
     def test_empty_header_uses_fallback(self):
         # A misbehaving client setting `X-Source: ""` shouldn't tag every
         # row as the empty string — fall back instead.
-        req = _request({"X-Source": ""})
+        req = _real_request({"X-Source": ""})
         assert source_from_request(req, "rest") == "rest"
 
     def test_whitespace_only_header_uses_fallback(self):
-        req = _request({"X-Source": "   "})
+        req = _real_request({"X-Source": "   "})
         assert source_from_request(req, "manual") == "manual"
 
     def test_strips_surrounding_whitespace(self):
-        req = _request({"X-Source": "  alexa:Foo  "})
+        req = _real_request({"X-Source": "  alexa:Foo  "})
         assert source_from_request(req, "fallback") == "alexa:Foo"
 
 

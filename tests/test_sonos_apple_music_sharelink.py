@@ -318,13 +318,18 @@ async def test_queue_context_reports_fresh_play_mode_and_size():
     }
 
 
-def test_final_checked_play_refuses_same_size_queue_item_replacement():
+def _queued_track():
     sonos = SonosService()
     device = FakeDevice()
     device.play_mode = "NORMAL"
     device.queue_size = 101
     sonos._device = device
     snapshot = sonos._queue_item_snapshot_sync(100)
+    return sonos, device, snapshot
+
+
+def test_final_checked_play_refuses_same_size_queue_item_replacement():
+    sonos, device, snapshot = _queued_track()
 
     device.queue_item = SimpleNamespace(
         title="User Track", creator="Someone Else", album="Other",
@@ -339,12 +344,7 @@ def test_final_checked_play_refuses_same_size_queue_item_replacement():
 
 
 def test_final_checked_play_refuses_queue_update_or_busy_transport():
-    sonos = SonosService()
-    device = FakeDevice()
-    device.play_mode = "NORMAL"
-    device.queue_size = 101
-    sonos._device = device
-    snapshot = sonos._queue_item_snapshot_sync(100)
+    sonos, device, snapshot = _queued_track()
 
     device.queue_update_id += 1
     assert sonos._play_queue_item_if_unchanged_sync(
@@ -363,12 +363,7 @@ def test_final_checked_play_refuses_queue_update_or_busy_transport():
 
 
 def test_final_checked_play_starts_only_unchanged_exact_queue_object():
-    sonos = SonosService()
-    device = FakeDevice()
-    device.play_mode = "NORMAL"
-    device.queue_size = 101
-    sonos._device = device
-    snapshot = sonos._queue_item_snapshot_sync(100)
+    sonos, device, snapshot = _queued_track()
 
     assert sonos._play_queue_item_if_unchanged_sync(
         100, 101, snapshot, queue_uid="RINCON_TEST", max_volume=20,
@@ -378,12 +373,7 @@ def test_final_checked_play_starts_only_unchanged_exact_queue_object():
 
 
 def test_final_checked_play_refuses_external_volume_raise_or_mute():
-    sonos = SonosService()
-    device = FakeDevice()
-    device.play_mode = "NORMAL"
-    device.queue_size = 101
-    sonos._device = device
-    snapshot = sonos._queue_item_snapshot_sync(100)
+    sonos, device, snapshot = _queued_track()
 
     device.volume = 21
     assert sonos._play_queue_item_if_unchanged_sync(
@@ -409,12 +399,7 @@ def test_final_checked_play_refuses_external_volume_raise_or_mute():
 
 
 def test_final_checked_play_passes_bounded_timeouts_to_mutating_upnp_calls():
-    sonos = SonosService()
-    device = FakeDevice()
-    device.play_mode = "NORMAL"
-    device.queue_size = 101
-    sonos._device = device
-    snapshot = sonos._queue_item_snapshot_sync(100)
+    sonos, device, snapshot = _queued_track()
 
     assert sonos._play_queue_item_if_unchanged_sync(
         100, 101, snapshot, queue_uid="RINCON_TEST", max_volume=20,
@@ -426,12 +411,7 @@ def test_final_checked_play_passes_bounded_timeouts_to_mutating_upnp_calls():
 
 
 def test_final_checked_play_aborts_if_external_play_wins_during_setup():
-    sonos = SonosService()
-    device = FakeDevice()
-    device.play_mode = "NORMAL"
-    device.queue_size = 101
-    sonos._device = device
-    snapshot = sonos._queue_item_snapshot_sync(100)
+    sonos, device, snapshot = _queued_track()
     original_seek = device.avTransport.Seek
 
     def competing_seek(args, **kwargs):
@@ -448,12 +428,7 @@ def test_final_checked_play_aborts_if_external_play_wins_during_setup():
 
 
 def test_final_checked_play_aborts_if_external_source_wins_during_setup():
-    sonos = SonosService()
-    device = FakeDevice()
-    device.play_mode = "NORMAL"
-    device.queue_size = 101
-    sonos._device = device
-    snapshot = sonos._queue_item_snapshot_sync(100)
+    sonos, device, snapshot = _queued_track()
     original_seek = device.avTransport.Seek
 
     def competing_seek(args, **kwargs):
@@ -470,12 +445,7 @@ def test_final_checked_play_aborts_if_external_source_wins_during_setup():
 
 
 def test_final_checked_play_does_not_seek_if_source_changes_after_selection():
-    sonos = SonosService()
-    device = FakeDevice()
-    device.play_mode = "NORMAL"
-    device.queue_size = 101
-    sonos._device = device
-    snapshot = sonos._queue_item_snapshot_sync(100)
+    sonos, device, snapshot = _queued_track()
     original_set = device.avTransport.SetAVTransportURI
 
     def competing_set(args, **kwargs):
@@ -599,12 +569,7 @@ async def test_start_verification_enforces_outer_breaker_budget_on_blocking_samp
 
 
 def test_final_checked_play_refuses_new_stopped_source_before_set():
-    sonos = SonosService()
-    device = FakeDevice()
-    device.play_mode = "NORMAL"
-    device.queue_size = 101
-    sonos._device = device
-    snapshot = sonos._queue_item_snapshot_sync(100)
+    sonos, device, snapshot = _queued_track()
     source = sonos._play_source_fingerprint_sync(1.0)
     device.avTransport.current_uri = "x-rincon-stream:OTHER"
     assert sonos._play_queue_item_if_unchanged_sync(

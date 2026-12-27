@@ -134,7 +134,6 @@ class StagingOnlyTests(unittest.TestCase):
         self.assert_old_untouched()
 
     def test_stage_seal_failure_keeps_partial_stage_and_original(self):
-        from unittest.mock import patch
         import manage_obsidian_vault
 
         with patch.object(

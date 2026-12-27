@@ -25,7 +25,7 @@ from manage_obsidian_vault import MANIFEST, verify_sealed
 from obsidian_github_docs_source import PreparedDocs
 from obsidian_filewise_fixture_transaction import FixtureInterrupted, _paths
 from obsidian_disposable_cycle import (
-    CycleStatus, PriorTransaction, run_fixture_cycle,
+    PriorTransaction, run_fixture_cycle,
 )
 from obsidian_cycle_lease import exclusive_cycle_lease, lease_path
 from test_obsidian_filewise_fixture_transaction import FilewiseTransactionTests
@@ -417,7 +417,6 @@ class DisposableCycleIntegrationTests(unittest.TestCase):
         self.check_private()
 
     def test_failed_lease_fstat_closes_fd_and_preserves_evidence(self):
-        from unittest.mock import patch
         with patch("obsidian_cycle_lease.os.close", wraps=os.close) as close:
             with patch(
                 "obsidian_cycle_lease.os.fstat",

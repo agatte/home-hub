@@ -1,23 +1,12 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte'
   import { apiGet } from '$lib/api.js'
+  import { portal } from '$lib/utils/portal.js'
   import { plantSummary, allPlantsHappy } from '$lib/plantSummary.js'
   import { Sprout, Droplets, AlertTriangle } from 'lucide-svelte'
 
   export let cardClickable = false
   const PLANT_APP_URL = 'https://plant-care-app-gamma.vercel.app'
-
-  // Portal action — moves the node to document.body so position:fixed escapes
-  // the .widget ancestor's backdrop-filter containing block.
-  /** @param {HTMLElement} node */
-  function portal(node) {
-    document.body.appendChild(node)
-    return {
-      destroy() {
-        if (node.parentNode === document.body) document.body.removeChild(node)
-      },
-    }
-  }
 
   /** @type {ReturnType<typeof plantSummary>} */
   let summary = null

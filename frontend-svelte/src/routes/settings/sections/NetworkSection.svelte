@@ -34,22 +34,19 @@
   let blocklists = null
   /** @type {any[] | null} */
   let allowDomains = null
-  let piholeAvailable = false
   /** @type {any | null} */
   let guestAccess = null
   let newDnsHostname = ''
   let newDnsIp = ''
   let newBlocklistUrl = ''
   let newAllowDomain = ''
-  /** @type {string | null} */
-  let saving = null
+  let pending = { guest: '', dns: '', lists: '', allow: '' }
 
   onMount(async () => {
     try { guestAccess = await apiGet('/api/guest/status') } catch { guestAccess = null }
     try {
       const resp = /** @type {any} */ (await apiGet('/api/pihole/dns'))
       dnsHosts = resp.dns_hosts || []
-      piholeAvailable = true
     } catch { dnsHosts = null }
     try {
       const resp = /** @type {any} */ (await apiGet('/api/pihole/lists'))
@@ -61,109 +58,109 @@
     } catch { allowDomains = null }
   })
 
-  async function revokeGuestSessions() {
-    saving = 'guest-revoke'
+  /**
+   * Keep conflicting edits locked through the readback that replaces the list.
+   * @param {keyof typeof pending} group
+   * @param {string} action
+   * @param {() => Promise<void>} update
+   */
+  async function save(group, action, update) {
+    if (pending[group]) return
+    pending[group] = action
     try {
-      await apiPost('/api/guest/revoke')
-      guestAccess = await apiGet('/api/guest/status')
-    } catch {}
-    saving = null
+      await update()
+    } catch {
+      // The API reports request failures in the dashboard error store.
+    } finally {
+      pending[group] = ''
+    }
   }
 
-  async function addDnsHost() {
+  function revokeGuestSessions() {
+    return save('guest', 'revoke', async () => {
+      await apiPost('/api/guest/revoke')
+      guestAccess = await apiGet('/api/guest/status')
+    })
+  }
+
+  function addDnsHost() {
     if (!newDnsHostname || !newDnsIp) return
-    saving = 'dns-add'
-    try {
+    return save('dns', 'add', async () => {
       await apiPost('/api/pihole/dns', { ip: newDnsIp, hostname: newDnsHostname })
       newDnsHostname = ''
       newDnsIp = ''
       const resp = /** @type {any} */ (await apiGet('/api/pihole/dns'))
       dnsHosts = resp.dns_hosts || []
-    } catch {}
-    saving = null
+    })
   }
 
   /** @param {{ip: string, hostname: string}} record */
-  async function deleteDnsHost(record) {
-    saving = 'dns-del'
-    try {
+  function deleteDnsHost(record) {
+    return save('dns', 'remove', async () => {
       await apiDelete(`/api/pihole/dns/${record.ip}/${record.hostname}`)
       dnsHosts = (dnsHosts || []).filter(
         (/** @type {any} */ r) => !(r.ip === record.ip && r.hostname === record.hostname)
       )
-    } catch {}
-    saving = null
+    })
   }
 
-
   /** @param {string} url */
-  async function addBlocklist(url) {
-    saving = 'list-add'
-    try {
+  function addBlocklist(url) {
+    return save('lists', 'add', async () => {
       await apiPost('/api/pihole/lists', { address: url })
       const resp = /** @type {any} */ (await apiGet('/api/pihole/lists'))
       blocklists = resp.lists || []
       newBlocklistUrl = ''
-    } catch {}
-    saving = null
+    })
   }
 
   /** @param {string} address */
-  async function deleteBlocklist(address) {
-    saving = 'list-del'
-    try {
+  function deleteBlocklist(address) {
+    return save('lists', 'remove', async () => {
       await apiDelete(`/api/pihole/lists/${encodeURIComponent(address)}`)
       blocklists = (blocklists || []).filter((/** @type {any} */ l) => l.address !== address)
-    } catch {}
-    saving = null
+    })
   }
 
-  async function refreshGravity() {
-    saving = 'gravity'
-    try {
-      await apiPost('/api/pihole/gravity', {})
+  function refreshGravity() {
+    return save('lists', 'gravity', async () => {
+      // The server allows five minutes for the refresh.
+      await apiPost('/api/pihole/gravity', {}, { timeout: 310000 })
       const resp = /** @type {any} */ (await apiGet('/api/pihole/lists'))
       blocklists = resp.lists || []
-    } catch {}
-    saving = null
+    })
   }
 
-  async function addAllRecommendedLists() {
-    saving = 'lists-recommended'
-    const existing = new Set((blocklists || []).map((/** @type {any} */ l) => l.address))
-    for (const list of RECOMMENDED_LISTS) {
-      if (!existing.has(list.url)) {
-        try { await apiPost('/api/pihole/lists', { address: list.url }) } catch {}
+  function addAllRecommendedLists() {
+    return save('lists', 'seed', async () => {
+      const existing = new Set((blocklists || []).map((/** @type {any} */ l) => l.address))
+      for (const list of RECOMMENDED_LISTS) {
+        if (!existing.has(list.url)) {
+          try { await apiPost('/api/pihole/lists', { address: list.url }) } catch {}
+        }
       }
-    }
-    try {
       const resp = /** @type {any} */ (await apiGet('/api/pihole/lists'))
       blocklists = resp.lists || []
-    } catch {}
-    saving = null
+    })
   }
 
-  async function addAllowDomain() {
+  function addAllowDomain() {
     const domain = newAllowDomain.trim().toLowerCase()
     if (!domain) return
-    saving = 'allow-add'
-    try {
+    return save('allow', 'add', async () => {
       await apiPost('/api/pihole/allow', { domain, comment: 'added from dashboard' })
       newAllowDomain = ''
       const resp = /** @type {any} */ (await apiGet('/api/pihole/allow'))
       allowDomains = resp.allow || []
-    } catch {}
-    saving = null
+    })
   }
 
   /** @param {string} domain */
-  async function deleteAllowDomain(domain) {
-    saving = 'allow-del'
-    try {
+  function deleteAllowDomain(domain) {
+    return save('allow', 'remove', async () => {
       await apiDelete(`/api/pihole/allow/${encodeURIComponent(domain)}`)
       allowDomains = (allowDomains || []).filter((/** @type {any} */ d) => d.domain !== domain)
-    } catch {}
-    saving = null
+    })
   }
 
   /** @param {string} url */
@@ -197,8 +194,8 @@
         <p class="dns-note">Guest Wi-Fi can be shared by QR, but the guest app gateway is not configured yet.</p>
       {/if}
       {#if guestAccess.gateway_reachable}
-        <SettingButton variant="ghost" loading={saving === 'guest-revoke'} on:click={revokeGuestSessions}>
-          {saving === 'guest-revoke' ? 'Revoking?' : 'Revoke guest sessions'}
+        <SettingButton variant="ghost" loading={pending.guest === 'revoke'} on:click={revokeGuestSessions}>
+          {pending.guest === 'revoke' ? 'Revoking…' : 'Revoke guest sessions'}
         </SettingButton>
       {/if}
     {:else}
@@ -206,19 +203,21 @@
     {/if}
   </SettingGroup>
 
-  {#if !piholeAvailable && dnsHosts === null && blocklists === null}
+  {#if dnsHosts === null && blocklists === null && allowDomains === null}
     <p class="muted">Pi-hole not detected. Set <code>PIHOLE_API_URL</code> + <code>PIHOLE_API_KEY</code> in <code>.env</code> to enable.</p>
-  {:else}
+  {/if}
+
+  {#if dnsHosts !== null}
     <SettingGroup title="Pi-hole local DNS" hint="Advanced: aliases here resolve only for clients using Pi-hole directly. Default Google Wifi clients do not resolve the historical .lan aliases through Pi-hole; HomeHub itself is available via mDNS at homehub-dashboard.local.">
       <p class="dns-note">Existing records are shown for maintenance; adding a record here does not make it resolve through Google Wifi's default DNS.</p>
 
-      {#if dnsHosts && dnsHosts.length > 0}
+      {#if dnsHosts.length > 0}
         <div class="rows">
-          {#each dnsHosts as record (record.ip + record.hostname)}
-            <DnsHostRow {record} onDelete={deleteDnsHost} disabled={saving === 'dns-del'} />
+          {#each dnsHosts as record (JSON.stringify([record.ip, record.hostname]))}
+            <DnsHostRow {record} onDelete={deleteDnsHost} disabled={!!pending.dns} />
           {/each}
         </div>
-      {:else if dnsHosts}
+      {:else}
         <p class="empty">No custom DNS records yet.</p>
       {/if}
 
@@ -229,6 +228,7 @@
             type="text"
             class="form-input"
             placeholder="custom-hostname"
+            disabled={pending.dns === 'add'}
             bind:value={newDnsHostname}
           />
         </label>
@@ -239,26 +239,29 @@
             class="form-input"
             inputmode="decimal"
             placeholder="192.168.86.x"
+            disabled={pending.dns === 'add'}
             bind:value={newDnsIp}
           />
         </label>
         <SettingButton
           variant="ghost"
-          disabled={!newDnsHostname || !newDnsIp || saving === 'dns-add'}
-          loading={saving === 'dns-add'}
+          disabled={!newDnsHostname || !newDnsIp || !!pending.dns}
+          loading={pending.dns === 'add'}
           on:click={addDnsHost}
         >Add</SettingButton>
       </div>
     </SettingGroup>
+  {/if}
 
+  {#if blocklists !== null}
     <SettingGroup title="Blocklists" hint="Ad / tracker / malware DNS filters. Changes take effect after a gravity refresh; Pi-hole also refreshes subscribed lists on its own schedule.">
-      {#if blocklists && blocklists.length > 0}
+      {#if blocklists.length > 0}
         <div class="rows">
           {#each blocklists as list (list.address)}
-            <BlocklistRow {list} label={getListLabel(list.address)} onDelete={deleteBlocklist} disabled={saving === 'list-del'} />
+            <BlocklistRow {list} label={getListLabel(list.address)} onDelete={deleteBlocklist} disabled={!!pending.lists} />
           {/each}
         </div>
-      {:else if blocklists}
+      {:else}
         <p class="empty">No blocklists configured.</p>
       {/if}
 
@@ -269,68 +272,70 @@
             type="url"
             class="form-input"
             placeholder="https://blocklist-url..."
+            disabled={pending.lists === 'add'}
             bind:value={newBlocklistUrl}
           />
         </label>
         <SettingButton
           variant="ghost"
-          disabled={!newBlocklistUrl || saving === 'list-add'}
-          loading={saving === 'list-add'}
+          disabled={!newBlocklistUrl || !!pending.lists}
+          loading={pending.lists === 'add'}
           on:click={() => addBlocklist(newBlocklistUrl)}
         >Add</SettingButton>
       </div>
 
       <div class="defaults-row">
-        <SettingButton variant="accent" loading={saving === 'lists-recommended'} on:click={addAllRecommendedLists}>
-          {saving === 'lists-recommended' ? 'Adding…' : 'Seed curated lists'}
+        <SettingButton variant="accent" disabled={!!pending.lists} loading={pending.lists === 'seed'} on:click={addAllRecommendedLists}>
+          {pending.lists === 'seed' ? 'Adding…' : 'Seed curated lists'}
         </SettingButton>
-        <SettingButton variant="ghost" loading={saving === 'gravity'} on:click={refreshGravity}>
-          {saving === 'gravity' ? 'Refreshing…' : 'Refresh gravity'}
+        <SettingButton variant="ghost" disabled={!!pending.lists} loading={pending.lists === 'gravity'} on:click={refreshGravity}>
+          {pending.lists === 'gravity' ? 'Refreshing…' : 'Refresh gravity'}
         </SettingButton>
         <span class="muted-mini">{RECOMMENDED_LISTS.length} lists · ads, malware, tracking, phishing | HaGeZi TIF intentionally excluded</span>
       </div>
     </SettingGroup>
+  {/if}
 
-    {#if allowDomains !== null}
-      <SettingGroup title="Allowlist" hint="Domains to never block — your safety net for false positives, like an email “click” link a blocklist caught. A bulk functionality allowlist is also subscribed directly on Pi-hole.">
-        {#if allowDomains.length > 0}
-          <div class="rows">
-            {#each allowDomains as entry (entry.domain)}
-              <div class="allow-row">
-                <span class="allow-domain">{entry.domain}</span>
-                {#if entry.comment}<span class="allow-comment">{entry.comment}</span>{/if}
-                <button
-                  class="allow-del"
-                  disabled={saving === 'allow-del'}
-                  on:click={() => deleteAllowDomain(entry.domain)}
-                  aria-label={`Remove ${entry.domain} from allowlist`}
-                >×</button>
-              </div>
-            {/each}
-          </div>
-        {:else}
-          <p class="empty">No individually-allowed domains yet.</p>
-        {/if}
-
-        <div class="add-form">
-          <label class="form-field form-field-wide">
-            <span class="form-label">Domain</span>
-            <input
-              type="text"
-              class="form-input"
-              placeholder="click.email-example.com"
-              bind:value={newAllowDomain}
-            />
-          </label>
-          <SettingButton
-            variant="ghost"
-            disabled={!newAllowDomain || saving === 'allow-add'}
-            loading={saving === 'allow-add'}
-            on:click={addAllowDomain}
-          >Allow</SettingButton>
+  {#if allowDomains !== null}
+    <SettingGroup title="Allowlist" hint="Domains to never block — your safety net for false positives, like an email “click” link a blocklist caught. A bulk functionality allowlist is also subscribed directly on Pi-hole.">
+      {#if allowDomains.length > 0}
+        <div class="rows">
+          {#each allowDomains as entry (entry.domain)}
+            <div class="allow-row">
+              <span class="allow-domain">{entry.domain}</span>
+              {#if entry.comment}<span class="allow-comment">{entry.comment}</span>{/if}
+              <button
+                class="allow-del"
+                disabled={!!pending.allow}
+                on:click={() => deleteAllowDomain(entry.domain)}
+                aria-label={`Remove ${entry.domain} from allowlist`}
+              >×</button>
+            </div>
+          {/each}
         </div>
-      </SettingGroup>
-    {/if}
+      {:else}
+        <p class="empty">No individually-allowed domains yet.</p>
+      {/if}
+
+      <div class="add-form">
+        <label class="form-field form-field-wide">
+          <span class="form-label">Domain</span>
+          <input
+            type="text"
+            class="form-input"
+            placeholder="click.email-example.com"
+            disabled={pending.allow === 'add'}
+            bind:value={newAllowDomain}
+          />
+        </label>
+        <SettingButton
+          variant="ghost"
+          disabled={!newAllowDomain || !!pending.allow}
+          loading={pending.allow === 'add'}
+          on:click={addAllowDomain}
+        >Allow</SettingButton>
+      </div>
+    </SettingGroup>
   {/if}
 </SettingsSection>
 

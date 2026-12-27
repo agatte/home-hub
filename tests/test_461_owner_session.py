@@ -116,7 +116,6 @@ def test_loopback_exemption_and_rate_limit(client, monkeypatch):
 
 
 def test_real_login_socket_hue_and_revocation(client):
-    from backend.main import websocket_endpoint
     from tests.test_ws_manual_light_guard import Engine, Hue, Sync
 
     engine = Engine()

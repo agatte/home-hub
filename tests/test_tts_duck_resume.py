@@ -22,6 +22,7 @@ from backend.services.audio_ownership import (
     AudioOwnershipService,
 )
 from backend.services.tts_service import PreparedSpeech, TTSService
+from tests.support.audio import MemorySettings
 
 _REAL_SLEEP = asyncio.sleep
 
@@ -272,17 +273,6 @@ async def test_cancelled_speech_releases_lock_for_next_request(
     assert sonos.restore_playback.await_count == 2
 
 
-class MemorySettings:
-    def __init__(self) -> None:
-        self.value: dict = {}
-
-    async def load(self, _key: str) -> dict:
-        return deepcopy(self.value)
-
-    async def save(self, _key: str, value: dict) -> None:
-        self.value = deepcopy(value)
-
-
 def _owned_evidence() -> dict:
     return {
         "queue_uid": "RINCON_TEST",
@@ -417,6 +407,8 @@ class OwnedTTSFakeSonos:
 class QueueUpdateOnTTSFakeSonos(OwnedTTSFakeSonos):
     """Model real Sonos bumping Queue UpdateID when direct TTS starts."""
 
+    queue_increment = 1
+
     async def play_uri_if_unchanged(
         self,
         expected: dict,
@@ -433,7 +425,7 @@ class QueueUpdateOnTTSFakeSonos(OwnedTTSFakeSonos):
         )
         if played:
             self.evidence["queue_update_id"] = str(
-                int(self.evidence["queue_update_id"]) + 1
+                int(self.evidence["queue_update_id"]) + self.queue_increment
             )
         return played
 
@@ -441,25 +433,7 @@ class QueueUpdateOnTTSFakeSonos(OwnedTTSFakeSonos):
 class DoubleQueueUpdateOnTTSFakeSonos(QueueUpdateOnTTSFakeSonos):
     """Model an additional unexpected queue mutation during TTS start."""
 
-    async def play_uri_if_unchanged(
-        self,
-        expected: dict,
-        uri: str,
-        *,
-        volume: int | None = None,
-        **kwargs,
-    ) -> bool:
-        played = await super().play_uri_if_unchanged(
-            expected,
-            uri,
-            volume=volume,
-            **kwargs,
-        )
-        if played:
-            self.evidence["queue_update_id"] = str(
-                int(self.evidence["queue_update_id"]) + 1
-            )
-        return played
+    queue_increment = 2
 
 
 async def _authority() -> AudioOwnershipService:
@@ -756,6 +730,20 @@ async def test_owned_tts_consumes_prepared_audio_without_early_authority(
     ) is None
 
 
+def _gate_speech_wait(monkeypatch: pytest.MonkeyPatch):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def gated_sleep(delay: float) -> None:
+        if delay >= 60:
+            return
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr("backend.services.tts_service.asyncio.sleep", gated_sleep)
+    return started, release
+
+
 @pytest.mark.asyncio
 async def test_owned_tts_manual_source_takeover_cancels_stale_source_restore(
     tmp_path: Path,
@@ -770,16 +758,7 @@ async def test_owned_tts_manual_source_takeover_cancels_stale_source_restore(
     )
     assert base is not None
     sonos = OwnedTTSFakeSonos()
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    async def gated_sleep(delay: float) -> None:
-        if delay >= 60:
-            return
-        started.set()
-        await release.wait()
-
-    monkeypatch.setattr("backend.services.tts_service.asyncio.sleep", gated_sleep)
+    started, release = _gate_speech_wait(monkeypatch)
     tts = TTSService(
         sonos, tmp_path, "127.0.0.1", audio_ownership=authority,
     )
@@ -812,16 +791,7 @@ async def test_owned_tts_manual_volume_takeover_survives_source_restore(
 ) -> None:
     authority = await _authority()
     sonos = OwnedTTSFakeSonos()
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    async def gated_sleep(delay: float) -> None:
-        if delay >= 60:
-            return
-        started.set()
-        await release.wait()
-
-    monkeypatch.setattr("backend.services.tts_service.asyncio.sleep", gated_sleep)
+    started, release = _gate_speech_wait(monkeypatch)
     tts = TTSService(
         sonos, tmp_path, "127.0.0.1", audio_ownership=authority,
     )
@@ -850,16 +820,7 @@ async def test_owned_tts_manual_pause_never_auto_resumes(
 ) -> None:
     authority = await _authority()
     sonos = OwnedTTSFakeSonos()
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    async def gated_sleep(delay: float) -> None:
-        if delay >= 60:
-            return
-        started.set()
-        await release.wait()
-
-    monkeypatch.setattr("backend.services.tts_service.asyncio.sleep", gated_sleep)
+    started, release = _gate_speech_wait(monkeypatch)
     tts = TTSService(
         sonos, tmp_path, "127.0.0.1", audio_ownership=authority,
     )
@@ -894,16 +855,7 @@ async def test_owned_tts_off_dashboard_source_takeover_retires_old_owner(
     )
     assert base is not None
     sonos = OwnedTTSFakeSonos()
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    async def gated_sleep(delay: float) -> None:
-        if delay >= 60:
-            return
-        started.set()
-        await release.wait()
-
-    monkeypatch.setattr("backend.services.tts_service.asyncio.sleep", gated_sleep)
+    started, release = _gate_speech_wait(monkeypatch)
     tts = TTSService(
         sonos, tmp_path, "127.0.0.1", audio_ownership=authority,
     )
@@ -970,16 +922,7 @@ async def test_tts_close_abandons_inflight_restore_without_sonos_mutation(
     )
     assert base is not None
     sonos = OwnedTTSFakeSonos()
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    async def gated_sleep(delay: float) -> None:
-        if delay >= 60:
-            return
-        started.set()
-        await release.wait()
-
-    monkeypatch.setattr("backend.services.tts_service.asyncio.sleep", gated_sleep)
+    started, release = _gate_speech_wait(monkeypatch)
     tts = TTSService(
         sonos, tmp_path, "127.0.0.1", audio_ownership=authority,
     )
@@ -1085,7 +1028,9 @@ async def test_tts_restart_retires_stale_interruption_without_sonos_mutation(
 
     assert await authority.find_lease(owner="tts", purpose="announcement") is None
     assert not await authority.is_valid(base["lease_id"])
-    sonos.assert_not_called()
+    assert sonos.mock_calls == []
+
+
 @pytest.mark.asyncio
 async def test_prepare_generates_audio_without_touching_sonos(tmp_path: Path) -> None:
     sonos = AsyncMock()

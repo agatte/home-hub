@@ -54,11 +54,10 @@ export function inputBubblePosition(i, cx, cy, R) {
  * @param {number} i sector index
  * @param {number} cx canvas center x
  * @param {number} cy canvas center y
- * @param {number} R_input radial distance of the input bubble from center
  * @param {number} R_sub radial distance of sub-bubbles from center (slightly outside input bubble)
  * @param {number} count number of sub-bubbles to place (0..4)
  */
-export function subBubblePositions(i, cx, cy, R_input, R_sub, count) {
+export function subBubblePositions(i, cx, cy, R_sub, count) {
   if (count <= 0) return []
   const mid = sectorMidAngle(i)
   // Spread within ~30° of the mid-angle (sector is 45° wide, so 7.5° padding each side).
@@ -66,15 +65,9 @@ export function subBubblePositions(i, cx, cy, R_input, R_sub, count) {
   const spread = (spreadDeg * Math.PI) / 180
   /** @type {{x: number, y: number, angle: number}[]} */
   const out = []
-  if (count === 1) {
-    out.push({ x: cx + Math.cos(mid) * R_sub, y: cy + Math.sin(mid) * R_sub, angle: mid })
-  } else {
-    // Evenly distribute count items across the spread arc.
-    for (let k = 0; k < count; k += 1) {
-      const t = count === 1 ? 0.5 : k / (count - 1)
-      const angle = mid - spread / 2 + t * spread
-      out.push({ x: cx + Math.cos(angle) * R_sub, y: cy + Math.sin(angle) * R_sub, angle })
-    }
+  for (let k = 0; k < count; k += 1) {
+    const angle = count === 1 ? mid : mid - spread / 2 + (k / (count - 1)) * spread
+    out.push({ x: cx + Math.cos(angle) * R_sub, y: cy + Math.sin(angle) * R_sub, angle })
   }
   return out
 }

@@ -1,6 +1,5 @@
 """#323 application integration contracts (all bridge writes are fixture fakes)."""
 import asyncio
-from contextlib import asynccontextmanager
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -10,24 +9,7 @@ import pytest
 from backend.api.routes import scenes
 from backend.services.automation_engine import AutomationEngine
 from backend.services.screen_sync import ScreenSyncService
-
-
-@asynccontextmanager
-async def independent_blocker(boundary):
-    entered, release = asyncio.Event(), asyncio.Event()
-
-    async def block():
-        async with boundary.serialized():
-            entered.set()
-            await release.wait()
-
-    task = asyncio.create_task(block())
-    await entered.wait()
-    try:
-        yield
-    finally:
-        release.set()
-        await task
+from tests.support.lighting import independent_blocker
 
 
 @pytest.fixture

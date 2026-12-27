@@ -36,8 +36,20 @@ class MockNotifier:
 
 
 @pytest.fixture
-async def db_and_service(monkeypatch, db_engine):
-    """In-memory DB with predictable activity events + RuleEngineService."""
+def tuesday_morning(monkeypatch):
+    base = datetime(2026, 4, 21, 10, 30, tzinfo=TZ)
+
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return base.astimezone(tz)
+
+    monkeypatch.setattr("backend.services.rule_engine_service.datetime", FixedTime)
+    return base
+
+
+@pytest.fixture
+async def empty_db_and_service(monkeypatch, db_engine):
     session_factory = async_sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
     monkeypatch.setattr("backend.services.rule_engine_service.async_session", session_factory)
 
@@ -49,6 +61,15 @@ async def db_and_service(monkeypatch, db_engine):
         "backend.services.rule_engine_service._BLACKOUT_SLOTS", frozenset()
     )
 
+    ws = MockWS()
+    service = RuleEngineService(ws_manager=ws, min_confidence=0.70, min_samples=3)
+    return db_engine, service, ws, session_factory
+
+
+@pytest.fixture
+async def db_and_service(empty_db_and_service):
+    """In-memory DB with predictable activity events + RuleEngineService."""
+    _, _, _, session_factory = empty_db_and_service
     now = datetime.now(timezone.utc)
     async with session_factory() as session:
         # Strong pattern: gaming on current weekday at current hour (5 events)
@@ -79,9 +100,7 @@ async def db_and_service(monkeypatch, db_engine):
 
         await session.commit()
 
-    ws = MockWS()
-    service = RuleEngineService(ws_manager=ws, min_confidence=0.70, min_samples=3)
-    return db_engine, service, ws, session_factory
+    return empty_db_and_service
 
 
 # ---------------------------------------------------------------------------
@@ -312,10 +331,14 @@ class TestRuleChecking:
         assert payload["extra"]["suggestion_kind"] == "mode"
         assert payload["extra"]["predicted_mode"] == "working"
 
-    async def test_no_suggestion_when_active(self, db_and_service):
-        _, service, _, _ = db_and_service
-        result = await service.check_rules("gaming")
-        assert result is None
+    async def test_no_suggestion_when_active(self, db_and_service, tuesday_morning):
+        _, service, ws, session_factory = db_and_service
+        await _seed_rule(session_factory, "working", day_of_week=1, hour=10)
+
+        assert await service.check_rules("gaming") is None
+        assert not ws.broadcasts
+        suggestion = await service.check_rules("idle")
+        assert suggestion["predicted_mode"] == "working"
 
     async def test_cooldown_prevents_repeat(self, db_and_service):
         _, service, ws, session_factory = db_and_service
@@ -401,12 +424,12 @@ class TestRuleCRUD:
 # ---------------------------------------------------------------------------
 
 async def _seed_rule(
-    session_factory, predicted_mode: str = "gaming", *, day_of_week: int = 0,
+    session_factory, predicted_mode: str = "gaming", *, day_of_week: int = 0, hour: int = 12,
 ) -> int:
-    """Insert a LearnedRule + return its id. Day/hour are arbitrary; FK only."""
+    """Insert a learned rule and return its ID."""
     async with session_factory() as session:
         rule = LearnedRule(
-            day_of_week=day_of_week, hour=12, predicted_mode=predicted_mode,
+            day_of_week=day_of_week, hour=hour, predicted_mode=predicted_mode,
             confidence=0.85, sample_count=7,
         )
         session.add(rule)
@@ -763,9 +786,10 @@ class TestBlackoutSlots:
         assert result is None
 
     async def test_regenerate_skips_blackout_slots(
-        self, db_and_service, monkeypatch, session_factory_capture=None
+        self, empty_db_and_service, monkeypatch, tuesday_morning
     ):
-        _, service, _, session_factory = db_and_service
+        _, service, _, session_factory = empty_db_and_service
+        base = tuesday_morning
         monkeypatch.setattr(
             "backend.services.rule_engine_service._BLACKOUT_SLOTS",
             frozenset({(1, 10)}),  # Tuesday 10am
@@ -774,8 +798,6 @@ class TestBlackoutSlots:
         # Seed a strong working pattern at Tuesday 10am local.
         async with session_factory() as session:
             for i in range(5):
-                # Tuesday 2026-04-21 + N weeks earlier, 10am local
-                base = datetime(2026, 4, 21, 10, 30, tzinfo=TZ)
                 ts = (base - timedelta(weeks=i)).astimezone(timezone.utc)
                 session.add(ActivityEvent(
                     timestamp=ts, mode="working", previous_mode="idle",
@@ -785,30 +807,32 @@ class TestBlackoutSlots:
 
         await service.regenerate_rules()
         rules = await service.get_rules()
-        # No rule should exist for Tue 10am (blackout)
-        blackout_rules = [
-            r for r in rules if r["day_of_week"] == 1 and r["hour"] == 10
-        ]
-        assert blackout_rules == []
+        assert rules == []
+
+        monkeypatch.setattr("backend.services.rule_engine_service._BLACKOUT_SLOTS", frozenset())
+        await service.regenerate_rules()
+        [rule] = await service.get_rules()
+        assert (rule["day_of_week"], rule["hour"], rule["predicted_mode"]) == (1, 10, "working")
 
 
 # ---------------------------------------------------------------------------
 # ml_logger integration + VALID_MODES guard
 # ---------------------------------------------------------------------------
 
+class MockMLLogger:
+    def __init__(self):
+        self.calls = []
+
+    async def log_decision(self, **kwargs):
+        self.calls.append(kwargs)
+        return 1
+
+
 class TestMLLoggerIntegration:
     """rule_engine writes a per-lane row to ml_decisions on each match."""
 
     async def test_log_decision_called_on_match(self, db_and_service):
         _, _, ws, session_factory = db_and_service
-
-        class MockMLLogger:
-            def __init__(self):
-                self.calls = []
-
-            async def log_decision(self, **kwargs):
-                self.calls.append(kwargs)
-                return 1
 
         mock_logger = MockMLLogger()
         service = RuleEngineService(
@@ -847,14 +871,6 @@ class TestMLLoggerIntegration:
 
             def report_signal(self, *args, **kwargs):
                 self.signals.append((args, kwargs))
-
-        class MockMLLogger:
-            def __init__(self):
-                self.calls = []
-
-            async def log_decision(self, **kwargs):
-                self.calls.append(kwargs)
-                return 1
 
         mock_fusion = MockFusion()
         mock_logger = MockMLLogger()
