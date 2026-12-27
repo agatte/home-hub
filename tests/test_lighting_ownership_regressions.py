@@ -269,13 +269,17 @@ async def test_away_invalidation_drops_league_and_screen_claims_without_writes(
     engine = _engine(mock_hue, mock_hue_v2, mock_ws)
     sync, league = _register_game_lighting(engine, mock_hue, mock_ws, monkeypatch)
     engine._current_mode = "gaming"
+    engine._effect_manager._tracker_known = True
     sync.publish_accepted_gaming_state(resolve_activity_state("gaming", "day"))
     for light_id in ("2", "5"):
         await sync.apply_color(
             light_id, 1, 2, 3,
             mode="gaming", source="desktop", period="day",
         )
+    assert sync.fresh_owned_light_ids() == {"2", "5"}
     await league.apply("Ahri")
+    assert league.active_lights() == {"2", "5"}
+    assert not sync.fresh_owned_light_ids()
     mock_hue.set_light = AsyncMock(return_value=True)
 
     engine.arm_away_suppression("test")

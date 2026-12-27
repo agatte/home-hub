@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from backend.services.color_utils import (
@@ -109,8 +110,11 @@ class LoLChampionService:
         self._desired_champion: Optional[str] = None
         self._owned: set[str] = set()
         self._owned_targets: dict[str, dict] = {}
+        self._l5_game: Optional[str] = None
+        self._report = object()
+        self._checking_l5: dict | None = None
+        self._contradicted_l5: dict | None = None
         self._authority_notifier = None
-        self._selection_revision = 0
 
     def set_lighting_authority_notifier(self, notifier) -> None:
         """Optional generic publication contract for registered Hue owners."""
@@ -135,13 +139,27 @@ class LoLChampionService:
         self._release_stronger_owner_lights()
         return set(self._owned)
 
-    def owned_light_targets(self) -> dict[str, dict]:
-        """Detached targets for final-applicator/effect-release safety."""
+    def _glass_replay_blocked(self) -> bool:
+        receipt = self._owned_targets.get("5")
+        return receipt is not None and (
+            receipt is self._checking_l5 or receipt is self._contradicted_l5
+        )
+
+    def owned_light_targets(self) -> dict[str, dict | None]:
+        """Keep protection while withholding an unsafe effect restoration."""
         self._release_stronger_owner_lights()
-        return {
-            light_id: target.copy()
-            for light_id, target in self._owned_targets.items()
-        }
+        targets = {lid: target.copy() for lid, target in self._owned_targets.items()}
+        retained = self._owned_targets.get("5")
+        if retained is not None:
+            cap = get_fixture_comfort_brightness_ceiling(
+                "5", "gaming", self._resolve_period(), self._comfort_zone(),
+            )
+            if (
+                self._glass_replay_blocked()
+                or (cap is not None and retained["bri"] > cap)
+            ):
+                targets["5"] = None
+        return targets
 
     @property
     def current_champion(self) -> Optional[str]:
@@ -214,14 +232,13 @@ class LoLChampionService:
     # ------------------------------------------------------------------
 
     def _begin_selection(self, observation: tuple[str, int] | None) -> Callable[[], bool]:
-        self._selection_revision += 1
-        selection = self._selection_revision
+        selection = self._report = object()
         owner = getattr(self._engine, "_mode_transition_revision", None)
         expected_game = getattr(self._engine, "current_game", None)
 
         def current() -> bool:
             return (
-                self._selection_revision == selection
+                self._report is selection
                 and getattr(self._engine, "_mode_transition_revision", None) == owner
                 and self._gaming_authority_allows(expected_game)
                 and self._observation_current(observation)
@@ -229,24 +246,23 @@ class LoLChampionService:
 
         return current
 
-    async def apply(
-        self, champion_name: str, *, observation: tuple[str, int] | None = None,
-    ) -> None:
-        """Look up champion color and write it only while Gaming still owns it."""
-        if not self._gaming_authority_allows(getattr(self._engine, "current_game", None)):
-            return
-        current = self._begin_selection(observation)
-        self._release_stronger_owner_lights()
-        rgb, seeded = await self._resolve_color(champion_name)
-        if not current():
-            return
-        period = self._resolve_period()
-        max_bri = LOL_BRIGHTNESS_CAPS.get(period, LOL_BRIGHTNESS_CAPS["night"])
+    def _comfort_zone(self) -> str | None:
+        # Use the same glass-only limit as ordinary Gaming, including gaps
+        # after a Desk observation. It cannot authorize a camera write.
+        glass_zone = getattr(self._engine, "_glass_ceiling_zone", None)
+        if callable(glass_zone):
+            return glass_zone("gaming")
+        resolve = getattr(self._engine, "_fixture_comfort_zone", None)
+        if callable(resolve):
+            return resolve()
         try:
-            comfort_zone, _ = self._engine._current_zone_posture()
+            return self._engine._current_zone_posture()[0]
         except (AttributeError, TypeError):
-            comfort_zone = None
+            return None
 
+    def _targets(self, rgb: tuple[int, int, int], period: str) -> dict[str, dict]:
+        max_bri = LOL_BRIGHTNESS_CAPS.get(period, LOL_BRIGHTNESS_CAPS["night"])
+        comfort_zone = self._comfort_zone()
         targets: dict[str, dict] = {}
         for light_id in TARGET_LIGHT_IDS:
             if light_id in self._stronger_owner_light_ids():
@@ -278,71 +294,268 @@ class LoLChampionService:
                 "bri": int(br),
                 "transitiontime": LOL_TRANSITIONTIME,
             }
+        return targets
 
-        self._desired_champion = champion_name
+    def _write_guard(self, light_id, expected_game, lease, target, period, *, retained=None, physical=None,
+                     activity_guard=None):
+        report = self._report
+
+        def current():
+            if (
+                (retained is None and report is not self._report)
+                or (activity_guard is not None and not activity_guard())
+                or not self._gaming_authority_allows(expected_game)
+                or light_id in self._stronger_owner_light_ids()
+                or self._resolve_period() != period
+            ):
+                return False
+            ceiling = get_fixture_comfort_brightness_ceiling(
+                light_id, "gaming", period, self._comfort_zone(),
+            )
+            if ceiling is not None and target["bri"] > ceiling:
+                return False
+            # A new period or champion is not proof the lamp is lit.
+            if light_id == "5" and retained is None and self._glass_replay_blocked():
+                return False
+            if retained is not None and (
+                self._owned_targets.get(light_id) is not retained
+                or ceiling != target["bri"] or physical is None or not physical()
+                or not physical.acceptance_guard.current()
+            ):
+                return False
+            validate = getattr(self._engine, "_league_lease_current", None)
+            if callable(validate):
+                return validate(self, lease, takeover=retained is None)
+            return lease is None or self._engine._transition_boundary.authority.valid(lease)
+
+        current.dispatch_lease = lease
+        if physical is not None:
+            authority = self._engine._transition_boundary.authority
+            current.accept_command = lambda: physical.acceptance_guard.commit(
+                authority, lease, light_id, self._engine._state, True,
+            )
+        return current
+
+    async def _write_targets(self, pending, expected_game, leases, period, *, retained=None, physical=None,
+                     activity_guard=None):
+        """Validate each target at dispatch and again before accepting its ACK."""
+        if not pending:
+            return
         boundary = getattr(self._engine, "_transition_boundary", None)
+        guards = [
+            self._write_guard(lid, expected_game, leases.get(lid), target, period,
+                              retained=retained, physical=physical, activity_guard=activity_guard)
+            for lid, target in pending.items()
+        ]
+        if retained is not None and not guards[0]():
+            return
 
-        def allowed(light_id: str) -> bool:
-            return current() and light_id not in self._stronger_owner_light_ids()
+        prior = {lid: self._owned_targets.get(lid) for lid in pending}
+        attempted = set()
 
-        async def write_targets() -> None:
+        def retire_uncertain(lid):
+            if lid not in attempted or self._owned_targets.get(lid) is not prior[lid]:
+                return
+            if prior[lid] is not None:
+                if lid == "5" and prior[lid] is self._contradicted_l5:
+                    # Keep the reservation, never permission to send On.
+                    self._notify_authority([lid])
+                    return
+                self._owned.discard(lid)
+                self._owned_targets.pop(lid)
+                self._notify_authority([lid])
+
+        async def send(lid, cmd):
+            attempted.add(lid)
+            return await self._hue.set_light(lid, cmd)
+
+        writes = []
+        for lid, target in pending.items():
+            # A camera return may only dim our own acknowledged lamp. Never
+            # replay its On, color or a stale activity heartbeat.
+            payload = target if retained is None else {
+                "bri": target["bri"], "transitiontime": LOL_TRANSITIONTIME,
+            }
+            writes.append(lambda lid=lid, cmd=payload: send(lid, cmd))
+        if boundary is not None:
+            try:
+                results = await boundary.write_many(writes, light_ids=pending, validators=guards)
+            except asyncio.CancelledError:
+                for lid in attempted:
+                    if self._owned_targets.get(lid) is prior[lid] and boundary.authority.valid(leases[lid]):
+                        self._engine.forget_ambiguous_light_write([lid], preserve_screen_sync=True)
+                    retire_uncertain(lid)
+                raise
+        else:
+            async def guarded(write, guard):
+                return guard() and await write()
+
+            results = await asyncio.gather(
+                *(guarded(write, guard) for write, guard in zip(writes, guards)), return_exceptions=True,
+            )
+        supersede = getattr(getattr(self._engine, "_screen_sync", None), "supersede_light", None)
+        for lid, guard, result in zip(pending, guards, results):
+            if result is not True or not guard():
+                # A disputed write can still change the lamp. Only the exact
+                # prior receipt is stale. Never mask a later owner's target or
+                # retry here. A fresh heartbeat may compose a new command.
+                if (
+                    boundary is not None and result is True
+                    and self._owned_targets.get(lid) is prior[lid]
+                    and boundary.authority.valid(leases[lid])
+                ):
+                    self._engine.forget_ambiguous_light_write({lid}, preserve_screen_sync=True)
+                retire_uncertain(lid)
+                continue
+            self._notify_authority([lid])
+            self._owned.add(lid)
+            self._owned_targets[lid] = pending[lid].copy()
+            if lid == "5":
+                self._l5_game = expected_game
+                # A brightness-only ACK cannot confirm power or the old color.
+                if retained is not None and retained is self._contradicted_l5:
+                    self._contradicted_l5 = self._owned_targets[lid]
+            if retained is None and callable(supersede):
+                supersede(lid)
+
+    async def _read_glass(self) -> dict | None:
+        """One bounded observation. Never retry a failed bridge operation."""
+        try:
+            async with asyncio.timeout(2):
+                observed = await self._hue.get_light("5")
+        except Exception:
+            return None
+        if (
+            not isinstance(observed, dict) or observed.get("light_id", observed.get("id")) != "5"
+            or observed.get("reachable") is not True
+        ):
+            return None
+        if observed.get("on") is False:
+            return observed
+        level = observed.get("bri")
+        if observed.get("on") is True and type(level) is int and 0 <= level <= 254:
+            return observed
+        return None
+
+    @staticmethod
+    def _same_color(observed, target):
+        return (
+            observed.get("colormode") in (None, "hs")
+            and observed.get("hue") == target.get("hue")
+            and observed.get("sat") == target.get("sat")
+        )
+
+    async def reconcile_desk_ceiling(self, *, lease=None, activity_guard=None) -> None:
+        """Correct an owned clear lamp on return without reacquiring anything."""
+        previous = self._owned_targets.get("5")
+        if not previous or not self._gaming_authority_allows(self._l5_game):
+            return
+        period = self._resolve_period()
+        cap = get_fixture_comfort_brightness_ceiling("5", "gaming", period, self._comfort_zone())
+        if cap is None or previous["bri"] <= cap:
+            return
+        physical = self._engine._capture_desk_physical_validator(manual_comfort=True)
+        if physical is None or physical.acceptance_guard is None or not physical():
+            return
+        boundary = self._engine._transition_boundary
+        if self._checking_l5 is not None or boundary.held_by_current_task:
+            return
+        expected_game = self._l5_game
+        lease = lease or boundary.authority.issue(self.owner_name, ["5"])
+        target = {**previous, "bri": cap}
+        current = self._write_guard(
+            "5", expected_game, lease, target, period, retained=previous, physical=physical, activity_guard=activity_guard,
+        )
+        async with boundary.serialized():
+            if self._checking_l5 is not None or not current():
+                return
+            self._checking_l5 = previous
+        # The inventory read can stall. Never queue unrelated writes behind it.
+        try:
+            observed = await self._read_glass()
+            if observed is None:
+                return
+            if not observed["on"] or observed["bri"] <= cap:
+                # Publish this observation synchronously before a cancellation
+                # or an effect release can make the old receipt replayable.
+                # Lease validation and notification still run under the
+                # boundary, only for the same, still-current lamp owner.
+                if self._owned_targets.get("5") is previous and self._contradicted_l5 is not previous:
+                    self._contradicted_l5 = previous
+                    async with boundary.serialized():
+                        if self._owned_targets.get("5") is previous and boundary.authority.valid(lease):
+                            self._notify_authority(["5"])
+                return
+            if self._owned_targets.get("5") is previous and not self._same_color(observed, previous):
+                # A confirmed bright lamp can be dimmed. Its different
+                # color must survive any later effect handback.
+                self._contradicted_l5 = previous
+            async with boundary.serialized():
+                await self._write_targets(
+                    {"5": target}, expected_game, {"5": lease}, period,
+                    retained=previous, physical=physical, activity_guard=activity_guard,
+                )
+        finally:
+            self._checking_l5 = None
+
+    async def apply(
+        self, champion_name: str, *, observation: tuple[str, int] | None = None,
+    ) -> None:
+        """Look up champion color and write it only while Gaming still owns it."""
+        expected_game = getattr(self._engine, "current_game", None)
+        if not self._gaming_authority_allows(expected_game):
+            return
+        # A later report may need no writes and leave all leases unchanged.
+        # Supersede earlier color lookups even in that case.
+        current = self._begin_selection(observation)
+        self._release_stronger_owner_lights()
+        boundary = getattr(self._engine, "_transition_boundary", None)
+        leases = {
+            lid: boundary.authority.issue(self.owner_name, [lid]) for lid in TARGET_LIGHT_IDS
+        } if boundary is not None else {}
+        rgb, seeded = await self._resolve_color(champion_name)
+        context = nullcontext() if boundary is None or boundary.held_by_current_task else boundary.serialized()
+        async with context:
             if not current():
                 return
             self._release_stronger_owner_lights()
-            stronger = self._stronger_owner_light_ids()
-            write_pending = {
+            period = self._resolve_period()
+            targets = self._targets(rgb, period)
+            self._desired_champion = champion_name
+            pending = {
                 light_id: target for light_id, target in targets.items()
-                if light_id not in stronger and self._owned_targets.get(light_id) != target
+                if self._owned_targets.get(light_id) != target
             }
-            if boundary is not None:
-                writes = [
-                    lambda lid=light_id, payload=target: self._hue.set_light(lid, payload)
-                    for light_id, target in write_pending.items()
-                ]
-                try:
-                    results = await boundary.write_many(
-                        writes, light_ids=write_pending,
-                        validators=[lambda lid=lid: allowed(lid) for lid in write_pending],
-                    )
-                except asyncio.CancelledError:
-                    self._engine.forget_ambiguous_light_write(write_pending)
-                    self.invalidate_ownership("cancelled_write")
-                    raise
-            else:
-                async def write(light_id: str) -> bool:
-                    return allowed(light_id) and await self._hue.set_light(light_id, write_pending[light_id])
-
-                results = await asyncio.gather(
-                    *(write(light_id) for light_id in write_pending), return_exceptions=True,
-                )
-            if not current():
-                # A stale acknowledgement cannot support dedup of a previous
-                # target on the next accepted heartbeat.
-                if boundary is not None:
-                    changed = {lid for lid, result in zip(write_pending, results) if result is True}
-                    if changed:
-                        self.forget_ambiguous_targets(changed)
-                return
-            stronger_after_write = self._stronger_owner_light_ids()
-            supersede = getattr(
-                getattr(self._engine, "_screen_sync", None),
-                "supersede_light",
-                None,
+            # A heartbeat for the retained color is the same Desk correction
+            # as a camera commit. A skipped read never permits a full On/HSB.
+            previous = self._owned_targets.get("5")
+            target = pending.get("5")
+            dim_only = (
+                previous is not None and target is not None and expected_game == self._l5_game
+                and previous.get("hue") == target["hue"] and previous.get("sat") == target["sat"]
+                and previous["bri"] > target["bri"]
+                and get_fixture_comfort_brightness_ceiling("5", "gaming", period, self._comfort_zone()) is not None
             )
-            for light_id, result in zip(write_pending, results):
-                if result is True:
-                    self._notify_authority([light_id])
-                if result is True and light_id not in stronger_after_write:
-                    self._owned.add(light_id)
-                    self._owned_targets[light_id] = write_pending[light_id].copy()
-                    if callable(supersede):
-                        supersede(light_id)
+            changing_glass = previous is not None and target is not None
+            if changing_glass:
+                pending.pop("5")
+            await self._write_targets(pending, expected_game, leases, period, activity_guard=current)
 
-        if boundary is None or boundary.held_by_current_task:
-            await write_targets()
-        else:
-            async with boundary.serialized():
-                await write_targets()
+        # A new color or higher level can send On even when Desk and Bed
+        # happen to use the same brightness. Read only on a real change and
+        # never keep the shade or another lamp waiting on that observation.
+        if not current():
+            return
+        if changing_glass and self._owned_targets.get("5") is previous:
+            if dim_only and boundary is not None:
+                await self.reconcile_desk_ceiling(lease=leases["5"], activity_guard=current)
+            elif not self._glass_replay_blocked() and await self._check_retained_glass():
+                async with boundary.serialized() if boundary is not None else nullcontext():
+                    if (
+                        current() and self._owned_targets.get("5") is previous
+                        and not self._glass_replay_blocked()
+                    ):
+                        await self._write_targets({"5": target}, expected_game, leases, period, activity_guard=current)
 
         if not current():
             return
@@ -358,11 +571,58 @@ class LoLChampionService:
             self._current_rgb = rgb
         logger.info(
             "Champion target: %s rgb=%s period=%s owned=%s pending=%s accepted=%s",
-            champion_name, rgb, period, sorted(self._owned), sorted(lid for lid in targets if self._owned_targets.get(lid) != targets[lid]),
+            champion_name, rgb, period, sorted(self._owned), sorted(pending),
             fully_established,
         )
         if accepted_changed:
             await self._broadcast_champion(champion_name, rgb, seeded)
+
+    def capture_release_guard(self, light_ids):
+        """Pin the report and the lamps being handed back while a release waits."""
+        report = self._report
+        prior = {lid: self._owned_targets[lid] for lid in light_ids}
+
+        def current():
+            return (
+                report is self._report
+                and all(self._owned_targets.get(lid) is target for lid, target in prior.items())
+                and ("5" not in prior or not self._glass_replay_blocked())
+            )
+
+        return current
+
+    async def _check_retained_glass(self) -> bool:
+        """Check for an unreported lamp change before replacing a League target."""
+        previous = self._owned_targets.get("5")
+        if previous is None or previous is self._contradicted_l5:
+            return True
+        if self._checking_l5 is not None:
+            return False
+        engine = self._engine
+        boundary = getattr(engine, "_transition_boundary", None)
+        if boundary is not None and boundary.held_by_current_task:
+            return False
+        lease = boundary.authority.issue(self.owner_name, ["5"]) if boundary else None
+        report = self._report
+        self._checking_l5 = previous
+        try:
+            observed = await self._read_glass()
+            if observed is None or self._owned_targets.get("5") is not previous:
+                return False
+            if (
+                not observed["on"] or observed["bri"] < previous["bri"]
+                or not self._same_color(observed, previous)
+            ):
+                self._contradicted_l5 = previous
+            if boundary is None:
+                return report is self._report
+            async with boundary.serialized():
+                return (
+                    report is self._report and self._owned_targets.get("5") is previous
+                    and boundary.authority.valid(lease)
+                )
+        finally:
+            self._checking_l5 = None
 
     async def clear(
         self, *, reapply: bool = True, activity_guard: Callable[[], bool] | None = None,
@@ -371,7 +631,7 @@ class LoLChampionService:
         if activity_guard is None:
             # An explicit scene handoff has its own authority and may already
             # have blocked activity-driven writes.
-            self._selection_revision += 1
+            self._report = object()
         if not self._owned and self._current_champion is None and self._desired_champion is None:
             return True
         if getattr(self._engine, "_external_off_detected", False):
@@ -379,6 +639,15 @@ class LoLChampionService:
             return True
         prior_champion = self._current_champion
         self._release_stronger_owner_lights()
+        if reapply and self._engine.current_mode == "gaming":
+            if not await self._check_retained_glass() or (activity_guard is not None and not activity_guard()):
+                return False
+            self._release_stronger_owner_lights()
+            if self._glass_replay_blocked():
+                # Relinquish a disputed lamp without restoring an old On command.
+                self._owned.discard("5")
+                self._owned_targets.pop("5")
+                self._notify_authority(["5"])
         released = set(self._owned)
         if reapply and released and self._engine.current_mode == "gaming":
             result = await self._engine.reclaim_external_light_release(
@@ -421,7 +690,7 @@ class LoLChampionService:
 
     def invalidate_ownership(self, reason: str) -> None:
         """Drop stamps without writes after a stronger physical lifecycle event."""
-        self._selection_revision += 1
+        self._report = object()
         self._notify_authority(self._owned)
         sync = getattr(self._engine, "_screen_sync", None)
         supersede = getattr(sync, "supersede_light", None)
