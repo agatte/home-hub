@@ -110,32 +110,29 @@ class MusicAssistedPlaybackService:
                     )
                 return self._row_result(existing, duplicate=True)
 
+            request_fields = {
+                "client_event_id": client_event_id,
+                "provider": provider,
+                "provider_id": provider_id,
+                "source": source,
+            }
             candidate = await self._catalog.get_by_identity(provider, provider_id)
             if candidate is None:
                 return await self._record_terminal(
-                    client_event_id=client_event_id,
-                    provider=provider,
-                    provider_id=provider_id,
-                    source=source,
+                    **request_fields,
                     status="suppressed",
                     reason="candidate_unavailable",
                 )
             if not candidate.playback_capable:
                 return await self._record_terminal(
-                    client_event_id=client_event_id,
-                    provider=provider,
-                    provider_id=provider_id,
-                    source=source,
+                    **request_fields,
                     candidate=candidate,
                     status="suppressed",
                     reason="candidate_not_playback_capable",
                 )
             if candidate.playback_adapter != _SUPPORTED_ADAPTER:
                 return await self._record_terminal(
-                    client_event_id=client_event_id,
-                    provider=provider,
-                    provider_id=provider_id,
-                    source=source,
+                    **request_fields,
                     candidate=candidate,
                     status="suppressed",
                     reason="unsupported_playback_adapter",
@@ -146,10 +143,7 @@ class MusicAssistedPlaybackService:
             trust, trust_error = await self._resolve_trust(candidate, mode=mode or None)
             if trust_error is not None:
                 return await self._record_terminal(
-                    client_event_id=client_event_id,
-                    provider=provider,
-                    provider_id=provider_id,
-                    source=source,
+                    **request_fields,
                     candidate=candidate,
                     status="suppressed",
                     reason=trust_error,
@@ -162,10 +156,7 @@ class MusicAssistedPlaybackService:
                     else "trust_not_playback_eligible"
                 )
                 return await self._record_terminal(
-                    client_event_id=client_event_id,
-                    provider=provider,
-                    provider_id=provider_id,
-                    source=source,
+                    **request_fields,
                     candidate=candidate,
                     status="suppressed",
                     reason=reason,
@@ -176,10 +167,7 @@ class MusicAssistedPlaybackService:
             preflight = await self._runtime_preflight()
             if preflight["reason"] is not None:
                 return await self._record_terminal(
-                    client_event_id=client_event_id,
-                    provider=provider,
-                    provider_id=provider_id,
-                    source=source,
+                    **request_fields,
                     candidate=candidate,
                     status="suppressed",
                     reason=preflight["reason"],
@@ -191,10 +179,7 @@ class MusicAssistedPlaybackService:
                 )
 
             claimed, duplicate = await self._insert(
-                client_event_id=client_event_id,
-                provider=provider,
-                provider_id=provider_id,
-                source=source,
+                **request_fields,
                 candidate=candidate,
                 status="pending",
                 reason="execution_claimed",
@@ -204,7 +189,6 @@ class MusicAssistedPlaybackService:
                 volume_used=preflight["volume_used"],
             )
             if duplicate:
-                self._validate_retry_identity(claimed, provider, provider_id)
                 return self._row_result(claimed, duplicate=True)
 
             # Trust/capability are authority too, not preview metadata. Re-read
@@ -583,6 +567,7 @@ class MusicAssistedPlaybackService:
                     )
                 )
                 existing = result.scalar_one()
+                self._validate_retry_identity(existing, provider, provider_id)
                 return existing, True
             await session.refresh(row)
             return row, False
