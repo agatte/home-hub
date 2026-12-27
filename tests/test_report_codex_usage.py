@@ -59,6 +59,44 @@ def test_usage_is_aggregated_without_prompts_or_task_identifiers(tmp_path):
         assert secret not in rendered
 
 
+def test_bounded_event_lines_preserve_boundaries_and_escaped_types(tmp_path, monkeypatch):
+    limit = 160
+    monkeypatch.setattr(report, "MAX_EVENT_LINE", limit)
+    folder = make_task(tmp_path, 1)
+    attempt = folder / "attempt-001"
+    attempt.mkdir()
+    event = json.dumps({"type": "turn.completed", "usage": {
+        "input_tokens": 3, "cached_input_tokens": 1, "output_tokens": 2,
+    }})
+    escaped = event.replace("turn.completed", r"turn\u002ecompleted")
+    (attempt / "events.jsonl").write_bytes((
+        event.ljust(limit - 1) + "\r\n"  # Exactly at the text limit after newline conversion.
+        + event.ljust(limit) + "\n"  # Too long by one, already at the newline.
+        + "x" * (limit + 1 + 65536) + event + "\n"
+        + escaped + "\n"
+        + event.ljust(limit)  # Final record has no newline.
+    ).encode("utf-8"))
+    assert report._usage_logs(folder) == (
+        {"input_tokens": 9, "cached_input_tokens": 3, "output_tokens": 6}, 3,
+    )
+
+
+def test_unrelated_events_bypass_json_decoding(tmp_path, monkeypatch):
+    folder = make_task(tmp_path, 1, usage={
+        "input_tokens": 3, "cached_input_tokens": 1, "output_tokens": 2,
+    }, extra_events=[{"type": "item.completed", "payload": "x" * 4096}])
+    decoded = []
+    loads = json.loads
+
+    def record(line):
+        decoded.append(line)
+        return loads(line)
+
+    monkeypatch.setattr(report.json, "loads", record)
+    assert report._usage_logs(folder)[1] == 1
+    assert len(decoded) == 1
+
+
 def test_window_and_zero_token_reporting(tmp_path):
     make_task(tmp_path, 1, created=NOW - timedelta(days=8), usage={
         "input_tokens": 25, "cached_input_tokens": 20, "output_tokens": 5,

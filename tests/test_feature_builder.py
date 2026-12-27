@@ -3,8 +3,10 @@ Tests for feature_builder — the pure-functional layer that the lighting
 learner and behavioral predictor depend on.
 """
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 import pytest
+from sqlalchemy import event
 
 from backend.models import ActivityEvent
 from backend.services.ml import feature_builder as fb
@@ -155,6 +157,35 @@ class TestBuildTrainingData:
             assert "previous_mode" in row
             assert "manual_override_count_7d" in row
 
+    async def test_prior_transitions_follow_local_day_across_fall_back(self, ml_db, monkeypatch):
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz):
+                return datetime(2026, 11, 3, tzinfo=timezone.utc).astimezone(tz)
+
+        monkeypatch.setattr(fb, "datetime", Clock)
+        events = [
+            (1, 3, 59, "working"),  # October 31, 23:59 local
+            (1, 4, 0, "idle"),      # local midnight
+            (1, 5, 30, "cooking"),  # 01:30 EDT, counted but not a target
+            (1, 6, 30, "gaming"),   # 01:30 EST
+            (2, 0, 1, "watching"),  # still November 1 locally
+            (2, 5, 0, "working"),   # local midnight
+        ]
+        async with ml_db() as session:
+            for day, hour, minute, mode in events:
+                session.add(ActivityEvent(
+                    timestamp=datetime(2026, 11, day, hour, minute, tzinfo=timezone.utc),
+                    mode=mode, source="automation",
+                ))
+            await session.commit()
+
+        rows = await fb.build_training_data(days=3)
+        assert [(row["target"], row["mode_transitions_today"]) for row in rows] == [
+            ("working", 0), ("idle", 0), ("gaming", 2), ("watching", 3), ("working", 0),
+        ]
+        assert rows[2]["minutes_since_wake"] == 60
+
     async def test_window_filter(self, ml_db):
         """Events older than the window are excluded."""
         now = datetime.now(timezone.utc)
@@ -206,6 +237,37 @@ class TestBuildRuntimeFeatures:
         # Temporal features still populated even without rows.
         assert "hour" in features
         assert features["previous_mode"] == fb.MODE_ENCODING["working"]
+
+    async def test_one_read_preserves_history_boundaries(self, ml_db):
+        # Spring forward: local midnight was 05:00 UTC, before the offset changed.
+        now = datetime(2026, 3, 8, 14, tzinfo=timezone.utc)
+        midnight = now.replace(hour=5)
+        week_ago = now - timedelta(days=7)
+        tick = timedelta(microseconds=1)
+        async with ml_db() as session:
+            session.add_all([
+                ActivityEvent(timestamp=week_ago - tick, mode="gaming", source="manual"),
+                ActivityEvent(timestamp=week_ago, mode="working", source="manual"),
+                ActivityEvent(timestamp=midnight - tick, mode="working", source="process"),
+                ActivityEvent(timestamp=midnight, mode="idle", source="process"),
+                ActivityEvent(timestamp=now - timedelta(hours=1), mode="working",
+                              source="process", zone="desk"),
+            ])
+            await session.commit()
+            statements = []
+            event.listen(session.bind.sync_engine, "before_cursor_execute",
+                         lambda conn, cursor, sql, *args: statements.append(sql))
+
+        with patch.object(fb, "datetime") as clock:
+            clock.now.return_value = now
+            features = await fb.build_runtime_features(current_mode="working")
+
+        assert features["mode_transitions_today"] == 2
+        assert features["manual_override_count_7d"] == 1
+        assert features["minutes_since_wake"] == 60
+        assert features["previous_mode_duration_min"] == 60
+        assert features["previous_zone_enc"] == fb.ZONE_ENCODING["desk"]
+        assert len(statements) == 1
 
     async def test_history_populates_features(self, ml_db):
         # Anchor every "today" event off today_start (apartment-local

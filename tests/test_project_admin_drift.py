@@ -342,6 +342,22 @@ class ProjectAdminDriftTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             drift.fetch_issues("not-a-valid-repo-name/with/three")
 
+    def test_live_pages_keep_only_report_metadata_and_count_prs_for_pagination(self):
+        first = dict(ISSUES[337], updated_at="2026-12-01T00:00:00Z")
+        rows = [dict(first, body="unused", user={"login": "unused"})] + [
+            {"number": n, "pull_request": {}, "body": "unused"} for n in range(99)
+        ]
+        second = {"issue_number": 338, "state": "closed"}
+        pages = [io.BytesIO(json.dumps(page).encode()) for page in (rows, [second])]
+        with patch.object(drift.urllib.request, "urlopen", side_effect=pages) as get:
+            self.assertEqual(drift.fetch_issues(), {337: first, 338: second})
+            self.assertEqual(get.call_count, 2)
+
+        pages = [io.BytesIO(json.dumps(page).encode()) for page in (rows, [first])]
+        with patch.object(drift.urllib.request, "urlopen", side_effect=pages):
+            with self.assertRaisesRegex(ValueError, "Duplicate issue #337"):
+                drift.fetch_issues()
+
     def test_pr_records_are_ignored(self):
         result = drift.normalize_issues(
             [

@@ -80,6 +80,29 @@ def test_preprocess_letterboxes_640x480_without_distortion():
     assert np.allclose(tensor[:, :, :80, :], 114.0 / 255.0)
 
 
+@pytest.mark.parametrize("width,height", [(640, 480), (480, 640), (640, 640), (1279, 720), (257, 111)])
+def test_preprocess_matches_packed_rgb_without_mutating_capture(width, height):
+    import cv2
+
+    # Include a row stride like a cropped view into a larger capture.
+    capture = np.random.default_rng(17).integers(0, 256, (height, width + 4, 3), dtype=np.uint8)
+    original = capture.copy()
+    frame = capture[:, :width]
+    tensor, transform = Yolo26OpenVinoPoseAdapter._preprocess(frame)
+
+    scale = 640 / max(width, height)
+    w, h = round(scale * width), round(scale * height)
+    x, y = (640 - w) // 2, (640 - h) // 2
+    expected = np.full((640, 640, 3), 114, dtype=np.uint8)
+    expected[y:y+h, x:x+w] = cv2.resize(frame, (w, h), interpolation=cv2.INTER_LINEAR)
+    rgb = expected[:, :, ::-1].transpose(2, 0, 1).astype(np.float32) / 255.0
+
+    assert transform == (scale, x, y, width, height)
+    assert tensor.flags.c_contiguous and tensor.dtype == np.float32
+    np.testing.assert_array_equal(tensor, rgb[None])
+    np.testing.assert_array_equal(capture, original)
+
+
 def test_postprocess_recovers_original_normalized_geometry():
     adapter = Yolo26OpenVinoPoseAdapter("unused")
     raw = _raw_output()
