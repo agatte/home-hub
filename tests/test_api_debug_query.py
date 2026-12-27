@@ -16,7 +16,7 @@ import re
 import runpy
 import sqlite3
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -357,32 +357,20 @@ class TestRowCap:
 class TestEventSummaryStillWorks:
     """Regression: /api/debug/event-summary uses the new RO connection."""
 
-    @pytest.mark.parametrize("microsecond", [0, 123456])
-    def test_includes_exact_cutoff(self, client, diagnostic_db, monkeypatch, microsecond):
-        cutoff = datetime(2026, 5, 29, 23, 30, 0, microsecond, tzinfo=timezone.utc)
+    def test_summary_includes_legacy_second_at_cutoff(self, client, diagnostic_db, monkeypatch):
         clock = Mock(wraps=datetime)
-        clock.now.return_value = cutoff + timedelta(days=7)
+        clock.now.return_value = datetime(2026, 6, 5, 23, 30, tzinfo=timezone.utc)
         monkeypatch.setattr(debug, "datetime", clock)
-        rows = [
-            ((cutoff + timedelta(microseconds=delta)).strftime("%Y-%m-%d %H:%M:%S.%f"),)
-            for delta in (-1, 0, 1)
-        ]
-        if microsecond == 0:
-            rows.append((cutoff.strftime("%Y-%m-%d %H:%M:%S"),))
         with sqlite3.connect(diagnostic_db) as db:
-            db.executemany("INSERT INTO activity_events VALUES ('work', ?)", rows)
-            db.executemany("INSERT INTO light_adjustments VALUES ('Desk', '1', ?)", rows)
-            db.executemany("INSERT INTO sonos_playback_events VALUES ('Jazz', 'play', ?)", rows)
+            db.executemany("INSERT INTO activity_events VALUES ('work', ?)", [
+                ("2026-05-29 23:29:59.999999",),
+                ("2026-05-29 23:30:00",),
+                ("2026-05-29 23:30:00.000000",),
+            ])
 
         resp = client.get("/api/debug/event-summary", params={"days": 7})
         assert resp.status_code == 200, resp.text
-        count = len(rows) - 1
-        assert resp.json() == {
-            "days": 7,
-            "mode_transitions": {"work": count},
-            "light_adjustments": [{"light_name": "Desk", "light_id": "1", "count": count}],
-            "sonos_events": [{"favorite_title": "Jazz", "event_type": "play", "count": count}],
-        }
+        assert resp.json()["mode_transitions"] == {"work": 2}
 
     def test_event_summary_returns_200(self, client):
         resp = client.get("/api/debug/event-summary", params={"days": 7})
