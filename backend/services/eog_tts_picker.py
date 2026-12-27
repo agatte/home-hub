@@ -56,8 +56,6 @@ def _pool_key_for_margin(colts_score: int, opp_score: int) -> str:
     "close" as a defensive default — caller dispatches to EOG_LOSS
     anyway when score_colts <= score_opp."""
     margin = colts_score - opp_score
-    if margin <= 0:
-        return "close"  # defensive — orchestrator routes losses elsewhere
     if margin <= CLOSE_WIN_MARGIN:
         return "close"
     return "comfortable"

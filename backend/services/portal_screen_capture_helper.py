@@ -15,7 +15,6 @@ from pathlib import Path
 import secrets
 import signal
 import subprocess
-import sys
 from typing import Any, Optional
 
 try:

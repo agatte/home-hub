@@ -17,7 +17,6 @@ $AgentModules = @(
     "backend.services.pc_agent.monitor_brightness",
     "backend.services.pc_agent.supervisor"
 )
-$StalePidLocks = @()
 $RecoveryTimeoutSeconds = 10
 
 if (-not ("HomeHubProcessNativeMethods" -as [type])) {
@@ -244,14 +243,6 @@ try {
     foreach ($owner in $owners) {
         if (-not (Wait-IdentityGone $owner 0)) {
             throw "Old owner absence could not be proven: $($owner.Identity)"
-        }
-    }
-
-    foreach ($relative in $StalePidLocks) {
-        $pidFile = Join-Path $ProjectRoot $relative
-        if (Test-Path -LiteralPath $pidFile) {
-            Write-Host "  Removing proven-stale PID lock $relative"
-            Remove-Item -LiteralPath $pidFile -Force -ErrorAction Stop
         }
     }
 

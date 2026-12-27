@@ -333,11 +333,7 @@ class JournalService:
     ) -> str:
         """Stitch the section dicts into a prose Markdown file."""
         dow_label = _DOW[target_date.weekday()]
-        # %-d is POSIX-only; Windows needs %#d. Try POSIX first, fall back.
-        try:
-            long_date = target_date.strftime("%B %-d, %Y")
-        except ValueError:
-            long_date = target_date.strftime("%B %#d, %Y")
+        long_date = f"{target_date:%B} {target_date.day}, {target_date:%Y}"
 
         lines: list[str] = [
             f"# {dow_label}, {long_date}",

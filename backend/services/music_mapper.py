@@ -187,8 +187,6 @@ class MusicMapper:
         try:
             await asyncio.sleep(PASSIVE_REWARD_THRESHOLD_SECONDS)
             await self._prove_and_log_owned_retention(session)
-        except asyncio.CancelledError:
-            raise
         except Exception:
             logger.exception(
                 "Owned music retention proof failed session=%s",

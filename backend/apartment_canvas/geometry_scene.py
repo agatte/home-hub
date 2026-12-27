@@ -43,13 +43,9 @@ def _canonical_decimal(value: Any) -> Any:
     )
 
 
-def _exact_ring(ring: Any) -> list[list[str]]:
-    values = _canonical_decimal(ring)
+def _exact_points(points: Any) -> list[list[str]]:
+    values = _canonical_decimal(points)
     return [Point.from_value(point).to_tokens() for point in values]
-
-
-def _exact_segment(segment: Any) -> list[list[str]]:
-    return _exact_ring(segment)
 
 
 def _exact_number(value: Any) -> str:
@@ -107,7 +103,7 @@ def _floor_slabs(authority: TopologyAuthorityV1, bundle: ContractBundle) -> list
                 "balcony_excluded": True,
             },
             "source_ring_gu": slab["ring_gu"],
-            "footprint_ring_gu": _exact_ring(slab["ring_gu"]),
+            "footprint_ring_gu": _exact_points(slab["ring_gu"]),
             "z_min_gu": z["z_min_gu"],
             "z_max_gu": z["z_max_gu"],
             "z_status": z["status"],
@@ -122,7 +118,7 @@ def _floor_slabs(authority: TopologyAuthorityV1, bundle: ContractBundle) -> list
                 "shared_aperture_ids": sorted(balcony["shared_aperture_ids"]),
             },
             "source_ring_gu": balcony["ring_gu"],
-            "footprint_ring_gu": _exact_ring(balcony["ring_gu"]),
+            "footprint_ring_gu": _exact_points(balcony["ring_gu"]),
             "z_min_gu": z["z_min_gu"],
             "z_max_gu": z["z_max_gu"],
             "z_status": z["status"],
@@ -170,7 +166,7 @@ def _semantic_wall_volumes(bundle: ContractBundle) -> list[dict[str, Any]]:
             "faces": [
                 {
                     "id": face["id"],
-                    "bearing_line_gu": _exact_segment(face["bearing_line_gu"]),
+                    "bearing_line_gu": _exact_points(face["bearing_line_gu"]),
                     "plan_normal": face["plan_normal"],
                     "role": face["role"],
                 }
@@ -194,7 +190,7 @@ def _inspection_annotations(bundle: ContractBundle) -> dict[str, Any]:
         rooms.append({
             "id": room["id"],
             "label": room["label"],
-            "label_gu": _exact_segment([room["label_gu"]])[0],
+            "label_gu": _exact_points([room["label_gu"]])[0],
             "source": "geometry_v1.json#/rooms",
             "xy_status": "accepted_approximate_label_position",
         })
@@ -236,7 +232,7 @@ def _openings(bundle: ContractBundle) -> list[dict[str, Any]]:
             "host_face_id": aperture["host_face_id"],
             "orientation": aperture["orientation"],
             "source_segment_gu": aperture["segment_gu"],
-            "segment_gu": _exact_segment(aperture["segment_gu"]),
+            "segment_gu": _exact_points(aperture["segment_gu"]),
             "vertical": {
                 "z_min_gu": _exact_number(vertical["sill_gu"]),
                 "z_max_gu": _exact_number(vertical["head_gu"]),

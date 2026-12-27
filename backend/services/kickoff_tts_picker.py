@@ -22,15 +22,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from typing import Optional
-
-try:
-    from zoneinfo import ZoneInfo
-except ImportError:  # pragma: no cover — defensive only
-    ZoneInfo = None  # type: ignore[misc,assignment]
+from zoneinfo import ZoneInfo
 
 logger = logging.getLogger("home_hub.kickoff_tts")
 
-_INDY_TZ = ZoneInfo("America/Indiana/Indianapolis") if ZoneInfo else None
+_INDY_TZ = ZoneInfo("America/Indiana/Indianapolis")
 
 # Use the same Indianapolis cutoff for every night call. Holiday games
 # can kick off in the afternoon even on a Monday or Thursday.
@@ -76,9 +72,6 @@ def _slot_from_timestamp(ts: datetime) -> GameSlot:
     """Pure mapping from kickoff timestamp to GameSlot. Caller passes a
     timezone-aware datetime; we convert to Indianapolis local time (which
     tracks ET throughout the NFL season) for the slot decision."""
-    if _INDY_TZ is None:
-        # Defensive — extremely unlikely on a 3.9+ runtime.
-        return GameSlot.SUNDAY_AFTERNOON
     local = ts.astimezone(_INDY_TZ)
     weekday = local.weekday()  # Mon=0 .. Sun=6
     if weekday == 5:  # Saturday lines work all day.

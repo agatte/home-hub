@@ -435,14 +435,12 @@ class RecommendationService:
             logger.warning("Last.fm API key not configured — skipping recommendations")
             return []
 
-        # Load taste profile
         profile = await self._load_profile()
 
         if not profile:
             logger.warning("No taste profile found — import library first")
             return []
 
-        # Get seed artists for this mode
         seeds = self._get_seed_artists(profile, mode)
         if not seeds:
             logger.info(f"No seed artists found for mode '{mode}'")
@@ -486,8 +484,7 @@ class RecommendationService:
             logger.info(f"No new candidates found for mode '{mode}'")
             return []
 
-        # Score candidates
-        scored = await self._score_candidates(candidates, mode, profile)
+        scored = await self._score_candidates(candidates, mode)
         top = sorted(scored, key=lambda x: x["score"], reverse=True)[:count]
 
         # Fetch iTunes metadata for top candidates
@@ -1017,10 +1014,8 @@ class RecommendationService:
         self,
         candidates: dict[str, dict],
         mode: str,
-        profile: TasteProfile,
     ) -> list[dict]:
         """Score recommendation candidates."""
-        # Load feedback history
         async with async_session() as session:
             result = await session.execute(
                 select(Recommendation).where(
@@ -1032,11 +1027,6 @@ class RecommendationService:
 
         liked_artists = {r.artist_name.lower() for r in feedback if r.status == "liked"}
         dismissed_artists = {r.artist_name.lower() for r in feedback if r.status == "dismissed"}
-
-        # Mode genres for scoring
-        mode_genres = set()
-        for keyword in GENRE_MODE_MAP.get(mode, []):
-            mode_genres.add(keyword.lower())
 
         scored = []
         for name_lower, info in candidates.items():

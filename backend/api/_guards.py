@@ -1,4 +1,4 @@
-"""Shared route guards — service-availability checks + client-clock clamp.
+"""Shared route guards — service availability, date parsing and client-clock clamping.
 
 Originated in `lights.py` / `sonos.py` after the HOME-HUB-Y breaker
 incident; lifted here so guest / music / scenes routes can use the
@@ -27,7 +27,7 @@ the natural recovery path.
 import asyncio
 import logging
 from collections.abc import Coroutine
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Optional
 
 from fastapi import HTTPException
@@ -43,6 +43,16 @@ CLIENT_CLOCK_TOLERANCE_S = 2.0
 # clock (2s POST cadence) doesn't flood the journal.
 _SKEW_WARN_INTERVAL_S = 60.0
 _last_skew_warn: dict[str, datetime] = {}
+
+
+def parse_entry_date(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid date '{value}' — expected YYYY-MM-DD",
+        )
 
 
 def clamp_client_timestamp(

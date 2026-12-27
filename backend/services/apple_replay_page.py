@@ -84,10 +84,6 @@ class _ReplayScript(HTMLParser):
             raise ReplayPageError("ambiguous Replay script")
         self.found = self.open = True
 
-    def handle_startendtag(self, tag, attrs) -> None:
-        self.handle_starttag(tag, attrs)
-        self.handle_endtag(tag)
-
     def handle_data(self, data) -> None:
         # HTMLParser hands script contents over as one raw text node.
         if self.open:
@@ -247,7 +243,5 @@ async def fetch_replay_page(link: ReplayLink, *, transport: httpx.AsyncBaseTrans
                 return bytes(body)
             finally:
                 await response.aclose()
-    except ReplayPageError:
-        raise
     except (TimeoutError, httpx.HTTPError, OSError):
         raise ReplayPageError("Replay request failed") from None

@@ -155,7 +155,7 @@ class AmbientMonitor:
         self._threshold = threshold
         self._rms_history: deque[float] = deque(maxlen=WINDOW_SECONDS)
         # Track sustained-quiet only — the former sustained-loud/social flag
-        # was removed when YAMNet became the authoritative social gate.
+        # was removed because RMS cannot reliably detect social activity.
         self._quiet_start: Optional[float] = None
         self._was_quiet: bool = False
         self._last_avg_rms: Optional[float] = None
@@ -668,18 +668,14 @@ def run_monitor(
 
                     # Determine what mode the ML would set
                     ml_mode = None
-                    if mode_signal == "social":
-                        ml_mode = "social"
-                    elif mode_signal == "quiet":
+                    if mode_signal == "quiet":
                         ml_mode = "idle"
                     elif mode_signal == "watching":
                         ml_mode = "watching"
 
                     # Determine what RMS would say right now
                     rms_would_say = None
-                    if rms_result == "social":
-                        rms_would_say = "social"
-                    elif rms_result == "quiet":
+                    if rms_result == "quiet":
                         rms_would_say = "idle"
 
                     outcome = {"activity_outcome": "shadow" if shadow_mode else "no_signal"}

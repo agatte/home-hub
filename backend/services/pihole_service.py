@@ -46,11 +46,9 @@ class PiholeService:
         self._sid: Optional[str] = None
         self._csrf: Optional[str] = None
 
-        # Summary cache
         self._summary_cache: Optional[dict[str, Any]] = None
         self._summary_cache_time: float = 0
 
-        # Top blocked cache
         self._top_blocked_cache: Optional[list[dict[str, Any]]] = None
         self._top_blocked_count = 0
         self._top_blocked_cache_time: float = 0

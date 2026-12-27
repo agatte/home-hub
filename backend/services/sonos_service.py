@@ -671,8 +671,6 @@ class SonosService:
             )
         except CircuitBreakerOpen:
             return None
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:
             logger.warning("Sonos playback ownership evidence read failed: %s", exc)
             return None
@@ -1103,8 +1101,6 @@ class SonosService:
                 await self.set_volume(next_vol)
                 if i < steps:
                     await asyncio.sleep(interval)
-        except asyncio.CancelledError:
-            raise
         except Exception as e:
             logger.error("ramp_volume error: %s", e)
             return False

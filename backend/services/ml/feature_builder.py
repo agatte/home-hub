@@ -295,7 +295,6 @@ async def build_training_data(days: int = 60) -> list[dict]:
             "previous_zone_enc": _encode_zone(prev_zone),
         })
 
-        # Target
         features["target"] = ev.mode
         rows.append(features)
 

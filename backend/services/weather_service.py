@@ -248,8 +248,6 @@ class WeatherService:
                     await self._ensure_point_metadata(client, force=True)
                     await self._fetch_sky_cover(client)
                     await self._fetch_sunrise_sunset(client)
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
                 logger.warning("Weather metadata refresh failed: %s", exc)
             await asyncio.sleep(POINT_METADATA_TTL)

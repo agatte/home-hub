@@ -153,7 +153,6 @@ class PlantAppService:
         next_watering_plant = None
 
         for plant in plants:
-            # Parse next watering date
             nwd_str = plant.get("nextWateringDate")
             if nwd_str:
                 try:

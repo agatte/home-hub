@@ -85,7 +85,6 @@ class LibraryImportService:
             logger.warning("No tracks found in library XML")
             return {"track_count": 0, "artist_count": 0, "genre_count": 0}
 
-        # Extract and aggregate artist data
         artists = self._aggregate_artists(tracks_dict)
         genre_dist = self._build_genre_distribution(artists)
         playlist_signals = self._extract_playlist_signals(
@@ -94,7 +93,6 @@ class LibraryImportService:
         top_artists = self._rank_artists(artists)
         mode_genre_map = self._build_mode_genre_map(artists, playlist_signals)
 
-        # Persist to database
         await self._save_artists(artists)
         await self._save_profile(
             genre_distribution=genre_dist,
@@ -278,7 +276,6 @@ class LibraryImportService:
         Returns:
             Dict of mode -> list of user genre names that match.
         """
-        # Collect all user genres
         all_genres: set[str] = set()
         for entry in artists.values():
             all_genres.update(g.lower() for g in entry["genres"])
@@ -298,7 +295,6 @@ class LibraryImportService:
     async def _save_artists(self, artists: dict[str, dict]) -> None:
         """Persist aggregated artist data to database (replaces existing)."""
         async with async_session() as session:
-            # Clear existing imported artists
             await session.execute(
                 delete(MusicArtist).where(MusicArtist.source == "import")
             )

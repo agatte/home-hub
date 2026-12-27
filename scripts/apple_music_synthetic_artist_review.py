@@ -15,7 +15,6 @@ from scripts.apple_music_synthetic_fixture_preview import (
     FIXTURES, _band, build_synthetic_preview,
 )
 
-MAX_ITEMS = 32
 SOURCE = "synthetic_example_only"
 BANDS = ("1_day", "2_to_3_days", "4_to_9_days", "10_plus_days")
 DECISIONS = ("Unreviewed", "Needs verification", "Reject label")

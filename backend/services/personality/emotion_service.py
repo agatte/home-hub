@@ -399,8 +399,6 @@ class EmotionService(HealthTrackable):
         while not self._closed:
             try:
                 await self._maybe_persist()
-            except asyncio.CancelledError:
-                raise
             except Exception:
                 logger.exception("emotion poll iteration failed")
             await asyncio.sleep(PERSIST_INTERVAL_S)

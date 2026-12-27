@@ -82,9 +82,8 @@ class WebSocketManager:
             *(_send_one(ws) for ws in targets), return_exceptions=True
         )
         for ws, result in zip(targets, results):
-            if isinstance(result, BaseException) or result is not None:
-                failed = result if isinstance(result, WebSocket) else ws
-                self.disconnect(failed)
+            if result is not None:
+                self.disconnect(ws)
 
     @property
     def connection_count(self) -> int:

@@ -44,8 +44,6 @@ _VOL_MAX = 50
 # WPA bands (absolute value of WPA_colts).
 _WPA_HUGE = 0.25     # +15 — game-changing swing
 _WPA_BIG = 0.15      # +10 — big swing
-_WPA_STANDARD = 0.05  # 0 — standard scoring play
-# below 0.05 → -10 (decided game / polite golf clap)
 
 # Late-night cap (10pm-6am local). Any louder and the apartment wakes.
 _LATE_NIGHT_CAP = 18
@@ -125,7 +123,6 @@ def compute_celebration_volume(
         # weirdly on Sonos).
         volume = max(_VOL_MIN, volume - 10)
 
-    # Final clamp.
     volume = max(_VOL_MIN, min(_VOL_MAX, volume))
     return volume
 
@@ -143,8 +140,6 @@ def _wpa_modifier(wpa_colts: float) -> int:
         return 15
     if mag >= _WPA_BIG:
         return 10
-    if mag >= _WPA_STANDARD:
-        return 0
     return 0
 
 
