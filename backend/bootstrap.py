@@ -1458,12 +1458,9 @@ async def lifespan(app: FastAPI):
     app_logger.info("Desk-exit kitchen service started")
 
     # AI Personality Layer (Phase A — shadow-log only).
-    # EmotionService consumes face blendshapes from camera_service when
-    # emotion_enabled and persists the derived mood vector to mood_samples.
-    # No actuation in Phase A; gated by personality_enabled + emotion_enabled
-    # settings (both default false). Mood-ring light + vibe intent + toast
-    # suggestions layer on in later phases.
+    # Desktop emotion and Latitude emotion have separate opt-ins under the master.
     try:
+        from backend.api.routes.personality import emotion_sources, get_settings as personality_settings
         from backend.database import async_session as personality_session_factory
         from backend.services.personality.emotion_service import EmotionService
         emotion_service = EmotionService(
@@ -1472,20 +1469,10 @@ async def lifespan(app: FastAPI):
             camera_service=getattr(app.state, "camera_service", None),
             session_factory=personality_session_factory,
         )
-        # Compose the two opt-in toggles: personality_enabled is the master
-        # kill switch; emotion_enabled is the sub-toggle for the camera-
-        # driven half. Both must be true for EmotionService to actually run.
-        personality_setting = await load_setting("personality_enabled")
-        emotion_setting = await load_setting("emotion_enabled")
-        emotion_on = (
-            (personality_setting or {}).get("enabled", False)
-            and (emotion_setting or {}).get("enabled", False)
-        )
-        await emotion_service.start(emotion_enabled=emotion_on)
+        latitude, desktop = emotion_sources(await personality_settings())
+        await emotion_service.start(emotion_enabled=latitude, desktop_enabled=desktop)
         app.state.emotion_service = emotion_service
-        app_logger.info(
-            "EmotionService initialized (enabled=%s)", emotion_on,
-        )
+        app_logger.info("EmotionService initialized (enabled=%s)", emotion_service.enabled)
     except Exception:
         app_logger.exception("EmotionService failed to initialize — personality disabled")
 
