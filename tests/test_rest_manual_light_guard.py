@@ -304,6 +304,40 @@ def test_relative_step_rechecks_the_lamp_before_writing(simulated, direction, on
     assert simulated.engine.persists == 0
 
 
+@pytest.mark.parametrize("read_name", ["get_all_lights", "get_light"])
+@pytest.mark.parametrize("change", ["lower_limit", "other_mode", "same_limit"])
+def test_relative_step_requires_current_mode_and_limit(simulated, read_name, change):
+    prepare_brightness_inventory(simulated, [{"light_id": "2", "on": True, "bri": 120}])
+    engine = simulated.engine
+    engine.current_mode = "gaming"
+    engine._mode_brightness = {"gaming": 1.0}
+    read = getattr(simulated.hue, read_name)
+
+    async def changed(*args):
+        result = await read(*args)
+        if change == "other_mode":
+            engine.current_mode = "working"
+        else:
+            # The published settings replace the mapping. Values above 1 still cap at 254.
+            engine._mode_brightness = {"gaming": 0.5 if change == "lower_limit" else 1.1}
+        return result
+
+    setattr(simulated.hue, read_name, changed)
+    response = simulated.client.post("/api/lights/brightness/up")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    if change == "same_limit":
+        assert body["status"] == "ok"
+        assert body["updated"] == [{"id": "2", "bri": 140}]
+        assert simulated.hue.calls == engine.stamps == [("2", {"bri": 140})]
+        assert engine.persists == 1
+    else:
+        assert body["status"] == "partial_failure"
+        assert body["blocked"] == ["2"] and body["updated"] == []
+        assert simulated.hue.calls == engine.stamps == []
+        assert engine.persists == 0
+
+
 def test_rest_brightness_step_denies_without_engine(simulated):
     prepare_brightness_inventory(simulated, [
         {"light_id": "2", "on": True, "bri": 80},

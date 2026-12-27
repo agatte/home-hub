@@ -181,8 +181,17 @@ async def adjust_brightness(direction: str, request: Request) -> dict:
     automation = getattr(request.app.state, "automation", None)
     if automation is None:
         raise HTTPException(status_code=503, detail="Lighting authority unavailable")
-    mode_mult = automation._mode_brightness.get(automation.current_mode, 1.0)
-    ceiling = max(1, min(254, int(254 * mode_mult)))
+
+    def mode_limit() -> tuple[str, int]:
+        mode = automation.current_mode
+        multiplier = automation._mode_brightness.get(mode, 1.0)
+        return mode, max(1, min(254, int(254 * multiplier)))
+
+    mode, ceiling = mode_limit()
+
+    def step_is_current() -> bool:
+        # A mode or limit change can leave the lamp's own reading unchanged.
+        return request.app.state.automation is automation and mode_limit() == (mode, ceiling)
 
     sign = 1 if direction == "up" else -1
     multiplicative_delta = _BRIGHTNESS_STEP - 1.0
@@ -206,7 +215,8 @@ async def adjust_brightness(direction: str, request: Request) -> dict:
             continue
         light_id = str(light["light_id"])
         result = await dispatch_manual_light(
-            automation, hue, light_id, {"bri": new_bri}, expected_brightness=current,
+            automation, hue, light_id, {"bri": new_bri},
+            expected_brightness=current, context_valid=step_is_current,
         )
         if result.status != "acknowledged":
             if result.status == "denied":
