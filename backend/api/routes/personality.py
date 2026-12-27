@@ -389,31 +389,54 @@ async def get_settings() -> dict:
 async def post_settings(payload: PersonalitySettings, request: Request) -> dict:
     """Apply a partial update atomically. Desktop presence keeps its own preference."""
     changes = payload.model_dump(exclude_none=True)
+    sensing = {
+        SETTING_PERSONALITY_ENABLED, SETTING_EMOTION_ENABLED,
+        SETTING_DESKTOP_EMOTION_ENABLED, SETTING_DESKTOP_PRESENCE_ENABLED,
+    }
+    async with _settings_lock:
+        if not sensing.intersection(changes) or any(value is not False for value in changes.values()):
+            return await _save_preferences(changes, request)
+
+        # A disconnected client must not leave a started opt-out half applied.
+        # Keep the lock through commit, including repeated cancellation.
+        saving = asyncio.create_task(_save_preferences(changes, request))
+        interrupted = False
+        while not saving.done():
+            try:
+                await asyncio.shield(saving)
+            except asyncio.CancelledError:
+                interrupted = True
+        result = saving.result()
+        if interrupted:
+            raise asyncio.CancelledError
+        return result
+
+
+async def _save_preferences(changes: dict, request: Request) -> dict:
     gate_changed = SETTING_PERSONALITY_ENABLED in changes or SETTING_EMOTION_ENABLED in changes
     service = _emotion_service(request) if gate_changed else None
-    async with _settings_lock:
-        try:
-            async with async_session() as session:
-                state = await _settings_snapshot(session, changes)
-                enabled = (
-                    state[SETTING_PERSONALITY_ENABLED] is True
-                    and state[SETTING_EMOTION_ENABLED] is True
-                )
-                if gate_changed and enabled and service is None:
-                    raise HTTPException(status_code=503, detail="Emotion service unavailable")
-                # Stop before persisting an opt-out. Never start on an uncommitted opt-in.
-                if service is not None and not enabled:
-                    await service.set_enabled(False)
-                await session.commit()
-            if service is not None and enabled:
-                await service.set_enabled(True)
-            return state
-        except (Exception, asyncio.CancelledError):
-            # A failed commit can leave the old opt-in stored. Keep this process
-            # off until another explicit gate update or a restart.
-            if service is not None:
+    try:
+        async with async_session() as session:
+            state = await _settings_snapshot(session, changes)
+            enabled = (
+                state[SETTING_PERSONALITY_ENABLED] is True
+                and state[SETTING_EMOTION_ENABLED] is True
+            )
+            if gate_changed and enabled and service is None:
+                raise HTTPException(status_code=503, detail="Emotion service unavailable")
+            # Stop before persisting an opt-out. Never start on an uncommitted opt-in.
+            if service is not None and not enabled:
                 await service.set_enabled(False)
-            raise
+            await session.commit()
+        if service is not None and enabled:
+            await service.set_enabled(True)
+        return state
+    except (Exception, asyncio.CancelledError):
+        # A failed commit can leave the old opt-in stored. Keep this process
+        # off until another explicit gate update or a restart.
+        if service is not None:
+            await service.set_enabled(False)
+        raise
 
 
 @router.post("/nudge/fire", dependencies=[Depends(require_api_key)])

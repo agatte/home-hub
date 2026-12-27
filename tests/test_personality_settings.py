@@ -218,7 +218,44 @@ async def test_read_and_next_writer_wait_for_live_transition(sensing, monkeypatc
     assert_gate(service, camera, False)
 
 
-async def test_interrupted_transition_fails_closed_and_releases_lock(sensing, monkeypatch):
+@pytest.mark.parametrize("key", [
+    "personality_enabled", "emotion_enabled", "desktop_emotion_enabled", "desktop_presence_enabled",
+])
+async def test_interrupted_opt_out_finishes_once_before_releasing_the_lock(sensing, monkeypatch, key):
+    update, service, camera, _ = sensing
+    original = await update(personality_enabled=True, emotion_enabled=True,
+                            desktop_presence_enabled=True, desktop_emotion_enabled=True)
+    commit = personality.AsyncSession.commit
+    started, release = asyncio.Event(), asyncio.Event()
+    writes = 0
+
+    async def paused(session):
+        nonlocal writes
+        writes += 1
+        started.set()
+        await release.wait()
+        await commit(session)
+
+    monkeypatch.setattr(personality.AsyncSession, "commit", paused)
+    pending = asyncio.create_task(update(**{key: False}))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    reader = asyncio.create_task(personality.get_settings())
+    try:
+        for _ in range(2):
+            pending.cancel()
+            await asyncio.sleep(0)
+        assert not reader.done()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(pending, timeout=2)
+    saved = await asyncio.wait_for(reader, timeout=2)
+    assert writes == 1
+    assert saved == {**original, key: False}
+    assert_gate(service, camera, key.startswith("desktop_"))
+
+
+async def test_interrupted_mixed_change_fails_closed_and_releases_lock(sensing, monkeypatch):
     update, service, camera, _ = sensing
     await update(personality_enabled=True, emotion_enabled=True)
     started = asyncio.Event()
@@ -231,13 +268,15 @@ async def test_interrupted_transition_fails_closed_and_releases_lock(sensing, mo
         await apply(enabled)
 
     monkeypatch.setattr(service, "set_enabled", interrupt_once)
-    pending = asyncio.create_task(update(personality_enabled=False))
+    pending = asyncio.create_task(update(personality_enabled=False, desktop_emotion_enabled=True))
     await asyncio.wait_for(started.wait(), timeout=2)
     pending.cancel()
     with pytest.raises(asyncio.CancelledError):
         await pending
     assert_gate(service, camera, False)
-    assert (await personality.get_settings())["personality_enabled"] is True
+    saved = await personality.get_settings()
+    assert saved["personality_enabled"] is True
+    assert saved["desktop_emotion_enabled"] is False
     await update(personality_enabled=False)
     assert_gate(service, camera, False)
 

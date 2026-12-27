@@ -122,6 +122,9 @@
       if (!disposed) {
         await loadPreferences()
         if (personality) preferenceError = 'Could not confirm the change. Showing the latest stored preferences.'
+        if (!value && personality?.[key] !== false) {
+          preferenceError += ' Sensing may continue or resume after a restart.'
+        }
       }
     } finally {
       savingPreference = ''

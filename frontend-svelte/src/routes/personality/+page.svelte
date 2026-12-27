@@ -124,6 +124,9 @@
         settingsError = settings
           ? 'Could not confirm the change. Showing the latest stored preferences.'
           : 'Could not verify the stored preferences. Reload this page to check them.'
+        if (!body[key] && key !== 'mood_ring_enabled' && settings?.[key] !== false) {
+          settingsError += ' Sensing may continue or resume after a restart.'
+        }
       }
     } finally {
       savingSettings = false
