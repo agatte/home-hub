@@ -185,7 +185,6 @@ class EmotionService(HealthTrackable):
         self._enabled = False  # gated by emotion_enabled setting
         self._lock = asyncio.Lock()
         self._last_vector: Optional[dict[str, Any]] = None
-        self._last_persist_at: float = 0.0
         self._poll_task: Optional[asyncio.Task] = None
         self._closed = False
         # Per-source last-seen timestamps for the dual-source preference
@@ -379,8 +378,6 @@ class EmotionService(HealthTrackable):
         while not self._closed:
             try:
                 await self._maybe_persist()
-            except asyncio.CancelledError:
-                raise
             except Exception:
                 logger.exception("emotion poll iteration failed")
             await asyncio.sleep(PERSIST_INTERVAL_S)

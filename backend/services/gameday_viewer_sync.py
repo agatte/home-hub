@@ -657,11 +657,8 @@ class GameDayViewerSync:
                 self._viewer_state_dirty = False
 
     async def _watchdog_loop(self) -> None:
-        try:
-            while not self._closed:
-                await asyncio.sleep(1.0)
-                await self._publish_outputs()
-                async with self._condition:
-                    self._condition.notify_all()
-        except asyncio.CancelledError:
-            raise
+        while not self._closed:
+            await asyncio.sleep(1.0)
+            await self._publish_outputs()
+            async with self._condition:
+                self._condition.notify_all()

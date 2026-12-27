@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from fastapi.responses import JSONResponse
 
+from backend.api._guards import parse_entry_date
 from backend.api.auth import TUNNEL_ORIGIN_HEADER, require_api_key
 from backend.api.owner_session import valid_same_origin_owner_read
 from backend.services.automation_constants import MODE_PRIORITY
@@ -23,16 +24,6 @@ from backend.services.journal_history import read_history, TZ
 logger = logging.getLogger("home_hub.journal")
 
 router = APIRouter(prefix="/api/journal", tags=["journal"])
-
-
-def _parse_date(value: str) -> date:
-    try:
-        return date.fromisoformat(value)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid date '{value}' — expected YYYY-MM-DD",
-        )
 
 
 _PRIVATE = {
@@ -216,7 +207,7 @@ async def read_entry(entry_date: str, request: Request) -> dict:
     journal = getattr(request.app.state, "journal_service", None)
     if not journal:
         raise HTTPException(status_code=503, detail="Journal service not initialized")
-    d = _parse_date(entry_date)
+    d = parse_entry_date(entry_date)
     content = journal.read_entry(d)
     if content is None:
         raise HTTPException(status_code=404, detail=f"No entry for {entry_date}")
@@ -229,7 +220,7 @@ async def generate_entry(entry_date: str, request: Request) -> dict:
     journal = getattr(request.app.state, "journal_service", None)
     if not journal:
         raise HTTPException(status_code=503, detail="Journal service not initialized")
-    d = _parse_date(entry_date)
+    d = parse_entry_date(entry_date)
     path = await journal.generate_for_date(d)
     return {
         "status": "ok",

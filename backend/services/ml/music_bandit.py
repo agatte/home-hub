@@ -262,7 +262,6 @@ class MusicBandit(HealthTrackable):
         so the matrix structure surfaces. Legacy single-list-per-mode
         shape is dropped — clients should consume the nested dict.
         """
-        # Top arms per (mode, weather_class)
         top_per_mode_weather: dict[str, dict[str, list[dict]]] = {}
         for key, (alpha, beta) in self._arms.items():
             mode, period, weather, title = self._parse_key(key)

@@ -157,7 +157,7 @@ class SceneState:
         """Check if a scene class has been sustained long enough to signal a mode.
 
         Returns:
-            Mode string ("social", "quiet", "watching") or None.
+            Mode string ("quiet", "watching") or None.
         """
         if new_class != self.current_class:
             self.current_class = new_class
@@ -309,13 +309,10 @@ class AudioSceneClassifier(HealthTrackable):
 
             elapsed_ms = (time.perf_counter() - start) * 1000
 
-            # Map to target classes
             scene_scores = self._map_yamnet_to_scene(avg_scores)
 
-            # Apply temporal smoothing
             smoothed = self._apply_temporal_smoothing(scene_scores)
 
-            # Top class
             top_class = max(smoothed, key=smoothed.get)
             top_confidence = smoothed[top_class]
 

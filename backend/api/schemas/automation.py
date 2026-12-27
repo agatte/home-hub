@@ -1,7 +1,6 @@
 """
 Pydantic models for the automation system.
 """
-from datetime import datetime
 from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator

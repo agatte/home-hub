@@ -29,7 +29,6 @@ from reportlab.platypus import (
 INK = HexColor("#1a1a1a")
 ACCENT = HexColor("#7a3f00")  # warm amber, reads like the dashboard
 MUTED = HexColor("#6b6b6b")
-RULE = HexColor("#cccccc")
 WARN = HexColor("#a13b00")
 
 # Each section: (heading, [(label, examples)]).

@@ -252,7 +252,6 @@ class HueV2Service:
         if not self._connected or not self._client:
             return []
 
-        # Return cached if fresh
         if (
             not force_refresh
             and self._scene_cache

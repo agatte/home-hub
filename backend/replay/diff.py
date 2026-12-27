@@ -6,7 +6,7 @@ import json
 from collections import defaultdict
 from typing import Any
 
-from .trace import TRACE_VERSION, canonicalize
+from .trace import TRACE_VERSION, _canonical_json, canonicalize
 
 DIFF_SCHEMA_ID = "homehub.replay.navigation.diff.v1"
 FIXED_EVIDENCE_MODE = "FIXED-EVIDENCE COUNTERFACTUAL"
@@ -30,15 +30,6 @@ _COMPARE_FIELDS = (
 
 class ReplayTraceDiffError(ValueError):
     """A replay trace pair cannot support an honest fixed-evidence diff."""
-
-
-def _canonical_json(value: Any) -> str:
-    return json.dumps(
-        canonicalize(value),
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    )
 
 
 def _parse_trace_jsonl(value: str, *, label: str) -> list[dict[str, Any]]:
@@ -358,10 +349,6 @@ def compare_fixed_evidence_traces(
     }
 
 
-def _inline_json(value: Any) -> str:
-    return _canonical_json(value)
-
-
 def render_trace_diff_markdown(diff_result: dict[str, Any]) -> str:
     """Render a concise deterministic Markdown explanation of a trace diff."""
 
@@ -391,7 +378,7 @@ def render_trace_diff_markdown(diff_result: dict[str, Any]) -> str:
     lines.extend(["", "## Changes", ""])
     for change in changes:
         alignment = change["alignment"]
-        anchor = _inline_json(alignment["causal_anchor"])
+        anchor = _canonical_json(alignment["causal_anchor"])
         light_ids = alignment.get("light_ids") or []
         light_text = f" lights={','.join(light_ids)}" if light_ids else ""
         lines.append(
@@ -404,11 +391,11 @@ def render_trace_diff_markdown(diff_result: dict[str, Any]) -> str:
             for field, values in change["field_differences"].items():
                 lines.append(
                     f"  - `{field}`: "
-                    f"`{_inline_json(values['baseline'])}` -> "
-                    f"`{_inline_json(values['candidate'])}`"
+                    f"`{_canonical_json(values['baseline'])}` -> "
+                    f"`{_canonical_json(values['candidate'])}`"
                 )
         elif change["status"] == "inserted":
-            lines.append(f"  - candidate: `{_inline_json(change['candidate'])}`")
+            lines.append(f"  - candidate: `{_canonical_json(change['candidate'])}`")
         else:
-            lines.append(f"  - baseline: `{_inline_json(change['baseline'])}`")
+            lines.append(f"  - baseline: `{_canonical_json(change['baseline'])}`")
     return "\n".join(lines) + "\n"

@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
-from manage_obsidian_vault import MANAGED
 from obsidian_github_docs_source import PreparedDocs
 from obsidian_refresh_preflight import _verified_manifest
 from obsidian_source_verifier import _safe_markdown_path, validate_tree, verify_all

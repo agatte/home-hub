@@ -1,5 +1,4 @@
 """Quick camera + MediaPipe test. Run on the Latitude."""
-import os
 from pathlib import Path
 
 import cv2
@@ -22,7 +21,6 @@ if not MODEL_FILE.exists():
     MODEL_FILE.write_bytes(resp.content)
     print(f"Saved ({len(resp.content)} bytes)")
 
-# Open camera
 cap = cv2.VideoCapture(0)
 print("Camera opened:", cap.isOpened())
 if not cap.isOpened():

@@ -126,8 +126,6 @@ class AgentHealthMonitor:
                 if self._heartbeat is not None:
                     self._heartbeat.tick("agent_health_monitor")
                 await self.check()
-            except asyncio.CancelledError:
-                raise
             except Exception:
                 logger.exception("agent_health check iteration failed")
             await asyncio.sleep(CHECK_INTERVAL_S)

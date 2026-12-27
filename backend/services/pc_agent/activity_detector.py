@@ -253,7 +253,6 @@ def acquire_pid_lock() -> None:
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
 
-    # Write our PID
     PID_FILE.write_text(str(os.getpid()))
     logger.info(f"PID lock acquired (PID {os.getpid()}, file: {PID_FILE})")
 

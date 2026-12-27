@@ -22,7 +22,6 @@ from manage_obsidian_vault import MANAGED, MANIFEST, reject_link, verify_sealed
 from obsidian_filewise_preview import preview_filewise_refresh, _allowed_managed_markdown
 from obsidian_github_docs_source import PreparedDocs
 from obsidian_refresh_lock import exclusive_refresh_lock
-from obsidian_verified_stage import stage_only_verified_docs
 
 SUFFIX = re.compile(r"[0-9a-f]{32}\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -90,13 +89,10 @@ def _journal_write(journal: Path, pending: Path, record: dict, *, create: bool) 
     if len(data) > 64 * 1024:
         raise ValueError("journal_oversized")
     fd = os.open(pending, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
-    try:
-        with os.fdopen(fd, "wb") as output:
-            output.write(data)
-            output.flush()
-            os.fsync(output.fileno())
-    finally:
-        pass
+    with os.fdopen(fd, "wb") as output:
+        output.write(data)
+        output.flush()
+        os.fsync(output.fileno())
     # File-level atomic replacement is NOT a guarantee of power-loss
     # durability on all Windows/filesystem/storage configurations.
     os.replace(pending, journal)

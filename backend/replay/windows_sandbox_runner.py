@@ -234,17 +234,13 @@ def _copy_runtime(base_prefix: Path, destination: Path) -> None:
     if not lib_source.is_dir():
         raise WindowsSandboxReplayError("Python runtime has no Lib directory")
 
-    def ignore_lib(directory: str, names: list[str]) -> set[str]:
-        ignored = {
+    def ignore_lib(_directory: str, names: list[str]) -> set[str]:
+        return {
             name
             for name in names
             if name in _EXCLUDED_RUNTIME_DIR_NAMES
-            or name == "__pycache__"
             or name.endswith((".pyc", ".pyo"))
         }
-        if Path(directory) == lib_source:
-            ignored.add("site-packages")
-        return ignored
 
     shutil.copytree(lib_source, destination / "Lib", ignore=ignore_lib)
 

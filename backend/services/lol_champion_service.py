@@ -107,7 +107,6 @@ class LoLChampionService:
         self._current_champion: Optional[str] = None
         self._current_rgb: Optional[tuple[int, int, int]] = None
         self._desired_champion: Optional[str] = None
-        self._desired_rgb: Optional[tuple[int, int, int]] = None
         self._owned: set[str] = set()
         self._owned_targets: dict[str, dict] = {}
         self._authority_notifier = None
@@ -257,7 +256,6 @@ class LoLChampionService:
             }
 
         self._desired_champion = champion_name
-        self._desired_rgb = rgb
         pending = {
             light_id: target
             for light_id, target in targets.items()
@@ -386,7 +384,6 @@ class LoLChampionService:
         self._current_champion = None
         self._current_rgb = None
         self._desired_champion = None
-        self._desired_rgb = None
         logger.info("Invalidated champion ownership (%s, was %s)", reason, prior)
 
     # ------------------------------------------------------------------
@@ -424,7 +421,6 @@ class LoLChampionService:
         self._current_champion = None
         self._current_rgb = None
         self._desired_champion = None
-        self._desired_rgb = None
         logger.info(
             "Cleared champion color (was %s); composed Gaming restored",
             prior_champion,

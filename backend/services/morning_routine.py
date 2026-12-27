@@ -64,12 +64,10 @@ class MorningRoutineService:
         # Build the greeting
         parts = ["Good morning Anthony."]
 
-        # Weather
         weather = await self._fetch_weather()
         if weather:
             parts.append(weather)
 
-        # Traffic
         traffic = await self._fetch_traffic()
         if traffic:
             parts.append(traffic)

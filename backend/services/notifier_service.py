@@ -138,8 +138,6 @@ class NotifierService:
         while True:
             try:
                 await self._maybe_emit(reason="poll")
-            except asyncio.CancelledError:
-                raise
             except Exception:
                 logger.exception("notifier poll iteration failed")
             await asyncio.sleep(POLL_INTERVAL_S)
@@ -186,22 +184,11 @@ class NotifierService:
                 self._state.last_brightness, brightness,
             )
 
-            if not (mode_changed or brightness_shifted):
-                # Update the snapshot so the next check compares against
-                # the latest observation, not a stale baseline. Without
-                # this, slow drift accumulates across many polls and
-                # eventually crosses the 15% threshold even though no
-                # rapid change happened (false-positive shift notification).
-                # Narrows the threshold semantics to "shift since last
-                # poll (~5s)," which is what the docstring describes.
-                self._state.last_mode = mode
-                self._state.last_brightness = brightness
-                return
-
-            # Brightness-only changes are too noisy for push/desktop surfaces.
-            # Learned brightness preference prompts still go through
-            # emit_suggestion(), which bypasses this generic state-change path.
-            if brightness_shifted and not mode_changed:
+            if not mode_changed:
+                # Brightness changes alone don't trigger notifications. Advance
+                # the baseline every poll so slow drift cannot accumulate into
+                # a false shift on a later mode change. Learned brightness
+                # suggestions go through emit_suggestion() separately.
                 self._state.last_mode = mode
                 self._state.last_brightness = brightness
                 return
@@ -217,16 +204,15 @@ class NotifierService:
 
             # User-initiated mode flips don't get notified — Anthony pressed
             # the button; he doesn't need a toast telling him what he just did.
-            if mode_changed:
-                source = (self._engine.mode_source or "").strip()
-                if (
-                    source in USER_INITIATED_SOURCES
-                    or any(source.startswith(p) for p in USER_INITIATED_SOURCE_PREFIXES)
-                ):
-                    self._state.last_mode = mode
-                    self._state.last_brightness = brightness
-                    self._state.last_emit_at = now
-                    return
+            source = (self._engine.mode_source or "").strip()
+            if (
+                source in USER_INITIATED_SOURCES
+                or any(source.startswith(p) for p in USER_INITIATED_SOURCE_PREFIXES)
+            ):
+                self._state.last_mode = mode
+                self._state.last_brightness = brightness
+                self._state.last_emit_at = now
+                return
 
             payload = self._build_payload(
                 old_mode=self._state.last_mode,

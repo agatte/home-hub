@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException
 
+from backend.api._guards import parse_entry_date
 from backend.config import PROJECT_ROOT
 
 logger = logging.getLogger("home_hub.analytics")
@@ -28,16 +29,6 @@ router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 
 TZ = ZoneInfo("America/Indiana/Indianapolis")
 DIGEST_DIR = PROJECT_ROOT / "data" / "analytics" / "daily"
-
-
-def _parse_date(value: str) -> date:
-    try:
-        return date.fromisoformat(value)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid date '{value}' — expected YYYY-MM-DD",
-        )
 
 
 def _entry_meta(path: Path) -> dict[str, Any] | None:
@@ -158,7 +149,7 @@ async def latest_highlights() -> dict:
 @router.get("/digest/{entry_date}")
 async def read_entry(entry_date: str) -> dict:
     """Return the narrative markdown for a specific date (YYYY-MM-DD)."""
-    d = _parse_date(entry_date)
+    d = parse_entry_date(entry_date)
     path = DIGEST_DIR / f"{d.isoformat()}.md"
     if not path.exists():
         raise HTTPException(status_code=404, detail=f"No narrative for {entry_date}")

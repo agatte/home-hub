@@ -121,7 +121,6 @@ async def lifespan(app: FastAPI):
     app.state.build_id, app.state.build_sha = _capture_build_identity()
     app_logger.info(f"Build ID: {app.state.build_id}")
 
-    # Initialize database
     await init_db()
     app_logger.info("Database initialized")
 
@@ -801,9 +800,6 @@ async def lifespan(app: FastAPI):
         async def _bar_mode_callback(new_mode: str, **kwargs) -> None:
             if new_mode == "social":
                 await bar_service.notify_party_mode(True)
-            elif new_mode != "social":
-                # Only deactivate if we previously activated
-                pass  # Don't auto-deactivate — let the host control this
 
         automation.register_on_mode_change(_bar_mode_callback)
         logger.info("Bar app service initialized (%s)", settings.BAR_APP_URL)

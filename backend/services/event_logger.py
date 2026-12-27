@@ -478,14 +478,11 @@ class EventLogger:
 
     async def _retry_loop(self) -> None:
         """Background task: drain the retry queue every RETRY_DRAIN_INTERVAL_SECONDS."""
-        try:
-            while True:
-                await asyncio.sleep(RETRY_DRAIN_INTERVAL_SECONDS)
-                if self._heartbeat is not None:
-                    self._heartbeat.tick("event_logger_retry")
-                await self._drain_once()
-        except asyncio.CancelledError:
-            raise
+        while True:
+            await asyncio.sleep(RETRY_DRAIN_INTERVAL_SECONDS)
+            if self._heartbeat is not None:
+                self._heartbeat.tick("event_logger_retry")
+            await self._drain_once()
 
     async def _drain_once(self) -> None:
         """Attempt to flush every entry currently in the queue exactly once."""

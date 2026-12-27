@@ -162,7 +162,7 @@ class AmbientMonitor:
         self._threshold = threshold
         self._rms_history: deque[float] = deque(maxlen=WINDOW_SECONDS)
         # Track sustained-quiet only — the former sustained-loud/social flag
-        # was removed when YAMNet became the authoritative social gate.
+        # was removed because RMS cannot reliably detect social activity.
         self._quiet_start: Optional[float] = None
         self._was_quiet: bool = False
         self._last_avg_rms: Optional[float] = None
@@ -403,7 +403,7 @@ class AmbientMonitor:
 
         if avg_rms > self._threshold:
             # Above threshold — reset the quiet timer, but don't report
-            # anything (YAMNet is the only path to social now).
+            # anything.
             self._quiet_start = None
             self._was_quiet = False
             return None
@@ -452,13 +452,6 @@ class AmbientMonitor:
         result = self._classifier.classify(audio)
         if result is None:
             return None
-
-        # TODO(flag flag_2026-06-02T03-01-53_y1mdgj): the source-trust watchdog
-        # has an unwired audio lane. result.confidence/top_class here is the
-        # series a variance-collapse predicate would watch (flat output = stuck
-        # classifier). The observe site is the backend endpoint that ingests
-        # this — POST /api/learning/audio-decision (see the anchor there).
-        # Wiring it makes the ML quarantine gate + sweep Check O cover audio.
 
         now = time.time()
         mode_signal = self._scene_state.update(
@@ -572,7 +565,7 @@ def run_monitor(
     heartbeat: Optional[Callable[[], None]] = None,
 ) -> None:
     """
-    Main loop — monitor ambient noise, report social/quiet changes to server.
+    Main loop — monitor ambient noise, report classifier decisions to server.
 
     Args:
         server_url: Base URL of the Home Hub backend.
@@ -652,18 +645,14 @@ def run_monitor(
 
                     # Determine what mode the ML would set
                     ml_mode = None
-                    if mode_signal == "social":
-                        ml_mode = "social"
-                    elif mode_signal == "quiet":
+                    if mode_signal == "quiet":
                         ml_mode = "idle"
                     elif mode_signal == "watching":
                         ml_mode = "watching"
 
                     # Determine what RMS would say right now
                     rms_would_say = None
-                    if rms_result == "social":
-                        rms_would_say = "social"
-                    elif rms_result == "quiet":
+                    if rms_result == "quiet":
                         rms_would_say = "idle"
 
                     # In active mode, use ML result for mode changes
