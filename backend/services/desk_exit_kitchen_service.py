@@ -219,6 +219,9 @@ class DeskExitKitchenService:
         # observed a real/recent Desk confirmation. Losing all physical evidence
         # while Watching must not manufacture a synthetic "left the desk" edge.
         self._desk_departure_armed: bool = False
+        self._desktop_origin = False
+        self._desktop_departure: object | None = None
+        self._desktop_absence: object | None = None
         # Only log block-reason transitions, not every silent tick.
         self._last_block_reason: Optional[str] = None
 
@@ -399,6 +402,10 @@ class DeskExitKitchenService:
             self._record_block(f"strong presence elsewhere (zone={strong_zone})")
             return
 
+        if self._desk_departure_armed and not self._departure_clear(now):
+            self._camera_absent_since = None
+            return
+
         if not self._desk_departure_armed:
             self._camera_absent_since = None
             self._record_block("awaiting fresh desk before exit")
@@ -459,6 +466,10 @@ class DeskExitKitchenService:
             self._record_block(f"corridor: strong presence elsewhere (zone={strong_zone})")
             return
 
+        if self._desk_departure_armed and not self._departure_clear(now):
+            self._camera_absent_since = None
+            return
+
         if not self._desk_departure_armed:
             self._camera_absent_since = None
             self._record_block("corridor: awaiting fresh desk before exit")
@@ -507,6 +518,7 @@ class DeskExitKitchenService:
 
         if self._corridor_substate == CORRIDOR_RAMP_L1 and (
             not presence_authority_ready(cam_status) or self._at_desk_or_recent()
+            or not self._departure_clear(now)
         ):
             await self._corridor_start_winddown("departure interrupted before kitchen")
             return
@@ -526,6 +538,25 @@ class DeskExitKitchenService:
             if elapsed >= CORRIDOR_KITCHEN_RAMP_DELAY_SECONDS and presence_authority_ready(cam_status):
                 await self._corridor_ramp_kitchen(now)
 
+    def _preserve_unattempted_exit(self, started: datetime, ids: set[str]) -> None:
+        """A pending pose can veto a worker before any command was sent.
+
+        Keep only the original Desk sighting. A later independent decision
+        must observe a full new dwell and pass the original trip guards.
+        """
+        fusion = self._presence_fusion
+        if (
+            self._desktop_departure is not None and self._desktop_absence is not None
+            and fusion is not None and fusion is self._automation._presence_fusion
+            and self._camera is self._automation._camera_service
+            and fusion.desktop_departure_token() is self._desktop_departure
+            and fusion.desktop_absence_token() is not self._desktop_absence
+            and fusion.get_at_desk_attribution() == "desktop"
+            and self._automation._navigation_unattempted(started, ids)
+        ):
+            self._desk_departure_armed = True
+            self._camera_absent_since = None
+
     def _departure_start(self, now: datetime) -> datetime:
         begin = getattr(self._automation, "_navigation_start", None)
         return begin(now) if callable(begin) else now
@@ -534,8 +565,11 @@ class DeskExitKitchenService:
         schedule = getattr(self._automation, "_apply_scheduled_navigation", None)
         if callable(schedule):
             owned, _, _ = await schedule(
-                "corridor", lambda period: states if period in {"night", "late_night"} else {},
+                "corridor", lambda period: states if (
+                    period in {"night", "late_night"} and self._departure_clear()
+                ) else {},
                 CORRIDOR_HARD_TIMEOUT_SECONDS, started=started,
+                desktop_absence=self._desktop_absence,
             )
             return owned
         elapsed = (datetime.now(tz=timezone.utc) - started).total_seconds()
@@ -568,12 +602,14 @@ class DeskExitKitchenService:
             if (
                 not status.get("enabled") or status.get("paused")
                 or not presence_authority_ready(status) or self._at_desk_or_recent()
+                or not self._departure_clear()
                 or self._strong_presence_elsewhere(status) is not None
                 or getattr(self._automation, "_camera_service", self._camera) is not self._camera
                 or (datetime.now(tz=timezone.utc) - started).total_seconds() >= CORRIDOR_HARD_TIMEOUT_SECONDS
             ):
                 self._camera_absent_since = None
                 self._corridor_reset_state()
+                self._preserve_unattempted_exit(started, {"1", "3", "4"})
                 return
         self._corridor_owned = owned
         now = datetime.now(tz=timezone.utc)
@@ -718,6 +754,40 @@ class DeskExitKitchenService:
             return now, False
         return start, elapsed >= sustain and (captured - first).total_seconds() >= sustain
 
+    def _departure_clear(self, now: Optional[datetime] = None) -> bool:
+        """A visible person or pending Desktop pose cannot supply absence."""
+        fusion = self._presence_fusion
+        if fusion is None:
+            return True
+        if self._desktop_origin:
+            if self._desktop_departure is None or self._desktop_departure is not fusion.desktop_departure_token():
+                self._desk_departure_armed = False
+                return False
+            reading = fusion.get_source_reading("desktop")
+            # Bound the original Desk and require live observations for dwell.
+            # After selection keep the original trip deadline. Every worker
+            # still needs an uninterrupted, fresh Desktop absence.
+            if now is not None and (
+                fusion.get_at_desk_attribution() != "desktop"
+                or reading is None
+                or not 0 <= (now - reading.captured_at).total_seconds() <= STRONG_PRESENCE_FRESHNESS_S
+            ):
+                self._desk_departure_armed = False
+                return False
+            # A pending pose can disappear before the next poll. A later
+            # negative starts a new dwell, never a continuation of that trip.
+            token = fusion.desktop_absence_token()
+            if token is None or reading is None or reading.face_present is not False or reading.zone is not None:
+                return False
+            if token is not self._desktop_absence:
+                if now is None or not self._desk_departure_armed:
+                    return False
+                self._desktop_absence = token
+                self._camera_absent_since = None
+            if not fusion.fresh_desktop_absence(token):
+                return False
+        return not fusion.is_strongly_present_any()
+
     def _at_desk_or_recent(self) -> bool:
         """Flicker-robust 'is Anthony at the desk?' for the arming paths.
 
@@ -741,6 +811,14 @@ class DeskExitKitchenService:
             since = self._presence_fusion.seconds_since_at_desk()
             if since is None or since > DESK_STICKY_SECONDS:
                 return False
+        if self._presence_fusion is not None:
+            source = self._presence_fusion.get_at_desk_attribution()
+            if source is not None:
+                self._desktop_origin = source == "desktop"
+                self._desktop_departure = (
+                    self._presence_fusion.desktop_departure_token() if self._desktop_origin else None
+                )
+                self._desktop_absence = None
         sighting = getattr(self._automation, "_navigation_requalified", None)
         if callable(sighting):
             sighting(datetime.now(tz=timezone.utc), desk_age=since, desk_exit=True)
@@ -795,8 +873,11 @@ class DeskExitKitchenService:
             started = self._departure_start(started)
             owned, selected, states = await schedule(
                 "desk_exit_kitchen",
-                lambda current: self._kitchen_states(current) if current in TRIGGER_PERIODS else {},
+                lambda current: self._kitchen_states(current) if (
+                    current in TRIGGER_PERIODS and self._departure_clear()
+                ) else {},
                 HARD_TIMEOUT_SECONDS, started=started, late_limit=CORRIDOR_HARD_TIMEOUT_SECONDS,
+                desktop_absence=self._desktop_absence,
             )
             target_period = "night" if selected == "late_night" else selected
         else:
@@ -813,6 +894,8 @@ class DeskExitKitchenService:
                 self._camera_absent_since = None
                 self._held_lux = None
                 self._held_baseline = None
+                if callable(schedule):
+                    self._preserve_unattempted_exit(started, {"3", "4"})
             return
         self._active = True
         if not repaint:
