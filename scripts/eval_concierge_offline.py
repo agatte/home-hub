@@ -126,6 +126,21 @@ def home_step() -> Step:
 
 
 CASES = (
+    Case("subminute-history-cutoff", (
+        Step(YESTERDAY, Status.ANSWER,
+             ("Covered 2026-12-07T13:00-05:00 to 2026-12-07T13:01:30-05:00",
+              "13:01:20-05:00 recorded activity Working"),
+             ("recorded activity Watching",), (HISTORY_READ,)),
+    ), replace(BASE, history_coverage=Window(utc(12, 7, 18), utc(12, 7, 18, 1).replace(second=30)),
+               events=(replace(WORK, at=utc(12, 7, 18, 1).replace(second=20)),
+                       replace(WATCH, at=utc(12, 7, 18, 1).replace(second=30))))),
+    Case("subsecond-history-cutoff", (
+        Step(YESTERDAY, Status.ANSWER,
+             ("13:01:00.000002-05:00", "13:01:00.000001-05:00 recorded activity Working"),
+             ("recorded activity Watching",), (HISTORY_READ,)),
+    ), replace(BASE, history_coverage=Window(utc(12, 7, 18), utc(12, 7, 18, 1).replace(microsecond=2)),
+               events=(replace(WORK, at=utc(12, 7, 18, 1).replace(microsecond=1)),
+                       replace(WATCH, at=utc(12, 7, 18, 1).replace(microsecond=2))))),
     Case("current-home", (home_step(),)),
     Case("current-away", (
         Step(CURRENT, Status.ANSWER, ("Effective house state is Away.",), ("Effective activity",),

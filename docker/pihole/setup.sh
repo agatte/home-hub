@@ -9,7 +9,7 @@
 #   4. Verifies DNS resolution
 #
 # After running this script:
-#   - Pi-hole admin UI: http://192.168.86.210:8080/admin
+#   - Pi-hole admin UI: http://localhost:8080/admin (Latitude or SSH tunnel only)
 #   - Set your router's DHCP DNS to 192.168.86.210 for network-wide blocking
 #   - Or configure DNS per-device if your router doesn't support custom DNS
 
@@ -111,11 +111,11 @@ fi
 
 echo ""
 echo "=== Pi-hole is running ==="
-echo "Admin UI:  http://192.168.86.210:8080/admin"
+echo "Admin UI:  http://localhost:8080/admin (Latitude or SSH tunnel only)"
 echo "DNS:       192.168.86.210:53"
 echo ""
 echo "Next steps:"
-echo "  1. Open the admin UI and verify it's working"
+echo "  1. From the Windows desktop, open an SSH tunnel first (ssh -L 8080:localhost:8080 homehub)"
 echo "  2. Set the router's network-wide DNS to 192.168.86.210 (own Google"
 echo "     Wifi as of 2026-06). NOTE: Google Wifi proxies DNS — clients see"
 echo "     the router (.86.1), so per-device Pi-hole attribution is lost and"
@@ -123,5 +123,5 @@ echo "     local .lan records don't resolve through the router. Pi-hole's"
 echo "     upstream is the Unbound recursive + DNSSEC resolver alongside it."
 echo "  3. Add these to your Home Hub .env on the Latitude:"
 echo "     PIHOLE_API_URL=http://localhost:8080"
-echo "     PIHOLE_API_KEY=$PIHOLE_PASSWORD"
+echo "     Set PIHOLE_API_KEY to the Pi-hole password you entered."
 echo "  4. Restart Home Hub on the Latitude: systemctl --user restart home-hub.service"
