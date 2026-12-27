@@ -209,7 +209,7 @@ async def build_service(
     automation = FakeAutomation()
     ambient = FakeAmbient()
     event_logger = FakeEventLogger()
-    mapper = MusicMapper(sonos, FakeWs())
+    mapper = MusicMapper(sonos, FakeWs(), event_logger=event_logger)
     cand = candidate if candidate is not None else apple_candidate()
     approval = MusicApprovalService(session_factory=factory)
     if approved:
@@ -248,6 +248,12 @@ async def build_service(
         lifecycle_state=lambda: lifecycle or {"travel": False, "returning_home": False},
     )
     return service, app_state, event_logger, approval, factory
+
+
+def assisted_request(service, event="authority-race"):
+    return service.play_exact(
+        client_event_id=event, provider="itunes_search", provider_id="1713833576", source="test",
+    )
 
 
 @pytest.mark.asyncio
@@ -323,12 +329,7 @@ async def test_suggestion_only_candidate_cannot_reach_playback(db_engine):
     service, app, logger, _approval, _factory = await build_service(
         db_engine, approved=False, classification="exploratory",
     )
-    result = await service.play_exact(
-        client_event_id="play-untrusted",
-        provider="itunes_search",
-        provider_id="1713833576",
-        source="test",
-    )
+    result = await assisted_request(service, "play-untrusted")
     assert result["status"] == "suppressed"
     assert result["reason"] == "trust_not_playback_eligible"
     assert app.sonos.play_calls == []
@@ -340,12 +341,7 @@ async def test_proven_candidate_can_play_without_explicit_approval(db_engine):
     service, app, logger, _approval, _factory = await build_service(
         db_engine, approved=False, classification="proven",
     )
-    result = await service.play_exact(
-        client_event_id="play-proven",
-        provider="itunes_search",
-        provider_id="1713833576",
-        source="test",
-    )
+    result = await assisted_request(service, "play-proven")
     assert result["status"] == "played"
     assert result["trust_state"] == "proven"
     assert len(app.sonos.play_calls) == 1
@@ -361,12 +357,7 @@ async def test_revoke_immediately_removes_assisted_eligibility(db_engine):
         candidate=apple_candidate(),
         source="test",
     )
-    result = await service.play_exact(
-        client_event_id="play-revoked",
-        provider="itunes_search",
-        provider_id="1713833576",
-        source="test",
-    )
+    result = await assisted_request(service, "play-revoked")
     assert result["status"] == "suppressed"
     assert result["reason"] == "trust_revoked"
     assert app.sonos.play_calls == []
@@ -379,12 +370,7 @@ async def test_unsupported_adapter_cannot_reach_music_mapper(db_engine):
     service, app, logger, _approval, _factory = await build_service(
         db_engine, candidate=candidate,
     )
-    result = await service.play_exact(
-        client_event_id="play-wrong-adapter",
-        provider="itunes_search",
-        provider_id="1713833576",
-        source="test",
-    )
+    result = await assisted_request(service, "play-wrong-adapter")
     assert result["reason"] == "unsupported_playback_adapter"
     assert app.sonos.play_calls == []
     assert logger.calls == []
@@ -424,12 +410,7 @@ async def test_live_authorities_suppress_before_actuation(db_engine, mutation, r
     elif mutation == "muted":
         app.sonos.mute = True
 
-    result = await service.play_exact(
-        client_event_id=f"play-{mutation}",
-        provider="itunes_search",
-        provider_id="1713833576",
-        source="test",
-    )
+    result = await assisted_request(service, f"play-{mutation}")
     assert result["status"] == "suppressed"
     assert result["reason"] == reason
     assert app.sonos.play_calls == []
@@ -448,12 +429,7 @@ async def test_host_lifecycle_holds_suppress(db_engine, lifecycle, reason):
     service, app, logger, _approval, _factory = await build_service(
         db_engine, lifecycle=lifecycle,
     )
-    result = await service.play_exact(
-        client_event_id=f"play-{reason}",
-        provider="itunes_search",
-        provider_id="1713833576",
-        source="test",
-    )
+    result = await assisted_request(service, f"play-{reason}")
     assert result["reason"] == reason
     assert app.sonos.play_calls == []
     assert logger.calls == []
@@ -463,10 +439,7 @@ async def test_host_lifecycle_holds_suppress(db_engine, lifecycle, reason):
 async def test_volume_above_policy_suppresses_without_writing_volume(db_engine):
     service, app, _logger, _approval, _factory = await build_service(db_engine)
     app.sonos.volume = 40
-    result = await service.play_exact(
-        client_event_id="play-volume-high", provider="itunes_search",
-        provider_id="1713833576", source="test",
-    )
+    result = await assisted_request(service, "play-volume-high")
     assert result["status"] == "suppressed"
     assert result["reason"] == "sonos_volume_above_policy"
     assert result["volume_before"] == 40
@@ -476,10 +449,7 @@ async def test_volume_above_policy_suppresses_without_writing_volume(db_engine):
 
     service2, app2, _logger2, _approval2, _factory2 = await build_service(db_engine)
     app2.sonos.volume = 8
-    result2 = await service2.play_exact(
-        client_event_id="play-volume-low", provider="itunes_search",
-        provider_id="1713833576", source="test",
-    )
+    result2 = await assisted_request(service2, "play-volume-low")
     assert result2["status"] == "played"
     assert result2["volume_before"] == 8
     assert app2.sonos.volume_calls == []
@@ -492,10 +462,7 @@ async def test_gaming_night_volume_15_admitted_without_volume_write(db_engine):
     app.automation.period = "night"
     app.sonos.volume = 15
 
-    result = await service.play_exact(
-        client_event_id="play-gaming-night-low", provider="itunes_search",
-        provider_id="1713833576", source="test",
-    )
+    result = await assisted_request(service, "play-gaming-night-low")
 
     assert result["status"] == "played"
     assert result["volume_before"] == 15
@@ -509,10 +476,7 @@ async def test_gaming_night_target_18_can_play_without_volume_write(db_engine):
     app.automation.period = "night"
     app.sonos.volume = 18
 
-    result = await service.play_exact(
-        client_event_id="play-gaming-night-target", provider="itunes_search",
-        provider_id="1713833576", source="test",
-    )
+    result = await assisted_request(service, "play-gaming-night-target")
 
     assert result["status"] == "played"
     assert result["volume_used"] == 18
@@ -525,10 +489,7 @@ async def test_unverified_start_is_failed_without_learning_evidence(db_engine):
     service, app, logger, _approval, factory = await build_service(db_engine)
     app.sonos.fail_after_enqueue = True
 
-    result = await service.play_exact(
-        client_event_id="play-start-unverified", provider="itunes_search",
-        provider_id="1713833576", source="test",
-    )
+    result = await assisted_request(service, "play-start-unverified")
 
     assert result["status"] == "failed"
     assert result["reason"] == "playback_start_unverified"
@@ -544,10 +505,7 @@ async def test_failed_playback_never_writes_volume_or_learning_evidence(db_engin
     service, app, logger, _approval, factory = await build_service(db_engine)
     app.sonos.volume = 22
     app.sonos.play_result = False
-    result = await service.play_exact(
-        client_event_id="play-fails", provider="itunes_search",
-        provider_id="1713833576", source="test",
-    )
+    result = await assisted_request(service, "play-fails")
     assert result["status"] == "failed"
     assert result["reason"] == "playback_failed"
     assert app.sonos.volume_calls == []
@@ -562,12 +520,7 @@ async def test_failed_playback_never_writes_volume_or_learning_evidence(db_engin
 async def test_explicit_idle_home_without_curve_plays(db_engine):
     service, app, logger, _approval, _factory = await build_service(db_engine)
     app.automation.current_mode = "idle"
-    result = await service.play_exact(
-        client_event_id="play-idle",
-        provider="itunes_search",
-        provider_id="1713833576",
-        source="test",
-    )
+    result = await assisted_request(service, "play-idle")
     assert result["status"] == "played"
     assert len(app.sonos.play_calls) == 1
     assert app.sonos.volume_calls == []
@@ -708,12 +661,7 @@ async def test_interrupted_pending_request_never_replays_after_restart(db_engine
         ))
         await session.commit()
 
-    result = await service.play_exact(
-        client_event_id="play-pending",
-        provider="itunes_search",
-        provider_id="1713833576",
-        source="test",
-    )
+    result = await assisted_request(service, "play-pending")
     assert result["status"] == "indeterminate"
     assert result["reason"] == "interrupted_after_claim_no_replay"
     assert result["duplicate"] is True
@@ -724,12 +672,7 @@ async def test_interrupted_pending_request_never_replays_after_restart(db_engine
 @pytest.mark.asyncio
 async def test_client_event_id_cannot_be_reused_for_different_candidate(db_engine):
     service, _app, _logger, _approval, _factory = await build_service(db_engine)
-    await service.play_exact(
-        client_event_id="same-id",
-        provider="itunes_search",
-        provider_id="1713833576",
-        source="test",
-    )
+    await assisted_request(service, "same-id")
     with pytest.raises(ValueError, match="different candidate"):
         await service.play_exact(
             client_event_id="same-id",
@@ -751,12 +694,7 @@ async def test_authority_is_rechecked_after_durable_claim(db_engine):
         return False if calls == 1 else True
 
     app.automation.is_dnd_active = dnd_changes_during_request
-    result = await service.play_exact(
-        client_event_id="play-live-gate-changed",
-        provider="itunes_search",
-        provider_id="1713833576",
-        source="test",
-    )
+    result = await assisted_request(service, "play-live-gate-changed")
     app.automation.is_dnd_active = original
 
     assert result["status"] == "suppressed"
@@ -779,12 +717,7 @@ async def test_trust_is_rechecked_after_claim_and_new_revoke_wins(db_engine):
         return {("itunes_search", "1713833576"): "revoke"}
 
     approval.latest_actions = changing_latest
-    result = await service.play_exact(
-        client_event_id="play-revoked-after-claim",
-        provider="itunes_search",
-        provider_id="1713833576",
-        source="test",
-    )
+    result = await assisted_request(service, "play-revoked-after-claim")
 
     assert result["status"] == "suppressed"
     assert result["reason"] == "trust_revoked"
@@ -799,12 +732,7 @@ async def test_authority_change_after_enqueue_blocks_play_and_is_observable(db_e
         return bool(app.sonos.track)
 
     app.automation.is_dnd_active = dnd_changes_after_enqueue
-    result = await service.play_exact(
-        client_event_id="play-dnd-after-enqueue",
-        provider="itunes_search",
-        provider_id="1713833576",
-        source="test",
-    )
+    result = await assisted_request(service, "play-dnd-after-enqueue")
 
     assert result["status"] == "failed"
     assert result["reason"] == "preplay_dnd_active"
@@ -828,10 +756,7 @@ async def test_active_to_idle_after_trust_recheck_can_play(db_engine):
         return await real_lookup(provider, provider_id)
 
     service._catalog.get_by_identity = changing_lookup
-    result = await service.play_exact(
-        client_event_id="play-mode-changed-before-enqueue",
-        provider="itunes_search", provider_id="1713833576", source="test",
-    )
+    result = await assisted_request(service, "play-mode-changed-before-enqueue")
     assert result["status"] == "played"
     assert result["mode"] == "idle"
     assert len(app.sonos.play_calls) == 1
@@ -848,10 +773,7 @@ async def test_post_enqueue_zero_volume_suppresses_without_learning(db_engine):
         return await real_status()
 
     app.sonos.get_status = changing_status
-    result = await service.play_exact(
-        client_event_id="play-final-volume", provider="itunes_search",
-        provider_id="1713833576", source="test",
-    )
+    result = await assisted_request(service, "play-final-volume")
     assert result["status"] == "failed"
     assert result["reason"] == "preplay_sonos_volume_zero"
     assert logger.calls == []
@@ -871,10 +793,7 @@ async def test_post_enqueue_wrong_loaded_provider_is_busy(db_engine):
     app.sonos.loaded_uri_after_enqueue = (
         "x-sonosapi-hls-static:song%3a999?sid=204&flags=8232&sn=2"
     )
-    result = await service.play_exact(
-        client_event_id="play-wrong-loaded-provider",
-        provider="itunes_search", provider_id="1713833576", source="test",
-    )
+    result = await assisted_request(service, "play-wrong-loaded-provider")
     assert result["status"] == "failed"
     assert result["reason"] == "preplay_sonos_busy"
     assert app.sonos.state == "STOPPED"
@@ -886,10 +805,7 @@ async def test_post_enqueue_wrong_loaded_provider_is_busy(db_engine):
 async def test_post_enqueue_missing_loaded_uri_is_busy(db_engine):
     service, app, logger, _approval, _factory = await build_service(db_engine)
     app.sonos.loaded_uri_after_enqueue = ""
-    result = await service.play_exact(
-        client_event_id="play-missing-loaded-uri",
-        provider="itunes_search", provider_id="1713833576", source="test",
-    )
+    result = await assisted_request(service, "play-missing-loaded-uri")
     assert result["status"] == "failed"
     assert result["reason"] == "preplay_sonos_busy"
     assert app.sonos.queue_size == 1
@@ -900,10 +816,7 @@ async def test_post_enqueue_missing_loaded_uri_is_busy(db_engine):
 async def test_post_enqueue_paused_exact_track_is_busy(db_engine):
     service, app, logger, _approval, _factory = await build_service(db_engine)
     app.sonos.loaded_state_after_enqueue = "PAUSED_PLAYBACK"
-    result = await service.play_exact(
-        client_event_id="play-paused-exact",
-        provider="itunes_search", provider_id="1713833576", source="test",
-    )
+    result = await assisted_request(service, "play-paused-exact")
     assert result["status"] == "failed"
     assert result["reason"] == "preplay_sonos_busy"
     assert app.sonos.queue_size == 1
@@ -965,12 +878,6 @@ async def install_settled_executor(app, monkeypatch, *, stage="enqueue", timeout
     if timeout:
         executor._breaker.call_timeout = 0.02
     return executor, device, entered, release, events
-
-
-def assisted_request(service, event="authority-race"):
-    return service.play_exact(
-        client_event_id=event, provider="itunes_search", provider_id="1713833576", source="test",
-    )
 
 
 @pytest.mark.asyncio
@@ -1228,7 +1135,7 @@ async def test_missing_shared_authority_fails_closed_without_device_mutation(db_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["refused", "acquisition_refused", "cancelled"])
-@pytest.mark.parametrize("policy", ["ordinary", "ambient", "gameday"])
+@pytest.mark.parametrize("policy", ["ordinary", "ambient", "travel"])
 async def test_real_tts_acquisition_ingress_fences_settled_append(
     db_engine, monkeypatch, tmp_path, outcome, policy,
 ):
@@ -1266,7 +1173,7 @@ async def test_real_tts_acquisition_ingress_fences_settled_append(
     assert app.audio_ownership.capture_manual_intent() == revision
     if policy == "ambient":
         app.ambient_sound.pending = True
-    elif policy == "gameday":
+    elif policy == "travel":
         service._lifecycle_state = lambda: {"travel": True}
     if outcome == "cancelled":
         speech.cancel()

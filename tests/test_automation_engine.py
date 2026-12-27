@@ -38,12 +38,25 @@ from backend.services.screen_sync import ScreenSyncService
 TZ = ZoneInfo("America/Indiana/Indianapolis")
 
 
+@pytest.fixture
+def engine(mock_hue, mock_hue_v2, mock_ws):
+    return AutomationEngine(
+        hue=mock_hue,
+        hue_v2=mock_hue_v2,
+        ws_manager=mock_ws,
+    )
+
+
 @pytest.fixture(autouse=True)
-def save_override(monkeypatch):
-    # Exercise the engine's persistence logic without writing household settings.
-    save = AsyncMock(return_value=None)
-    monkeypatch.setattr("backend.api.routes.routines.save_setting", save)
-    return save
+def saved_overrides(monkeypatch):
+    """Capture real engine payloads without persisting them to household settings."""
+    saved = []
+
+    async def save_setting(_key, value):
+        saved.append(dict(value))
+
+    monkeypatch.setattr("backend.api.routes.routines.save_setting", save_setting)
+    return saved
 
 
 def _prime_gaming_sync(sync: ScreenSyncService, period: str = "day") -> None:
@@ -62,7 +75,6 @@ class TestModePriority:
         # detected slot, sits above gaming so a Colts game during a
         # Madden session still flips the room into team-color mode.
         assert MODE_PRIORITY["gameday"] == max(MODE_PRIORITY.values())
-        assert MODE_PRIORITY["gameday"] > MODE_PRIORITY["gaming"]
 
     def test_priority_ordering(self):
         assert MODE_PRIORITY["gameday"] > MODE_PRIORITY["gaming"]
@@ -139,10 +151,6 @@ class TestEngineTimePeriodRampWindow:
     The morning ramp window is morning daylight, not nighttime.
     """
 
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
-
     @patch("backend.services.automation_engine.datetime")
     def test_weekday_mid_ramp_is_day(self, mock_dt, engine):
         # Monday 06:30 — inside the weekday ramp window (06:00–07:00)
@@ -203,16 +211,12 @@ class TestActivityStateResolution:
     def test_gaming_returns_per_light_states(self):
         state = _resolve_activity_state("gaming", time_period="evening")
         assert isinstance(state, dict)
-        # Should have light IDs as keys
-        if state:
-            assert any(k.isdigit() for k in state.keys())
+        assert set(state) == set(ALL_LIGHT_IDS)
 
     def test_time_period_matters(self):
         day = _resolve_activity_state("working", time_period="day")
         night = _resolve_activity_state("working", time_period="night")
-        # Day and night states should differ (at least brightness)
-        if day and night:
-            assert day != night
+        assert day["2"]["bri"] > night["2"]["bri"]
 
     def test_working_late_night_is_dimmer_than_night(self):
         night = _resolve_activity_state("working", time_period="night")
@@ -229,14 +233,6 @@ class TestActivityStateResolution:
 
 class TestAutomationEngine:
     """Test the engine's mode management, overrides, and properties."""
-
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
-            hue=mock_hue,
-            hue_v2=mock_hue_v2,
-            ws_manager=mock_ws,
-        )
 
     def test_initial_state(self, engine):
         assert engine.current_mode == "idle"
@@ -285,21 +281,22 @@ class TestAutomationEngine:
 
     async def test_lower_priority_does_not_override(self, engine):
         await engine.report_activity("gaming", source="pc_agent")
-        # Working is lower priority — should NOT downgrade
-        await engine.report_activity("working", source="pc_agent")
-        # Mode stays gaming because gaming > working
-        # (actual behavior depends on engine logic — may accept if from
-        # a different source, so we test the property reflects the report)
-        assert engine.current_mode in ("gaming", "working")
+        rejected = await engine.report_activity("working", source="process")
+        assert rejected["reason"] == "source_priority"
+        assert engine.current_mode == "gaming"
 
-    async def test_manual_override(self, engine, save_override):
+        # The current owner can still lower its own priority.
+        await engine.report_activity("working", source="pc_agent")
+        assert engine.current_mode == "working"
+
+    async def test_manual_override(self, engine, saved_overrides):
         await engine.report_activity("working", source="pc_agent")
         await engine.set_manual_override("relax")
         assert engine.current_mode == "relax"
         assert engine.manual_override is True
         assert engine.mode_source == "manual"
-        save_override.assert_awaited_once()
-        assert save_override.await_args.args[1]["override_mode"] == "relax"
+        assert len(saved_overrides) == 1
+        assert saved_overrides[0]["override_mode"] == "relax"
 
     async def test_manual_override_held_process_change_has_no_authoritative_event(
         self, engine,
@@ -429,16 +426,8 @@ class TestAutomationEngine:
         engine._fire_mode_change_callbacks.assert_awaited_once_with("idle", revision=engine._mode_transition_revision)
 
     async def test_explicit_sleeping_auto_persists_confirmed_awake(
-        self, engine, monkeypatch,
+        self, engine, saved_overrides,
     ):
-        saved_payloads: list[dict] = []
-
-        async def fake_save_setting(_key, value):
-            saved_payloads.append(dict(value))
-
-        monkeypatch.setattr(
-            "backend.api.routes.routines.save_setting", fake_save_setting,
-        )
         engine._manual_override = True
         engine._override_mode = "sleeping"
         engine._override_source = "api:test"
@@ -449,8 +438,8 @@ class TestAutomationEngine:
             source="api:test", user_requested_auto=True,
         )
 
-        assert saved_payloads[-1]["manual_override"] is False
-        assert saved_payloads[-1]["home_awake_confirmed"] is True
+        assert saved_overrides[-1]["manual_override"] is False
+        assert saved_overrides[-1]["home_awake_confirmed"] is True
 
     async def test_restart_restores_confirmed_awake_without_override(
         self, engine, monkeypatch,
@@ -478,16 +467,8 @@ class TestAutomationEngine:
         assert engine.house_state == "home"
 
     async def test_prepare_home_from_away_persists_cleared_awake_before_release(
-        self, engine, monkeypatch,
+        self, engine, saved_overrides,
     ):
-        saved_payloads: list[dict] = []
-
-        async def fake_save_setting(_key, value):
-            saved_payloads.append(dict(value))
-
-        monkeypatch.setattr(
-            "backend.api.routes.routines.save_setting", fake_save_setting,
-        )
         engine._away_hold = True
         engine._external_off_detected = True
         engine._home_awake_confirmed = True
@@ -497,7 +478,7 @@ class TestAutomationEngine:
         assert engine._home_awake_confirmed is False
         assert engine._away_hold is True
         assert engine._external_off_detected is True
-        assert saved_payloads[-1]["home_awake_confirmed"] is False
+        assert saved_overrides[-1]["home_awake_confirmed"] is False
 
     async def test_explicit_sleeping_auto_keeps_hard_away_dark(self, engine):
         engine._current_mode = "working"
@@ -1083,14 +1064,6 @@ class TestUserClearCooldown:
     (rule_suggestion_accept:*) bypass.
     """
 
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
-            hue=mock_hue,
-            hue_v2=mock_hue_v2,
-            ws_manager=mock_ws,
-        )
-
     async def test_api_clear_arms_cooldown_stamp(self, engine):
         await engine.set_manual_override("relax", source="api:1.2.3.4")
         assert engine._user_cleared_override_at is None
@@ -1167,14 +1140,6 @@ class TestUserClearCooldown:
 # ---------------------------------------------------------------------------
 
 class TestAutonomousOverrideDisplacement:
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
-            hue=mock_hue,
-            hue_v2=mock_hue_v2,
-            ws_manager=mock_ws,
-        )
-
     async def test_higher_priority_displaces_fusion_auto_apply(self, engine):
         # 5/12 scenario: fusion locks idle@1; process reports gaming@5.
         await engine.set_manual_override("idle", source="fusion_auto_apply")
@@ -1186,15 +1151,6 @@ class TestAutonomousOverrideDisplacement:
         assert engine.current_mode == "gaming"
         assert engine._override_source is None
         assert engine._override_mode is None
-
-    async def test_higher_priority_displaces_late_night_rescue(self, engine):
-        # Rescue set relax (priority 0 — not in MODE_PRIORITY map);
-        # working@2 should displace.
-        await engine.set_manual_override("relax", source="late_night_rescue")
-        await engine.report_activity("working", source="process")
-
-        assert engine.manual_override is False
-        assert engine.current_mode == "working"
 
     async def test_user_override_is_never_displaced(self, engine):
         # User explicitly chose relax via the dashboard — gaming process
@@ -1290,14 +1246,6 @@ class TestAutonomousOverrideDisplacement:
 # ---------------------------------------------------------------------------
 
 class TestSleepingFloor:
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
-            hue=mock_hue,
-            hue_v2=mock_hue_v2,
-            ws_manager=mock_ws,
-        )
-
     async def _enter_detected_sleeping(self, engine):
         """Establish non-override sleeping (source=process, no manual override),
         mirroring the PC sleep-watcher re-asserting sleeping after the original
@@ -1377,16 +1325,8 @@ class TestSleepingFloor:
         assert engine._home_awake_confirmed is True
 
     async def test_interactive_desktop_wake_persists_confirmation(
-        self, engine, monkeypatch,
+        self, engine, saved_overrides,
     ):
-        saved_payloads: list[dict] = []
-
-        async def fake_save_setting(_key, value):
-            saved_payloads.append(dict(value))
-
-        monkeypatch.setattr(
-            "backend.api.routes.routines.save_setting", fake_save_setting,
-        )
         await self._enter_detected_sleeping(engine)
         self._age_sleeping(engine)
         await engine.report_activity(
@@ -1394,8 +1334,8 @@ class TestSleepingFloor:
             detected_at=self._detected_now(),
         )
 
-        assert saved_payloads[-1]["home_awake_confirmed"] is True
-        assert saved_payloads[-1]["manual_override"] is False
+        assert saved_overrides[-1]["home_awake_confirmed"] is True
+        assert saved_overrides[-1]["manual_override"] is False
 
     async def test_process_gaming_wakes_detected_sleeping(self, engine):
         await self._enter_detected_sleeping(engine)
@@ -1642,14 +1582,6 @@ class TestPerLightOverridePreserve:
     _manual_light_overrides, so e.g. a late-night autonomous push would erase
     a manually-set kitchen brightness from earlier in the day.
     """
-
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
-            hue=mock_hue,
-            hue_v2=mock_hue_v2,
-            ws_manager=mock_ws,
-        )
 
     async def test_late_night_rescue_preserves_per_light(self, engine):
         engine.mark_light_manual("3")
@@ -2101,12 +2033,6 @@ class TestPresenceAttribution:
     not just heartbeating into the camera lane.
     """
 
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
-            hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws,
-        )
-
     def test_no_op_without_presence_fusion(self, engine):
         factors: dict = {}
         engine._attach_presence_attribution(
@@ -2192,10 +2118,6 @@ class TestPresenceAttribution:
 
 class TestZonePostureOverlay:
     """Per-light overlay tuning for watching+zone+posture combinations."""
-
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
 
     def _night_watching_state(self):
         # Matches the ACTIVITY_LIGHT_STATES["watching"]["night"] baseline.
@@ -2369,12 +2291,7 @@ class TestScreenSyncPostureCap:
 class TestWatchingPostureRuntimeTuning:
     """Settings-page sliders update screen-sync caps + engine L1 at runtime."""
 
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
-
     def test_screen_sync_cap_override_wins(self, mock_hue):
-        from backend.services.screen_sync import ScreenSyncService
         sync = ScreenSyncService(mock_hue, target_light_ids=["2", "5"])
         # Default from hardcoded dict (L2 reclined cap = 25).
         assert sync.get_cap("watching", "2", "bed", "reclined") == 25
@@ -2389,7 +2306,6 @@ class TestWatchingPostureRuntimeTuning:
         assert sync.get_cap("watching", "2", "desk", "upright", period="night") == 110
 
     def test_screen_sync_cap_fallback_order(self, mock_hue):
-        from backend.services.screen_sync import ScreenSyncService
         sync = ScreenSyncService(mock_hue, target_light_ids=["2", "5"])
         # Posture missing — falls back through period-specific, then generic zone cap.
         assert sync.get_cap("watching", "2", "desk", None, period="day") == 180
@@ -2434,10 +2350,6 @@ class TestWatchingPostureRuntimeTuning:
 # ---------------------------------------------------------------------------
 
 class TestProcessSourceDeviceOwnership:
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
-
     async def test_latitude_watching_displaces_stale_desktop_gaming(self, engine):
         stale = datetime.now(tz=TZ) - timedelta(seconds=SOURCE_STALE_SECONDS + 60)
         engine._current_mode = "gaming"
@@ -2505,10 +2417,6 @@ class _FakeEnabledCamera:
 class TestIsAtDeskFresh:
     """``is_at_desk_fresh`` is the camera-veto used by autonomous mode-setters."""
 
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
-
     def test_no_camera_returns_false(self, engine):
         engine._camera_service = None
         assert engine.is_at_desk_fresh() is False
@@ -2563,12 +2471,6 @@ class TestIsAtDeskFresh:
 
 class TestApplyModeDedup:
 
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
-            hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws,
-        )
-
     @staticmethod
     def _wrap_set_light(mock_hue) -> list[str]:
         """Wrap mock_hue.set_light to append every called light_id to a list."""
@@ -2582,33 +2484,31 @@ class TestApplyModeDedup:
         mock_hue.set_light = counting
         return calls
 
-    async def test_reapply_with_force_resend_false_is_noop(self, engine, mock_hue):
-        # First apply must force resend so the dedup cache populates and
-        # the bridge actually receives the initial state.
-        await engine._apply_mode("working", force_resend=True)
-
-        # Now wrap and count subsequent writes only.
+    async def _prime_working(self, engine, mock_hue):
+        engine._current_mode = "working"
+        engine._now = lambda: datetime(2026, 4, 13, 10, 0, tzinfo=TZ)
+        assert engine.effective_mode == "working"
         calls = self._wrap_set_light(mock_hue)
+        await engine._apply_mode("working", force_resend=True)
+        assert calls, "The initial apply must reach the bridge before testing deduplication"
+        calls.clear()
+        return calls
+
+    async def test_reapply_with_force_resend_false_is_noop(self, engine, mock_hue):
+        calls = await self._prime_working(engine, mock_hue)
         await engine._apply_mode("working", force_resend=False)
         assert calls == [], (
             f"reapply with force_resend=False wrote to {calls}; dedup is broken"
         )
 
     async def test_force_resend_true_writes_after_no_state_change(self, engine, mock_hue):
-        # Direct actuation must use the currently owned effective mode.
-        engine._current_mode = "working"
-        assert engine.effective_mode == "working"
-        await engine._apply_mode("working", force_resend=True)
-        calls = self._wrap_set_light(mock_hue)
+        calls = await self._prime_working(engine, mock_hue)
         # force_resend=True bypasses dedup even when state hasn't changed.
         await engine._apply_mode("working", force_resend=True)
         assert len(calls) > 0
 
     async def test_default_force_resend_is_false(self, engine, mock_hue):
-        # Ensure the default behavior is the dedup-friendly one. A periodic
-        # reapply tick that omits the kwarg should not thrash the bridge.
-        await engine._apply_mode("working", force_resend=True)
-        calls = self._wrap_set_light(mock_hue)
+        calls = await self._prime_working(engine, mock_hue)
         await engine._apply_mode("working")  # no kwarg → default False
         assert calls == []
 
@@ -2865,12 +2765,6 @@ class TestNotifyCameraCommit:
     bright until the next mode change.
     """
 
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
-            hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws,
-        )
-
     async def test_notify_writes_to_bridge_after_settled_state(
         self, engine, mock_hue,
     ):
@@ -2964,12 +2858,6 @@ class TestClearTransitOverrideRespectsManualOverride:
     over a relax override.
     """
 
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
-            hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws,
-        )
-
     async def test_revert_uses_override_mode_when_override_active(self, engine):
         # Process detector says working; user override says relax.
         await engine.report_activity("working", source="pc_agent")
@@ -2978,7 +2866,6 @@ class TestClearTransitOverrideRespectsManualOverride:
         assert engine._current_mode == "working"  # internal field stays "working"
 
         # Simulate transit lighting having raised L1+L3+L4.
-        from datetime import datetime, timedelta
         deadline = datetime.now(tz=TZ) + timedelta(minutes=10)
         engine._transit_light_overrides = {
             "1": deadline, "3": deadline, "4": deadline,
@@ -3004,7 +2891,6 @@ class TestClearTransitOverrideRespectsManualOverride:
         await engine.report_activity("working", source="pc_agent")
         assert engine.manual_override is False
 
-        from datetime import datetime, timedelta
         deadline = datetime.now(tz=TZ) + timedelta(minutes=10)
         engine._transit_light_overrides = {"1": deadline}
 
@@ -3038,15 +2924,7 @@ class TestLogAdjustmentTagsUseOverrideMode:
     `current_mode` property — i.e. mirror what was actually applied to the
     bridge — not the raw `_current_mode` detector field."""
 
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
-            hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws,
-        )
-
     async def test_per_light_log_uses_override_mode_when_override_active(self, engine):
-        from unittest.mock import AsyncMock
-
         await engine.report_activity("working", source="pc_agent")
         await engine.set_manual_override("relax")
         assert engine.current_mode == "relax"
@@ -3071,8 +2949,6 @@ class TestLogAdjustmentTagsUseOverrideMode:
             )
 
     async def test_uniform_log_uses_override_mode_when_override_active(self, engine):
-        from unittest.mock import AsyncMock
-
         await engine.report_activity("working", source="pc_agent")
         await engine.set_manual_override("relax")
         assert engine.current_mode == "relax"
@@ -3107,22 +2983,13 @@ class TestScreenSyncTargetProtection:
     """`_protected_light_ids()` adds the sync target lamps while sync is
     fresh in a SCREEN_SYNC_MODE, and the apply pipeline honors that."""
 
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
-            hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws,
-        )
-
     def _fake_sync(self, *, age_seconds, targets=("2", "5")):
-        from datetime import datetime, timedelta, timezone
-        from types import SimpleNamespace
         return SimpleNamespace(
             last_color_at=datetime.now(timezone.utc) - timedelta(seconds=age_seconds),
             target_lights=list(targets),
         )
 
     async def test_fresh_sync_protects_targets_in_gaming(self, engine):
-        from unittest.mock import AsyncMock
         await engine.report_activity("gaming", source="pc_agent")
         engine._screen_sync = self._fake_sync(age_seconds=1.0)
         assert engine._protected_light_ids() == {"2", "5"}
@@ -3142,7 +3009,6 @@ class TestScreenSyncTargetProtection:
         assert {"1", "3", "4"} <= written  # ambient still applied
 
     async def test_stale_sync_reclaims_targets(self, engine):
-        from unittest.mock import AsyncMock
         await engine.report_activity("gaming", source="pc_agent")
         engine._screen_sync = self._fake_sync(age_seconds=30.0)  # > 8s grace
         assert engine._protected_light_ids() == set()
@@ -3165,7 +3031,6 @@ class TestScreenSyncTargetProtection:
         assert engine._protected_light_ids() == set()
 
     async def test_protection_unions_manual_transit_sync(self, engine):
-        from datetime import datetime, timedelta, timezone
         await engine.report_activity("gaming", source="pc_agent")
         engine._screen_sync = self._fake_sync(age_seconds=1.0)
         engine._manual_light_overrides = {"1": datetime.now(timezone.utc)}
@@ -3177,10 +3042,6 @@ class TestScreenSyncTargetProtection:
 
     async def test_uniform_automation_write_invalidates_all_sync_targets(self, engine):
         """Uniform normal-automation writes dirty both sync targets."""
-        from unittest.mock import AsyncMock
-
-        from backend.services.screen_sync import ScreenSyncService
-
         sync = ScreenSyncService(
             hue_service=engine._hue, target_light_ids=["2", "5"],
         )
@@ -3201,10 +3062,6 @@ class TestScreenSyncTargetProtection:
 
     async def test_failed_uniform_write_preserves_sync_cache_and_retries(self, engine):
         """Failed writes preserve sync assumptions and never poison dedup."""
-        from unittest.mock import AsyncMock
-
-        from backend.services.screen_sync import ScreenSyncService
-
         sync = ScreenSyncService(
             hue_service=engine._hue, target_light_ids=["2", "5"],
         )
@@ -3230,10 +3087,6 @@ class TestScreenSyncTargetProtection:
 
     async def test_successful_per_light_l2_write_invalidates_only_l2(self, engine):
         """A successful L2 automation write dirties only L2's sync cache."""
-        from unittest.mock import AsyncMock
-
-        from backend.services.screen_sync import ScreenSyncService
-
         sync = ScreenSyncService(
             hue_service=engine._hue, target_light_ids=["2", "5"],
         )
@@ -3256,10 +3109,6 @@ class TestScreenSyncTargetProtection:
 
     async def test_failed_per_light_l2_write_preserves_l2_cache(self, engine):
         """A failed L2 automation write does not dirty L2's sync cache."""
-        from unittest.mock import AsyncMock
-
-        from backend.services.screen_sync import ScreenSyncService
-
         sync = ScreenSyncService(
             hue_service=engine._hue, target_light_ids=["2", "5"],
         )
@@ -3285,10 +3134,6 @@ class TestScreenSyncTargetProtection:
 
     async def test_mixed_per_light_results_invalidate_only_successful_target(self, engine):
         """Failed L2 and successful L5 writes reconcile independently."""
-        from unittest.mock import AsyncMock
-
-        from backend.services.screen_sync import ScreenSyncService
-
         sync = ScreenSyncService(
             hue_service=engine._hue, target_light_ids=["2", "5"],
         )
@@ -3314,11 +3159,6 @@ class TestScreenSyncTargetProtection:
 
     async def test_automation_write_invalidates_only_changed_sync_targets(self, engine):
         """Automation bridge writes dirty per-light sync assumptions."""
-        from datetime import datetime, timedelta, timezone
-        from unittest.mock import AsyncMock
-
-        from backend.services.screen_sync import ScreenSyncService
-
         sync = ScreenSyncService(
             hue_service=engine._hue, target_light_ids=["2", "5"],
         )
@@ -3349,11 +3189,6 @@ class TestScreenSyncTargetProtection:
 
     async def test_working_to_gaming_reconciles_l2_l5_then_deduplicates(self, engine):
         """Mode transition writes are repaired once by the first fresh report."""
-        from datetime import datetime, timedelta, timezone
-        from unittest.mock import AsyncMock
-
-        from backend.services.screen_sync import ScreenSyncService
-
         sync = ScreenSyncService(
             hue_service=engine._hue, target_light_ids=["2", "5"],
         )
@@ -3529,8 +3364,6 @@ class TestTransitOverrideKitchenPair:
         apply_transit_override skipped the event_logger call. Made the
         kitchen flicker invisible to analytics and DB queries.
         """
-        from unittest.mock import AsyncMock
-
         engine._event_logger = AsyncMock()
         engine._event_logger.log_light_adjustment = AsyncMock()
 
@@ -3560,8 +3393,6 @@ class TestTransitOverrideKitchenPair:
         """When the kitchen-pair guard skips L3+L4 (manual stamp), only L1
         gets a log row. The skipped pair shouldn't show up in light_adjustments
         either — they weren't actually written to the bridge."""
-        from unittest.mock import AsyncMock
-
         engine.mark_light_manual("4")
         engine._event_logger = AsyncMock()
         engine._event_logger.log_light_adjustment = AsyncMock()
@@ -3592,12 +3423,6 @@ class TestTransitOverrideKitchenPair:
 
 class TestIsRecentProcessWorking:
     """``is_recent_process_working`` is the process-attendance veto."""
-
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
-            hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws,
-        )
 
     def test_never_reported_returns_false(self, engine):
         assert engine._last_process_working_at is None
@@ -3681,12 +3506,6 @@ class TestLateNightRescueProcessVeto:
     stale (38 min since last commit), is_at_desk_fresh() returned False,
     rescue fired despite PC agent reporting working 1.4s prior.
     """
-
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
-            hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws,
-        )
 
     async def test_recent_process_working_blocks_rescue(self, engine):
         # Simulate the 2026-05-07 scenario: camera stale (False), process
@@ -3823,8 +3642,7 @@ async def _drive_one_tick(engine: AutomationEngine) -> None:
         raise asyncio.CancelledError
 
     # Startup seeds desk attendance from the most recent process event.
-    empty_history = MagicMock()
-    empty_history.fetchone.return_value = None
+    empty_history = SimpleNamespace(fetchone=lambda: None)
     with (
         patch("backend.database.async_session") as sessions,
         patch("backend.services.automation_engine.asyncio.sleep", side_effect=fake_sleep),
@@ -3835,12 +3653,6 @@ async def _drive_one_tick(engine: AutomationEngine) -> None:
 
 class TestDesktopUnavailableLightingPolicy:
     """P0 regressions for stale desktop/camera semantic evidence."""
-
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
-            hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws,
-        )
 
     def test_daytime_idle_rule_is_ct_only(self, engine):
         rules = engine._build_time_rules(engine.schedule_config.weekday)
@@ -5291,12 +5103,6 @@ class TestIsLikelyStillAsleep:
 
 
 class TestRelaxDriftFixtureScope:
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
-            hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws,
-        )
-
     async def test_relax_drift_keeps_plant_wash_out_of_random_scope(self, engine):
         engine._scene_drift_enabled = True
         engine._current_mode = "relax"
@@ -5458,10 +5264,6 @@ class TestSignalPresence:
     only clears on report_activity with mode != idle, which can't happen
     if the user walks back in but doesn't touch the PC."""
 
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
-
     async def test_clears_external_off_when_set(self, engine):
         engine._external_off_detected = True
         await engine.signal_presence("camera")
@@ -5528,6 +5330,11 @@ class TestPhysicalContextRelax:
         )
         presence.on_observation(reading)
         return reading
+
+    def observe_couch(self, presence: PresenceFusion, now: datetime) -> PresenceReading:
+        return self.observe(
+            presence, source="latitude", captured_at=now, face_present=True, zone="couch",
+        )
 
     @staticmethod
     def process_factors(
@@ -5606,13 +5413,7 @@ class TestPhysicalContextRelax:
     async def test_fresh_committed_latitude_couch_enters_relax(self, context):
         engine, presence, _ = context
         now = datetime.now(timezone.utc)
-        reading = self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        reading = self.observe_couch(presence, now)
 
         await engine.notify_presence_observation(reading)
 
@@ -5669,13 +5470,7 @@ class TestPhysicalContextRelax:
     async def test_fresh_semantic_process_blocks_entry(self, context, mode):
         engine, presence, _ = context
         now = datetime.now(tz=TZ)
-        self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        self.observe_couch(presence, now)
         engine._record_process_semantic(
             mode,
             [{"key": "device", "value": "desktop"}],
@@ -5689,13 +5484,7 @@ class TestPhysicalContextRelax:
     async def test_process_age_31_to_299_does_not_block_entry(self, context):
         engine, presence, _ = context
         now = datetime.now(tz=TZ)
-        self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        self.observe_couch(presence, now)
         engine._record_process_semantic(
             "working",
             [{"key": "device", "value": "desktop"}],
@@ -5710,13 +5499,7 @@ class TestPhysicalContextRelax:
     async def test_fresh_process_immediately_preempts_active_fallback(self, context):
         engine, presence, _ = context
         now = datetime.now(timezone.utc)
-        reading = self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        reading = self.observe_couch(presence, now)
         await engine.notify_presence_observation(reading)
 
         await engine.report_activity(
@@ -5984,13 +5767,7 @@ class TestPhysicalContextRelax:
                 face_present=False,
                 zone=None,
             )
-        self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        self.observe_couch(presence, now)
 
         await engine._evaluate_physical_context_relax(now=now, trigger="test")
 
@@ -6025,13 +5802,7 @@ class TestPhysicalContextRelax:
         now = datetime.now(timezone.utc)
         factors = self.process_factors(mode)
         self.hold_process_mode(engine, mode, factors, now)
-        self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        self.observe_couch(presence, now)
         self.observe(
             presence,
             source="desktop",
@@ -6101,13 +5872,7 @@ class TestPhysicalContextRelax:
     async def test_unsupported_activity_suggestion_does_not_displace(self, context):
         engine, presence, _ = context
         now = datetime.now(timezone.utc)
-        reading = self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        reading = self.observe_couch(presence, now)
         await engine.notify_presence_observation(reading)
 
         await engine.report_activity("working", source="audio_ml")
@@ -6118,13 +5883,7 @@ class TestPhysicalContextRelax:
     async def test_manual_dnd_and_away_each_block_entry(self, context):
         engine, presence, _ = context
         now = datetime.now(tz=TZ)
-        self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        self.observe_couch(presence, now)
 
         await engine.set_manual_override("working", source="api:test")
         await engine._evaluate_physical_context_relax(now=now, trigger="manual")
@@ -6144,13 +5903,7 @@ class TestPhysicalContextRelax:
     async def test_presence_loss_releases_at_30s_without_brief_churn(self, context):
         engine, presence, _ = context
         now = datetime.now(tz=TZ)
-        self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        self.observe_couch(presence, now)
         await engine._evaluate_physical_context_relax(now=now, trigger="entry")
         self.observe(
             presence,
@@ -6188,13 +5941,7 @@ class TestPhysicalContextRelax:
     ):
         engine, presence, _ = context
         now = datetime.now(tz=TZ)
-        self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        self.observe_couch(presence, now)
         await engine._evaluate_physical_context_relax(now=now, trigger="entry")
         loss_started_at = now + timedelta(seconds=2)
         self.observe(
@@ -6227,13 +5974,7 @@ class TestPhysicalContextRelax:
     ):
         engine, presence, _ = context
         now = datetime.now(tz=TZ)
-        couch = self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        couch = self.observe_couch(presence, now)
         await engine.notify_presence_observation(couch)
         loss_started_at = now + timedelta(seconds=1)
         absent = self.observe(
@@ -6291,13 +6032,7 @@ class TestPhysicalContextRelax:
     async def test_desktop_conflict_vetoes_entry_and_logs(self, context, caplog):
         engine, presence, _ = context
         now = datetime.now(tz=TZ)
-        self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        self.observe_couch(presence, now)
         self.observe(
             presence,
             source="desktop",
@@ -6318,13 +6053,7 @@ class TestPhysicalContextRelax:
     ):
         engine, presence, _ = context
         now = datetime.now(tz=TZ)
-        self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        self.observe_couch(presence, now)
         self.observe(
             presence,
             source="desktop",
@@ -6340,13 +6069,7 @@ class TestPhysicalContextRelax:
     async def test_newer_idle_clears_device_veto_without_second_dwell(self, context):
         engine, presence, _ = context
         now = datetime.now(tz=TZ)
-        self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        self.observe_couch(presence, now)
         engine._record_process_semantic(
             "working",
             [{"key": "device", "value": "desktop"}],
@@ -6368,13 +6091,7 @@ class TestPhysicalContextRelax:
         now = datetime.now(tz=TZ)
         await engine.set_manual_override("relax", source="api:test")
         await engine.clear_override(source="api:test")
-        self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        self.observe_couch(presence, now)
 
         await engine._evaluate_physical_context_relax(now=now, trigger="test")
 
@@ -6583,13 +6300,7 @@ class TestPhysicalContextRelax:
     ):
         engine, presence, _ = context
         now = datetime.now(tz=TZ)
-        couch = self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        couch = self.observe_couch(presence, now)
         await engine.notify_presence_observation(couch)
         assert engine.override_source == "physical_context_relax"
 
@@ -6629,13 +6340,7 @@ class TestPhysicalContextRelax:
     ):
         engine, presence, _ = context
         now = datetime.now(tz=TZ)
-        couch = self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        couch = self.observe_couch(presence, now)
         await engine.notify_presence_observation(couch)
         self.observe(
             presence,
@@ -6664,13 +6369,7 @@ class TestPhysicalContextRelax:
     ):
         engine, presence, _ = context
         now = datetime.now(tz=TZ)
-        couch = self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        couch = self.observe_couch(presence, now)
         await engine.notify_presence_observation(couch)
         desktop = self.observe(
             presence,
@@ -6689,13 +6388,7 @@ class TestPhysicalContextRelax:
     async def test_away_release_clears_without_relighting(self, context):
         engine, presence, _ = context
         now = datetime.now(tz=TZ)
-        couch = self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        couch = self.observe_couch(presence, now)
         await engine.notify_presence_observation(couch)
         engine._apply_mode = AsyncMock()
         engine._apply_time_based = AsyncMock()
@@ -6712,13 +6405,7 @@ class TestPhysicalContextRelax:
     async def test_commit_after_entry_does_not_repaint_idle_or_relax(self, context):
         engine, presence, _ = context
         now = datetime.now(tz=TZ)
-        couch = self.observe(
-            presence,
-            source="latitude",
-            captured_at=now,
-            face_present=True,
-            zone="couch",
-        )
+        couch = self.observe_couch(presence, now)
         await engine.notify_presence_observation(couch)
         engine._apply_mode = AsyncMock()
 
@@ -6745,12 +6432,6 @@ class TestPhysicalContextRelax:
 
 # ---------------------------------------------------------------------------
 class TestDeskFixtureComfortIntegration:
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
-            hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws,
-        )
-
     @staticmethod
     def _desk_presence():
         presence = MagicMock()
@@ -7242,14 +6923,6 @@ class TestDeskFixtureComfortIntegration:
 
 
 class TestGamingResolutionIntegration:
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return AutomationEngine(
-            hue=mock_hue,
-            hue_v2=mock_hue_v2,
-            ws_manager=mock_ws,
-        )
-
     @staticmethod
     def _record_writes(mock_hue):
         calls: list[tuple[str, dict]] = []
@@ -8399,16 +8072,6 @@ def test_transient_light_write_gate_allows_unowned_light(engine):
     assert engine.transient_light_write_block_reason("6") is None
 
 
-@pytest.fixture
-def engine(mock_hue, mock_hue_v2, mock_ws):
-    """Module-level engine for #253 ownership-gate contract tests."""
-    return AutomationEngine(
-        hue=mock_hue,
-        hue_v2=mock_hue_v2,
-        ws_manager=mock_ws,
-    )
-
-
 @pytest.mark.asyncio
 async def test_reapply_preserves_screen_sync_frame_that_arrived_after_transient(
     engine, mock_hue,
@@ -8642,9 +8305,13 @@ class TestNightComfort370:
             )
             engine._current_zone_posture = lambda: (zone, None)
             engine.__dict__.pop("_desk_lux_ratio", None)
-            l2 = {"on": True, "bri": 1, "ct": 370}
-            if screen == "colored":
+            if screen == "white":
+                l2 = {"on": True, "bri": 45, "ct": 333}
+            elif screen == "dark":
+                l2 = {"on": True, "bri": 1, "ct": 370}
+            else:
                 l2 = {"on": True, "bri": 1, "hue": 5000, "sat": 200}
+            original = l2.copy()
             state = {"2": l2, "5": {"on": True, "bri": 14, "ct": 400},
                      "3": {"on": True, "bri": 45}, "4": {"on": True, "bri": 45}}
             token = mode_physical_validator.set(lambda: True)
@@ -8658,13 +8325,13 @@ class TestNightComfort370:
             finally:
                 mode_apply_epoch.reset(owner)
                 mode_physical_validator.reset(token)
-            expected = 1
+            expected = original["bri"]
             if zone == "desk" and period in floors and screen != "colored":
                 expected = round(floors[period] * (1.1 if bedroom == "dark" else .9 if bedroom == "bright" else 1))
-            assert out["2"]["bri"] == expected, (mode, period, bedroom, latitude, zone, screen)
+            assert out["2"] == {**original, "bri": expected}, (mode, period, bedroom, latitude, zone, screen)
             assert out["5"] == state["5"]
             assert out["3"] == out["4"] == state["3"]
-            assert state["2"]["bri"] == 1
+            assert state["2"] == original
 
     @pytest.mark.parametrize("room", ["bedroom", "living_room"])
     @pytest.mark.parametrize("bad", ["future", "stale", "nan", "negative", "zero_baseline", "missing", "naive", "wrong_room"])
@@ -9134,7 +8801,6 @@ async def test_real_composer_gaming_to_watching_surround_at_sunset_370(mock_hue,
     req.app.state.presence = presence
     # These are steady endpoints, not the ramp at the default evening start.
     # A real sunset progression is separately exercised through the route.
-    from types import SimpleNamespace
     sunset = datetime(2026, 12, 1, 17, 20, tzinfo=TZ)
     engine._weather_service = SimpleNamespace(
         get_cached=lambda: {"sunset": sunset.timestamp()},

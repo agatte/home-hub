@@ -473,33 +473,26 @@ class TestComputeAccuracy:
         assert result["accuracy"] == pytest.approx(0.75)
 
 
+@pytest.fixture
+async def two_fusion_decisions(ml_db):
+    """Process agrees twice, while camera evidence is excluded from both mode reports."""
+    timestamp = datetime.now(timezone.utc) - timedelta(hours=1)
+    async with ml_db() as session:
+        for mode, camera, confidence in [("working", "working", 0.9), ("gaming", "relax", 0.8)]:
+            session.add(MLDecision(
+                timestamp=timestamp, predicted_mode=mode, actual_mode=mode,
+                confidence=confidence, decision_source="fusion", applied=True,
+                factors={"signal_details": {
+                    "process": {"mode": mode, "stale": False},
+                    "camera": {"mode": camera, "stale": False},
+                }},
+            ))
+        await session.commit()
+
+
 @pytest.mark.asyncio
 class TestComputeAccuracyBySource:
-    async def test_per_signal_breakdown(self, logger, ml_db):
-        now = datetime.now(timezone.utc)
-        # Two fusion rows: process voted right both times, camera voted
-        # right once and wrong once.
-        async with ml_db() as session:
-            session.add(MLDecision(
-                timestamp=now - timedelta(hours=1),
-                predicted_mode="working", actual_mode="working",
-                confidence=0.9, decision_source="fusion", applied=True,
-                factors={"signal_details": {
-                    "process": {"mode": "working", "stale": False},
-                    "camera": {"mode": "working", "stale": False},
-                }},
-            ))
-            session.add(MLDecision(
-                timestamp=now - timedelta(hours=1),
-                predicted_mode="gaming", actual_mode="gaming",
-                confidence=0.8, decision_source="fusion", applied=True,
-                factors={"signal_details": {
-                    "process": {"mode": "gaming", "stale": False},
-                    "camera": {"mode": "relax", "stale": False},
-                }},
-            ))
-            await session.commit()
-
+    async def test_per_signal_breakdown(self, logger, two_fusion_decisions):
         result = await logger.compute_accuracy_by_source(days=14)
         assert result["process"] == pytest.approx(1.0)
         assert "camera" not in result
@@ -681,30 +674,7 @@ class TestFusionHistory:
 class TestComputePerSourceMetrics:
     """Richer view of per-source accuracy with sample + correct counts."""
 
-    async def test_returns_accuracy_samples_correct(self, logger, ml_db):
-        now = datetime.now(timezone.utc)
-        async with ml_db() as session:
-            # 2 fusion rows. process: 2/2 correct. camera: 1/2 correct.
-            session.add(MLDecision(
-                timestamp=now - timedelta(hours=1),
-                predicted_mode="working", actual_mode="working",
-                confidence=0.9, decision_source="fusion", applied=True,
-                factors={"signal_details": {
-                    "process": {"mode": "working", "stale": False},
-                    "camera": {"mode": "working", "stale": False},
-                }},
-            ))
-            session.add(MLDecision(
-                timestamp=now - timedelta(hours=1),
-                predicted_mode="gaming", actual_mode="gaming",
-                confidence=0.8, decision_source="fusion", applied=True,
-                factors={"signal_details": {
-                    "process": {"mode": "gaming", "stale": False},
-                    "camera": {"mode": "relax", "stale": False},
-                }},
-            ))
-            await session.commit()
-
+    async def test_returns_accuracy_samples_correct(self, logger, two_fusion_decisions):
         rich = await logger.compute_per_source_metrics(days=14)
         assert rich["process"] == {
             "accuracy": pytest.approx(1.0),

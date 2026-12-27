@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 import pytest
 
 from backend.services.music_discovery import MusicDiscoveryService
@@ -191,21 +189,40 @@ async def test_explicit_calming_ranks_verified_mood_tags_above_rock_adjacency():
     )
 
 
+class TrackMoodTags:
+    enabled = True
+
+    def __init__(self, tags):
+        self.tags = tags
+        self.calls = []
+
+    async def get_semantic_tags(self, artist_name, *, track_name=None, limit=20):
+        self.calls.append((artist_name, track_name))
+        if track_name is None:
+            return [{"name": "calm"}]
+        value = self.tags.get(track_name, [])
+        if isinstance(value, Exception):
+            raise value
+        return [{"name": tag} for tag in value]
+
+
 @pytest.mark.asyncio
-async def test_explicit_calming_preserves_baseline_when_semantic_provider_fails():
+@pytest.mark.parametrize("tags", [[], RuntimeError("semantic provider offline")], ids=["empty", "offline"])
+async def test_explicit_calming_requires_track_evidence(tags):
+    provider = TrackMoodTags({"Representative Track": tags})
     candidates = [_candidate("Hard Rock", 0.98), _candidate("Gentle", 0.77)]
     baseline = MusicDiscoveryService(
         source=FakeDiscoverySource(candidates),
         taste_provider=EmptyTasteProvider(),
     )
-    outage = MusicDiscoveryService(
+    filtered = MusicDiscoveryService(
         source=FakeDiscoverySource(candidates),
         taste_provider=EmptyTasteProvider(),
-        semantic_analyzer=FakeSemanticAnalyzer(fail=True),
+        semantic_analyzer=LastFmSemanticAnalyzer(provider),
     )
 
     expected = await baseline.preview("working", policy="gentle")
-    actual = await outage.preview(
+    actual = await filtered.preview(
         "working", policy="gentle", intent="calming", explicit_user_intent=True,
     )
 
@@ -213,56 +230,23 @@ async def test_explicit_calming_preserves_baseline_when_semantic_provider_fails(
     assert actual.clusters == ()
     assert actual.status == "no_candidates"
 
-
-class EmptyMoodTagSource:
-    enabled = True
-
-    async def get_semantic_tags(self, artist_name, *, track_name=None, limit=20):
-        return []
-
-
-@pytest.mark.asyncio
-async def test_explicit_calming_preserves_baseline_when_tags_have_no_evidence():
-    candidates = [_candidate("Hard Rock", 0.98), _candidate("Gentle", 0.77)]
-    baseline = MusicDiscoveryService(
-        source=FakeDiscoverySource(candidates),
-        taste_provider=EmptyTasteProvider(),
-    )
-    empty_tags = MusicDiscoveryService(
-        source=FakeDiscoverySource(candidates),
-        taste_provider=EmptyTasteProvider(),
-        semantic_analyzer=LastFmSemanticAnalyzer(EmptyMoodTagSource()),
-    )
-
-    expected = await baseline.preview("working", policy="gentle")
-    actual = await empty_tags.preview(
-        "working", policy="gentle", intent="calming", explicit_user_intent=True,
-    )
-
-    assert len(expected.clusters) == 2
-    assert actual.clusters == ()
-    assert actual.status == "no_candidates"
-
-
-class AcousticOnlySource:
-    enabled = True
-
-    async def get_semantic_tags(self, artist_name, *, track_name=None, limit=20):
-        return [{"name": "acoustic"}] if not track_name else []
+    assert provider.calls == [("Hard Rock", "Representative Track"), ("Gentle", "Representative Track")]
 
 
 @pytest.mark.asyncio
 async def test_explicit_calm_does_not_accept_acoustic_tag_alone():
+    provider = TrackMoodTags({"Representative Track": ["acoustic"]})
     service = MusicDiscoveryService(
         source=FakeDiscoverySource([_candidate("Loud Acoustic Artist")]),
         taste_provider=EmptyTasteProvider(),
-        semantic_analyzer=LastFmSemanticAnalyzer(AcousticOnlySource()),
+        semantic_analyzer=LastFmSemanticAnalyzer(provider),
     )
     actual = await service.preview(
         "relax", intent="calming", explicit_user_intent=True,
     )
     assert actual.status == "no_candidates"
     assert actual.clusters == ()
+    assert provider.calls == [("Loud Acoustic Artist", "Representative Track")]
 
 
 class MoodAwareDiscoverySource(FakeDiscoverySource):
@@ -456,23 +440,6 @@ async def test_recommendation_service_semantic_tags_are_cached(monkeypatch):
     assert track == first
 
 
-class TrackMoodTags:
-    enabled = True
-
-    def __init__(self, tags):
-        self.tags = tags
-        self.calls = []
-
-    async def get_semantic_tags(self, artist_name, *, track_name=None, limit=20):
-        self.calls.append((artist_name, track_name))
-        if track_name is None:
-            return [{"name": "calm"}]
-        value = self.tags.get(track_name, [])
-        if isinstance(value, Exception):
-            raise value
-        return [{"name": tag} for tag in value]
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tags", [
     [], ["energetic"], ["calm", "dance"], ["not calm"], ["soft rock"],
@@ -595,7 +562,7 @@ async def test_calm_quota_counts_only_catalog_and_taste_accepted_tracks(invalid)
     class Snapshot:
         def classify_candidate(self, item, *, mode):
             match = _empty_match()
-            if item.title == "Excluded":
+            if invalid == "rejected" and item.title == "Excluded":
                 return replace(match, classification="rejected")
             return match
 

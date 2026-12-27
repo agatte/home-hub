@@ -1,6 +1,5 @@
 """Pure/service authority races; fake Hue only, no application configuration."""
 import asyncio
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -15,25 +14,7 @@ from backend.services.engine_state import EngineState
 from backend.services.light_override_manager import LightOverrideManager
 from backend.services.light_applicator import LightApplicator
 from backend.services.hue_service import HueService
-
-
-@asynccontextmanager
-async def independent_blocker(boundary):
-    """Queue producers from a task that never inherits the lock owner's context."""
-    entered, release = asyncio.Event(), asyncio.Event()
-
-    async def block():
-        async with boundary.serialized():
-            entered.set()
-            await release.wait()
-
-    task = asyncio.create_task(block())
-    await entered.wait()
-    try:
-        yield
-    finally:
-        release.set()
-        await task
+from tests.support.lighting import independent_blocker
 
 
 class Hue:
