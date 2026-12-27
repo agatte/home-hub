@@ -2913,28 +2913,43 @@ CAMERA_SPAWN_WATCHDOG_SECONDS = 30.0
 CAMERA_WEDGE_RESTART_COOLDOWN_SECONDS = 3600.0
 
 
+# The dashboard, watchdog and remediator share one physical camera.
+_camera_lifecycle = asyncio.Lock()
+
+
+async def set_camera_preference(app: "FastAPI", enabled: bool) -> dict:
+    """Keep the saved preference, live service and recovery attempts in order."""
+    from backend.api.routes.routines import save_setting
+
+    async with _camera_lifecycle:
+        await save_setting("camera_enabled", {"enabled": enabled})
+        app.state.latitude_camera_configured = enabled
+        return await _replace_camera(app, reason="api_toggle", enabled=enabled)
+
+
+def _camera_recovery_paused(app: "FastAPI") -> bool:
+    return (
+        getattr(app.state, "latitude_camera_configured", None) is False
+        or getattr(getattr(app.state, "automation", None), "current_mode", None) == "sleeping"
+    )
+
+
 async def spawn_camera_service(app: "FastAPI", *, reason: str) -> dict:
-    """Spawn a fresh CameraService on ``app.state``, replacing any stale
-    instance.
+    """Recover a failed camera only if it is still configured to run."""
+    async with _camera_lifecycle:
+        if _camera_recovery_paused(app):
+            return {"status": "error", "detail": "Camera disabled or paused"}
+        return await _replace_camera(app, reason=reason, enabled=True)
 
-    Shared by ``POST /api/camera/enable`` and ``camera_watchdog_loop``.
-    Releases the V4L2 handle held by a half-dead predecessor before
-    instantiating the replacement, so a stuck ``/dev/video0`` doesn't
-    keep failing acquisitions forever. The return shape matches the
-    route's response contract so the toggle handler can pass it through.
 
-    Wiring mirrors ``bootstrap.py``'s camera-startup block — keep these
-    in sync (subscribers: automation engine, event_logger, ambient_sound,
-    presence fusion, mode-change dispatch).
-
-    Args:
-        app: The FastAPI app whose ``app.state`` holds the wiring.
-        reason: Short tag for logs/notifications (``"api_toggle"``,
-            ``"watchdog_stale_heartbeat"``, ``"watchdog_dead_service"``).
-    """
+async def _replace_camera(app: "FastAPI", *, reason: str, enabled: bool) -> dict:
+    """Retire the previous subscriptions before closing or replacing the camera."""
     automation = app.state.automation
     presence = getattr(app.state, "presence", None)
 
+    emotion = getattr(app.state, "emotion_service", None)
+    if emotion is not None:
+        await emotion.replace_camera(None)
     stale = getattr(app.state, "camera_service", None)
     if stale is not None:
         logger.info(
@@ -2952,11 +2967,16 @@ async def spawn_camera_service(app: "FastAPI", *, reason: str) -> dict:
         try:
             await stale.close()
         except Exception:
-            logger.exception("Previous camera close() raised — continuing")
+            logger.exception("Previous camera shutdown unconfirmed")
+            return {"status": "error", "detail": "Could not confirm camera shutdown"}
         if presence is not None:
             presence.invalidate_source("latitude")
             automation.notify_presence_source_invalidated("latitude")
         app.state.camera_service = None
+        automation.set_camera_service(None)
+
+    if not enabled:
+        return {"status": "ok", "detail": "Camera disabled"}
 
     ws_manager = app.state.ws_manager
     ml_logger = getattr(app.state, "ml_logger", None)
@@ -2969,7 +2989,28 @@ async def spawn_camera_service(app: "FastAPI", *, reason: str) -> dict:
     if source_trust is not None:
         camera.set_source_trust_registry(source_trust)
 
-    await camera.start()
+    registered = False
+    try:
+        await camera.start()
+        if camera.enabled:
+            # start() just removed its temporary Sleep listener. Restore
+            # coverage before waiting on the emotion preferences lock.
+            automation.register_on_mode_change(camera.on_mode_change)
+            registered = True
+            automation.set_camera_service(camera)
+            if emotion is not None:
+                await emotion.replace_camera(camera)
+    except (Exception, asyncio.CancelledError):
+        if registered:
+            automation.deregister_on_mode_change(camera.on_mode_change)
+            automation.set_camera_service(None)
+        # Never hold the capture open while waiting to detach a subscriber.
+        try:
+            await camera.close()
+        finally:
+            if registered and emotion is not None:
+                await emotion.replace_camera(None)
+        raise
 
     if not camera.enabled:
         try:
@@ -2982,8 +3023,6 @@ async def spawn_camera_service(app: "FastAPI", *, reason: str) -> dict:
         }
 
     app.state.camera_service = camera
-    automation.register_on_mode_change(camera.on_mode_change)
-    automation.set_camera_service(camera)
     # Re-wire the rest of the subscriber set so a respawn restores all
     # context (zone enrichment on activity_events rows, presence-aware
     # ambient volume policy) — not just the mode-change dispatch.
@@ -3042,6 +3081,8 @@ async def _escalate_camera_wedge_restart(app: "FastAPI", detail: str) -> bool:
     """
     from backend.api.routes.routines import load_setting, save_setting
 
+    if _camera_recovery_paused(app):
+        return False
     now = datetime.now(timezone.utc)
     try:
         stamp = await load_setting("camera_wedge_last_restart")
@@ -3059,12 +3100,8 @@ async def _escalate_camera_wedge_restart(app: "FastAPI", detail: str) -> bool:
     except Exception:
         logger.exception("Camera wedge cooldown check failed — proceeding with restart")
 
-    try:
-        await save_setting(
-            "camera_wedge_last_restart", {"at": now.isoformat(), "detail": detail}
-        )
-    except Exception:
-        logger.exception("Failed to persist camera wedge restart stamp — continuing")
+    if _camera_recovery_paused(app):
+        return False
 
     logger.critical(
         "Camera wedge unrecoverable in-process after %d respawns (%s) — restarting "
@@ -3088,6 +3125,18 @@ async def _escalate_camera_wedge_restart(app: "FastAPI", detail: str) -> bool:
 
     # Let the WS frame + logs flush before we go down.
     await asyncio.sleep(1.0)
+    if _camera_recovery_paused(app):
+        return False
+
+    try:
+        await save_setting(
+            "camera_wedge_last_restart", {"at": now.isoformat(), "detail": detail}
+        )
+    except Exception:
+        logger.exception("Failed to persist camera wedge restart stamp — continuing")
+
+    if _camera_recovery_paused(app):
+        return False
 
     # SIGTERM lets the lifespan shutdown run cleanly; systemd Restart=always
     # brings the unit back. os._exit is the hard backstop only if the signal
@@ -3148,25 +3197,12 @@ async def camera_watchdog_loop(app: "FastAPI") -> None:
             await asyncio.sleep(CAMERA_WATCHDOG_INTERVAL_SECONDS)
 
             setting = await load_setting("camera_enabled")
-            if not setting or not setting.get("enabled", False):
+            if not setting or not setting.get("enabled", False) or _camera_recovery_paused(app):
+                consecutive_respawn_failures = 0
                 continue
 
-            # Sleeping-mode privacy gate. The whole point of sleeping
-            # mode is that the camera is off — LED dark, no captures.
-            # The watchdog must NEVER respawn the service during this
-            # window, even if the service is dead / None / heartbeat
-            # stale, because doing so turns the LED on while the user
-            # is asleep. This check intentionally fires BEFORE the
-            # three respawn triggers (was previously only the
-            # _paused-on-existing-service case that skipped). Recovery
-            # for a service that died during sleep happens naturally:
-            # on_mode_change leaving sleeping does the right thing if
-            # the service is still live, and the next watchdog tick
-            # after waking respawns it if it isn't.
-            automation = getattr(app.state, "automation", None)
-            if automation is not None and automation.current_mode == "sleeping":
-                continue
-
+            # A sleeping camera can be intentionally absent. Never let
+            # recovery light its LED until the current mode allows it.
             service = getattr(app.state, "camera_service", None)
             heartbeats = getattr(app.state, "heartbeats", None)
 
@@ -3222,6 +3258,10 @@ async def camera_watchdog_loop(app: "FastAPI") -> None:
                     "Camera watchdog: spawn raised — counting as failed respawn"
                 )
 
+            # The watchdog may have waited behind a dashboard opt-out.
+            if _camera_recovery_paused(app):
+                consecutive_respawn_failures = 0
+                continue
             respawn_ok = result.get("status") == "ok"
             if respawn_ok:
                 consecutive_respawn_failures = 0
@@ -3259,7 +3299,8 @@ async def camera_watchdog_loop(app: "FastAPI") -> None:
                 # process is going down; on a cooldown-blocked one we re-arm the
                 # in-process attempts rather than re-logging the block every tick.
                 consecutive_respawn_failures = 0
-                await _escalate_camera_wedge_restart(app, escalation_detail)
+                if not _camera_recovery_paused(app):
+                    await _escalate_camera_wedge_restart(app, escalation_detail)
 
         except asyncio.CancelledError:
             logger.info("Camera watchdog stopped")

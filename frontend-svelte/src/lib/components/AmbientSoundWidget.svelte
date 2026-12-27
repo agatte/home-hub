@@ -2,8 +2,6 @@
   import { ambient } from '$lib/stores/ambient.js'
   import { apiPost } from '$lib/api.js'
 
-  let volumeTimeout
-
   async function togglePlay() {
     if ($ambient.playing) {
       await apiPost('/api/ambient/pause')
@@ -20,24 +18,12 @@
     }
   }
 
-  function onVolumeInput(e) {
-    const vol = parseInt(e.target.value, 10) / 100
-    // Optimistic local update for smooth slider feel
-    ambient.update(s => ({ ...s, volume: vol }))
-    // Debounce the API call
-    clearTimeout(volumeTimeout)
-    volumeTimeout = setTimeout(() => {
-      apiPost('/api/ambient/volume', { volume: vol })
-    }, 150)
-  }
-
   async function toggleWeather() {
     await apiPost('/api/ambient/config', {
       weather_reactive: !$ambient.weather_reactive,
     })
   }
 
-  $: volumePercent = Math.round(($ambient.volume || 0) * 100)
   $: hasSounds = $ambient.available_sounds && $ambient.available_sounds.length > 0
   // Active sound is a live internet-radio stream (vs a looping file)?
   $: activeIsStream = !!$ambient.sound && ($ambient.available_sounds || [])
@@ -86,19 +72,7 @@
         {/each}
       </select>
 
-      <div class="ambient-volume">
-        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          {#if volumePercent === 0}
-            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-            <line x1="23" y1="9" x2="17" y2="15" /><line x1="17" y1="9" x2="23" y2="15" />
-          {:else}
-            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-            <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-          {/if}
-        </svg>
-        <input type="range" min="0" max="100" value={volumePercent} on:input={onVolumeInput} class="ambient-slider" aria-label="Ambient volume" />
-        <span class="ambient-vol-label">{volumePercent}</span>
-      </div>
+      <a class="ambient-settings" href="/quiet-atlas/settings?section=audio">Sonos volume settings</a>
     </div>
 
     <button class="ambient-weather-toggle" class:active={$ambient.weather_reactive} on:click={toggleWeather}>
@@ -219,48 +193,10 @@
     color: #fff;
   }
 
-  .ambient-volume {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--text-muted);
-  }
-
-  .ambient-slider {
-    flex: 1;
-    height: 4px;
-    -webkit-appearance: none;
-    appearance: none;
-    background: rgba(255, 255, 255, 0.12);
-    border-radius: 2px;
-    outline: none;
-    cursor: pointer;
-  }
-
-  .ambient-slider::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: var(--text-primary);
-    cursor: pointer;
-  }
-
-  .ambient-slider::-moz-range-thumb {
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: var(--text-primary);
-    cursor: pointer;
-    border: none;
-  }
-
-  .ambient-vol-label {
-    font-family: var(--font-body);
-    font-size: 11px;
-    color: var(--text-muted);
-    min-width: 20px;
-    text-align: right;
+  .ambient-settings {
+    color: var(--text-primary);
+    font-size: 13px;
+    padding: 8px 0;
   }
 
   .ambient-weather-toggle {
