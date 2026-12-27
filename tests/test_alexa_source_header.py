@@ -88,11 +88,8 @@ async def test_override_route_threads_header_to_set_manual_override():
     from backend.api.routes.automation import set_override
     from backend.api.schemas.automation import ManualOverride
 
-    captured: dict[str, str] = {}
     engine = MagicMock()
-    engine.set_manual_override = AsyncMock(
-        side_effect=lambda mode, source: captured.update({"mode": mode, "source": source})
-    )
+    engine.set_manual_override = AsyncMock(return_value=True)
 
     request = _real_request(headers={"X-Source": "alexa:SetModeIntent"})
     request.scope["app"] = MagicMock()
@@ -101,8 +98,34 @@ async def test_override_route_threads_header_to_set_manual_override():
     # the real app — for these unit tests we wire a noop limiter.
     request.scope["app"].state.limiter = None
 
-    await set_override(ManualOverride(mode="relax"), request)
-    assert captured["source"] == "alexa:SetModeIntent"
+    result = await set_override(ManualOverride(mode="relax"), request)
+    assert result == {"status": "ok", "mode": "relax", "source": "manual"}
+    engine.set_manual_override.assert_awaited_once_with("relax", source="alexa:SetModeIntent")
+
+
+@pytest.mark.asyncio
+async def test_override_does_not_acknowledge_alexa_when_dnd_blocks_it():
+    from fastapi import HTTPException
+
+    from backend.api.routes.automation import set_override
+    from backend.api.schemas.automation import ManualOverride
+    from backend.services.automation_engine import AutomationEngine
+
+    engine = AutomationEngine(MagicMock(connected=False), MagicMock(connected=False), MagicMock())
+    engine.is_dnd_active = MagicMock(return_value=True)
+    engine._persist_override_state = AsyncMock()
+    engine._broadcast_mode = AsyncMock()
+    request = _real_request(headers={"X-Source": "alexa:SetModeIntent"})
+    request.scope["app"] = MagicMock()
+    request.app.state.automation = engine
+    request.app.state.limiter = None
+
+    before = engine.current_mode
+    with pytest.raises(HTTPException) as exc:
+        await set_override(ManualOverride(mode="relax"), request)
+    assert exc.value.status_code == 409
+    assert engine.current_mode == before
+    engine._persist_override_state.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -140,11 +163,8 @@ async def test_override_route_falls_back_to_api_ip():
     from backend.api.routes.automation import set_override
     from backend.api.schemas.automation import ManualOverride
 
-    captured: dict[str, str] = {}
     engine = MagicMock()
-    engine.set_manual_override = AsyncMock(
-        side_effect=lambda mode, source: captured.update({"source": source})
-    )
+    engine.set_manual_override = AsyncMock(return_value=True)
 
     request = _real_request(headers={}, client_host="192.168.1.30")
     request.scope["app"] = MagicMock()
@@ -152,7 +172,7 @@ async def test_override_route_falls_back_to_api_ip():
     request.scope["app"].state.limiter = None
 
     await set_override(ManualOverride(mode="relax"), request)
-    assert captured["source"] == "api:192.168.1.30"
+    engine.set_manual_override.assert_awaited_once_with("relax", source="api:192.168.1.30")
 
 
 @pytest.mark.asyncio

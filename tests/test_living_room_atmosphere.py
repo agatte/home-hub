@@ -378,6 +378,12 @@ def test_authority_loss_falls_back_and_resets_session(reason: str) -> None:
     recovered = _decide(curator, _envelope())
     assert recovered.action == "apply_initial"
     assert curator.current_status()["session"]["started_at"] == clock.now.isoformat()
+    clock.now += timedelta(minutes=21)
+    # The original override is now over 30 minutes old, but the reset is not.
+    assert _decide(curator, _envelope()).action == "hold"
+    assert curator.current_status()["session"]["age_seconds"] == 21 * 60
+    assert _decide(curator, _envelope(), started_at=clock.now).action == "apply_initial"
+    assert curator.current_status()["session"]["age_seconds"] == 0
 
 
 def test_brief_couch_loss_fallback_retains_existing_session() -> None:

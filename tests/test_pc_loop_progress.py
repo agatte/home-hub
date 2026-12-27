@@ -78,9 +78,15 @@ def test_display_outcomes_keep_manual_hold_separate_from_color(monkeypatch):
     assert color.call_count == 1
 
 
+def test_display_without_monitorcontrol_stops_before_starting_workers(monkeypatch):
+    monkeypatch.setattr(display, "_HAS_MC", False)
+    monkeypatch.setattr(display, "detect_monitors", lambda: pytest.fail("unexpected monitor probe"))
+    display.run_agent("http://unused", Mock())
+
+
 def test_display_loop_counts_completed_periodic_work(monkeypatch):
     assert "heartbeat" not in inspect.signature(display.run_agent).parameters
-    monkeypatch.setattr(display, "_HAS_SBC", True)
+    monkeypatch.setattr(display, "_HAS_MC", True)
     monkeypatch.setattr(display, "detect_monitors", lambda: [])
     for name in ("SunProvider", "SharedState", "LuxProvider", "WsListener",
                  "_bootstrap_state", "Reconciler"):

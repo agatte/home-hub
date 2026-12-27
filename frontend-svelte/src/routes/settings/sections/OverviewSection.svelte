@@ -136,11 +136,13 @@
     saving = 'tts'
     actionFeedback = null
     try {
-      await apiPost('/api/sonos/tts', {
+      const result = await apiPost('/api/sonos/tts', {
         text: 'Home Hub is connected and working.',
         volume: 10,
       })
-      actionFeedback = 'TTS sent to Sonos'
+      actionFeedback = result?.status === 'ok'
+        ? 'TTS sent to Sonos'
+        : 'Sonos speech was not confirmed.'
     } catch (e) {
       actionFeedback = e instanceof Error ? `TTS failed: ${e.message}` : 'TTS failed'
     } finally {
@@ -224,12 +226,12 @@
     <p class="diagnostic-note">These tests send real notifications or play audio when you press a test button.</p>
     <SettingGroup>
     <SettingRow label="Test TTS" hint="Plays 'Home Hub is connected and working.' on Sonos at volume 10">
-      <SettingButton variant="ghost" loading={saving === 'tts'} on:click={testTTS}>
+      <SettingButton variant="ghost" disabled={!!saving} loading={saving === 'tts'} on:click={testTTS}>
         {saving === 'tts' ? 'Speaking…' : 'Test TTS'}
       </SettingButton>
     </SettingRow>
     <SettingRow label="Test notification" hint="Fires a synthetic 'suggestion' through WS + ntfy.sh push">
-      <SettingButton variant="ghost" loading={saving === 'notif'} on:click={fireNotification}>
+      <SettingButton variant="ghost" disabled={!!saving} loading={saving === 'notif'} on:click={fireNotification}>
         {saving === 'notif' ? 'Firing…' : 'Fire notification'}
       </SettingButton>
     </SettingRow>

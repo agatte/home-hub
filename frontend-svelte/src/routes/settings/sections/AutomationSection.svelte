@@ -1,69 +1,201 @@
 <script>
-  import { onMount } from 'svelte'
+  import { onMount, onDestroy } from 'svelte'
   import { Sliders, Camera, Brain } from 'lucide-svelte'
   import { camera as cameraStore } from '$lib/stores/camera.js'
-  import { apiGet, apiPut, apiPost } from '$lib/api.js'
+  import { apiGet, apiPost } from '$lib/api.js'
   import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
   import SettingGroup from '$lib/components/settings/SettingGroup.svelte'
   import SettingRow from '$lib/components/settings/SettingRow.svelte'
   import SettingToggle from '$lib/components/settings/SettingToggle.svelte'
   import SettingButton from '$lib/components/settings/SettingButton.svelte'
 
-  /** @type {any} */
+  /** @type {{enabled: boolean, override_timeout_hours: number, gaming_effect: string | null} | null} */
   let autoConfig = null
-  /** @type {{personality_enabled: boolean, desktop_emotion_enabled: boolean, desktop_presence_enabled: boolean} | null} */
+  let savingAuto = ''
+  let autoError = ''
+  const switches = /** @type {const} */ ([
+    {
+      key: 'personality_enabled',
+      label: 'Personality enabled',
+      hint: 'Turning this on can resume Latitude emotion detection, desktop presence and desktop emotion detection according to your saved preferences.',
+    },
+    {
+      key: 'desktop_presence_enabled',
+      label: 'Desktop presence',
+      hint: 'Use the desktop webcam for presence. This leaves emotion detection unchanged.',
+    },
+    {
+      key: 'desktop_emotion_enabled',
+      label: 'Desktop emotion detection',
+      hint: 'Use the desktop webcam for experimental facial estimates. This leaves presence detection unchanged.',
+    },
+  ])
+  /** @typedef {typeof switches[number]['key']} Switch */
+  /** @type {Record<Switch, boolean> | null} */
   let personality = null
   /** @type {any} */
   let calibrateResult = null
   /** @type {string | null} */
   let saving = null
 
-  $: desktopCameraOn = !!(
-    personality?.personality_enabled &&
-    (personality?.desktop_emotion_enabled || personality?.desktop_presence_enabled)
-  )
+  let savingPreference = ''
+  let preferenceError = ''
+  let disposed = false
+  onDestroy(() => { disposed = true })
+
+  /** @param {any} report @returns {Record<Switch, boolean>} */
+  function checkedPreferences(report) {
+    if (!switches.every(({ key }) => typeof report?.[key] === 'boolean')) {
+      throw new Error('Incomplete sensing preferences')
+    }
+    return report
+  }
+
+  async function loadPreferences() {
+    try {
+      personality = checkedPreferences(await apiGet('/api/personality/settings'))
+    } catch {
+      personality = null
+      preferenceError = 'Sensing preferences unavailable. Reload to check them.'
+    }
+  }
 
   onMount(async () => {
-    try { autoConfig = await apiGet('/api/automation/config') } catch {}
-    try { personality = await apiGet('/api/personality/settings') } catch {}
+    void loadCameraStatus()
+    await loadAutoConfig()
+    if (!disposed) await loadPreferences()
   })
 
-  /** @param {Record<string, any>} updates */
+  /** @param {any} report */
+  function checkedAutoConfig(report) {
+    const { enabled, override_timeout_hours, gaming_effect } = report
+    if (typeof enabled !== 'boolean' || !Number.isInteger(override_timeout_hours)
+      || (gaming_effect !== null && typeof gaming_effect !== 'string')) {
+      throw new Error('Incomplete engine settings')
+    }
+    return { enabled, override_timeout_hours, gaming_effect }
+  }
+
+  async function loadAutoConfig() {
+    try {
+      autoConfig = checkedAutoConfig(await apiGet('/api/automation/config?require_live=true', { cache: 'no-store' }))
+    } catch {
+      autoConfig = null
+      autoError = 'Engine settings unavailable. Reload to check them.'
+    }
+  }
+
+  /** @param {{enabled: boolean} | {override_timeout_hours: number}} updates */
   async function saveAutoConfig(updates) {
-    autoConfig = { ...autoConfig, ...updates }
-    saving = 'auto'
-    try { await apiPut('/api/automation/config', autoConfig) } catch {}
-    saving = null
+    if (!autoConfig || savingAuto) return
+    savingAuto = 'enabled' in updates ? 'enabled' : 'timeout'
+    autoError = ''
+    try {
+      const result = await apiPost('/api/automation/config', updates)
+      if (result?.status !== 'ok') throw new Error('Save unconfirmed')
+      const saved = checkedAutoConfig(result.config)
+      if ('enabled' in updates ? saved.enabled !== updates.enabled
+        : saved.override_timeout_hours !== updates.override_timeout_hours) {
+        throw new Error('Change not confirmed')
+      }
+      autoConfig = saved
+    } catch {
+      if (!disposed) {
+        await loadAutoConfig()
+        if (autoConfig) autoError = 'Could not confirm the change. Showing the latest engine settings.'
+      }
+    } finally {
+      savingAuto = ''
+    }
   }
 
-  async function toggleCamera() {
+  // The shared telemetry can include an earlier startup read. Only a fresh
+  // status report can confirm the preference and whether the service is running.
+  /** @type {{ configured: boolean | null, enabled: boolean } | null} */
+  let cameraReport = null
+  let cameraReading = false
+  let cameraRevision = 0
+  let cameraError = ''
+
+  async function loadCameraStatus() {
+    const revision = ++cameraRevision
+    cameraReading = true
+    try {
+      const report = await apiGet('/api/camera/status', { cache: 'no-store' })
+      if (disposed || revision !== cameraRevision) return
+      if (report?.status !== 'ok' || typeof report.enabled !== 'boolean') {
+        throw new Error('Camera status unavailable')
+      }
+      cameraReport = {
+        enabled: report.enabled,
+        configured: typeof report.configured === 'boolean' ? report.configured : null,
+      }
+      $cameraStore = report
+      return cameraReport
+    } catch {
+      if (!disposed && revision === cameraRevision) cameraReport = null
+    } finally {
+      if (revision === cameraRevision) cameraReading = false
+    }
+  }
+
+  function refreshCameraOnReturn() {
+    if (!document.hidden && !saving) void loadCameraStatus()
+  }
+
+  /** @param {boolean} enabled */
+  async function toggleCamera(enabled) {
+    if (saving || cameraReading || !cameraReport) return
+    if (enabled && (cameraReport.configured !== false || cameraReport.enabled)) return
     saving = 'camera'
+    cameraError = ''
+    let accepted = false
     try {
-      const enabled = !$cameraStore?.enabled
-      await apiPost('/api/camera/enable', { enabled })
-      $cameraStore = await apiGet('/api/camera/status')
-    } catch {}
+      const result = await apiPost('/api/camera/enable', { enabled })
+      accepted = result?.status === 'ok'
+    } catch {
+      // The change may have reached the camera even if the reply was lost.
+    }
+    if (disposed) return
+    const report = await loadCameraStatus()
+    if (!accepted || !report || report.configured !== enabled || report.enabled !== enabled) {
+      cameraError = 'Could not confirm the camera change.'
+      if (!report || report.configured !== false || report.enabled) {
+        cameraError += ' Sensing may continue or resume after a restart.'
+      }
+    }
     saving = null
   }
 
-  async function toggleDesktopCamera() {
-    saving = 'desktop-camera'
-    const target = !desktopCameraOn
+  /** @param {Switch} key @param {boolean} value */
+  async function savePreference(key, value) {
+    if (!personality || savingPreference) return
+    savingPreference = key
+    preferenceError = ''
     try {
-      const payload = target
-        ? { personality_enabled: true, desktop_emotion_enabled: true, desktop_presence_enabled: true }
-        : { desktop_emotion_enabled: false, desktop_presence_enabled: false }
-      personality = await apiPost('/api/personality/settings', payload)
-    } catch {}
-    saving = null
+      const result = checkedPreferences(await apiPost('/api/personality/settings', { [key]: value }))
+      if (result[key] !== value) throw new Error('Preference not confirmed')
+      personality = result
+    } catch {
+      if (!disposed) {
+        await loadPreferences()
+        if (personality) preferenceError = 'Could not confirm the change. Showing the latest stored preferences.'
+        if (!value && personality?.[key] !== false) {
+          preferenceError += ' Sensing may continue or resume after a restart.'
+        }
+      }
+    } finally {
+      savingPreference = ''
+    }
   }
 
   async function calibrateLux() {
+    if (saving || cameraReading || !cameraReport?.enabled || $cameraStore?.paused) return
     saving = 'calibrate'
     calibrateResult = null
     try {
       calibrateResult = await apiPost('/api/camera/calibrate', {})
-      $cameraStore = await apiGet('/api/camera/status')
+      if (!disposed) await loadCameraStatus()
     } catch (err) {
       calibrateResult = { status: 'error', detail: err instanceof Error ? err.message : 'failed' }
     }
@@ -104,25 +236,30 @@
   })()
 </script>
 
+<svelte:document on:visibilitychange={refreshCameraOnReturn} />
+
 <SettingsSection
   title="Automation"
   description="Master controls for autonomous behavior — what's allowed to drive the apartment without you."
   icon={Sliders}
 >
+  {#if autoError}<p role="alert">{autoError}</p>{/if}
   {#if autoConfig}
     <SettingGroup title="Engine">
       <SettingRow label="Autonomous mode detection" hint="Auto-flip between gaming / working / watching / relax based on process + camera + audio signals">
         <SettingToggle
+          label="Autonomous mode detection"
           checked={autoConfig.enabled}
-          saving={saving === 'auto' ? '…' : undefined}
+          disabled={!!savingAuto}
+          saving={savingAuto === 'enabled' ? '…' : undefined}
           onChange={(v) => saveAutoConfig({ enabled: v })}
         />
       </SettingRow>
       <SettingRow label="Manual override timeout" hint="How long a manual mode choice sticks before auto-detection resumes">
         <div class="stepper">
-          <SettingButton variant="ghost" ariaLabel="Decrease manual override timeout" on:click={() => stepHours(-1)}>−</SettingButton>
-          <span class="stepper-val">{autoConfig.override_timeout_hours}h</span>
-          <SettingButton variant="ghost" ariaLabel="Increase manual override timeout" on:click={() => stepHours(1)}>+</SettingButton>
+          <SettingButton variant="ghost" ariaLabel="Decrease manual override timeout" disabled={!!savingAuto || autoConfig.override_timeout_hours <= 1} on:click={() => stepHours(-1)}>−</SettingButton>
+          <span class="stepper-val" aria-live="polite">{savingAuto === 'timeout' ? '…' : autoConfig.override_timeout_hours + 'h'}</span>
+          <SettingButton variant="ghost" ariaLabel="Increase manual override timeout" disabled={!!savingAuto || autoConfig.override_timeout_hours >= 12} on:click={() => stepHours(1)}>+</SettingButton>
         </div>
       </SettingRow>
     </SettingGroup>
@@ -133,14 +270,36 @@
       label="Latitude camera"
       hint="Kiosk webcam in the living room — couch presence (zone=couch since 2026-05-27; previously desk/bed when bedroom-mounted) and ambient lux baseline. Off by default."
     >
-      <SettingToggle
-        checked={!!$cameraStore?.enabled}
-        saving={saving === 'camera' ? '…' : undefined}
-        onChange={toggleCamera}
-      />
+      {#if cameraReading && !saving}
+        <SettingButton disabled ariaLabel="Latitude camera">Checking…</SettingButton>
+      {:else if cameraReport?.enabled && cameraReport.configured !== true}
+        <SettingButton disabled={!!saving} on:click={() => toggleCamera(false)}>Stop Latitude camera</SettingButton>
+      {:else if cameraReport && cameraReport.configured !== null}
+        <SettingToggle
+          label="Latitude camera"
+          checked={cameraReport.configured}
+          disabled={!!saving || cameraReading}
+          saving={saving === 'camera' ? '…' : undefined}
+          onChange={toggleCamera}
+        />
+      {:else}
+        <SettingButton disabled ariaLabel="Latitude camera">Unknown</SettingButton>
+      {/if}
     </SettingRow>
+    {#if cameraError}<p role="alert">{cameraError}</p>{/if}
+    {#if !cameraReading}
+      <p class="muted-hint" role="status">
+        {#if !cameraReport}
+          Camera status unavailable. Reload to check it.
+        {:else}
+          Saved preference: {cameraReport.configured === null ? 'unknown' : cameraReport.configured ? 'on' : 'off'}.
+          Camera service: {cameraReport.enabled ? 'enabled' : 'disabled'}.
+          {#if cameraReport.configured && !cameraReport.enabled}The camera may start later.{/if}
+        {/if}
+      </p>
+    {/if}
 
-    {#if $cameraStore?.enabled}
+    {#if cameraReport?.enabled && $cameraStore?.enabled}
       {#if $cameraStore.presence?.sources}
         <SettingRow label="Presence sources" hint="PresenceFusion lane freshness">
           <div class="source-list">
@@ -193,7 +352,7 @@
         <SettingButton
           variant="accent"
           loading={saving === 'calibrate'}
-          disabled={!!$cameraStore.paused}
+          disabled={!!saving || cameraReading || !!$cameraStore.paused}
           on:click={calibrateLux}
         >
           {saving === 'calibrate' ? 'Sampling…' : 'Calibrate'}
@@ -204,37 +363,25 @@
         <p class="muted-hint">Camera paused during sleeping mode.</p>
       {/if}
     {/if}
-
-    <SettingRow
-      label="Desktop camera"
-      hint="Emotion + presence from the desktop webcam. Releases the handle when off so Meet/Zoom can use it. ~30s for changes to apply."
-    >
-      <SettingToggle
-        checked={desktopCameraOn}
-        saving={saving === 'desktop-camera' ? '…' : undefined}
-        disabled={personality === null}
-        onChange={toggleDesktopCamera}
-      />
-    </SettingRow>
   </SettingGroup>
 
-  {#if personality !== null}
-    <SettingGroup title="Personality layer" hint="AI mood + vibe inference. Phase A: shadow-log only — no actuation.">
-      <SettingRow label="Personality enabled" hint="Master switch for mood inference + future mood-ring lamp">
-        <SettingToggle
-          checked={!!personality.personality_enabled}
-          saving={saving === 'desktop-camera' ? '…' : undefined}
-          onChange={async (v) => {
-            saving = 'personality'
-            try {
-              personality = await apiPost('/api/personality/settings', { personality_enabled: v })
-            } catch {}
-            saving = null
-          }}
-        />
-      </SettingRow>
-    </SettingGroup>
-  {/if}
+  <SettingGroup title="Personality layer" hint="Stored preferences only. Both desktop features require Personality. The desktop agent checks for changes about every 30 seconds.">
+    {#if personality}
+      {#each switches as item (item.key)}
+        <SettingRow label={item.label} hint={item.hint}>
+          <SettingToggle
+            label={item.label}
+            checked={personality[item.key]}
+            saving={savingPreference === item.key ? '…' : undefined}
+            disabled={!!savingPreference}
+            onChange={(v) => savePreference(item.key, v)}
+          />
+        </SettingRow>
+      {/each}
+      <p class="muted-hint">Turn off both desktop features to release the webcam. Manage Latitude emotion detection in Personalization.</p>
+    {/if}
+    {#if preferenceError}<p role="alert">{preferenceError}</p>{/if}
+  </SettingGroup>
 </SettingsSection>
 
 <style>

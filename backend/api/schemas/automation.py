@@ -139,6 +139,14 @@ class AutomationConfig(BaseModel):
     )
 
 
+class AutomationEnableEdit(BaseModel, strict=True, extra="forbid"):
+    enabled: bool
+
+
+class AutomationTimeoutEdit(BaseModel, strict=True, extra="forbid"):
+    override_timeout_hours: int = Field(ge=1, le=12)
+
+
 class DayScheduleSchema(BaseModel):
     """Time-based lighting schedule for one day type."""
 
@@ -158,6 +166,8 @@ class DayScheduleSchema(BaseModel):
         """Ensure hours are in a logical order."""
         if self.ramp_start_hour < self.wake_hour:
             raise ValueError("Ramp must start at or after wake time")
+        if self.ramp_start_hour >= self.evening_start_hour:
+            raise ValueError("Ramp must start before evening")
         if self.evening_start_hour >= self.winddown_start_hour:
             raise ValueError("Wind-down must start after evening")
         if self.late_night_start_hour < self.winddown_start_hour:
@@ -178,15 +188,18 @@ class TimeScheduleConfig(BaseModel):
     )
 
 
+BrightnessMultiplier = Annotated[float, Field(ge=0.3, le=1.5)]
+
+
 class ModeBrightnessConfig(BaseModel):
     """Per-mode brightness multipliers (0.3 = 30%, 1.5 = 150%)."""
 
-    gaming: float = Field(default=1.0, ge=0.3, le=1.5)
-    working: float = Field(default=1.0, ge=0.3, le=1.5)
-    watching: float = Field(default=1.0, ge=0.3, le=1.5)
-    relax: float = Field(default=1.0, ge=0.3, le=1.5)
-    cooking: float = Field(default=1.0, ge=0.3, le=1.5)
-    social: float = Field(default=1.0, ge=0.3, le=1.5)
+    gaming: BrightnessMultiplier = 1.0
+    working: BrightnessMultiplier = 1.0
+    watching: BrightnessMultiplier = 1.0
+    relax: BrightnessMultiplier = 1.0
+    cooking: BrightnessMultiplier = 1.0
+    social: BrightnessMultiplier = 1.0
 
 
 class ModeVolumeCurve(BaseModel):
