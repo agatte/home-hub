@@ -15,6 +15,7 @@ from backend.api.routes import ambient, automation, routines, scenes, sonos
     ('POST', '/api/automation/override'), ('POST', '/api/automation/dnd'), ('DELETE', '/api/automation/dnd'),
     *[('POST', '/api/ambient/' + p) for p in ('play', 'pause', 'resume', 'stop', 'volume', 'config')],
     ('POST', '/api/routines/morning/test'), ('POST', '/api/routines/morning/toggle'), ('PUT', '/api/routines/morning/config'),
+    ('POST', '/api/routines/morning/config'),
     ('POST', '/api/sonos/tts'), ('POST', '/api/sonos/favorites/example/play'), ('POST', '/api/sonos/favorites/refresh'),
 ])
 @pytest.mark.parametrize('host', ['127.0.0.1', '192.168.1.10'])

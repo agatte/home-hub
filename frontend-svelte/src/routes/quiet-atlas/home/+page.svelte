@@ -46,11 +46,8 @@
     newHomeContextSnapshot, homeContextConnectionChanged, invalidateHomeContextRead,
     beginHomeContextRead, acceptHomeContextRead, failHomeContextRead, homeContextPresentation,
   } from '$lib/quietAtlas/homeContextSnapshot.js'
-  import {
-    newRecentActivityLog, recentActivityConnectionChanged, invalidateRecentActivity,
-    beginRecentActivityRead, acceptRecentActivityRead, failRecentActivityRead,
-    recentActivityPresentation, recentActivityTime,
-  } from '$lib/quietAtlas/recentActivityLog.js'
+  import { newRecentActivityLog, recentActivityPresentation, recentActivityTime } from '$lib/quietAtlas/recentActivityLog.js'
+  import { createRecentActivityReader } from '$lib/quietAtlas/recentActivityReader.js'
   let activityLog = newRecentActivityLog()
   let activityNowMs = 0
   $: recentActivity = recentActivityPresentation(activityLog, activityNowMs)
@@ -123,10 +120,10 @@
     let controller = null
     let failures = 0
     let nextPollAt = 0
-    /** @type {AbortController | null} */
-    let activityController = null
-    let activityFailures = 0
-    let nextActivityPollAt = 0
+    const activityReader = createRecentActivityReader(activityLog, (log, at = activityNowMs) => {
+      activityLog = log
+      activityNowMs = at
+    })
     /** @type {AbortController | null} */
     let paletteController = null
     let nextPalettePollAt = 0
@@ -172,50 +169,6 @@
     function abortRead() {
       controller?.abort()
       controller = null
-    }
-
-    function abortActivityRead() {
-      activityController?.abort()
-      activityController = null
-    }
-
-    async function refreshRecentActivity() {
-      if (!mounted || !activityLog.connected || document.visibilityState !== 'visible') return
-      const next = beginRecentActivityRead(activityLog)
-      activityLog = next.state
-      if (!next.ticket) return
-      const ticket = next.ticket
-      activityController = new AbortController()
-      const requestController = activityController
-      const timeout = window.setTimeout(() => requestController.abort(), 8000)
-      nextActivityPollAt = Date.now() + 60000
-      try {
-        const response = await fetch('/api/events/activity?days=1&limit=6&offset=0', {
-          signal: requestController.signal, cache: 'no-store',
-        })
-        if (!response.ok) throw new Error('Activity history unavailable')
-        const body = await response.json()
-        if (!mounted) return
-        const accepted = acceptRecentActivityRead(activityLog, ticket, body, Date.now())
-        if (accepted !== activityLog) {
-          activityLog = accepted
-          activityNowMs = Date.now()
-          activityFailures = accepted.failed ? Math.min(3, activityFailures + 1) : 0
-          nextActivityPollAt = activityNowMs + (accepted.failed ? 30000 * activityFailures : 60000)
-        }
-      } catch {
-        if (!mounted) return
-        const failed = failRecentActivityRead(activityLog, ticket)
-        if (failed !== activityLog) {
-          activityLog = failed
-          activityNowMs = Date.now()
-          activityFailures = Math.min(3, activityFailures + 1)
-          nextActivityPollAt = activityNowMs + Math.min(120000, 30000 * activityFailures)
-        }
-      } finally {
-        window.clearTimeout(timeout)
-        if (activityController === requestController) activityController = null
-      }
     }
 
     async function refreshContext() {
@@ -264,20 +217,12 @@
     function connectionChanged(available) {
       if (!mounted) return
       abortRead()
-      abortActivityRead()
       abortPaletteRead()
       paletteSnapshot = lightConnectionChanged(paletteSnapshot, available)
       paletteFailures = 0
       nextPalettePollAt = 0
       if (available && document.visibilityState === 'visible') void refreshRoomPalette()
-      const activityWasConnected = activityLog.connected
-      activityLog = recentActivityConnectionChanged(activityLog, available)
-      activityNowMs = Date.now()
-      if (available && !activityWasConnected && document.visibilityState === 'visible') {
-        activityFailures = 0
-        nextActivityPollAt = 0
-        void refreshRecentActivity()
-      }
+      activityReader.connectionChanged(available)
       const previous = contextSnapshot.connected
       contextSnapshot = homeContextConnectionChanged(contextSnapshot, available)
       contextNowMs = Date.now()
@@ -291,19 +236,13 @@
     function visibilityChanged() {
       if (!mounted) return
       abortRead()
-      abortActivityRead()
       abortPaletteRead()
       paletteSnapshot = invalidateLightRead(paletteSnapshot)
       if (document.visibilityState === 'visible' && paletteSnapshot.connected) {
         nextPalettePollAt = 0
         void refreshRoomPalette()
       }
-      activityLog = invalidateRecentActivity(activityLog)
-      activityNowMs = Date.now()
-      if (document.visibilityState === 'visible' && activityLog.connected) {
-        nextActivityPollAt = 0
-        void refreshRecentActivity()
-      }
+      activityReader.visibilityChanged()
       contextSnapshot = invalidateHomeContextRead(contextSnapshot)
       contextNowMs = Date.now()
       if (document.visibilityState === 'visible' && contextSnapshot.connected) {
@@ -323,16 +262,14 @@
           document.visibilityState === 'visible' && Date.now() >= nextPollAt) void refreshContext()
       if (!paletteSnapshot.pending && paletteSnapshot.connected &&
           document.visibilityState === 'visible' && Date.now() >= nextPalettePollAt) void refreshRoomPalette()
-      if (!activityLog.pending && activityLog.connected &&
-          document.visibilityState === 'visible' && Date.now() >= nextActivityPollAt) void refreshRecentActivity()
+      activityReader.poll()
     }, 15000)
     return () => {
       mounted = false
       abortRead()
-      abortActivityRead()
+      activityReader.dispose()
       abortPaletteRead()
       paletteSnapshot = invalidateLightRead(paletteSnapshot)
-      activityLog = invalidateRecentActivity(activityLog)
       unsubscribe()
       document.removeEventListener('visibilitychange', visibilityChanged)
       window.clearInterval(ageTimer)
@@ -358,7 +295,7 @@
   <header class="foreword">
     <div>
       <p class="eyebrow">YOUR HOME</p>
-      <h1><span class="desktop-home-heading">Home</span><span class="mobile-home-heading">Home</span></h1>
+      <h1>Home</h1>
       <p class="subhead">Lights, modes, and what’s happening at home.</p>
     </div>
     <div class="foreword-actions">
@@ -631,7 +568,7 @@
     --bg:#eeeee6; --stage:#e0e5d8; --deep:#d5dfd3; --line:rgba(45,77,55,.18);
     --ink:#263a2d; --muted:#5b6d5f; --gold:#805f37; --glow:rgba(177,152,112,.14);
   }
-  .mobile-home-heading,.phone-status,.phone-actions,.phone-apartment-entry {display:none;}
+  .phone-status,.phone-actions,.phone-apartment-entry {display:none;}
   button,select { font:inherit; }
   button, a, select { -webkit-tap-highlight-color:transparent; }
   a { color:inherit;text-decoration:none; }
@@ -740,8 +677,6 @@
     .mobile-context .review-toggle {margin-top:0;font-size:14px;flex:0 0 auto;}
     .review-footer {font-size:14px;margin-top:14px;}
     /* Phone has its own information hierarchy, not a scaled desktop stage. */
-    .desktop-home-heading {display:none;}
-    .mobile-home-heading {display:inline;}
     .phone-status,.phone-actions,.phone-apartment-entry {display:block;min-width:0;}
     .apartment-stage,.lighting-dock {display:none;}
     .foreword {margin:18px 0 16px;}

@@ -31,6 +31,7 @@ class ScheduledTask:
     last_run: datetime | None = None
     last_status: str = "pending"  # pending | ok | error
     last_error: str | None = None
+    persist_before_run: bool = False
 
 
 class AsyncScheduler:
@@ -45,6 +46,7 @@ class AsyncScheduler:
         self._tasks: dict[str, ScheduledTask] = {}
         self._heartbeat = None  # HeartbeatRegistry, set via set_heartbeat_registry
         self._running_tasks: set[asyncio.Task] = set()
+        self._persist_lock = asyncio.Lock()
         self._persist_save: Callable[[str, dict], Awaitable[None]] | None = None
 
     def set_heartbeat_registry(self, registry) -> None:
@@ -95,22 +97,25 @@ class AsyncScheduler:
         if restored:
             logger.info(f"Restored persisted state for {restored} scheduled task(s)")
 
-    async def _persist(self) -> None:
-        """Snapshot every task's status fields to app_settings."""
+    async def _persist(self) -> bool:
+        """Serialize whole-scheduler snapshots so late saves cannot lose a run."""
         if self._persist_save is None:
-            return
-        snapshot = {
-            name: {
-                "last_run": task.last_run.isoformat() if task.last_run else None,
-                "last_status": task.last_status,
-                "last_error": task.last_error,
+            return True
+        async with self._persist_lock:
+            snapshot = {
+                name: {
+                    "last_run": task.last_run.isoformat() if task.last_run else None,
+                    "last_status": task.last_status,
+                    "last_error": task.last_error,
+                }
+                for name, task in self._tasks.items()
             }
-            for name, task in self._tasks.items()
-        }
-        try:
-            await self._persist_save(PERSIST_KEY, snapshot)
-        except Exception as e:
-            logger.error(f"Scheduler state persist failed: {e}", exc_info=True)
+            try:
+                await self._persist_save(PERSIST_KEY, snapshot)
+            except Exception:
+                logger.exception("Scheduler state persist failed")
+                return False
+            return True
 
     def add_task(self, task: ScheduledTask) -> None:
         """Register a scheduled task."""
@@ -184,7 +189,7 @@ class AsyncScheduler:
         per-minute dedup check in ``run_loop`` sees the new timestamp on
         the next tick. The callback itself runs as an independent
         ``asyncio.Task`` — a long-running callback (e.g., ``sunrise_ramp``'s
-        20-min ramp) cannot block the tick loop and starve the other
+        30-min ramp) cannot block the tick loop and starve the other
         scheduled tasks. ``last_status`` /
         ``last_error`` are stamped inside ``_run_callback`` when the callback
         completes — surfaced via ``/health.scheduler_tasks`` for the runbook.
@@ -194,28 +199,39 @@ class AsyncScheduler:
         """
         logger.info(f"Executing scheduled task: {task.name}")
         task.last_run = now
+        if task.persist_before_run:
+            task.last_status = "pending"
+            task.last_error = None
         bg = asyncio.create_task(
-            self._run_callback(task), name=f"scheduled:{task.name}"
+            self._run_callback(task, task.callback, now), name=f"scheduled:{task.name}"
         )
         self._running_tasks.add(bg)
         bg.add_done_callback(self._running_tasks.discard)
         return bg
 
-    async def _run_callback(self, task: ScheduledTask) -> None:
-        """Execute a task's callback and stamp status fields with the result."""
+    async def _run_callback(
+        self, task: ScheduledTask, callback: Callable[[], Coroutine], started: datetime,
+    ) -> None:
+        """Keep the callback bound at dispatch and stamp only the newest run."""
+        error = None
         try:
-            await task.callback()
-            task.last_status = "ok"
-            task.last_error = None
-        except Exception as e:
-            task.last_status = "error"
-            task.last_error = repr(e)[:500]
-            logger.error(
-                f"Scheduled task '{task.name}' failed: {e}",
-                exc_info=True,
-            )
+            if task.persist_before_run:
+                # A restart during a sunrise must not replay the first step.
+                if not await self._persist():
+                    raise RuntimeError("Could not save scheduled run before dispatch")
+            if await callback() is False:
+                error = "Skipped or incomplete"
+        except asyncio.CancelledError:
+            error = "Cancelled"
+            raise
+        except Exception as exc:
+            error = repr(exc)[:500]
+            logger.exception("Scheduled task '%s' failed", task.name)
         finally:
-            await self._persist()
+            if task.last_run is started:
+                task.last_status = "error" if error else "ok"
+                task.last_error = error
+                await self._persist()
 
     async def run_loop(self) -> None:
         """
