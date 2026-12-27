@@ -3,12 +3,17 @@ Tests for the rule engine — rule generation, checking, CRUD, suggestions.
 
 Uses in-memory SQLite with seeded activity events.
 """
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from backend.api.routes import rules as routes
 from backend.models import ActivityEvent, LearnedRule, RuleSuggestion
 from backend.services.rule_engine_service import RuleEngineService
 
@@ -545,8 +550,8 @@ class TestSuggestions:
     async def test_dismiss_clears_and_broadcasts(self, db_and_service):
         _, service, ws, session_factory = db_and_service
         rule_id = await _seed_rule(session_factory, predicted_mode="relax")
-        await _seed_pending(session_factory, rule_id, predicted_mode="relax")
-        service._last_suggestion = {"predicted_mode": "relax"}
+        sid = await _seed_pending(session_factory, rule_id, predicted_mode="relax")
+        service._last_suggestion = {"suggestion_id": sid, "predicted_mode": "relax"}
 
         result = await service.dismiss_suggestion(remote="1.2.3.4")
         assert result is not None
@@ -554,15 +559,82 @@ class TestSuggestions:
         assert result["resolved_source"] == "user_dismiss:1.2.3.4"
         assert service.last_suggestion is None
         dismissed = [b for b in ws.broadcasts if b[0] == "mode_suggestion_dismissed"]
-        assert len(dismissed) == 1
+        assert dismissed == [("mode_suggestion_dismissed", {"id": sid})]
 
-    async def test_dismiss_broadcasts_even_on_noop(self, db_and_service):
-        """No pending row to dismiss — UI's optimistic dismiss should still settle."""
-        _, service, ws, _ = db_and_service
-        result = await service.dismiss_suggestion(remote="1.2.3.4")
-        assert result is None
-        dismissed = [b for b in ws.broadcasts if b[0] == "mode_suggestion_dismissed"]
-        assert len(dismissed) == 1
+    async def test_empty_dismiss_does_not_hide_an_interleaved_suggestion(self, db_and_service, monkeypatch):
+        _, service, ws, session_factory = db_and_service
+        rule_id = await _seed_rule(session_factory)
+
+        @asynccontextmanager
+        async def publish_after_query():
+            async with session_factory() as session:
+                yield session
+            sid = await _seed_pending(session_factory, rule_id)
+            service._last_suggestion = {"suggestion_id": sid}
+            await ws.broadcast("mode_suggestion", service.last_suggestion)
+
+        monkeypatch.setattr("backend.services.rule_engine_service.async_session", publish_after_query)
+        state = SimpleNamespace(rule_engine=service)
+        request = SimpleNamespace(app=SimpleNamespace(state=state), client=None)
+        assert await routes.dismiss_suggestion(request) == {"status": "ok"}
+        assert service.last_suggestion is not None
+        assert ws.broadcasts == [("mode_suggestion", service.last_suggestion)]
+
+
+class TestModeSuggestionRoutes:
+    @pytest.mark.parametrize("exact", [True, False])
+    @pytest.mark.parametrize("outcome", [True, False, None, TimeoutError()])
+    async def test_accept_commits_once_and_reports_admission(self, db_and_service, exact, outcome):
+        _, service, ws, session_factory = db_and_service
+        rule_id = await _seed_rule(session_factory)
+        sid = await _seed_pending(session_factory, rule_id, predicted_mode="watching")
+        change_mode = AsyncMock(return_value=outcome)
+        if isinstance(outcome, Exception):
+            change_mode.side_effect = outcome
+        state = SimpleNamespace(rule_engine=service, automation=SimpleNamespace(set_manual_override=change_mode))
+        request = SimpleNamespace(app=SimpleNamespace(state=state), client=SimpleNamespace(host="test"))
+
+        async def accept():
+            if exact:
+                return await routes.accept_suggestion_by_id(sid, request)
+            return await routes.accept_suggestion(request)
+
+        result = await accept()
+        if outcome is True:
+            assert result == {"status": "ok", "applied_mode": "watching"}
+        else:
+            assert result == {"status": "partial_failure", "feedback": "accepted", "applied_mode": None}
+        assert ws.broadcasts == [("mode_suggestion_dismissed", {"id": sid})]
+        async with session_factory() as session:
+            row = await session.get(RuleSuggestion, sid)
+            assert row.status == "accepted"
+            assert row.resolved_source == "user_accept:test"
+        with pytest.raises(HTTPException) as exc:
+            await accept()
+        assert exc.value.status_code == 410
+        change_mode.assert_awaited_once_with("watching", source="rule_suggestion_accept:test")
+
+    async def test_superseded_buttons_never_act_on_the_replacement(self, db_and_service):
+        _, service, ws, session_factory = db_and_service
+        rule_id = await _seed_rule(session_factory)
+        old = await _seed_pending(session_factory, rule_id)
+        async with session_factory() as session:
+            row = await session.get(RuleSuggestion, old)
+            row.status = "superseded"
+            await session.commit()
+        new = await _seed_pending(session_factory, rule_id, predicted_mode="watching")
+        service._last_suggestion = {"suggestion_id": new}
+        state = SimpleNamespace(rule_engine=service, automation=AsyncMock())
+        request = SimpleNamespace(app=SimpleNamespace(state=state), client=None)
+
+        with pytest.raises(HTTPException) as exc:
+            await routes.accept_suggestion_by_id(old, request)
+        assert exc.value.status_code == 410
+        await routes.dismiss_suggestion_by_id(old, request)
+        state.automation.set_manual_override.assert_not_awaited()
+        assert ws.broadcasts == [("mode_suggestion_dismissed", {"id": old})]
+        assert service.last_suggestion["suggestion_id"] == new
+        assert (await service.get_latest_pending())["id"] == new
 
 
 class TestSuggestionPersistence:

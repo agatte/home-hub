@@ -7,6 +7,7 @@ failure modes are handled separately.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -89,6 +90,7 @@ class VibeRouter:
             settings.ANTHROPIC_MODEL if anthropic_model is None else anthropic_model
         )
         self._cache: dict[str, tuple[float, VibePlan]] = {}
+        self._arrival_lock = asyncio.Lock()
 
     async def handle_request(
         self,
@@ -116,8 +118,7 @@ class VibeRouter:
             await self.stage_for_arrival(plan, transcript=cleaned, source=source)
             staged = True
         else:
-            await self.apply_plan(plan, source=source)
-            applied = True
+            applied = await self.apply_plan(plan, source=source)
 
         await self._log_request(
             transcript=cleaned,
@@ -130,6 +131,8 @@ class VibeRouter:
             latency_ms=latency_ms,
         )
 
+        if not staged and not applied:
+            raise VibeRouterError("Vibe was not applied. Check the current mode.")
         if staged:
             await self._notify(
                 title="Arrival vibe staged",
@@ -171,43 +174,48 @@ class VibeRouter:
             "source": source,
             "staged_at_utc": datetime.now(timezone.utc).isoformat(),
         }
-        await self._save_setting(PENDING_ARRIVAL_VIBE_KEY, payload)
+        async with self._arrival_lock:
+            await self._save_setting(PENDING_ARRIVAL_VIBE_KEY, payload)
 
     async def apply_pending_arrival(self, *, source: str) -> Optional[dict[str, Any]]:
-        pending = await self._load_setting(PENDING_ARRIVAL_VIBE_KEY)
-        if not isinstance(pending, dict):
-            return None
-        plan_data = pending.get("plan")
-        if not isinstance(plan_data, dict):
-            await self._save_setting(PENDING_ARRIVAL_VIBE_KEY, {})
-            return None
+        # One consumer at a time. Completion cannot erase a newer staged request.
+        async with self._arrival_lock:
+            pending = await self._load_setting(PENDING_ARRIVAL_VIBE_KEY)
+            if not isinstance(pending, dict) or not pending:
+                return None
+            plan_data = pending.get("plan")
+            if not isinstance(plan_data, dict):
+                await self._save_setting(PENDING_ARRIVAL_VIBE_KEY, {})
+                return None
 
-        plan = self._validate_plan(plan_data, parser="pending")
-        await self.apply_plan(plan, source=source)
-        await self._save_setting(PENDING_ARRIVAL_VIBE_KEY, {})
+            plan = self._validate_plan(plan_data, parser="pending")
+            applied = await self.apply_plan(plan, source=source)
+            if applied:
+                await self._save_setting(PENDING_ARRIVAL_VIBE_KEY, {})
         await self._log_request(
             transcript=str(pending.get("transcript") or ""),
             source=source,
             plan=plan,
-            applied=True,
+            applied=applied,
             staged=False,
             cache_hit=False,
             cost_usd=0.0,
             latency_ms=None,
         )
-        return {"status": "ok", "plan": plan.to_dict()}
+        return {"status": "ok" if applied else "not_applied", "applied": applied, "plan": plan.to_dict()}
 
-    async def apply_plan(self, plan: VibePlan, *, source: str) -> None:
+    async def apply_plan(self, plan: VibePlan, *, source: str) -> bool:
         """Apply mode first, then optional scene so the scene remains visible."""
         automation = getattr(self._app_state, "automation", None)
         if automation is None:
             raise VibeRouterError("Automation engine not initialized")
 
         apply_source = _user_apply_source(source)
-        await automation.set_manual_override(plan.mode, source=apply_source)
-
+        if await automation.set_manual_override(plan.mode, source=apply_source) is not True:
+            return False
         if not plan.scene_id:
-            return
+            return True
+        owner = getattr(automation, "_mode_transition_revision", None)
 
         hue = getattr(self._app_state, "hue", None)
         if not hue or not getattr(hue, "connected", False):
@@ -228,6 +236,8 @@ class VibeRouter:
                 "Scene transition aborted: safe effect release not established"
             )
 
+        if getattr(automation, "_mode_transition_revision", None) != owner:
+            return False
         for light_id in preset["lights"]:
             automation.mark_light_manual(
                 str(light_id), preset["lights"][light_id],
@@ -248,6 +258,7 @@ class VibeRouter:
                 source=apply_source,
                 mode_at_time=getattr(automation, "current_mode", None),
             )
+        return True
 
     def _parse_rules(self, normalized: str) -> Optional[VibePlan]:
         if _contains_any(normalized, ("party", "friends", "people over", "guests", "pregame")):

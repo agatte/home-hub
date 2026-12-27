@@ -335,7 +335,7 @@ class AwayManager:
 
     async def _restore_lights(self, accent_epoch):
         options = {"accent_epoch": accent_epoch} if accent_epoch is not None else {}
-        await self._engine.reapply_current_mode(force_resend=True, **options)
+        return await self._engine.reapply_current_mode(force_resend=True, **options)
 
     async def _reapply_home_output(self, *, source: str, accent_epoch) -> bool:
         """Best-effort deterministic relight after accepted Home reacquisition."""
@@ -770,16 +770,12 @@ class AwayManager:
 
         await self._start_off_convergence(bedside)
 
-        # 4. Exactly ONE notification. DND-respecting (force=False) — the
-        #    point of away mode is LESS noise, and the away state itself
-        #    is visible on the dashboard regardless.
+        # This single notice precedes the cancellable music pause. Only the
+        # completed lighting attempt and committed Away state are known here.
+        lights = "Lights off." if self._off_outcome == "converged" else "Some lights may still be on."
         await self._notify(
-            title="Away — apartment idle",
-            body="Geofence leave: lights off, music paused, autonomous "
-                 "control suppressed until you're back.",
-            kind="away",
+            title="Away mode", body=f"Away mode is active. {lights}", kind="away",
         )
-
         return pause_token
 
     async def _set_audio_away(
@@ -920,22 +916,29 @@ class AwayManager:
         accent_epoch,
     ) -> None:
         """Run welcome effects without owning the occupancy event lock."""
+        # Reconciliation does not promise a physical acknowledgement per lamp.
+        lighting = "lighting refresh requested"
         try:
-            await self._restore_lights(accent_epoch)
+            if await self._restore_lights(accent_epoch) is False:
+                lighting = "lighting refresh not confirmed"
         except Exception as e:
+            lighting = "lighting refresh failed"
             logger.error("ARRIVE — light reapply failed: %s", e, exc_info=True)
         if self._away:
             return
 
-        pending_vibe_applied = False
+        vibe = None
         try:
             vibe_router = self._vibe_router_getter()
             if vibe_router is not None:
                 result = await vibe_router.apply_pending_arrival(
                     source=f"arrival:{source}",
                 )
-                pending_vibe_applied = bool(result)
+                if result is not None:
+                    applied = result.get("status") == "ok" and result.get("applied", True) is True
+                    vibe = "staged vibe applied" if applied else "staged vibe not applied"
         except Exception as e:
+            vibe = "staged vibe not confirmed"
             logger.error("ARRIVE — pending vibe apply failed: %s", e, exc_info=True)
         if self._away:
             return
@@ -955,15 +958,9 @@ class AwayManager:
         if self._away:
             return
 
-        body = "Geofence arrive: lighting restored."
-        if pending_vibe_applied:
-            body = "Geofence arrive: staged vibe applied."
-        if away_minutes is not None:
-            body = f"Geofence arrive after {away_minutes} min away: lighting restored."
-            if pending_vibe_applied:
-                body = f"Geofence arrive after {away_minutes} min away: staged vibe applied."
-        if self._away:
-            return
+        duration = f" after {away_minutes} min away" if away_minutes is not None else ""
+        effects = f"{lighting}, {vibe}" if vibe else lighting
+        body = f"Welcome home{duration}. {effects.capitalize()}."
         await self._notify(
             title="Welcome home", body=body, kind="welcome_home",
         )
