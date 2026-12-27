@@ -414,19 +414,21 @@ class TTSService:
             logger.error("TTS error: %s", exc, exc_info=True)
             return False
         finally:
-            if not self._shutdown:
-                if original_volume is not None:
-                    try:
-                        await self._sonos.set_volume(original_volume)
-                    except Exception as exc:
-                        logger.error("TTS restore volume failed: %s", exc)
-                if snapshot:
-                    try:
-                        await self._sonos.restore_playback(snapshot)
-                    except Exception as exc:
-                        logger.error("TTS restore playback failed: %s", exc)
-            self._schedule_cleanup(mp3_path)
-            self._speaking = False
+            try:
+                if not self._shutdown:
+                    if original_volume is not None:
+                        try:
+                            await self._sonos.set_volume(original_volume)
+                        except Exception as exc:
+                            logger.error("TTS restore volume failed: %s", exc)
+                    if snapshot:
+                        try:
+                            await self._sonos.restore_playback(snapshot)
+                        except Exception as exc:
+                            logger.error("TTS restore playback failed: %s", exc)
+            finally:
+                self._speaking = False
+                self._schedule_cleanup(mp3_path)
 
     async def _speak_with_ownership(
         self,
@@ -443,6 +445,7 @@ class TTSService:
         lease_id: Optional[str] = None
         audio_url = ""
         success = False
+        cancellation: asyncio.CancelledError | None = None
 
         try:
             # Network generation always happens before physical speaker
@@ -562,48 +565,66 @@ class TTSService:
             )
             await asyncio.sleep(max(2.0, len(text.split()) * 0.4 + 1.0))
             return True
+        except asyncio.CancelledError as exc:
+            cancellation = exc
+            raise
         except Exception as exc:
             logger.error("TTS error: %s", exc, exc_info=True)
             return False
         finally:
-            if lease_id is not None:
-                restore_safe = False
-                try:
-                    if not self._shutdown:
-                        restore_safe = await self._restore_owned_interruption(
-                            lease_id=lease_id,
-                            snapshot=snapshot,
-                            preflight=preflight,
-                            audio_url=audio_url,
-                            tts_volume=vol,
-                            play_succeeded=success,
-                        )
-                except asyncio.CancelledError:
-                    # If restore itself is interrupted, physical provenance is
-                    # unknown: retire the overlay and the owners beneath it.
+            try:
+                if lease_id is not None:
+                    # Interrupted restoration cannot prove physical provenance.
                     restore_safe = False
+                    try:
+                        if not self._shutdown:
+                            restore_safe = await self._restore_owned_interruption(
+                                lease_id=lease_id,
+                                snapshot=snapshot,
+                                preflight=preflight,
+                                audio_url=audio_url,
+                                tts_volume=vol,
+                                play_succeeded=success,
+                            )
+                    except asyncio.CancelledError as exc:
+                        cancellation = cancellation or exc
+                        raise
+                    except Exception:
+                        logger.exception("TTS conditional restore failed")
+                    finally:
+                        await self._retire_interruption(lease_id, restore_safe, cancellation)
+            finally:
+                self._speaking = False
+                self._schedule_cleanup(mp3_path)
+
+    async def _retire_interruption(
+        self, lease_id: str, restore_safe: bool, cancellation: asyncio.CancelledError | None,
+    ) -> None:
+        # Both operations check the exact lease under the ownership lock.
+        # Only shield bookkeeping. Device restoration must stay cancellable.
+        if restore_safe:
+            retire = self._audio_ownership.release(lease_id, reason="tts_complete")
+        else:
+            retire = self._audio_ownership.abandon_interruption(
+                lease_id,
+                reason="tts_shutdown_abandonment" if self._shutdown else "tts_restore_unproven",
+            )
+        task = asyncio.create_task(retire)
+        while True:
+            try:
+                await asyncio.shield(task)
+                break
+            except asyncio.CancelledError as exc:
+                if task.cancelled():
                     raise
-                except Exception:
-                    restore_safe = False
-                    logger.exception("TTS conditional restore failed")
-                finally:
-                    if await self._audio_ownership.is_valid(lease_id):
-                        if restore_safe:
-                            await self._audio_ownership.release(
-                                lease_id,
-                                reason="tts_complete",
-                            )
-                        else:
-                            await self._audio_ownership.abandon_interruption(
-                                lease_id,
-                                reason=(
-                                    "tts_shutdown_abandonment"
-                                    if self._shutdown
-                                    else "tts_restore_unproven"
-                                ),
-                            )
-            self._schedule_cleanup(mp3_path)
-            self._speaking = False
+                cancellation = cancellation or exc
+            except Exception:
+                if cancellation is None:
+                    raise
+                logger.exception("TTS lease retirement failed during cancellation")
+                break
+        if cancellation is not None:
+            raise cancellation
 
     async def _restore_owned_interruption(
         self,
