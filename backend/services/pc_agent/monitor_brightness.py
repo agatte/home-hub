@@ -56,14 +56,6 @@ from zoneinfo import ZoneInfo
 import httpx
 
 try:
-    import screen_brightness_control as sbc  # type: ignore[import-untyped]
-
-    _HAS_SBC = True
-except ImportError:
-    sbc = None  # type: ignore[assignment]
-    _HAS_SBC = False
-
-try:
     import monitorcontrol  # type: ignore[import-untyped]
     from monitorcontrol import ColorPreset  # type: ignore[import-untyped]
 
@@ -288,10 +280,9 @@ _PRIMARY_LUMINANCE_MAX: Optional[int] = None
 
 def _invalidate_primary_monitor() -> None:
     """Forget cached DDC monitor identity/range after a read or write failure."""
-    global _PRIMARY_MONITOR_INDEX, _PRIMARY_LUMINANCE_MAX, _SUPPORTED_COLOR_PRESETS
+    global _PRIMARY_MONITOR_INDEX, _PRIMARY_LUMINANCE_MAX
     _PRIMARY_MONITOR_INDEX = None
     _PRIMARY_LUMINANCE_MAX = None
-    _SUPPORTED_COLOR_PRESETS = None
 
 
 def _probe_luminance(monitor: Any) -> Optional[tuple[int, int]]:
@@ -308,102 +299,62 @@ def _probe_luminance(monitor: Any) -> Optional[tuple[int, int]]:
         return None
 
 
-def _primary_monitor_index() -> Optional[int]:
-    """Resolve the unique physical DDC monitor that exposes luminance VCP 0x10."""
-    global _PRIMARY_MONITOR_INDEX
+def _primary_monitor_index(mons: Optional[list[Any]] = None) -> Optional[int]:
+    """Select the only luminance responder in this enumeration, even on a cache hit."""
+    global _PRIMARY_MONITOR_INDEX, _PRIMARY_LUMINANCE_MAX
+    if not _HAS_MC:
+        return None
+    if mons is None:
+        try:
+            mons = list(monitorcontrol.get_monitors())  # type: ignore[union-attr]
+        except Exception as e:
+            _invalidate_primary_monitor()
+            logger.debug("physical monitor enumeration failed: %s", e)
+            return None
+
+    candidates = {}
+    for idx, monitor in enumerate(mons):
+        reading = _probe_luminance(monitor)
+        if reading is not None:
+            candidates[idx] = reading[1]
+    if len(candidates) != 1:
+        _invalidate_primary_monitor()
+        if candidates:
+            logger.warning("Ambiguous DDC luminance monitors: %s", list(candidates))
+        return None
+
+    idx, maximum = next(iter(candidates.items()))
+    if (idx, maximum) != (_PRIMARY_MONITOR_INDEX, _PRIMARY_LUMINANCE_MAX):
+        _invalidate_primary_monitor()
+        _PRIMARY_MONITOR_INDEX = idx
+        _PRIMARY_LUMINANCE_MAX = maximum
+        logger.info("Selected DDC luminance monitor physical index=%d", idx)
+    return idx
+
+
+def _primary_luminance_max() -> Optional[int]:
+    """Return the native range found during the most recent selection."""
+    if _PRIMARY_LUMINANCE_MAX is None:
+        _primary_monitor_index()
+    return _PRIMARY_LUMINANCE_MAX
+
+
+def get_current_brightness() -> Optional[int]:
+    """Read and normalize luminance using the range from the same DDC reply."""
     if not _HAS_MC:
         return None
     try:
         mons = list(monitorcontrol.get_monitors())  # type: ignore[union-attr]
-    except Exception as e:
-        logger.debug("physical monitor enumeration failed: %s", e)
-        return None
-
-    if _PRIMARY_MONITOR_INDEX is not None:
-        idx = _PRIMARY_MONITOR_INDEX
-        if 0 <= idx < len(mons) and _probe_luminance(mons[idx]) is not None:
-            return idx
-        _invalidate_primary_monitor()
-
-    candidates = [idx for idx, monitor in enumerate(mons) if _probe_luminance(monitor) is not None]
-    if len(candidates) != 1:
-        if len(candidates) > 1:
-            logger.warning(
-                "DDC monitor selection ambiguous; %d physical monitors expose luminance: %s",
-                len(candidates),
-                candidates,
-            )
-        return None
-
-    _PRIMARY_MONITOR_INDEX = candidates[0]
-    logger.info("Selected DDC luminance monitor physical index=%d", _PRIMARY_MONITOR_INDEX)
-    return _PRIMARY_MONITOR_INDEX
-
-
-def _primary_luminance_max() -> Optional[int]:
-    """Return the verified selected-monitor VCP 0x10 maximum."""
-    global _PRIMARY_LUMINANCE_MAX
-    if _PRIMARY_LUMINANCE_MAX is not None:
-        return _PRIMARY_LUMINANCE_MAX
-    idx = _primary_monitor_index()
-    if idx is None or not _HAS_MC:
-        return None
-    try:
-        mons = list(monitorcontrol.get_monitors())  # type: ignore[union-attr]
-        if idx >= len(mons):
-            _invalidate_primary_monitor()
+        idx = _primary_monitor_index(mons)
+        if idx is None:
             return None
         reading = _probe_luminance(mons[idx])
-        if reading is None:
-            _invalidate_primary_monitor()
-            return None
-        _current, raw_max = reading
-    except Exception as e:
-        logger.debug("luminance max probe failed; will retry: %s", e)
-        _invalidate_primary_monitor()
-        return None
-    _PRIMARY_LUMINANCE_MAX = raw_max
-    return raw_max
-
-
-def _invalidate_primary_luminance_max() -> None:
-    """Force a fresh native-range probe after a DDC read/write failure."""
-    global _PRIMARY_LUMINANCE_MAX
-    _PRIMARY_LUMINANCE_MAX = None
-
-
-def _read_primary_brightness_raw() -> Optional[int]:
-    """Read selected physical monitor's raw VCP luminance directly."""
-    idx = _primary_monitor_index()
-    if idx is None or not _HAS_MC:
-        return None
-    try:
-        mons = list(monitorcontrol.get_monitors())  # type: ignore[union-attr]
-        if idx >= len(mons):
-            _invalidate_primary_monitor()
-            return None
-        reading = _probe_luminance(mons[idx])
+        if reading is not None:
+            return _raw_to_percent(*reading)
     except Exception as e:
         logger.debug("get brightness failed: %s", e)
-        _invalidate_primary_monitor()
-        return None
-    if reading is None:
-        _invalidate_primary_monitor()
-        return None
-    current, _maximum = reading
-    return current
-
-
-def get_current_brightness() -> Optional[int]:
-    """Read primary-display brightness normalized to HomeHub's 0..100 scale."""
-    maximum = _primary_luminance_max()
-    if maximum is None:
-        return None
-    raw = _read_primary_brightness_raw()
-    if raw is None:
-        _invalidate_primary_luminance_max()
-        return None
-    return _raw_to_percent(raw, maximum)
+    _invalidate_primary_monitor()
+    return None
 
 
 def set_brightness(target: int) -> bool:
@@ -412,37 +363,44 @@ def set_brightness(target: int) -> bool:
         logger.warning("set_brightness skipped - monitorcontrol missing")
         return False
     target = max(0, min(100, int(target)))
-    idx = _primary_monitor_index()
-    if idx is None:
-        logger.warning("Brightness write deferred: DDC monitor unavailable or ambiguous")
-        return False
-    maximum = _primary_luminance_max()
-    if maximum is None:
-        logger.warning("Brightness write deferred: native luminance range unavailable")
-        return False
-    raw_target = _percent_to_raw(target, maximum)
     try:
+        # Write through the same physical handle list whose uniqueness we checked.
         mons = list(monitorcontrol.get_monitors())  # type: ignore[union-attr]
-        if idx >= len(mons):
-            raise RuntimeError("selected physical monitor index disappeared")
+        idx = _primary_monitor_index(mons)
+        if idx is None:
+            logger.warning("Brightness write deferred: DDC monitor unavailable or ambiguous")
+            return False
+        maximum = _primary_luminance_max()
+        if maximum is None:
+            return False
         with mons[idx] as monitor:
+            # An index can be reused by another display. Keep the DDC handle
+            # open from range confirmation through the final readback.
+            _, native_max = monitor.vcp.get_vcp_feature(0x10)
+            if int(native_max) != maximum:
+                raise ValueError("luminance range changed before write")
+            raw_target = _percent_to_raw(target, maximum)
             monitor.vcp.set_vcp_feature(0x10, raw_target)
+            actual_text = "unreadable"
+            for attempt in range(BRIGHTNESS_VERIFY_ATTEMPTS):
+                try:
+                    raw, native_max = monitor.vcp.get_vcp_feature(0x10)
+                except Exception:
+                    actual_text = "unreadable"
+                else:
+                    if int(native_max) != maximum:
+                        raise ValueError("luminance range changed during verification")
+                    actual = _raw_to_percent(raw, maximum)
+                    if abs(actual - target) <= BRIGHTNESS_VERIFY_TOLERANCE_PERCENT:
+                        return True
+                    actual_text = str(actual)
+                if attempt + 1 < BRIGHTNESS_VERIFY_ATTEMPTS:
+                    time.sleep(BRIGHTNESS_VERIFY_DELAY_S)
     except Exception as e:
         _invalidate_primary_monitor()
         logger.warning("set_brightness(%d) failed: %s", target, e)
         return False
 
-    raw: Optional[int] = None
-    for attempt in range(BRIGHTNESS_VERIFY_ATTEMPTS):
-        raw = _read_primary_brightness_raw()
-        if raw is not None:
-            actual = _raw_to_percent(raw, maximum)
-            if abs(actual - target) <= BRIGHTNESS_VERIFY_TOLERANCE_PERCENT:
-                return True
-        if attempt + 1 < BRIGHTNESS_VERIFY_ATTEMPTS:
-            time.sleep(BRIGHTNESS_VERIFY_DELAY_S)
-
-    actual_text = "unreadable" if raw is None else str(_raw_to_percent(raw, maximum))
     _invalidate_primary_monitor()
     logger.warning(
         "Brightness write did not verify (target=%d%% raw_target=%d/%d actual=%s%%)",
@@ -479,12 +437,12 @@ def _parse_color_presets_from_raw_capabilities(raw: str) -> list[Any]:
 
 def _read_primary_rgb_gains() -> Optional[dict[str, tuple[int, int]]]:
     """Read current/max standard RGB video gains from the selected display."""
-    idx = _primary_monitor_index()
-    if idx is None or not _HAS_MC:
+    if not _HAS_MC:
         return None
     try:
         mons = list(monitorcontrol.get_monitors())  # type: ignore[union-attr]
-        if idx >= len(mons):
+        idx = _primary_monitor_index(mons)
+        if idx is None:
             return None
         values: dict[str, tuple[int, int]] = {}
         with mons[idx] as monitor:
@@ -523,12 +481,10 @@ def set_rgb_gain_warmth(period: str) -> bool:
     target = RGB_GAIN_PERIOD_PERCENT.get(period)
     if target is None or not _HAS_MC:
         return False
-    idx = _primary_monitor_index()
-    if idx is None:
-        return False
     try:
         mons = list(monitorcontrol.get_monitors())  # type: ignore[union-attr]
-        if idx >= len(mons):
+        idx = _primary_monitor_index(mons)
+        if idx is None:
             return False
         with mons[idx] as monitor:
             original: dict[str, int] = {}
@@ -564,58 +520,37 @@ def set_rgb_gain_warmth(period: str) -> bool:
         return False
 
 
-# Cache of supported color presets, populated on first call. monitorcontrol
-# opens a Windows DDC handle on every get_vcp_capabilities() call which is
-# expensive (~300ms); cache so we only pay it once per process.
-_SUPPORTED_COLOR_PRESETS: Optional[list[Any]] = None
+def _read_color_presets(monitor: Any) -> list[Any]:
+    """Check capabilities on the open handle. A replacement can reuse index and range."""
+    try:
+        caps = monitor.get_vcp_capabilities()
+        return [p for p in caps.get("color_presets") or [] if isinstance(p, ColorPreset)]
+    except Exception as e:
+        logger.debug("structured color preset probe failed: %s", e)
+        return _parse_color_presets_from_raw_capabilities(monitor.vcp.get_vcp_capabilities())
 
 
 def _supported_color_presets() -> list[Any]:
-    """Return ColorPreset values supported by the primary monitor.
-
-    Prefer ``monitorcontrol``'s structured parser, but fall back to the raw
-    capability string when vendor extensions make the generic parser fail.
-    """
-    global _SUPPORTED_COLOR_PRESETS
-    if _SUPPORTED_COLOR_PRESETS is not None:
-        return _SUPPORTED_COLOR_PRESETS
+    """Report currently supported presets for --detect."""
     if not _HAS_MC:
-        _SUPPORTED_COLOR_PRESETS = []
-        return _SUPPORTED_COLOR_PRESETS
-    idx = _primary_monitor_index()
-    if idx is None:
-        _SUPPORTED_COLOR_PRESETS = []
-        return _SUPPORTED_COLOR_PRESETS
+        return []
     try:
         mons = list(monitorcontrol.get_monitors())  # type: ignore[union-attr]
-        if idx >= len(mons):
-            _SUPPORTED_COLOR_PRESETS = []
-            return _SUPPORTED_COLOR_PRESETS
-        with mons[idx] as monitor:
-            try:
-                caps = monitor.get_vcp_capabilities()
-                presets = caps.get("color_presets") or []
-                parsed = [p for p in presets if isinstance(p, ColorPreset)]
-            except Exception as e:
-                logger.debug("structured color preset probe failed: %s", e)
-                raw = monitor.vcp.get_vcp_capabilities()
-                parsed = _parse_color_presets_from_raw_capabilities(raw)
-        _SUPPORTED_COLOR_PRESETS = parsed
+        idx = _primary_monitor_index(mons)
+        if idx is not None:
+            with mons[idx] as monitor:
+                return _read_color_presets(monitor)
     except Exception as e:
         logger.debug("color preset probe failed: %s", e)
-        _SUPPORTED_COLOR_PRESETS = []
-    return _SUPPORTED_COLOR_PRESETS
+    return []
 
 
-def _resolve_preset(name: str) -> Optional[Any]:
+def _resolve_preset(name: str, supported: list[Any]) -> Optional[Any]:
     """Resolve a preset name like ``COLOR_TEMP_5000K`` to a supported ColorPreset.
 
     Falls back to the closest kelvin available — if 5000K isn't there, try
     4000K, then 6500K, etc. Returns None when no usable preset is found.
     """
-    if not _HAS_MC:
-        return None
-    supported = _supported_color_presets()
     if not supported:
         return None
     target = getattr(ColorPreset, name, None)
@@ -646,36 +581,31 @@ def _resolve_preset(name: str) -> Optional[Any]:
     return closest
 
 
-def set_color_preset(period: str) -> bool:
-    """Apply the color preset for the given time period. Returns success."""
+def _write_color_preset(target_name: str) -> Optional[Any]:
+    """Resolve and apply a supported preset on one selected DDC handle."""
     if not _HAS_MC:
-        logger.debug("set_color_preset skipped — monitorcontrol missing")
-        return False
-    target_name = COLOR_TEMP_PERIOD_PRESET.get(period)
-    if not target_name:
-        return False
-    target = _resolve_preset(target_name)
-    if target is None:
-        logger.debug("no supported preset close to %s", target_name)
-        return False
-    idx = _primary_monitor_index()
-    if idx is None:
-        return False
+        return None
     try:
         mons = list(monitorcontrol.get_monitors())  # type: ignore[union-attr]
-    except Exception as e:
-        logger.warning("get_monitors failed: %s", e)
-        return False
-    if idx >= len(mons):
-        return False
-    monitor = mons[idx]
-    try:
-        with monitor:
+        idx = _primary_monitor_index(mons)
+        if idx is None:
+            return None
+        with mons[idx] as monitor:
+            target = _resolve_preset(target_name, _read_color_presets(monitor))
+            if target is None:
+                logger.debug("no supported preset close to %s", target_name)
+                return None
             monitor.set_color_preset(target)
-        return True
+            return target
     except Exception as e:
-        logger.debug("set_color_preset(%s) failed on primary monitor: %s", target, e)
-        return False
+        logger.warning("set_color_preset(%s) failed: %s", target_name, e)
+        return None
+
+
+def set_color_preset(period: str) -> bool:
+    """Apply the color preset for the given time period. Returns success."""
+    name = COLOR_TEMP_PERIOD_PRESET.get(period)
+    return name is not None and _write_color_preset(name) is not None
 
 
 def set_color_temperature(period: str) -> bool:
@@ -871,8 +801,8 @@ _INDY_TZ = ZoneInfo("America/Indiana/Indianapolis")
 # Wall-clock fallback for time_period when sun data is unavailable
 # (weather endpoint down, fresh boot before first refresh). Matches the
 # engine's default schedule (wake 7, evening 18, winddown 22, late_night 23).
-def _wallclock_time_period() -> str:
-    hour = datetime.now(tz=_INDY_TZ).hour
+def _wallclock_time_period(now_local: Optional[datetime] = None) -> str:
+    hour = (now_local or datetime.now(tz=_INDY_TZ)).hour
     if hour < 7:
         return "late_night"
     if hour < 18:
@@ -901,10 +831,17 @@ def _sun_aware_time_period(
     18:00 evening-flip dims the monitor 22 points while the apartment is
     still flooded with sun. See `project_monitor_brightness_sun_aware.md`.
     """
-    if sunrise_ts is None or sunset_ts is None:
-        return _wallclock_time_period()
     now_ts = now_ts if now_ts is not None else time.time()
     now_local = datetime.fromtimestamp(now_ts, tz=_INDY_TZ)
+    if sunrise_ts is None or sunset_ts is None:
+        return _wallclock_time_period(now_local)
+    try:
+        sunrise_day = datetime.fromtimestamp(sunrise_ts, tz=_INDY_TZ).date()
+        sunset_day = datetime.fromtimestamp(sunset_ts, tz=_INDY_TZ).date()
+    except (OSError, OverflowError, ValueError):
+        return _wallclock_time_period(now_local)
+    if sunrise_day != now_local.date() or sunset_day != now_local.date():
+        return _wallclock_time_period(now_local)
     late_night_floor_ts = now_local.replace(
         hour=LATE_NIGHT_HOUR,
         minute=0,
@@ -1095,6 +1032,9 @@ class LuxProvider:
             logger.debug("lux refresh failed: %s", e)
             return
         with self._lock:
+            if body.get("calibrating") or body.get("calibrated") is False:
+                self._lux = self._baseline = None
+                return
             ema = body.get("ema_lux")
             baseline = body.get("baseline_lux")
             self._lux = float(ema) if ema is not None else None
@@ -1219,12 +1159,8 @@ def run_agent(
     content_signal=None,
 ) -> None:
     """Main agent loop — supervisor-compatible signature."""
-    if not _HAS_SBC:
-        logger.error(
-            "screen-brightness-control not installed — install it on the "
-            "desktop (`pip install screen-brightness-control`) and restart "
-            "the supervisor.",
-        )
+    if not _HAS_MC:
+        logger.error("monitorcontrol is required for desktop DDC brightness and color")
         return
 
     from backend.services.pc_agent.content_brightness_shadow import ShadowObserver
@@ -1232,8 +1168,7 @@ def run_agent(
 
     _stop = stop_event or threading.Event()
 
-    # Confirm at least one monitor responds. If none, log and continue —
-    # the agent will still drive Night Light, which doesn't depend on DDC.
+    # A monitor may become available on a later reconciliation.
     monitors = detect_monitors()
     reachable = [m for m in monitors if m.get("supported")]
     if not reachable:
@@ -1363,27 +1298,13 @@ def _cli() -> int:
     if args.color_temp is not None:
         # Map CLI shortcuts to the same period targets the agent uses.
         period = {"warm": "night", "neutral": "day", "cool": "day"}[args.color_temp]
-        # cool just reuses neutral's preset on this monitor — we don't
-        # explicitly run cooler than 6500K via the period table, but the
-        # CLI keeps the option for testing cooler presets directly.
         if args.color_temp == "cool":
-            target = _resolve_preset("COLOR_TEMP_7500K")
-            if target is None or not _HAS_MC:
-                print("cool preset unavailable")
+            target = _write_color_preset("COLOR_TEMP_7500K")
+            if target is None:
+                print("cool preset unavailable or failed")
                 return 1
-            try:
-                idx = _primary_monitor_index()
-                mons = list(monitorcontrol.get_monitors())  # type: ignore[union-attr]
-                if idx is None or idx >= len(mons):
-                    print("primary monitor unavailable")
-                    return 1
-                with mons[idx] as monitor:
-                    monitor.set_color_preset(target)
-                print(f"set_color_preset({target.name}) -> ok")
-                return 0
-            except Exception as e:
-                print(f"set_color_preset(cool) -> failed: {e}")
-                return 1
+            print(f"set_color_preset({target.name}) -> ok")
+            return 0
         ok = set_color_temperature(period)
         print(f"set_color_temperature(period={period}) -> {'ok' if ok else 'failed'}")
         return 0 if ok else 1

@@ -90,9 +90,12 @@
   <!-- Override rate section -->
   <div class="gate-section">
     <div class="section-label">
-      Manual Overrides per Day
-      <span class="section-target">Phase 3 exit gate: &lt; {TARGET_PER_DAY} / day sustained 30 days</span>
+      Recorded overrides per day
+      <span class="section-target">Historical target of fewer than {TARGET_PER_DAY} per day for 30 days</span>
     </div>
+    <p class="section-target">
+      Only mode changes tagged “manual” count here. Dashboard and Alexa requests usually have other tags.
+    </p>
 
     <div class="rate-grid">
       {#each ['7d', '30d'] as window}
@@ -112,7 +115,7 @@
           </div>
           <div class="rate-detail">
             {#if w}
-              {w.overrides} overrides · {w.total_manual} manual · {w.cold_switches} cold
+              {w.overrides} overrides · {w.total_manual} tagged manual · {w.cold_switches} cold
             {:else}
               —
             {/if}

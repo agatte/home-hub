@@ -260,7 +260,18 @@ async def adjust_sonos_volume(direction: str, request: Request) -> dict:
 
     async def _manual_volume_step() -> tuple[bool, int]:
         status = await sonos.get_status()
-        current = int(status.get("volume", 0))
+        _check_sonos_available(sonos)
+        # A failed poll can return an error envelope while discovery still says connected.
+        current = status.get("volume") if isinstance(status, dict) else None
+        if (
+            type(current) is not int or not 0 <= current <= 100
+            or status.get("error")
+            or status.get("state") not in (
+                "PLAYING", "PAUSED_PLAYBACK", "STOPPED", "NO_MEDIA_PRESENT",
+                "TRANSITIONING", "ZPSTR_BUFFERING",
+            )
+        ):
+            raise HTTPException(status_code=503, detail="Sonos volume unavailable")
         sign = 1 if direction == "up" else -1
         target = max(0, min(100, current + sign * _VOLUME_STEP))
         if target == current:
