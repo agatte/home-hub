@@ -1,6 +1,6 @@
 """Read-only, aggregate Codex task usage from the HomeHub Sandbox registry.
 
-Reads task.json, state.json, turn.completed usage and an optional saved report.
+Reads task.json, state.json, turn boundaries, usage and an optional saved report.
 Never reads prompt files, model responses, commands, credentials or a Codex config.
 Token counts are CLI telemetry, NOT account billing or rate-limit balances.
 """
@@ -42,20 +42,23 @@ def _metadata(path: Path) -> dict:
     return result
 
 
-def _usage_logs(task_folder: Path) -> tuple[dict[str, int], int, bool]:
+def _usage_logs(task_folder: Path, attempts: object = None) -> tuple[dict[str, int], int, bool]:
     totals = dict.fromkeys(TOKEN_FIELDS, 0)
     turns = 0
     partial = False
+    seen = set()
     for attempt in task_folder.glob("attempt-*"):
         if attempt.is_symlink():
             partial = True
             continue
         if not attempt.is_dir():
             continue
+        seen.add(attempt.name)
         events = attempt / "events.jsonl"
         if events.is_symlink() or not events.is_file():
             partial = True
             continue
+        pending = False
         before = turns
         with events.open(encoding="utf-8-sig", errors="replace") as handle:
             while line := handle.readline(MAX_EVENT_LINE + 1):
@@ -68,15 +71,24 @@ def _usage_logs(task_folder: Path) -> tuple[dict[str, int], int, bool]:
                     continue
                 # Skip unrelated payloads. JSON can also spell the type with
                 # Unicode escapes, so keep those on the normal decoding path.
-                if "turn.completed" not in line and "\\u" not in line:
+                if (
+                    "turn.started" not in line and "turn.completed" not in line
+                    and "\\u" not in line and line.endswith("\n")
+                ):
                     continue
                 try:
                     event = json.loads(line)
                 except (ValueError, RecursionError):
                     partial = True
                     continue
-                if not isinstance(event, dict) or event.get("type") != "turn.completed":
+                if not isinstance(event, dict):
                     continue
+                if event.get("type") == "turn.started":
+                    partial |= pending
+                    pending = True
+                if event.get("type") != "turn.completed":
+                    continue
+                pending = False
                 usage = event.get("usage")
                 if not isinstance(usage, dict):
                     partial = True
@@ -91,8 +103,14 @@ def _usage_logs(task_folder: Path) -> tuple[dict[str, int], int, bool]:
                 turns += 1
                 for name, value in zip(TOKEN_FIELDS, fields):
                     totals[name] += value
-        if turns == before:
+        if pending or turns == before:
             partial = True
+    # The launcher records the retry before creating its directory. Older
+    # state files may omit the count. Bound the check by the disk scan.
+    if attempts is not None and (type(attempts) is not int or attempts != len(seen)):
+        partial = True
+    if any(f"attempt-{n:03d}" not in seen for n in range(1, len(seen) + 1)):
+        partial = True
     return totals, turns, partial
 
 
@@ -156,7 +174,7 @@ def summarize(registry: Path, now: datetime, days: int = 7) -> dict:
                 "interrupted-or-unverified", "queued-stale",
             ):
                 status = "unknown"
-            used, nturns, partial = _usage_logs(folder)
+            used, nturns, partial = _usage_logs(folder, state.get("attempts"))
         except (OSError, ValueError, TypeError, OverflowError, RecursionError):
             skipped_invalid += 1
             continue

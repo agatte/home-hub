@@ -94,7 +94,7 @@ def test_unrelated_events_bypass_json_decoding(tmp_path, monkeypatch):
 
     monkeypatch.setattr(report.json, "loads", record)
     assert report._usage_logs(folder)[1] == 1
-    assert len(decoded) == 1
+    assert [loads(line)["type"] for line in decoded] == ["turn.started", "turn.completed"]
 
 
 def test_window_and_zero_token_reporting(tmp_path):
@@ -212,6 +212,24 @@ def test_cli_outputs_json_only(tmp_path, capsys):
 
 
 USAGE = {"input_tokens": 50, "cached_input_tokens": 40, "output_tokens": 9}
+
+
+@pytest.mark.parametrize("missing", ["directory", "started", "truncated", "gap"])
+def test_partial_retries_keep_prior_usage(tmp_path, missing):
+    task = make_task(tmp_path, 1, usage=USAGE)
+    state = {"status": "completed", "attempts": 2 if missing in ("directory", "gap") else 1}
+    (task / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    log = task / "attempt-001" / "events.jsonl"
+    if missing == "gap":
+        retry = task / "attempt-003"
+        retry.mkdir()
+        (retry / "events.jsonl").write_bytes(log.read_bytes())
+    elif missing != "directory":
+        with log.open("a", encoding="utf-8") as out:
+            out.write('{"type":"turn.started"}\n' if missing == "started" else '{"type":"turn.co')
+    current = report.summarize(tmp_path, NOW)
+    assert current["turns_with_usage"] == (2 if missing == "gap" else 1)
+    assert current["tasks_with_partial_logs"] == 1
 
 
 def test_compare_rechecks_logs_once_even_when_task_stays_completed(tmp_path, capsys, monkeypatch):
