@@ -8,8 +8,36 @@
   /** @type {{ vector: any, enabled: boolean, reason?: string, preview_hsv?: {hue: number, sat: number, bri: number} } | null} */
   let current = null
 
-  /** @type {{ personality_enabled: boolean, emotion_enabled: boolean, desktop_emotion_enabled: boolean, mood_ring_enabled: boolean, mood_ring_light_id: string, calibration_bias: {valence: number, arousal: number, focus: number} } | null} */
+  const preferences = /** @type {const} */ ([
+    {
+      key: 'personality_enabled',
+      label: 'Personality layer',
+      hint: 'Turning this on can resume Latitude emotion detection, desktop emotion detection and desktop presence according to your saved preferences. Manage desktop presence in Automation.',
+    },
+    {
+      key: 'emotion_enabled',
+      label: 'Emotion detection (Latitude)',
+      hint: 'Experimental facial-feature estimates from the Latitude webcam; requires its camera service.',
+    },
+    {
+      key: 'desktop_emotion_enabled',
+      label: 'Emotion detection (desktop)',
+      hint: 'Experimental facial-feature estimates from the desktop webcam; requires the Home Hub Agent Supervisor. Fresh desktop evidence can take precedence.',
+    },
+    {
+      key: 'mood_ring_enabled',
+      label: 'Mood-ring light',
+      hint: 'Stored experimental preference; this does not confirm that a mood-driven light is active.',
+    },
+  ])
+  /** @typedef {typeof preferences[number]['key']} Preference */
+  /** @typedef {Record<Preference, boolean> & {calibration_bias: {valence: number, arousal: number, focus: number}}} Settings */
+  /** @type {Settings | null} */
   let settings = null
+  let savingSettings = false
+  let settingsError = ''
+  let settingsRevision = 0
+  let disposed = false
 
   /** @type {{count: number, samples: any[]} | null} */
   let history = null
@@ -32,10 +60,24 @@
     }
   }
 
+  /** @param {any} report @returns {Settings} */
+  function checkedSettings(report) {
+    const bias = report?.calibration_bias
+    if (!preferences.every(({ key }) => typeof report?.[key] === 'boolean') ||
+        ![bias?.valence, bias?.arousal, bias?.focus].every(Number.isFinite)) {
+      throw new Error('Incomplete preferences')
+    }
+    return report
+  }
+
   async function loadSettings() {
+    const revision = ++settingsRevision
     try {
-      settings = /** @type {any} */ (await apiGet('/api/personality/settings'))
-    } catch {}
+      const report = checkedSettings(await apiGet('/api/personality/settings'))
+      if (revision === settingsRevision) settings = report
+    } catch {
+      if (revision === settingsRevision) settings = null
+    }
   }
 
   async function loadHistory() {
@@ -48,7 +90,6 @@
   }
 
   onMount(() => {
-    let disposed = false
     /** @type {ReturnType<typeof setInterval> | undefined} */
     let pollTimer
 
@@ -62,12 +103,31 @@
     }
   })
 
-  async function toggleSetting(/** @type {string} */ key, /** @type {boolean} */ value) {
+  /** @param {Preference} key @param {HTMLInputElement} input */
+  async function toggleSetting(key, input) {
+    if (!settings) return
+    const body = { [key]: input.checked }
+    // The browser flips a checkbox before change fires. Keep the confirmed
+    // preference on screen until the server reports what it stored.
+    input.checked = settings[key]
+    if (savingSettings) return
+    savingSettings = true
+    settingsError = ''
+    settingsRevision++
     try {
-      const body = /** @type {Record<string, any>} */ ({})
-      body[key] = value
-      settings = /** @type {any} */ (await apiPost('/api/personality/settings', body))
-    } catch {}
+      const report = checkedSettings(await apiPost('/api/personality/settings', body))
+      if (report[key] !== body[key]) throw new Error('Preference not confirmed')
+      settings = report
+    } catch {
+      if (!disposed) {
+        await loadSettings()
+        settingsError = settings
+          ? 'Could not confirm the change. Showing the latest stored preferences.'
+          : 'Could not verify the stored preferences. Reload this page to check them.'
+      }
+    } finally {
+      savingSettings = false
+    }
   }
 
   async function submitCalibration() {
@@ -94,7 +154,7 @@
         submitMsg = `Saved (${bias?.samples_used ?? 0}/${10} until bias fit)`
       }
       await loadHistory()
-      await loadSettings()
+      if (!disposed && !savingSettings) await loadSettings()
     } catch (e) {
       submitMsg = e instanceof Error ? e.message : 'Submit failed'
     } finally {
@@ -244,44 +304,22 @@
   <div class="widget" id="preferences">
     <p class="section-kicker">03 / YOUR CHOICES</p>
     <h2 class="widget-title">Personality preferences</h2>
-    <p class="hint-block">These are the stored settings for the existing features, not a live camera or lamp status.</p>
+    <p class="hint-block">You can change saved preferences while Personality is off. These settings do not confirm live camera or lamp activity.</p>
+    {#if settingsError}<p role="alert">{settingsError}</p>{/if}
+    {#if savingSettings}<p role="status">Checking the saved preferences…</p>{/if}
     {#if settings}
       <div class="toggle-row">
-        <label class="toggle">
-          <input
-            type="checkbox"
-            checked={settings.personality_enabled}
-            on:change={(e) => toggleSetting('personality_enabled', e.currentTarget.checked)}
-          />
-          <span><strong>Personality layer</strong><small>Master preference for personality features.</small></span>
-        </label>
-        <label class="toggle" class:disabled={!settings.personality_enabled}>
-          <input
-            type="checkbox"
-            checked={settings.emotion_enabled}
-            disabled={!settings.personality_enabled}
-            on:change={(e) => toggleSetting('emotion_enabled', e.currentTarget.checked)}
-          />
-          <span><strong>Emotion detection (Latitude)</strong><small>Experimental facial-feature estimates from the Latitude webcam; requires its camera service.</small></span>
-        </label>
-        <label class="toggle" class:disabled={!settings.personality_enabled}>
-          <input
-            type="checkbox"
-            checked={settings.desktop_emotion_enabled}
-            disabled={!settings.personality_enabled}
-            on:change={(e) => toggleSetting('desktop_emotion_enabled', e.currentTarget.checked)}
-          />
-          <span><strong>Emotion detection (desktop)</strong><small>Experimental facial-feature estimates from the desktop webcam; requires the Home Hub Agent Supervisor. Fresh desktop evidence can take precedence.</small></span>
-        </label>
-        <label class="toggle" class:disabled={!settings.personality_enabled}>
-          <input
-            type="checkbox"
-            checked={settings.mood_ring_enabled}
-            disabled={!settings.personality_enabled}
-            on:change={(e) => toggleSetting('mood_ring_enabled', e.currentTarget.checked)}
-          />
-          <span><strong>Mood-ring light</strong><small>Stored experimental preference; this does not confirm that a mood-driven light is active.</small></span>
-        </label>
+        {#each preferences as preference (preference.key)}
+          <label class="toggle" class:disabled={savingSettings}>
+            <input
+              type="checkbox"
+              checked={settings[preference.key]}
+              disabled={savingSettings}
+              on:change={(e) => toggleSetting(preference.key, e.currentTarget)}
+            />
+            <span><strong>{preference.label}</strong><small>{preference.hint}</small></span>
+          </label>
+        {/each}
       </div>
 
       <details class="bias-readout">

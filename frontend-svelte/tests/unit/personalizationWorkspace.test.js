@@ -2,9 +2,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import Personalization from '../../src/routes/personality/+page.svelte'
 import QuietAtlasPersonalization from '../../src/routes/quiet-atlas/personalization/+page.svelte'
+import AutomationSection from '../../src/routes/settings/sections/AutomationSection.svelte'
 import { apiGet, apiPost } from '$lib/api.js'
 
-vi.mock('$lib/api.js',()=>({apiGet:vi.fn(),apiPost:vi.fn()}))
+vi.mock('$lib/api.js',()=>({apiGet:vi.fn(),apiPost:vi.fn(),apiPut:vi.fn()}))
 const settings={
   personality_enabled:true, emotion_enabled:true, desktop_emotion_enabled:false,
   mood_ring_enabled:false, mood_ring_light_id:'1',
@@ -122,4 +123,167 @@ it('retains explicit self-report and preference payloads',async()=>{
   await fireEvent.click(screen.getByRole('checkbox',{name:/Emotion detection \(desktop\)/}))
   await waitFor(()=>expect(apiPost).toHaveBeenCalledWith('/api/personality/settings',{desktop_emotion_enabled:true}))
   expect(apiPost).toHaveBeenCalledTimes(2)
+})
+
+const settingsPath = '/api/personality/settings'
+const settingsReads = () => vi.mocked(apiGet).mock.calls.filter(([path]) => path === settingsPath).length
+
+it.each([
+  ['personality_enabled', /Personality layer/],
+  ['emotion_enabled', /Emotion detection .Latitude./],
+  ['desktop_emotion_enabled', /Emotion detection .desktop./],
+  ['mood_ring_enabled', /Mood-ring light/],
+])('keeps the confirmed %s value pending and rereads on rejection', async (key, name) => {
+  setup()
+  const enabled = { ...settings, desktop_emotion_enabled: true, mood_ring_enabled: true }
+  // Provide a fresh snapshot for each read, including the reconciliation GET.
+  const read = vi.mocked(apiGet).getMockImplementation()
+  vi.mocked(apiGet).mockImplementation(async path =>
+    path === settingsPath ? { ...enabled } : read?.(path)
+  )
+  const pending = Promise.withResolvers()
+  vi.mocked(apiPost).mockReturnValueOnce(pending.promise)
+  render(QuietAtlasPersonalization)
+  const checkbox = await screen.findByRole('checkbox', { name })
+  expect(checkbox).toBeChecked()
+  await fireEvent.click(checkbox)
+  expect(checkbox).toBeChecked()
+  for (const control of screen.getAllByRole('checkbox')) expect(control).toBeDisabled()
+  await fireEvent.click(screen.getByRole('checkbox', { name: /Personality layer/ }))
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith(settingsPath, { [key]: false })
+  pending.reject(new Error('rejected'))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/latest stored preferences/)
+  expect(checkbox).toBeChecked()
+  expect(checkbox).toBeEnabled()
+  expect(settingsReads()).toBe(2)
+  expect(apiPost).toHaveBeenCalledTimes(1)
+})
+
+it('uses the stored result after a lost acknowledgement without retrying the write', async () => {
+  setup()
+  render(Personalization)
+  const master = await screen.findByRole('checkbox', { name: /Personality layer/ })
+  vi.mocked(apiPost).mockRejectedValueOnce(new Error('timeout'))
+  vi.mocked(apiGet).mockResolvedValueOnce({ ...settings, personality_enabled: false })
+  await fireEvent.click(master)
+  await screen.findByRole('alert')
+  expect(master).not.toBeChecked()
+  const emotion = screen.getByRole('checkbox', { name: /Emotion detection .Latitude./ })
+  expect(emotion).toBeChecked()
+  expect(emotion).toBeEnabled()
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith(settingsPath, { personality_enabled: false })
+  // A retained opt-in can be cleared without turning the master back on.
+  vi.mocked(apiPost).mockResolvedValueOnce({ ...settings, personality_enabled: false, emotion_enabled: false })
+  await fireEvent.click(emotion)
+  expect(apiPost).toHaveBeenLastCalledWith(settingsPath, { emotion_enabled: false })
+  expect(master).not.toBeChecked()
+  expect(emotion).not.toBeChecked()
+})
+
+it('shows unavailable if neither the save response nor a fresh read confirms settings', async () => {
+  setup()
+  render(Personalization)
+  const master = await screen.findByRole('checkbox', { name: /Personality layer/ })
+  vi.mocked(apiPost).mockResolvedValueOnce({ status: 'error' })
+  vi.mocked(apiGet).mockRejectedValueOnce(new Error('unavailable'))
+  await fireEvent.click(master)
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Could not verify/)
+  expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+  expect(settingsReads()).toBe(2)
+  expect(apiPost).toHaveBeenCalledTimes(1)
+})
+
+it('does not let a slow calibration refresh undo a newer confirmed save', async () => {
+  setup()
+  render(Personalization)
+  const master = await screen.findByRole('checkbox', { name: /Personality layer/ })
+  const stale = Promise.withResolvers()
+  const read = vi.mocked(apiGet).getMockImplementation()
+  vi.mocked(apiGet).mockImplementation(async path =>
+    path === settingsPath ? stale.promise : read?.(path)
+  )
+  await fireEvent.click(screen.getByRole('button', { name: 'Save my feedback' }))
+  await waitFor(() => expect(settingsReads()).toBe(2))
+  vi.mocked(apiPost).mockResolvedValueOnce({ ...settings, personality_enabled: false })
+  await fireEvent.click(master)
+  await waitFor(() => expect(master).not.toBeChecked())
+  stale.resolve({ ...settings })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save my feedback' })).toBeEnabled())
+  expect(master).not.toBeChecked()
+  expect(apiPost).toHaveBeenCalledTimes(2)
+  expect(settingsReads()).toBe(2)
+})
+
+it('does not issue a reconciliation request after leaving the page', async () => {
+  setup()
+  const pending = Promise.withResolvers()
+  vi.mocked(apiPost).mockReturnValueOnce(pending.promise)
+  const { unmount } = render(QuietAtlasPersonalization)
+  await fireEvent.click(await screen.findByRole('checkbox', { name: /Personality layer/ }))
+  unmount()
+  pending.reject(new Error('unavailable'))
+  await pending.promise.catch(() => {})
+  expect(settingsReads()).toBe(1)
+  expect(apiPost).toHaveBeenCalledTimes(1)
+})
+
+const retained = {
+  ...settings, personality_enabled: false, emotion_enabled: true,
+  desktop_emotion_enabled: false, desktop_presence_enabled: true,
+}
+
+function renderAutomation() {
+  vi.mocked(apiGet).mockImplementation(async path => {
+    if (path === settingsPath) return { ...retained }
+    if (path === '/api/automation/config') return null
+    throw new Error('Unexpected request')
+  })
+  return render(AutomationSection)
+}
+
+it.each([
+  ['Desktop presence', 'desktop_presence_enabled', false],
+  ['Desktop emotion detection', 'desktop_emotion_enabled', true],
+  ['Personality enabled', 'personality_enabled', true],
+])('Automation changes only the requested preference for %s', async (name, key, value) => {
+  const pending = Promise.withResolvers()
+  vi.mocked(apiPost).mockReturnValueOnce(pending.promise)
+  renderAutomation()
+  const control = await screen.findByRole('button', { name })
+  expect(screen.getByText(/can resume Latitude emotion detection/)).toBeVisible()
+  await fireEvent.click(control)
+  expect(control).toBeDisabled()
+  expect(control).toHaveAttribute('aria-pressed', String(!value))
+  expect(screen.getByRole('button', { name: 'Personality enabled' })).toBeDisabled()
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith(settingsPath, { [key]: value })
+  pending.resolve({ ...retained, [key]: value })
+  await waitFor(() => expect(control).toHaveAttribute('aria-pressed', String(value)))
+  expect(control).toBeEnabled()
+  expect(settingsReads()).toBe(1)
+  expect(apiPost).toHaveBeenCalledTimes(1)
+})
+
+it('reconciles a lost Automation reply without repeating the change', async () => {
+  renderAutomation()
+  const master = await screen.findByRole('button', { name: 'Personality enabled' })
+  vi.mocked(apiPost).mockRejectedValueOnce(new Error('timeout'))
+  vi.mocked(apiGet).mockResolvedValueOnce({ ...retained, personality_enabled: true })
+  await fireEvent.click(master)
+  expect(await screen.findByRole('alert')).toHaveTextContent(/latest stored preferences/)
+  expect(master).toHaveAttribute('aria-pressed', 'true')
+  expect(settingsReads()).toBe(2)
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith(settingsPath, { personality_enabled: true })
+})
+
+it('shows unavailable after a rejected desktop change and an incomplete reread', async () => {
+  renderAutomation()
+  const presence = await screen.findByRole('button', { name: 'Desktop presence' })
+  vi.mocked(apiPost).mockResolvedValueOnce({ status: 'error' })
+  vi.mocked(apiGet).mockResolvedValueOnce({})
+  await fireEvent.click(presence)
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Sensing preferences unavailable/)
+  expect(screen.queryByRole('button', { name: 'Desktop presence' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Personality enabled' })).not.toBeInTheDocument()
+  expect(settingsReads()).toBe(2)
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith(settingsPath, { desktop_presence_enabled: false })
 })

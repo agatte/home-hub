@@ -16,7 +16,6 @@ describe('phone-native Automation and Overview settings (#461)', () => {
   it('keeps automation read/write contracts and source qualifiers intact', () => {
     expect(automation).toContain("await apiPut('/api/automation/config', autoConfig)")
     expect(automation).toContain("await apiPost('/api/camera/enable', { enabled })")
-    expect(automation).toContain("personality = await apiPost('/api/personality/settings', payload)")
     expect(automation).toContain("calibrateResult = await apiPost('/api/camera/calibrate', {})")
     expect(automation).toContain("if (p.zone === 'couch')")
     expect(automation).toContain("if (p.at_desk_fresh)")

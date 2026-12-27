@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte'
+  import { onMount, onDestroy } from 'svelte'
   import { Sliders, Camera, Brain } from 'lucide-svelte'
   import { camera as cameraStore } from '$lib/stores/camera.js'
   import { apiGet, apiPut, apiPost } from '$lib/api.js'
@@ -11,21 +11,56 @@
 
   /** @type {any} */
   let autoConfig = null
-  /** @type {{personality_enabled: boolean, desktop_emotion_enabled: boolean, desktop_presence_enabled: boolean} | null} */
+  const switches = /** @type {const} */ ([
+    {
+      key: 'personality_enabled',
+      label: 'Personality enabled',
+      hint: 'Turning this on can resume Latitude emotion detection, desktop presence and desktop emotion detection according to your saved preferences.',
+    },
+    {
+      key: 'desktop_presence_enabled',
+      label: 'Desktop presence',
+      hint: 'Use the desktop webcam for presence. This leaves emotion detection unchanged.',
+    },
+    {
+      key: 'desktop_emotion_enabled',
+      label: 'Desktop emotion detection',
+      hint: 'Use the desktop webcam for experimental facial estimates. This leaves presence detection unchanged.',
+    },
+  ])
+  /** @typedef {typeof switches[number]['key']} Switch */
+  /** @type {Record<Switch, boolean> | null} */
   let personality = null
   /** @type {any} */
   let calibrateResult = null
   /** @type {string | null} */
   let saving = null
 
-  $: desktopCameraOn = !!(
-    personality?.personality_enabled &&
-    (personality?.desktop_emotion_enabled || personality?.desktop_presence_enabled)
-  )
+  let savingPreference = ''
+  let preferenceError = ''
+  let disposed = false
+  onDestroy(() => { disposed = true })
+
+  /** @param {any} report @returns {Record<Switch, boolean>} */
+  function checkedPreferences(report) {
+    if (!switches.every(({ key }) => typeof report?.[key] === 'boolean')) {
+      throw new Error('Incomplete sensing preferences')
+    }
+    return report
+  }
+
+  async function loadPreferences() {
+    try {
+      personality = checkedPreferences(await apiGet('/api/personality/settings'))
+    } catch {
+      personality = null
+      preferenceError = 'Sensing preferences unavailable. Reload to check them.'
+    }
+  }
 
   onMount(async () => {
     try { autoConfig = await apiGet('/api/automation/config') } catch {}
-    try { personality = await apiGet('/api/personality/settings') } catch {}
+    if (!disposed) await loadPreferences()
   })
 
   /** @param {Record<string, any>} updates */
@@ -46,16 +81,23 @@
     saving = null
   }
 
-  async function toggleDesktopCamera() {
-    saving = 'desktop-camera'
-    const target = !desktopCameraOn
+  /** @param {Switch} key @param {boolean} value */
+  async function savePreference(key, value) {
+    if (!personality || savingPreference) return
+    savingPreference = key
+    preferenceError = ''
     try {
-      const payload = target
-        ? { personality_enabled: true, desktop_emotion_enabled: true, desktop_presence_enabled: true }
-        : { desktop_emotion_enabled: false, desktop_presence_enabled: false }
-      personality = await apiPost('/api/personality/settings', payload)
-    } catch {}
-    saving = null
+      const result = checkedPreferences(await apiPost('/api/personality/settings', { [key]: value }))
+      if (result[key] !== value) throw new Error('Preference not confirmed')
+      personality = result
+    } catch {
+      if (!disposed) {
+        await loadPreferences()
+        if (personality) preferenceError = 'Could not confirm the change. Showing the latest stored preferences.'
+      }
+    } finally {
+      savingPreference = ''
+    }
   }
 
   async function calibrateLux() {
@@ -204,37 +246,25 @@
         <p class="muted-hint">Camera paused during sleeping mode.</p>
       {/if}
     {/if}
-
-    <SettingRow
-      label="Desktop camera"
-      hint="Emotion + presence from the desktop webcam. Releases the handle when off so Meet/Zoom can use it. ~30s for changes to apply."
-    >
-      <SettingToggle
-        checked={desktopCameraOn}
-        saving={saving === 'desktop-camera' ? '…' : undefined}
-        disabled={personality === null}
-        onChange={toggleDesktopCamera}
-      />
-    </SettingRow>
   </SettingGroup>
 
-  {#if personality !== null}
-    <SettingGroup title="Personality layer" hint="AI mood + vibe inference. Phase A: shadow-log only — no actuation.">
-      <SettingRow label="Personality enabled" hint="Master switch for mood inference + future mood-ring lamp">
-        <SettingToggle
-          checked={!!personality.personality_enabled}
-          saving={saving === 'desktop-camera' ? '…' : undefined}
-          onChange={async (v) => {
-            saving = 'personality'
-            try {
-              personality = await apiPost('/api/personality/settings', { personality_enabled: v })
-            } catch {}
-            saving = null
-          }}
-        />
-      </SettingRow>
-    </SettingGroup>
-  {/if}
+  <SettingGroup title="Personality layer" hint="Stored preferences only. Both desktop features require Personality. The desktop agent checks for changes about every 30 seconds.">
+    {#if personality}
+      {#each switches as item (item.key)}
+        <SettingRow label={item.label} hint={item.hint}>
+          <SettingToggle
+            label={item.label}
+            checked={personality[item.key]}
+            saving={savingPreference === item.key ? '…' : undefined}
+            disabled={!!savingPreference}
+            onChange={(v) => savePreference(item.key, v)}
+          />
+        </SettingRow>
+      {/each}
+      <p class="muted-hint">Turn off both desktop features to release the webcam. Manage Latitude emotion detection in Personalization.</p>
+    {/if}
+    {#if preferenceError}<p role="alert">{preferenceError}</p>{/if}
+  </SettingGroup>
 </SettingsSection>
 
 <style>

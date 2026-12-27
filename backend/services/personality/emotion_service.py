@@ -219,54 +219,42 @@ class EmotionService(HealthTrackable):
     async def start(self, emotion_enabled: bool) -> None:
         """Subscribe to camera blendshapes and start the persist loop."""
         await self._load_bias()
-        self._enabled = bool(emotion_enabled)
         if self._camera is not None:
-            try:
-                self._camera.register_blendshape_callback(self.on_blendshape)
-                self._camera.set_emotion_enabled(self._enabled)
-            except AttributeError:
-                # Older camera_service without the hooks — degrade gracefully.
-                logger.warning(
-                    "camera_service has no emotion hooks; EmotionService idle"
-                )
-                self._enabled = False
-        else:
-            logger.info(
-                "EmotionService: camera_service unavailable; mood will stay null"
-            )
-
-        if self._enabled and self._poll_task is None:
-            self._poll_task = asyncio.create_task(self.poll_loop())
+            if not (hasattr(self._camera, "register_blendshape_callback")
+                    and hasattr(self._camera, "set_emotion_enabled")):
+                logger.warning("camera_service has no emotion hooks; EmotionService idle")
+                self._camera = None
+                return
+            self._camera.register_blendshape_callback(self.on_blendshape)
+        await self.set_enabled(emotion_enabled)
 
     async def close(self) -> None:
         self._closed = True
-        if self._poll_task is not None:
-            self._poll_task.cancel()
-            try:
-                await self._poll_task
-            except (asyncio.CancelledError, Exception):
-                pass
-            self._poll_task = None
+        await self.set_enabled(False)
 
     async def set_enabled(self, enabled: bool) -> None:
-        """Flip the opt-in toggle at runtime (called by routes/personality)."""
-        self._enabled = bool(enabled)
-        if self._camera is not None:
-            try:
-                self._camera.set_emotion_enabled(self._enabled)
-            except AttributeError:
-                pass
+        """Apply the combined master and emotion opt-in without changing presence."""
+        if enabled:
+            if self._closed:
+                raise RuntimeError("Emotion service is closed")
+            if self._camera is not None:
+                self._camera.set_emotion_enabled(True)
+            self._enabled = True
+            if self._poll_task is None:
+                self._poll_task = asyncio.create_task(self.poll_loop())
+            return
 
-        if self._enabled and self._poll_task is None:
-            self._poll_task = asyncio.create_task(self.poll_loop())
-        elif not self._enabled and self._poll_task is not None:
-            self._poll_task.cancel()
-            try:
-                await self._poll_task
-            except (asyncio.CancelledError, Exception):
-                pass
-            self._poll_task = None
-            self._last_vector = None  # don't strand a stale reading
+        self._enabled = False
+        self._last_vector = None
+        self._last_source_seen.clear()
+        task, self._poll_task = self._poll_task, None
+        try:
+            if self._camera is not None:
+                self._camera.set_emotion_enabled(False)
+        finally:
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     # ------------------------------------------------------------------
     # Inputs
