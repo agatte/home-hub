@@ -10,11 +10,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 
 from backend.config import settings
 from backend.database import async_session
-from backend.models import ActivityEvent, LightAdjustment
+from backend.models import ActivityEvent, LightAdjustment, MLDecision
 
 # Apartment-local zone for temporal feature extraction. Hour/day-of-week/
 # time-period buckets are user-facing semantics that must follow the wall
@@ -340,31 +340,27 @@ def build_current_features(
     return features
 
 
-async def latest_audio_class(window_seconds: int = 60) -> Optional[str]:
-    """Return the top_class from the most recent audio_ml ml_decisions row
-    within the last N seconds, or None if no such row exists or the query
-    fails. Best-effort — never raises.
-
-    Used by the behavioral predictor's runtime feature builder and the
-    automation engine's predict() call site to give the model the same
-    audio context that EventLogger captured at training time.
-    """
+async def latest_audio_class(
+    window_seconds: int = 60, *, as_of: Optional[datetime] = None, session_factory=None,
+) -> Optional[str]:
+    """Use the same closed UTC window for live predictions and recorded events."""
     try:
-        async with async_session() as session:
-            result = await session.execute(
-                text(
-                    "SELECT json_extract(factors, '$.top_class') "
-                    "FROM ml_decisions "
-                    "WHERE decision_source = 'audio_ml' "
-                    "  AND quarantined = 0 "
-                    "  AND timestamp >= datetime('now', :window) "
-                    "ORDER BY timestamp DESC LIMIT 1"
-                ),
-                {"window": f"-{int(window_seconds)} seconds"},
+        end = _to_utc(as_of) if as_of is not None else datetime.now(timezone.utc)
+        start = end - timedelta(seconds=int(window_seconds))
+        sessions = async_session if session_factory is None else session_factory
+        async with sessions() as session:
+            return await session.scalar(
+                select(func.json_extract(MLDecision.factors, "$.top_class"))
+                .where(
+                    MLDecision.decision_source == "audio_ml",
+                    MLDecision.quarantined.is_(False),
+                    MLDecision.timestamp.between(start, end),
+                )
+                .order_by(MLDecision.timestamp.desc(), MLDecision.id.desc())
+                .limit(1)
             )
-            row = result.fetchone()
-            return row[0] if row else None
     except Exception:
+        # Missing audio context must not prevent a decision or history record.
         return None
 
 

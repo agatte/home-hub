@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select
 
 from backend.models import ActivityEvent
 from backend.services.ml import feature_builder as fb
@@ -540,6 +540,41 @@ class TestLatestAudioClass:
 
         result = await fb.latest_audio_class(window_seconds=60)
         assert result == "speech_multiple"
+
+    @pytest.mark.parametrize("age,expected", [
+        (timedelta(0), "music"),
+        (timedelta(seconds=60), "music"),
+        (timedelta(seconds=60, microseconds=1), None),
+    ])
+    async def test_audio_window_ends_at_the_original_read(self, ml_db, monkeypatch, age, expected):
+        from backend.models import MLDecision
+        from backend.services.event_logger import EventLogger
+
+        at = datetime.now(timezone.utc)
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz):
+                return at.astimezone(tz)
+
+        monkeypatch.setattr(fb, "datetime", Clock)
+        async with ml_db() as session:
+            for stamp, label in [
+                (at - age, "speech_multiple"), (at - age, "music"),
+                (at + timedelta(microseconds=1), "doorbell"),
+                (at + timedelta(days=1), "cooking"),
+            ]:
+                session.add(MLDecision(
+                    timestamp=stamp, decision_source="audio_ml", factors={"top_class": label},
+                    predicted_mode="working", applied=False, confidence=0.8,
+                ))
+            await session.commit()
+
+        live = await fb.latest_audio_class()
+        await EventLogger().log_mode_change("working", "idle", "process", occurred_at=at)
+        async with ml_db() as session:
+            row = (await session.execute(select(ActivityEvent))).scalar_one()
+        assert (live, row.audio_class) == (expected, expected)
 
     async def test_returns_none_when_no_recent_row(self, ml_db):
         result = await fb.latest_audio_class(window_seconds=60)
