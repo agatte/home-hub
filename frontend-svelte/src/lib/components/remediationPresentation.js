@@ -17,7 +17,7 @@ export function remediationHistory(value) {
   for (const row of value) {
     if (!row || typeof row !== 'object' || !Number.isSafeInteger(row.id) || row.id <= 0 ||
       ids.has(row.id) || typeof row.action !== 'string' || !row.action.trim() ||
-      !['executed', 'proposed', 'skipped', 'error'].includes(row.result)) return null
+      !['pending', 'executed', 'proposed', 'skipped', 'error'].includes(row.result)) return null
     ids.add(row.id)
   }
   return value.map(row => ({ id: row.id, action: row.action, result: row.result,

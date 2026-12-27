@@ -568,7 +568,7 @@ class RemediationLog(Base):
     source: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     # "auto" (executed) | "propose" (recommended, awaiting human).
     tier: Mapped[str] = mapped_column(String(20), nullable=False)
-    # "executed" | "proposed" | "skipped" | "error".
+    # "pending" (reserved) | "executed" | "proposed" | "skipped" | "error".
     result: Mapped[str] = mapped_column(String(20), nullable=False)
     # Pointer back to the digest warn / investigator diagnosis that triggered
     # this (e.g. "2026-06-01#source-trust"); free-form, nullable.
