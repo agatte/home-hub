@@ -4146,6 +4146,21 @@ class AutomationEngine:
             and not self._external_off_detected
         )
 
+    async def _log_accepted_mode_change(
+        self, mode: str, previous_mode: str, source: str, revision: int, accepted_at: datetime,
+    ) -> None:
+        if not self._event_logger:
+            return
+        # A newer owner can finish first. Keep the old edge only if history
+        # hasn't advanced, and never attach the new owner's sensor readings.
+        # Current changes retain normal insertion order for equal timestamps.
+        history = {}
+        if revision != self._mode_transition_revision or self.current_mode != mode:
+            history = {"occurred_at": accepted_at.astimezone(timezone.utc), "enrich": False}
+        await self._event_logger.log_mode_change(
+            mode=mode, previous_mode=previous_mode, source=source, **history,
+        )
+
     async def _dispatch_mode_change_if_current(self, mode: str, revision: int) -> None:
         # This fences dispatch only. Listeners with internal waits still need
         # consumer-side checks before effects; it is not a final-write lease.
@@ -4581,6 +4596,7 @@ class AutomationEngine:
             self._idle_entered_at = None
 
         transition_revision = self._mode_transition_revision
+        accepted_at = datetime.now(timezone.utc)
         if desktop_desk_acceptance:
             self._desk_activity_owner = (transition_revision, mode, source_key)
             # The accepted semantic adds its own expiry, independently of the
@@ -4610,6 +4626,7 @@ class AutomationEngine:
         if self._override_source in RESCUE_OVERRIDE_SOURCES:
             override_priority = max(override_priority, MODE_PRIORITY["idle"])
         process_arbitration = self._physical_context_process_arbitration(now)
+        displaced_mode = None
 
         if (
             self._manual_override
@@ -4643,6 +4660,9 @@ class AutomationEngine:
                 self._override_source,
                 mode, new_priority, source,
             )
+            # The effective predecessor can differ from the hidden detector
+            # mode, which still governs dispatch and lighting decisions.
+            displaced_mode = self.current_mode
             self._manual_override = False
             self._override_mode = None
             self._override_source = None
@@ -4668,6 +4688,11 @@ class AutomationEngine:
                 self._refresh_desk_authority_observation()
                 await self._refresh_scheduled_desk(apply_mode)
             await self._broadcast_mode()
+            if displaced_mode is not None:
+                # A replacement selecting this same mode has no edge of its own.
+                await self._log_accepted_mode_change(
+                    mode, displaced_mode, source, transition_revision, accepted_at,
+                )
             if observation is not None:
                 return await self._finalize_process_report(
                     observation=observation,
@@ -4689,6 +4714,10 @@ class AutomationEngine:
             transition_revision != self._mode_transition_revision
             or self.current_mode != mode
         ):
+            if displaced_mode is not None:
+                await self._log_accepted_mode_change(
+                    mode, displaced_mode, source, transition_revision, accepted_at,
+                )
             if observation is not None:
                 return await self._finalize_process_report(
                     observation=observation, disposition="accepted",
@@ -4728,6 +4757,7 @@ class AutomationEngine:
         if mode not in ("idle",) and not self._away_hold:
             self._external_off_detected = False
 
+        history_previous = displaced_mode or old_mode
         # While suppressed (away hard-hold, or the soft Hue-app all-off
         # that an idle report doesn't clear): keep the mode bookkeeping
         # above + the event log + WS broadcast, but do NOT actuate
@@ -4746,12 +4776,10 @@ class AutomationEngine:
                     "tracked, not actuated",
                     old_mode, mode,
                 )
-                if self._event_logger:
-                    await self._event_logger.log_mode_change(
-                        mode=mode,
-                        previous_mode=old_mode,
-                        source=source,
-                    )
+            if history_previous != mode:
+                await self._log_accepted_mode_change(
+                    mode, history_previous, source, transition_revision, accepted_at,
+                )
             await self._broadcast_mode()
             if observation is not None:
                 return await self._finalize_process_report(
@@ -4787,14 +4815,12 @@ class AutomationEngine:
         # Log committed history, but only dispatch for the surviving owner.
         if old_mode != mode:
             await self._dispatch_mode_change_if_current(mode, transition_revision)
-            if self._event_logger:
-                await self._event_logger.log_mode_change(
-                    mode=mode,
-                    previous_mode=old_mode,
-                    source=source,
-                )
         else:
             await self._refresh_camera_owner_if_current(mode, transition_revision)
+        if history_previous != mode:
+            await self._log_accepted_mode_change(
+                mode, history_previous, source, transition_revision, accepted_at,
+            )
 
         # Broadcast mode change
         await self._broadcast_mode()
@@ -4945,7 +4971,8 @@ class AutomationEngine:
         self._scheduled_desk_target = None
         if self._scheduled_game_lighting():
             self._refresh_desk_authority_observation()
-        self._override_time = datetime.now(tz=TZ)
+        accepted_at = datetime.now(tz=TZ)
+        self._override_time = accepted_at
         self._override_expiry_deferred = False
         self._last_activity_change = self._override_time
         if (
@@ -4983,14 +5010,11 @@ class AutomationEngine:
         # Fire mode change callbacks only if the mode and owner survived awaits.
         if old_mode != mode:
             await self._dispatch_mode_change_if_current(mode, transition_revision)
+            await self._log_accepted_mode_change(
+                mode, old_mode, source, transition_revision, accepted_at,
+            )
         else:
             await self._refresh_camera_owner_if_current(mode, transition_revision)
-        if self._event_logger and old_mode != mode:
-            await self._event_logger.log_mode_change(
-                mode=mode,
-                previous_mode=old_mode,
-                source=source,
-            )
         return (
             self._mode_transition_is_current(mode, transition_revision)
             and self.override_source == source
