@@ -204,19 +204,21 @@
     {/if}
   </SettingGroup>
 
-  {#if dnsHosts === null && blocklists === null}
+  {#if dnsHosts === null && blocklists === null && allowDomains === null}
     <p class="muted">Pi-hole not detected. Set <code>PIHOLE_API_URL</code> + <code>PIHOLE_API_KEY</code> in <code>.env</code> to enable.</p>
-  {:else}
+  {/if}
+
+  {#if dnsHosts !== null}
     <SettingGroup title="Pi-hole local DNS" hint="Advanced: aliases here resolve only for clients using Pi-hole directly. Default Google Wifi clients do not resolve the historical .lan aliases through Pi-hole; HomeHub itself is available via mDNS at homehub-dashboard.local.">
       <p class="dns-note">Existing records are shown for maintenance; adding a record here does not make it resolve through Google Wifi's default DNS.</p>
 
-      {#if dnsHosts && dnsHosts.length > 0}
+      {#if dnsHosts.length > 0}
         <div class="rows">
           {#each dnsHosts as record (record.ip + record.hostname)}
             <DnsHostRow {record} onDelete={deleteDnsHost} disabled={saving === 'dns-del'} />
           {/each}
         </div>
-      {:else if dnsHosts}
+      {:else}
         <p class="empty">No custom DNS records yet.</p>
       {/if}
 
@@ -248,15 +250,17 @@
         >Add</SettingButton>
       </div>
     </SettingGroup>
+  {/if}
 
+  {#if blocklists !== null}
     <SettingGroup title="Blocklists" hint="Ad / tracker / malware DNS filters. Changes take effect after a gravity refresh; Pi-hole also refreshes subscribed lists on its own schedule.">
-      {#if blocklists && blocklists.length > 0}
+      {#if blocklists.length > 0}
         <div class="rows">
           {#each blocklists as list (list.address)}
             <BlocklistRow {list} label={getListLabel(list.address)} onDelete={deleteBlocklist} disabled={saving === 'list-del'} />
           {/each}
         </div>
-      {:else if blocklists}
+      {:else}
         <p class="empty">No blocklists configured.</p>
       {/if}
 
@@ -288,47 +292,47 @@
         <span class="muted-mini">{RECOMMENDED_LISTS.length} lists · ads, malware, tracking, phishing | HaGeZi TIF intentionally excluded</span>
       </div>
     </SettingGroup>
+  {/if}
 
-    {#if allowDomains !== null}
-      <SettingGroup title="Allowlist" hint="Domains to never block — your safety net for false positives, like an email “click” link a blocklist caught. A bulk functionality allowlist is also subscribed directly on Pi-hole.">
-        {#if allowDomains.length > 0}
-          <div class="rows">
-            {#each allowDomains as entry (entry.domain)}
-              <div class="allow-row">
-                <span class="allow-domain">{entry.domain}</span>
-                {#if entry.comment}<span class="allow-comment">{entry.comment}</span>{/if}
-                <button
-                  class="allow-del"
-                  disabled={saving === 'allow-del'}
-                  on:click={() => deleteAllowDomain(entry.domain)}
-                  aria-label={`Remove ${entry.domain} from allowlist`}
-                >×</button>
-              </div>
-            {/each}
-          </div>
-        {:else}
-          <p class="empty">No individually-allowed domains yet.</p>
-        {/if}
-
-        <div class="add-form">
-          <label class="form-field form-field-wide">
-            <span class="form-label">Domain</span>
-            <input
-              type="text"
-              class="form-input"
-              placeholder="click.email-example.com"
-              bind:value={newAllowDomain}
-            />
-          </label>
-          <SettingButton
-            variant="ghost"
-            disabled={!newAllowDomain || saving === 'allow-add'}
-            loading={saving === 'allow-add'}
-            on:click={addAllowDomain}
-          >Allow</SettingButton>
+  {#if allowDomains !== null}
+    <SettingGroup title="Allowlist" hint="Domains to never block — your safety net for false positives, like an email “click” link a blocklist caught. A bulk functionality allowlist is also subscribed directly on Pi-hole.">
+      {#if allowDomains.length > 0}
+        <div class="rows">
+          {#each allowDomains as entry (entry.domain)}
+            <div class="allow-row">
+              <span class="allow-domain">{entry.domain}</span>
+              {#if entry.comment}<span class="allow-comment">{entry.comment}</span>{/if}
+              <button
+                class="allow-del"
+                disabled={saving === 'allow-del'}
+                on:click={() => deleteAllowDomain(entry.domain)}
+                aria-label={`Remove ${entry.domain} from allowlist`}
+              >×</button>
+            </div>
+          {/each}
         </div>
-      </SettingGroup>
-    {/if}
+      {:else}
+        <p class="empty">No individually-allowed domains yet.</p>
+      {/if}
+
+      <div class="add-form">
+        <label class="form-field form-field-wide">
+          <span class="form-label">Domain</span>
+          <input
+            type="text"
+            class="form-input"
+            placeholder="click.email-example.com"
+            bind:value={newAllowDomain}
+          />
+        </label>
+        <SettingButton
+          variant="ghost"
+          disabled={!newAllowDomain || saving === 'allow-add'}
+          loading={saving === 'allow-add'}
+          on:click={addAllowDomain}
+        >Allow</SettingButton>
+      </div>
+    </SettingGroup>
   {/if}
 </SettingsSection>
 
