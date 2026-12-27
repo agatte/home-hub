@@ -27,7 +27,7 @@ from backend.api.routes import host
 from backend.config import settings
 from backend.rate_limit import limiter
 
-from backend.api.routes.routines import load_setting, persist_schedule, save_setting
+from backend.api.routes.routines import load_setting, save_and_publish, save_setting
 from backend.api.schemas.automation import (
     ActivityReport,
     AutomationConfig,
@@ -64,6 +64,8 @@ from backend.services.agent_health_monitor import SUPERVISOR_SILENT_SECONDS
 
 SCHEDULE_CONFIG_KEY = "time_schedule_config"
 _schedule_lock = asyncio.Lock()
+_brightness_lock = asyncio.Lock()
+_volume_lock = asyncio.Lock()
 BRIGHTNESS_CONFIG_KEY = "mode_brightness_config"
 SCREEN_SYNC_LAPTOP_KEY = "screen_sync_laptop_enabled"
 WATCHING_POSTURE_KEY = "watching_posture_config"
@@ -1732,7 +1734,7 @@ async def _save_schedule(request: Request, config: TimeScheduleConfig) -> dict:
         raise HTTPException(status_code=503, detail="Automation engine not initialized")
     values = config.model_dump()
     schedule = _dict_to_schedule_config(values)
-    await persist_schedule(
+    await save_and_publish(
         save_setting(SCHEDULE_CONFIG_KEY, values),
         lambda: engine.update_schedule_config(schedule),
     )
@@ -1775,7 +1777,8 @@ async def get_mode_brightness(request: Request) -> dict:
     if not engine:
         return ModeBrightnessConfig().model_dump()
 
-    return engine.mode_brightness
+    async with _brightness_lock:
+        return engine.mode_brightness
 
 
 @router.put("/mode-brightness", dependencies=[Depends(require_api_key)])
@@ -1788,10 +1791,11 @@ async def update_mode_brightness(
         raise HTTPException(status_code=503, detail="Automation engine not initialized")
 
     brightness = config.model_dump()
-    engine.update_mode_brightness(brightness)
-
-    # Persist to database
-    await save_setting(BRIGHTNESS_CONFIG_KEY, brightness)
+    async with _brightness_lock:
+        await save_and_publish(
+            save_setting(BRIGHTNESS_CONFIG_KEY, brightness),
+            lambda: engine.update_mode_brightness(brightness),
+        )
 
     logger.info(f"Mode brightness updated: {brightness}")
     return {"status": "ok"}
@@ -1819,10 +1823,10 @@ async def update_mode_volume(
     """
     src = source_from_request(request, fallback="api:automation")
     incoming = config.model_dump(exclude_none=True)
-    existing = await load_setting(MODE_VOLUME_CURVES_KEY) or {}
-    # Merge: incoming overrides existing per-mode, but preserves other modes.
-    merged: dict[str, dict[str, int]] = {**existing, **incoming}
-    await save_setting(MODE_VOLUME_CURVES_KEY, merged)
+    async with _volume_lock:
+        existing = await load_setting(MODE_VOLUME_CURVES_KEY) or {}
+        merged = {**existing, **incoming}
+        await save_setting(MODE_VOLUME_CURVES_KEY, merged)
     logger.info("Mode volume curves updated by %s: %s", src, list(incoming.keys()))
     return {"status": "ok", "config": merged}
 

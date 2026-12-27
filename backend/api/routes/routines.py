@@ -77,7 +77,7 @@ class RoutineConfig(BaseModel):
         return self
 
 
-async def persist_schedule(save: Coroutine, publish: Callable[[], None]) -> None:
+async def save_and_publish(save: Coroutine, publish: Callable[[], None]) -> None:
     """Finish a started save and publish under the caller's lock, even on disconnect."""
     pending = asyncio.create_task(save)
     cancelled = False
@@ -143,7 +143,7 @@ async def _save_morning(request: Request, config: RoutineConfig | None) -> dict:
             values["enabled"] = not wake.enabled
         else:
             values.update(config.model_dump(exclude_unset=True))
-        await persist_schedule(
+        await save_and_publish(
             save_setting(MORNING_CONFIG_KEY, values),
             lambda: morning.configure_schedule(scheduler, **values),
         )
