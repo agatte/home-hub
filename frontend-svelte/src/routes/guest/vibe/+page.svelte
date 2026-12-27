@@ -875,15 +875,7 @@
 {/if}
 
 <style>
-  .guest-page {
-    max-width: 760px;
-    margin: 0 auto;
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
-  }
-
-  .guest-header { text-align: left; margin-bottom: 4px; padding: 4px 2px 8px; }
+  .guest-page { max-width: 760px; }
   .guest-header h1 {
     font-family: var(--font-display);
     font-size: clamp(38px, 7vw, 60px);
@@ -892,35 +884,8 @@
     letter-spacing: -0.035em;
     color: var(--guest-ink);
   }
-  .guest-subtitle {
-    font-size: 14px;
-    color: var(--guest-muted);
-    margin: 0;
-  }
 
-  .guest-card {
-    background: var(--guest-surface);
-    border: 1px solid var(--guest-line);
-    border-radius: 20px;
-    padding: clamp(17px, 4vw, 26px);
-    backdrop-filter: blur(12px);
-  }
-
-  .card-head {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 14px;
-    color: var(--guest-ink);
-  }
-  .card-head h2 {
-    font-family: var(--font-display);
-    font-size: 22px;
-    margin: 0;
-    letter-spacing: 0.04em;
-    color: var(--guest-ink);
-    flex: 1;
-  }
+  .guest-card { background: var(--guest-surface); }
 
   .mode-line {
     margin-bottom: 18px;
@@ -1129,12 +1094,6 @@
   .toast-send:disabled {
     opacity: 0.5;
     cursor: not-allowed;
-  }
-
-  .muted {
-    font-size: 14px;
-    color: var(--guest-muted);
-    margin: 0;
   }
 
   .toast {
