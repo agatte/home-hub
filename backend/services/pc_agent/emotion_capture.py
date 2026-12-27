@@ -323,11 +323,11 @@ def search_exposure(
     """
     exposure = start
     measured = -1.0
-    for _ in range(max_iter):
+    for attempt in range(max_iter):
         measured = measure_fn(exposure)
         if measured < 0:
             return exposure, measured  # read failure — abort
-        if lo <= measured <= hi:
+        if lo <= measured <= hi or attempt + 1 == max_iter:
             break
         exposure += -2.0 if measured > hi else 2.0
         exposure = max(exp_min, min(exp_max, exposure))
@@ -716,13 +716,6 @@ class EmotionCapture:
         self._observation_endpoint = f"{self._server_url}/api/camera/observation"
         self._settings_endpoint = f"{self._server_url}/api/personality/settings"
         self._mode_endpoint = f"{self._server_url}/api/automation/activity"
-        # Diagnostic snapshot endpoints — only hit when the backend has
-        # explicitly requested a frame via POST /api/camera/desktop/snapshot/request.
-        # The pending-check GET is cheap (~30 bytes) and the upload POST
-        # only fires when a request is outstanding; raw frames are not
-        # transmitted in normal operation.
-        self._snapshot_pending_endpoint = f"{self._server_url}/api/camera/desktop/snapshot/pending"
-        self._snapshot_upload_endpoint = f"{self._server_url}/api/camera/desktop/snapshot/upload"
         # Bedroom-lux endpoints (D4). The agent POSTs lux samples (Part A),
         # POSTs calibration results, and polls the calibrate-pending flag.
         self._lux_endpoint = f"{self._server_url}/api/camera/desktop/lux"
@@ -801,6 +794,7 @@ class EmotionCapture:
         # exposure, loaded for the Part A sampler.
         self._calibrate_pending: bool = False
         self._lux_exposure: Optional[float] = None
+        self._lux_revision = 0
         # Part A: monotonic timestamp of the last lux sample (None = never).
         self._last_lux_sample_at: Optional[float] = None
         # Set only after a confirmed lux auto-exposure collapse forces a
@@ -1402,7 +1396,7 @@ class EmotionCapture:
                         continue
 
                     # Keep the latest successful camera frame as the semantic
-                    # frame for any later pose/snapshot/fallback work.
+                    # frame for any later pose/fallback work.
                     frame = retry_frame
                     rgb = retry_rgb
                     mp_image = retry_image
@@ -1516,19 +1510,6 @@ class EmotionCapture:
                 )
             captured_at = datetime.now(timezone.utc)
 
-            # Diagnostic snapshot — opt-in, backend-initiated. Fires
-            # regardless of face presence (the truth-table walk needs
-            # to capture what the camera sees from positions where
-            # the desktop can't detect a face — bed, kitchen, etc.).
-            # Privacy-gated server-side via the pending flag.
-            self._maybe_upload_snapshot(
-                frame=frame,
-                face_present=face_present,
-                face_confidence=face_confidence,
-                captured_at=captured_at,
-                cv2=cv2,
-            )
-
             # Run pose for localization/posture even when the close-range face
             # detector does not fire. Person segmentation is separate fallback
             # authority for presence only; it must never invent Desk/Bed.
@@ -1561,7 +1542,10 @@ class EmotionCapture:
                     self._update_posture_candidate(None, None)
 
                 if zone == "bed":
-                    # Calibrated pose remains Bed authority.
+                    # Hysteresis keeps the zone through two misses. A blind
+                    # frame must not renew the last pose's presence timestamp.
+                    if not raw_face_present and candidate != "bed" and segmenter_present is None:
+                        return
                     detection_source = "pose"
                 elif raw_face_present:
                     detection_source = "face"
@@ -1607,7 +1591,11 @@ class EmotionCapture:
     ) -> Optional[bool]:
         """Apply symmetric dwell to human-segmentation presence evidence."""
         if candidate is None:
-            return self._segmenter_committed
+            # A blind interval breaks the streak. Reacquire on usable masks.
+            self._segmenter_candidate = None
+            self._segmenter_candidate_streak = 0
+            self._segmenter_committed = None
+            return None
         if candidate == self._segmenter_committed:
             self._segmenter_candidate = None
             self._segmenter_candidate_streak = 0
@@ -1631,31 +1619,25 @@ class EmotionCapture:
         self, mp_image: Any,
     ) -> tuple[Optional[bool], Optional[float]]:
         """Return dwell-qualified person presence and central mask coverage."""
-        if self._person_segmenter_init_failed:
-            return False, None
-        if self._person_segmenter is None:
+        if not self._person_segmenter_init_failed and self._person_segmenter is None:
             self._person_segmenter = _init_person_segmenter()
-            if self._person_segmenter is None:
-                self._person_segmenter_init_failed = True
-                return False, None
+            self._person_segmenter_init_failed = self._person_segmenter is None
+        if self._person_segmenter is None:
+            return self._update_segmenter_candidate(None), None
         try:
+            import numpy as np
+
             result = self._person_segmenter.segment(mp_image)
-            masks = getattr(result, "confidence_masks", None) or []
+            masks = getattr(result, "confidence_masks", None)
             if not masks:
-                return (
-                    self._segmenter_committed
-                    if self._segmenter_committed is not None else False
-                ), None
+                return self._update_segmenter_candidate(None), None
             mask = masks[-1].numpy_view()
-            if getattr(mask, "ndim", 0) == 3:
+            if mask.ndim == 3 and mask.shape[-1] == 1:
                 mask = mask[..., 0]
+            if mask.ndim != 2 or min(mask.shape) < 2 or not np.isfinite(mask).all():
+                return self._update_segmenter_candidate(None), None
             binary = mask >= PERSON_SEGMENTER_PIXEL_CONFIDENCE
-            height, width = binary.shape[:2]
-            if height < 2 or width < 2:
-                return (
-                    self._segmenter_committed
-                    if self._segmenter_committed is not None else False
-                ), None
+            height, width = binary.shape
             upper_fraction = float(binary[: height // 2].mean())
             center_fraction = float(
                 binary[: 3 * height // 4, width // 4 : 3 * width // 4].mean()
@@ -1669,10 +1651,7 @@ class EmotionCapture:
             return self._update_segmenter_candidate(candidate), center_fraction
         except Exception:
             logger.debug("Person ImageSegmenter inference failed", exc_info=True)
-            return (
-                self._segmenter_committed
-                if self._segmenter_committed is not None else False
-            ), None
+            return self._update_segmenter_candidate(None), None
 
     def _detect_pose_landmarks(self, mp_image: Any) -> Optional[Any]:
         """Run one PoseLandmarker inference and return the first pose."""
@@ -1849,89 +1828,6 @@ class EmotionCapture:
         except httpx.HTTPError as exc:
             logger.debug("POST /observation failed: %s", exc)
 
-    def _maybe_upload_snapshot(
-        self,
-        *,
-        frame: Any,
-        face_present: bool,
-        face_confidence: float,
-        captured_at: datetime,
-        cv2: Any,
-    ) -> None:
-        """If the backend has a pending snapshot request, ship the frame.
-
-        Backend-driven: we only encode + POST when /desktop/snapshot/pending
-        returns ``pending=True``. That route is gated by an explicit
-        diagnostic call to /desktop/snapshot/request — raw frames never
-        leave this host in normal operation.
-
-        Privacy gate: enforced on the desktop side via ``is_presence_enabled``.
-        The emotion-only toggle never lets a raw frame leave the host
-        even if the backend mistakenly sets the pending flag (defense in
-        depth — backend already double-checks, but we don't want the
-        contract to rest on a single point of agreement).
-
-        Best-effort. Pending-check network error → silent retry next tick.
-        Encode error → log + skip (next tick will retry while pending
-        remains set). Upload error → log; the backend will keep the flag
-        set until TTL expiry, so a transient blip auto-recovers.
-        """
-        if not self.is_presence_enabled():
-            return
-        # Cheap pending probe first so we don't encode every tick.
-        try:
-            resp = self._client.get(
-                self._snapshot_pending_endpoint, timeout=HTTP_TIMEOUT_S,
-            )
-            if resp.status_code != 200:
-                return
-            body = resp.json()
-        except (httpx.HTTPError, ValueError):
-            return
-        if not bool(body.get("pending")):
-            return
-
-        # Encode the current BGR frame to JPEG. cv2.imencode returns
-        # (success: bool, ndarray) — we send the ndarray bytes directly
-        # without ever writing to disk on the desktop side.
-        try:
-            ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            if not ok or buf is None:
-                logger.warning("cv2.imencode returned no buffer for snapshot")
-                return
-            jpeg_bytes = buf.tobytes()
-        except Exception:
-            logger.warning("Snapshot encode failed", exc_info=True)
-            return
-
-        files = {
-            "image": ("desktop_snapshot.jpg", jpeg_bytes, "image/jpeg"),
-        }
-        data = {
-            "captured_at": captured_at.isoformat(),
-            "face_present": "true" if face_present else "false",
-            "face_confidence": f"{face_confidence:.4f}",
-        }
-        try:
-            up = self._client.post(
-                self._snapshot_upload_endpoint,
-                files=files,
-                data=data,
-                timeout=HTTP_TIMEOUT_S * 2,  # JPEG is ~50–200 KB
-            )
-            if up.status_code >= 400:
-                logger.warning(
-                    "POST /desktop/snapshot/upload returned %d: %s",
-                    up.status_code,
-                    up.text[:200],
-                )
-            else:
-                logger.info(
-                    "Desktop snapshot uploaded (%d bytes)", len(jpeg_bytes),
-                )
-        except httpx.HTTPError as exc:
-            logger.warning("Snapshot upload failed: %s", exc)
-
     # ── bedroom-lux calibration (D4 Part B) ─────────────────────────
 
     def _take_calibrate_pending(self) -> bool:
@@ -1965,13 +1861,16 @@ class EmotionCapture:
             return
         logger.info("Bedroom lux calibration starting (exposure sweep)...")
         try:
-            cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, EXPOSURE_MANUAL)
+            if not cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, EXPOSURE_MANUAL):
+                logger.warning("Lux calibration failed: camera refused manual exposure")
+                return
 
             def measure(exposure: float) -> float:
                 # Set exposure, let auto-gain settle, then take a poll-cadence
                 # measurement (mirrors camera_service so the baseline matches
                 # what a live sampler would read).
-                cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
+                if not cap.set(cv2.CAP_PROP_EXPOSURE, exposure):
+                    return -1.0
                 time.sleep(3.0)
                 cap.read()  # drop the first frame after settle
                 vals: list[float] = []
@@ -1987,14 +1886,17 @@ class EmotionCapture:
             exposure, measured = search_exposure(measure)
         finally:
             try:
-                cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, EXPOSURE_AUTO)
+                restored = cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, EXPOSURE_AUTO)
             except Exception:
-                pass
+                restored = False
+            if not restored:
+                logger.warning("Lux calibration failed to restore auto-exposure; reopening")
+                self._clear_lux_reopen_recovery()
+                self._lux_reopen_reference_mean = LUX_AUTO_RECOVERY_REFERENCE_MIN
+                self._release_cap()
 
-        if measured < 0:
-            logger.warning(
-                "Lux calibration failed (camera read) — re-request to retry",
-            )
+        if not restored or not 0 < round(measured, 1) <= 255:
+            logger.warning("Lux calibration failed; no usable baseline")
             return
         if not (LUX_ACCEPT_LO <= measured <= LUX_ACCEPT_HI):
             logger.warning(
@@ -2003,14 +1905,24 @@ class EmotionCapture:
                 measured, LUX_ACCEPT_LO, LUX_ACCEPT_HI,
                 "dark" if measured < LUX_ACCEPT_LO else "bright",
             )
-        self._lux_exposure = exposure
-        self._post_lux_calibration(exposure, measured)
+        confirmed = self._post_lux_calibration(exposure, measured)
+        with self._enabled_lock:
+            self._lux_revision += 1
+            # A lost acknowledgement can mean the backend committed. Pause
+            # sampling until the next settings poll confirms its exposure.
+            self._lux_exposure = exposure if confirmed else None
+            # A poll during the sweep can echo this same request. Only a
+            # fresh post-sweep poll may schedule another attempt.
+            self._calibrate_pending = False
+        if not confirmed:
+            logger.warning("Lux calibration not confirmed; waiting for settings refresh")
+            return
         logger.info(
             "Bedroom lux calibration done: exposure=%.1f baseline=%.1f",
             exposure, measured,
         )
 
-    def _post_lux_calibration(self, exposure: float, baseline_lux: float) -> None:
+    def _post_lux_calibration(self, exposure: float, baseline_lux: float) -> bool:
         """POST the calibration result; the backend persists it + clears the flag."""
         payload = {
             "exposure": round(exposure, 2),
@@ -2020,13 +1932,19 @@ class EmotionCapture:
         try:
             stage("http")
             resp = self._client.post(self._lux_calibration_endpoint, json=payload)
-            if resp.status_code >= 400:
-                logger.warning(
-                    "POST /lux/calibration returned %d: %s",
-                    resp.status_code, resp.text[:200],
-                )
-        except httpx.HTTPError as exc:
-            logger.warning("POST /lux/calibration failed: %s", exc)
+            if resp.status_code != 200:
+                return False
+            data = resp.json()
+            if not isinstance(data, dict) or data.get("status") != "ok":
+                return False
+            config = data.get("config")
+            return (
+                isinstance(config, dict)
+                and config.get("exposure") == payload["exposure"]
+                and config.get("baseline_lux") == payload["baseline_lux"]
+            )
+        except (httpx.HTTPError, ValueError):
+            return False
 
     # ── bedroom-lux sampling (D4 Part A) ────────────────────────────
 
@@ -2067,8 +1985,12 @@ class EmotionCapture:
             )
         restore_ok = False
         try:
-            cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, EXPOSURE_MANUAL)
-            cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
+            if not (
+                cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, EXPOSURE_MANUAL)
+                and cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
+            ):
+                logger.warning("Lux sample skipped: camera refused fixed exposure")
+                return
             time.sleep(LUX_SAMPLE_SETTLE_S)
             cap.read()  # drop the first post-switch frame
             vals: list[float] = []
@@ -2190,11 +2112,14 @@ class EmotionCapture:
         # same 30s cadence; the capture thread actually runs the sweep. Only
         # flips the flag on (the capture thread consumes + clears it), so a
         # missed poll just delays calibration to the next cycle.
+        with self._enabled_lock:
+            revision = self._lux_revision
         try:
             cal_resp = self._client.get(self._lux_calibrate_pending_endpoint)
             if cal_resp.status_code == 200 and bool(cal_resp.json().get("pending")):
                 with self._enabled_lock:
-                    self._calibrate_pending = True
+                    if revision == self._lux_revision:
+                        self._calibrate_pending = True
         except (httpx.HTTPError, ValueError):
             pass
 
@@ -2205,9 +2130,14 @@ class EmotionCapture:
         try:
             cfg_resp = self._client.get(self._lux_calibration_endpoint)
             if cfg_resp.status_code == 200:
-                exp = cfg_resp.json().get("exposure")
-                if exp is not None:
-                    self._lux_exposure = float(exp)
+                # A poll started before a calibration POST can finish after it.
+                config = cfg_resp.json()
+                if not isinstance(config, dict):
+                    return
+                exp = config.get("exposure")
+                with self._enabled_lock:
+                    if revision == self._lux_revision:
+                        self._lux_exposure = None if exp is None else float(exp)
         except (httpx.HTTPError, ValueError, TypeError):
             pass
 

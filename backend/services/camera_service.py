@@ -919,6 +919,7 @@ class CameraService:
         config = await load_setting(LUX_CALIBRATION_SETTING_KEY)
         if self._open_invalid(revision):
             return
+        self._calibrated = False
         if not config or "exposure_value" not in config:
             logger.warning(
                 "Ambient lux uncalibrated — POST /api/camera/calibrate to enable "
@@ -929,8 +930,12 @@ class CameraService:
         try:
             import cv2
             exposure = float(config["exposure_value"])
-            self._cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, CAP_AUTO_EXPOSURE_MANUAL)
-            self._cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
+            if not (
+                self._cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, CAP_AUTO_EXPOSURE_MANUAL)
+                and self._cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
+            ):
+                logger.warning("Camera refused stored exposure; lux uncalibrated")
+                return
             self._exposure_value = exposure
             baseline = config.get("baseline_lux")
             self._baseline_lux = float(baseline) if baseline is not None else None
@@ -989,6 +994,9 @@ class CameraService:
             }
 
         self._calibrating = True
+        # The sweep changes the hardware. The previous baseline no longer
+        # describes it, even if a measurement or the subsequent save fails.
+        self._calibrated = False
         zone_at_start = self._last_zone
         cap, revision = self._cap, self._capture_revision
         cancelled = threading.Event()
@@ -1068,7 +1076,8 @@ class CameraService:
         with self._cap_lock:
             if not current():
                 return {"status": "error", "detail": "camera unavailable"}
-            cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, CAP_AUTO_EXPOSURE_MANUAL)
+            if not cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, CAP_AUTO_EXPOSURE_MANUAL):
+                return {"status": "error", "detail": "camera refused manual exposure"}
 
         # Sensible DShow exposure range — staying inside the driver's normal
         # bounds avoids the over-dark territory (~-20+) where the sensor is
@@ -1085,7 +1094,8 @@ class CameraService:
             with self._cap_lock:
                 if not current():
                     return -1.0
-                cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
+                if not cap.set(cv2.CAP_PROP_EXPOSURE, exposure):
+                    return -1.0
             time.sleep(AGC_SETTLE_S)
             with self._cap_lock:
                 if not current():
@@ -1111,11 +1121,12 @@ class CameraService:
         # reading sits in [60, 180]. Worst case: 6 attempts × ~5s = 30s.
         exposure = -6.0
         measured = -1.0
-        for _ in range(6):
+        max_attempts = 6
+        for attempt in range(max_attempts):
             measured = steady_measure(exposure)
             if measured < 0:
-                return {"status": "error", "detail": "camera read failed"}
-            if ACCEPT_LO <= measured <= ACCEPT_HI:
+                return {"status": "error", "detail": "camera exposure or read failed"}
+            if ACCEPT_LO <= measured <= ACCEPT_HI or attempt + 1 == max_attempts:
                 break
             # Adjust toward target. Each ±2 roughly halves/doubles brightness.
             if measured > ACCEPT_HI:
@@ -1124,6 +1135,8 @@ class CameraService:
                 exposure += 2.0
             exposure = max(EXPOSURE_MIN, min(EXPOSURE_MAX, exposure))
 
+        if not 0 < round(measured, 1) <= 255:
+            return {"status": "error", "detail": "invalid lux baseline"}
         return {
             "status": "ok",
             "exposure_value": exposure,
@@ -1849,6 +1862,7 @@ class CameraService:
                         "camera", "idle", confidence, factors=camera_factors,
                     )
 
+                report = None
                 if status == "present":
                     was_absent = self._consecutive_absent >= ABSENT_THRESHOLD
                     self._consecutive_absent = 0
@@ -1856,7 +1870,7 @@ class CameraService:
                     # If we were absent for long enough, report idle (return).
                     if was_absent or self._was_absent:
                         self._was_absent = False
-                        await self._automation.report_activity(
+                        report = await self._automation.report_activity(
                             mode="idle", source="camera", factors=camera_factors,
                         )
                         # Occupancy reconciliation happens below through
@@ -1896,7 +1910,7 @@ class CameraService:
                         # here prevents the bed+reclined overlay from firing
                         # on values committed hours (or a sleep cycle) ago.
                         self._clear_committed_zone_posture("absent threshold")
-                        await self._automation.report_activity(
+                        report = await self._automation.report_activity(
                             mode="idle", source="camera", factors=camera_factors,
                         )
                         logger.info(
@@ -1908,9 +1922,19 @@ class CameraService:
                     continue
                 # Log ML decision
                 if self._ml_logger and status in ("present", "absent"):
-                    mode = "idle"
+                    # Applied here means an accepted idle edge that still owns
+                    # the mode, independent of any individual light writes.
+                    applied = (
+                        isinstance(report, dict)
+                        and report.get("semantic_disposition") == "accepted"
+                        and report.get("reason") == "accepted"
+                        and report.get("reported_mode") == "idle"
+                        and report.get("semantic_mode") == "idle"
+                        and report.get("authoritative_mode") == "idle"
+                        and self._automation.current_mode == "idle"
+                    )
                     await self._ml_logger.log_decision(
-                        predicted_mode=mode,
+                        predicted_mode="idle",
                         confidence=confidence,
                         decision_source="camera",
                         factors={
@@ -1924,10 +1948,7 @@ class CameraService:
                             "posture": self._last_posture,
                             "frame_posture": frame_posture,
                         },
-                        applied=self._consecutive_absent >= ABSENT_THRESHOLD or (
-                            status == "present" and self._was_absent is False
-                            and was_absent if status == "present" else False
-                        ),
+                        applied=applied,
                     )
 
                 if not self._capture_current(cap, revision):
@@ -2546,38 +2567,14 @@ class CameraService:
                 # face_best is weak; we keep the existing low-lux floor as
                 # the second line of defense.
 
-            if face_best is not None:
-                # Weak face + no pose. We trust the detection for *presence*
-                # but not for *zone disambiguation*: face-like silhouettes
-                # (high-back office chair, picture frames) regularly clear
-                # MIN_FACE_CONFIDENCE under low light. Emit zone=None so
-                # the hysteresis layer preserves whatever pose last
-                # committed — prevents the bed-overlay-dims-room → pose-
-                # blinded → chair-back-wins-face → zone-flips-to-desk loop
-                # observed 2026-05-05.
-                #
-                # Low-lux gate: at ema_lux < LOW_LUX_THRESHOLD the chair-back
-                # ghosts hover in the 0.15–0.25 band and re-flip downstream
-                # absent dwells. Demand a tighter confidence floor when the
-                # room is dim so a true exit produces clean sustained
-                # absence (TransitLightingService / DeskExitKitchenService
-                # both depend on this). Strong face and pose paths above
-                # already returned, so we only short-circuit the weak path.
-                if (
-                    self._ema_lux is not None
-                    and self._ema_lux < LOW_LUX_THRESHOLD
-                    and face_conf < LOW_LUX_FACE_FLOOR_CONF
-                ):
-                    return {
-                        "status": "absent",
-                        "confidence": 0.0,
-                        "source": None,
-                        "pose_landmark_count": 0,
-                        "ambient_lux": ambient_lux,
-                        "zone": None,
-                        "posture": None,
-                        "blendshapes": None,
-                    }
+            # A weak face can maintain presence but must not move the last
+            # committed zone. In dim light chair backs can score as faces
+            # and interrupt the sustained absence needed for transit lighting.
+            if face_best is not None and not (
+                self._ema_lux is not None
+                and self._ema_lux < LOW_LUX_THRESHOLD
+                and face_conf < LOW_LUX_FACE_FLOOR_CONF
+            ):
                 return {
                     "status": "present",
                     "confidence": face_conf,

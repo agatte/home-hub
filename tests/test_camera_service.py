@@ -7,6 +7,7 @@ absent countdown, graceful degradation, and automation engine priority.
 """
 
 import asyncio
+import sys
 from collections import namedtuple
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
@@ -52,7 +53,7 @@ def _mock_detection(score: float, origin_x: int = 100, width: int = 50):
 
 
 @pytest.fixture(autouse=True)
-def _stub_cv2_and_mediapipe():
+def _stub_cv2_and_mediapipe(monkeypatch):
     """Inject fake cv2 + mediapipe modules so camera_service's lazy imports succeed in CI."""
     mock_cv2 = MagicMock()
     # Pass frames through unchanged — preserves numpy array mean() for ambient_lux tests
@@ -61,8 +62,8 @@ def _stub_cv2_and_mediapipe():
 
     mock_mp = MagicMock()
 
-    with patch.dict("sys.modules", {"cv2": mock_cv2, "mediapipe": mock_mp}):
-        yield
+    monkeypatch.setitem(sys.modules, "cv2", mock_cv2)
+    monkeypatch.setitem(sys.modules, "mediapipe", mock_mp)
 
 
 
@@ -219,47 +220,57 @@ class TestPresenceLogic:
 # ---------------------------------------------------------------------------
 
 
+async def _poll_frames(service, monkeypatch, statuses):
+    """Run the actual poll loop against an exact sequence of synthetic frames."""
+    from backend.services import camera_service
+
+    monkeypatch.setattr(camera_service, "POLL_INTERVAL", 0)
+    service._enabled = True
+    service._cap = MagicMock()
+    frames = [
+        {"status": status, "confidence": 0.9 if status == "present" else 0.0,
+         "source": "face" if status == "present" else None, "ambient_lux": 10.0}
+        for status in statuses
+    ]
+    service._process_frame = Mock(side_effect=[*frames, asyncio.CancelledError()])
+    await asyncio.wait_for(service.poll_loop(), timeout=2)
+    assert service._ml_logger.log_decision.await_count == len(statuses)
+    return [call.kwargs for call in service._ml_logger.log_decision.await_args_list]
+
+
 class TestAbsentCountdown:
     @pytest.mark.asyncio
-    async def test_poll_loop_sustained_absence_reaches_threshold(self, monkeypatch):
-        """Report the absence and return edges once each, with camera evidence."""
+    @pytest.mark.parametrize("outcome", [
+        {}, {"semantic_disposition": "rejected"}, {"reason": "manual_override_held"},
+        {"reason": "external_off_suppressed"}, {"reason": "accepted_owner_superseded"},
+        {"reported_mode": "gaming"}, {"semantic_mode": None}, {"authoritative_mode": "working"},
+    ])
+    async def test_poll_loop_sustained_absence_reaches_threshold(self, monkeypatch, outcome):
+        """Report both edges exactly once. Only confirmed idle edges count as applied."""
         from datetime import datetime, timezone
-
-        from backend.services import camera_service as cam_module
         from backend.services.camera_service import ZONE_COUCH
 
-        monkeypatch.setattr(cam_module, "POLL_INTERVAL", 0)
-        automation = AsyncMock()
-        automation._confidence_fusion = None
-        automation._presence_fusion = None
-        service = _make_service(automation=automation)
-        service._enabled = True
-        service._cap = MagicMock()
-        service._last_zone = ZONE_COUCH
-        service._last_zone_at = datetime.now(timezone.utc)
-        service._last_posture = "reclined"
-        service._last_posture_at = datetime.now(timezone.utc)
-        absent_result = {
-            "status": "absent",
-            "confidence": 0.0,
-            "source": None,
-            "pose_landmark_count": 0,
-            "ambient_lux": 10.0,
-            "zone": None,
-            "posture": None,
+        report = {
+            "semantic_disposition": "accepted", "reason": "accepted",
+            "reported_mode": "idle", "semantic_mode": "idle", "authoritative_mode": "idle",
+            **outcome,
         }
-        present = {**absent_result, "status": "present", "source": "face", "confidence": 0.9}
-        frames = [absent_result] * (ABSENT_THRESHOLD + 1) + [present, present]
-        capture = Mock(side_effect=[*frames, asyncio.CancelledError()])
-        monkeypatch.setattr(service, "_process_frame", capture)
         reports = []
 
         async def record_report(*, mode, source, factors):
             presence = next(f for f in factors if f["key"] == "presence")
-            reports.append((capture.call_count, mode, source, presence["value"]))
+            reports.append((service._process_frame.call_count, mode, source, presence["value"]))
+            return report
 
-        automation.report_activity.side_effect = record_report
-        await asyncio.wait_for(service.poll_loop(), timeout=2)
+        service = _make_service(automation=SimpleNamespace(
+            current_mode="idle", report_activity=record_report,
+        ))
+        service._last_zone = ZONE_COUCH
+        service._last_zone_at = datetime.now(timezone.utc)
+        service._last_posture = "reclined"
+        service._last_posture_at = datetime.now(timezone.utc)
+        frames = ["absent"] * (ABSENT_THRESHOLD + 1) + ["present"] * 2
+        rows = await _poll_frames(service, monkeypatch, frames)
 
         updates = [call.args[1] for call in service._ws_manager.broadcast.await_args_list]
         assert len(updates) == len(frames)
@@ -274,6 +285,12 @@ class TestAbsentCountdown:
         assert not service._was_absent
         assert service._last_zone is None
         assert service._last_posture is None
+
+        assert [r["factors"]["consecutive_absent"] for r in rows] == [
+            *range(1, ABSENT_THRESHOLD + 2), 0, 0,
+        ]
+        expected = [] if outcome else [ABSENT_THRESHOLD, ABSENT_THRESHOLD + 2]
+        assert [i for i, row in enumerate(rows, 1) if row["applied"]] == expected
 
     def test_clear_committed_zone_posture(self):
         """Clearing helper drops both zone and posture commits (and candidates)."""
@@ -1083,6 +1100,60 @@ class TestEvaluatePosture:
 # ---------------------------------------------------------------------------
 
 
+class TestCalibration:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", [None, "manual", "exposure", "dark", "save"])
+    async def test_only_persist_last_measured_exposure(self, monkeypatch, failure):
+        import cv2
+
+        service = _make_service()
+        service._enabled = service._calibrated = True
+        service._last_zone = "couch"
+        cap = service._cap = MagicMock()
+        cap.read.return_value = True, object()
+        cap.set.side_effect = lambda prop, value: (
+            failure != ("manual" if prop == cv2.CAP_PROP_AUTO_EXPOSURE else "exposure")
+        )
+        means = [0.01] * 6 if failure == "dark" else [200, 40] * 3
+        readings = iter(m for m in means for _ in range(3))
+        monkeypatch.setattr("backend.services.camera_service._zone_weighted_lux",
+                            lambda *_: next(readings))
+        monkeypatch.setattr("time.sleep", lambda _: None)
+        save = AsyncMock()
+        monkeypatch.setitem(
+            sys.modules, "backend.api.routes.routines", SimpleNamespace(save_setting=save),
+        )
+        if failure == "save":
+            save.side_effect = RuntimeError("persistence failed")
+            with pytest.raises(RuntimeError, match="persistence failed"):
+                await service.calibrate_exposure()
+        else:
+            result = await service.calibrate_exposure()
+            if failure is None:
+                assert result["status"] == "ok"
+                saved = save.await_args.args[1]
+                assert saved["exposure_value"] == cap.set.call_args.args[1] == -8
+                assert saved["baseline_lux"] == service.ema_lux == 40
+            else:
+                assert result["status"] == "error"
+                save.assert_not_awaited()
+        assert service._calibrated is (failure is None)
+        assert not service._calibrating
+
+    @pytest.mark.asyncio
+    async def test_refused_restore_leaves_lux_untrusted(self, monkeypatch):
+        service = _make_service()
+        service._calibrated = True
+        service._cap = MagicMock()
+        service._cap.set.side_effect = [True, False]
+        load = AsyncMock(return_value={"exposure_value": -8, "baseline_lux": 40})
+        monkeypatch.setitem(
+            sys.modules, "backend.api.routes.routines", SimpleNamespace(load_setting=load),
+        )
+        await service._load_calibration()
+        assert not service._calibrated
+
+
 class TestAmbientLux:
     """Verify ambient light calculation from frame luminance."""
 
@@ -1244,30 +1315,45 @@ class TestGracefulDegradation:
 
 
 class TestCameraSourcePriority:
-    """Verify camera source priority rules in automation engine."""
-
     @pytest.mark.asyncio
     @pytest.mark.parametrize("mode", ["gaming", "watching"])
     async def test_camera_idle_waits_for_process_owner_to_expire(
-        self, mode, mock_hue, mock_hue_v2, mock_ws,
+        self, monkeypatch, mock_hue, mock_hue_v2, mock_ws, mode,
     ):
-        from datetime import timedelta
+        from datetime import datetime, timedelta, timezone
+
         from backend.services.automation_engine import AutomationEngine, SOURCE_STALE_SECONDS
 
         engine = AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
-        engine._apply_mode = AsyncMock()
+        now = datetime(2026, 4, 24, 16, tzinfo=timezone.utc)
+        monkeypatch.setattr(engine, "_now", lambda: now)
+        monkeypatch.setattr(engine, "_apply_mode", AsyncMock())
         await engine.report_activity(
             mode, source="process", factors=[{"key": "device", "value": "desktop"}],
         )
-        rejected = await engine.report_activity("idle", source="camera")
-        assert rejected["reason"] == "source_priority"
         assert engine.current_mode == mode
+        reports = []
+        report = engine.report_activity
 
-        stale = timedelta(seconds=SOURCE_STALE_SECONDS + 1)
-        engine._last_mode_source_report_at["process:desktop"] -= stale
-        accepted = await engine.report_activity("idle", source="camera")
-        assert accepted["semantic_disposition"] == "accepted"
+        async def record_report(**kwargs):
+            result = await report(**kwargs)
+            reports.append(result)
+            return result
+
+        monkeypatch.setattr(engine, "report_activity", record_report)
+        service = _make_service(automation=engine)
+        now += timedelta(seconds=SOURCE_STALE_SECONDS - 1)
+        rows = await _poll_frames(service, monkeypatch, ["absent"] * ABSENT_THRESHOLD)
+        assert engine.current_mode == mode
+        assert len(reports) == 1 and reports[0]["reason"] == "source_priority"
+        assert not any(row["applied"] for row in rows)
+
+        now += timedelta(seconds=1)
+        service._ml_logger.log_decision.reset_mock()
+        rows = await _poll_frames(service, monkeypatch, ["present"])
         assert engine.current_mode == "idle"
+        assert len(reports) == 2 and reports[1]["semantic_disposition"] == "accepted"
+        assert rows[0]["applied"] is True
 
 
 # ---------------------------------------------------------------------------
