@@ -82,6 +82,22 @@ def test_owner_session_lifetime(failure):
                          ("DELETE", "/api/owner/session")]
 
 
+def test_plain_capture_shares_pixels_without_exposing_writes(monkeypatch):
+    bgra = np.random.default_rng(17).integers(0, 256, (97, 155, 4), dtype=np.uint8)
+    expected = bgra[:, :, 2::-1].copy()
+    shot = SimpleNamespace(height=97, width=155, raw=bgra)
+    capture = SimpleNamespace(monitors=[{}, {}], grab=lambda _: shot)
+    monkeypatch.setattr(agent, "_overlay_bounds", lambda: None)
+    frame = agent._grab_array(capture)
+    assert np.shares_memory(frame, bgra)
+    assert not frame.flags.writeable
+    np.testing.assert_array_equal(frame, expected)
+    assert agent.compute_vignette_score(frame) == agent.compute_vignette_score(expected)
+    assert agent.desk_palette(frame) == agent.desk_palette(expected)
+    monkeypatch.setattr(agent, "_HAS_KMEANS", False)
+    assert agent._color_luma_from_array(frame) == agent._color_luma_from_array(expected)
+
+
 @pytest.mark.parametrize("height,width", [(720, 1280), (1080, 1920), (1440, 2560)])
 def test_overlay_cannot_sample_itself(monkeypatch, height, width):
     scene = np.zeros((height, width, 3), np.uint8)
@@ -89,12 +105,16 @@ def test_overlay_cannot_sample_itself(monkeypatch, height, width):
     scene[height // 2:] = [70, 110, 30]
     shown = scene.copy()
     shown[16:276, 16:392] = [255, 0, 0]
-    shot = SimpleNamespace(height=height, width=width, rgb=shown.tobytes())
+    bgra = np.empty((height, width, 4), dtype=np.uint8)
+    bgra[:, :, 2::-1] = shown
+    bgra[:, :, 3] = 255
+    shot = SimpleNamespace(height=height, width=width, raw=bgra)
     capture = SimpleNamespace(monitors=[{}, {"left": 0, "top": 0}], grab=lambda _: shot)
     rect = (16, 16, 392, 276)
     monkeypatch.setattr(agent, "_overlay_bounds", lambda: rect)
     frame = agent._grab_array(capture)
     assert np.array_equal(frame, scene)
+    assert np.array_equal(bgra[:, :, 2::-1], shown)
     assert agent.desk_palette(frame) == agent.desk_palette(scene)
     assert agent.compute_vignette_score(frame) == 0
     assert agent.compute_vignette_score(shown) > 0

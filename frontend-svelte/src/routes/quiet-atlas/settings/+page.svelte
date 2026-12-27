@@ -88,7 +88,7 @@
   </header>
   <SettingsLayout sections={SECTIONS} {activeId} {indexView} {indexHref} onSelect={select}>
   {#if activeId === 'overview'}
-    <OverviewSection />
+    <OverviewSection {indexView} />
   {:else if activeId === 'host'}
     <HostSection />
   {:else if activeId === 'automation'}
