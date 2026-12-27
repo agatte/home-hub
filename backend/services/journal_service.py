@@ -33,7 +33,6 @@ from sqlalchemy import select
 from backend.database import async_session
 from backend.models import (
     ActivityEvent,
-    LightAdjustment,
     SceneActivation,
     SonosPlaybackEvent,
 )
@@ -41,6 +40,9 @@ from backend.models import (
 logger = logging.getLogger("home_hub.journal")
 
 TZ = ZoneInfo("America/Indiana/Indianapolis")
+
+# ScreenSync can log 720 changes per hour per lamp. Bound the cursor buffer.
+_LIGHT_BATCH_SIZE = 512
 
 _DOW = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
@@ -160,11 +162,7 @@ class JournalService:
                 .order_by(ActivityEvent.timestamp.asc())
             )).scalars().all()
 
-            lights = (await session.execute(
-                select(LightAdjustment.__table__)
-                .where(LightAdjustment.timestamp >= start_utc)
-                .where(LightAdjustment.timestamp < end_utc)
-            )).all()
+            lights = await self._read_lights(session, start_utc, end_utc)
 
             sonos = (await session.execute(
                 select(SonosPlaybackEvent)
@@ -181,7 +179,7 @@ class JournalService:
 
         return {
             "modes": self._summarize_modes(activity, end_utc),
-            "lights": self._summarize_lights(lights),
+            "lights": lights,
             "music": self._summarize_music(sonos),
             "scenes": self._summarize_scenes(scenes),
         }
@@ -246,28 +244,46 @@ class JournalService:
             "manual_overrides": manual_count,
         }
 
-    def _summarize_lights(self, rows) -> dict[str, Any]:
-        if not rows:
+    async def _read_lights(
+        self, session, start_utc: datetime, end_utc: datetime,
+    ) -> dict[str, Any]:
+        # Keep the existing SQLite scan order and SQLAlchemy's UTC bind format.
+        query = """
+            SELECT timestamp, light_id, light_name, "trigger"
+            FROM light_adjustments
+            WHERE light_adjustments.timestamp >= ? AND light_adjustments.timestamp < ?
+        """
+        bounds = tuple(
+            stamp.replace(tzinfo=None).isoformat(" ", timespec="microseconds")
+            for stamp in (start_utc, end_utc)
+        )
+        by_light: dict[str, dict[str, Any]] = {}
+        by_trigger = {"ws": 0, "rest": 0, "automation": 0, "scene": 0}
+
+        # Use the session's own aiosqlite cursor. Reduce raw tuples while the
+        # read lock is held and close on cancellation, even during execute.
+        conn = await session.connection()
+        driver = (await conn.get_raw_connection()).driver_connection
+        async with driver.cursor() as cursor:
+            await cursor.execute(query, bounds)
+            while batch := await cursor.fetchmany(_LIGHT_BATCH_SIZE):
+                for stamp, light_id, light_name, trigger in batch:
+                    datetime.fromisoformat(stamp)  # Preserve DateTime read errors.
+                    if light_id not in by_light:
+                        by_light[light_id] = {"name": light_name or light_id, "count": 0}
+                    by_light[light_id]["count"] += 1
+                    if trigger in by_trigger:
+                        by_trigger[trigger] += 1
+
+        if not by_light:
             return {"total": 0}
 
-        by_light: dict[str, dict[str, Any]] = {}
-        by_trigger: dict[str, int] = defaultdict(int)
-        for r in rows:
-            entry = by_light.setdefault(
-                r.light_id,
-                {"name": r.light_name or r.light_id, "count": 0},
-            )
-            entry["count"] += 1
-            if r.trigger:
-                by_trigger[r.trigger] += 1
-
-        top = max(by_light.values(), key=lambda v: v["count"]) if by_light else None
         return {
-            "total": len(rows),
-            "top_light": top,
-            "manual_count": by_trigger.get("ws", 0) + by_trigger.get("rest", 0),
-            "automation_count": by_trigger.get("automation", 0),
-            "scene_count": by_trigger.get("scene", 0),
+            "total": sum(light["count"] for light in by_light.values()),
+            "top_light": max(by_light.values(), key=lambda light: light["count"]),
+            "manual_count": by_trigger["ws"] + by_trigger["rest"],
+            "automation_count": by_trigger["automation"],
+            "scene_count": by_trigger["scene"],
         }
 
     def _summarize_music(self, rows) -> dict[str, Any]:
