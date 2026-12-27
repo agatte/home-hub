@@ -4146,6 +4146,18 @@ class AutomationEngine:
             and not self._external_off_detected
         )
 
+    def _retire_departed_league(self, previous_mode: str) -> None:
+        # A second override can supersede this one during persistence and
+        # skip both callbacks. Retire the outgoing receipts before yielding.
+        if previous_mode != "gaming" or self.current_mode == "gaming":
+            return
+        for owner in self._external_light_owners:
+            if getattr(owner, "owner_name", None) == "league_champion":
+                released = owner.active_lights()
+                owner.invalidate_ownership("mode_exit")
+                for light_id in released:
+                    self._last_applied_per_light.pop(light_id, None)
+
     async def _log_accepted_mode_change(
         self, mode: str, previous_mode: str, source: str, revision: int, accepted_at: datetime,
     ) -> None:
@@ -4567,6 +4579,7 @@ class AutomationEngine:
 
         # Accept the new detected mode (tracks what the PC is actually doing)
         self._current_mode = mode
+        self._retire_departed_league(old_mode)
         # Track the active game (drives GAME_LIGHT_PROFILES). Only meaningful in
         # gaming mode; any other mode clears it so a stale profile can't linger.
         # Set in lockstep with _current_mode so the next _apply_mode resolves the
@@ -4968,6 +4981,7 @@ class AutomationEngine:
         self._manual_override = True
         self._override_mode = mode
         self._override_source = source
+        self._retire_departed_league(old_mode)
         self._scheduled_desk_target = None
         if self._scheduled_game_lighting():
             self._refresh_desk_authority_observation()
@@ -5099,6 +5113,7 @@ class AutomationEngine:
         self._override_source = None
         self._override_time = None
         self._override_expiry_deferred = False
+        self._retire_departed_league(old_effective)
         if (
             old_source == "physical_context_relax"
             and self._living_room_atmosphere_curator is not None
