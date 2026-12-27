@@ -61,9 +61,9 @@ function voterSector(id, fusion) {
   }
 }
 
-function timeSector(fusion) {
+function timeSector(fusion, output) {
   const period = fusion?.signals?.process?.factors?.find((f) => f.key === 'time_period')?.display
-    || fusion?.output?.time_period
+    || output?.time_period
     || ''
   const now = new Date()
   const factors = []
@@ -283,7 +283,7 @@ export const sectorBoard = debounced(
         camera: voterSector('camera', fusion),
         audio: voterSector('audio', fusion),
         rules: voterSector('rules', fusion),
-        time: timeSector(fusion),
+        time: timeSector(fusion, output),
         weather: $weather,
         sonos: sonosSector($sonos),
         lights: lightsSector($lights),
