@@ -293,7 +293,7 @@ async def test_queued_speech_rechecks_admission_before_starting(hub, manual, own
 
 @pytest.mark.parametrize("owned", [True, False])
 @pytest.mark.parametrize("stage", ["synthesis", "dispatch"])
-@pytest.mark.parametrize("change", ["disable", "reenable", "dnd"])
+@pytest.mark.parametrize("change", ["disable", "reenable", "dnd", "quieter", "mute"])
 async def test_stale_briefing_cannot_dispatch_or_restore_sonos(hub, owned, stage, change):
     from backend.services.audio_ownership import AudioOwnershipService
     from backend.services.tts_service import TTSService
@@ -343,9 +343,14 @@ async def test_stale_briefing_cannot_dispatch_or_restore_sonos(hub, owned, stage
     tts._generate_audio = generate
     tts._schedule_cleanup = Mock()
     hub.morning._tts = tts
+    await update(hub, 6, 40, volume=90)
     work = await start_wake(hub, manual=False)
     await asyncio.wait_for(entered.wait(), 1)
-    await change_while_queued(hub, hub.lights, change)
+    quieter = change in ("quieter", "mute")
+    if quieter:
+        await update(hub, 6, 40, volume=0 if change == "mute" else 45)
+    else:
+        await change_while_queued(hub, hub.lights, change)
     resume.set()
     await asyncio.wait_for(work, 1)
 
@@ -359,7 +364,60 @@ async def test_stale_briefing_cannot_dispatch_or_restore_sonos(hub, owned, stage
         assert sonos.get_playback_ownership_evidence.await_count == (2 if stage == "dispatch" else 0)
     tts._schedule_cleanup.assert_called_once_with(clip)
     assert not tts.is_speaking
-    hub.lights.apply_wake_lights.assert_not_awaited()
+    assert hub.lights.apply_wake_lights.await_count == int(quieter)
+
+
+async def test_manual_speech_waits_for_pending_volume_save(hub):
+    await update(hub, 6, 40, volume=90)
+    queued, dispatch = asyncio.Event(), asyncio.Event()
+    decisions = []
+
+    async def speak(text, *, volume, admission):
+        assert volume == 90
+        queued.set()
+        await dispatch.wait()
+        decisions.append(await admission())
+        return False
+
+    hub.tts.speak.side_effect = speak
+    work = await start_wake(hub, manual=True)
+    await asyncio.wait_for(queued.wait(), 1)
+    async with hub.morning.schedule_lock:
+        dispatch.set()
+        await asyncio.sleep(0)
+        assert not decisions
+        hub.morning.configure_schedule(hub.scheduler, hour=6, minute=40, enabled=True, volume=0)
+    assert (await asyncio.wait_for(work, 1))["status"] == "partial_failure"
+    assert decisions == [False]
+    hub.lights.apply_wake_lights.assert_awaited_once()
+
+
+@pytest.mark.parametrize("manual", [False, True], ids=["scheduled", "manual"])
+@pytest.mark.parametrize("new_volume", [0, 45, 90, 95])
+async def test_queued_volume_edit_only_vetoes_louder_speech(hub, manual, new_volume):
+    await update(hub, 6, 40, volume=90)
+    dispatches = []
+
+    async def speak(text, *, volume, admission):
+        if volume == 90:
+            await update(hub, 6, 40, volume=new_volume)
+        if not await admission():
+            return False
+        dispatches.append(volume)
+        return True
+
+    hub.tts.speak.side_effect = speak
+    work = await start_wake(hub, manual)
+    result = await work
+    permitted = new_volume >= 90
+    assert dispatches == ([90] if permitted else [])
+    if manual:
+        assert result["status"] == ("ok" if permitted else "partial_failure")
+    else:
+        assert hub.morning.wake_job.last_status == ("ok" if permitted else "error")
+    hub.lights.apply_wake_lights.assert_awaited_once()
+    assert (await routines.test_morning_routine(hub.req))["status"] == "ok"
+    assert dispatches[-1] == new_volume
 
 
 @pytest.mark.parametrize("manual", [False, True], ids=["scheduled", "manual"])

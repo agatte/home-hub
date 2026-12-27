@@ -86,11 +86,10 @@ class MorningRoutineService:
         return self.wake_job.enabled and revision == self._revision
 
     async def _current(self, revision: int | None) -> bool:
-        # Manual Test is independent of whether the weekday job is enabled.
-        if revision is None:
-            return True
+        # Manual Test ignores the weekday schedule but still waits for a
+        # pending volume edit to finish before admitting speech.
         async with self.schedule_lock:
-            return self._schedule_matches(revision)
+            return revision is None or self._schedule_matches(revision)
 
     async def execute(self, *, revision: int | None = None) -> bool:
         """Run one briefing and lighting pass. Never retry a partial effect."""
@@ -108,9 +107,16 @@ class MorningRoutineService:
             greeting = " ".join(part for part in ("Good morning Anthony.", weather, traffic) if part)
             if not await allowed():
                 return False
+            volume = self._morning_volume
+
+            async def speech_allowed() -> bool:
+                # TTS checks again after synthesis and at dispatch. A quieter
+                # setting vetoes this queued clip without invalidating the lights.
+                return await allowed() and volume <= self._morning_volume
+
             try:
                 spoken = await self._tts.speak(
-                    greeting, volume=self._morning_volume, admission=allowed,
+                    greeting, volume=volume, admission=speech_allowed,
                 )
             except Exception:
                 logger.exception("Morning TTS failed")
