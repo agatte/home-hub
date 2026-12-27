@@ -1,33 +1,42 @@
-from contextlib import contextmanager
+import asyncio
+import sqlite3
+from collections import Counter
+from contextlib import closing, contextmanager
 from datetime import date, datetime, time, timedelta, timezone
+from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
+from aiosqlite import Cursor
 from sqlalchemy import event, select
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from backend.models import ActivityEvent, LightAdjustment, SceneActivation, SonosPlaybackEvent
 from backend.services import journal_service as journal
 
 
 @contextmanager
-def observe_reads(engine):
+def observe_reads():
     statements = []
     loads = []
 
-    def record_sql(conn, cursor, statement, parameters, context, executemany):
+    # Capture SQLAlchemy reads and direct cursor reads at the same boundary.
+    execute = Cursor.execute
+
+    async def record_sql(cursor, statement, parameters=None):
         if statement.lstrip().upper().startswith("SELECT"):
             statements.append((statement, parameters))
+        return await execute(cursor, statement, parameters)
 
     def record_load(instance, context):
         loads.append(instance.id)
 
-    event.listen(engine.sync_engine, "before_cursor_execute", record_sql)
     event.listen(LightAdjustment, "load", record_load)
     try:
-        yield statements, loads
+        with patch.object(Cursor, "execute", record_sql):
+            yield statements, loads
     finally:
         event.remove(LightAdjustment, "load", record_load)
-        event.remove(engine.sync_engine, "before_cursor_execute", record_sql)
 
 
 @pytest.fixture
@@ -83,6 +92,21 @@ def orm_light_query(start, end):
     )
 
 
+def legacy_light_summary(rows):
+    """Independent reference for the original first-seen name and tie behavior."""
+    counts = Counter(row.light_id for row in rows)
+    triggers = Counter(row.trigger for row in rows)
+    [(leader, count)] = counts.most_common(1)
+    first = next(row for row in rows if row.light_id == leader)
+    return {
+        "total": len(rows),
+        "top_light": {"name": first.light_name or leader, "count": count},
+        "manual_count": triggers["ws"] + triggers["rest"],
+        "automation_count": triggers["automation"],
+        "scene_count": triggers["scene"],
+    }
+
+
 @pytest.mark.parametrize(("day", "hours", "first_name"), [
     (date(2026, 3, 8), 23, None),
     (date(2026, 11, 1), 25, "Éclairage 💡"),
@@ -94,19 +118,19 @@ async def test_lighting_read_preserves_journal(db_engine, journal_session, day, 
     await seed_day(db_engine, start, end, first_name)
     service = journal.JournalService.__new__(journal.JournalService)
 
-    with observe_reads(db_engine) as (statements, loads):
+    with observe_reads() as (statements, loads):
         sections = await service._collect_sections(start, end, day)
     assert loads == []
     assert len(statements) == 4
 
-    with observe_reads(db_engine) as (orm_statements, orm_loads):
+    with observe_reads() as (orm_statements, orm_loads):
         async with journal_session() as session:
             orm_rows = (await session.execute(orm_light_query(start, end))).scalars().all()
     assert [key for key in orm_loads if key in (80, 90)] == [80, 90]
     assert len(orm_loads) == 8
     sql, params = statements[1]
     [(orm_sql, orm_params)] = orm_statements
-    assert sql.partition("FROM ")[2] == orm_sql.partition("FROM ")[2]
+    assert sql.partition("FROM ")[2].split() == orm_sql.partition("FROM ")[2].split()
     assert params == orm_params == tuple(ts.strftime("%Y-%m-%d %H:%M:%S.%f") for ts in (start, end))
     async with db_engine.connect() as conn:
         async def plan(statement):
@@ -122,7 +146,7 @@ async def test_lighting_read_preserves_journal(db_engine, journal_session, day, 
         "automation_count": 1,
         "scene_count": 1,
     }
-    assert sections["lights"] == service._summarize_lights(orm_rows) == expected
+    assert sections["lights"] == legacy_light_summary(orm_rows) == expected
     markdown = service._compose_markdown(day, sections)
     assert f"8 adjustments today — **{first_name or 'A'}** was the busiest (3)." in markdown
     assert "Mix: 2 manual, 1 automated, 1 from scenes." in markdown
@@ -134,8 +158,6 @@ async def test_lighting_read_preserves_journal(db_engine, journal_session, day, 
 async def test_light_batches_preserve_first_name_and_tied_leader(
     db_engine, journal_session, monkeypatch,
 ):
-    from aiosqlite import Cursor
-
     day = date(2026, 11, 1)
     start, end = day_bounds(day)
     service = journal.JournalService.__new__(journal.JournalService)
@@ -175,6 +197,64 @@ async def test_light_batches_preserve_first_name_and_tied_leader(
     }
 
 
+async def test_cancel_mid_batch_releases_writer_and_returns_connection(
+    empty_sqlite_schema, monkeypatch,
+):
+    # A shared in-memory database gives the writer an independent connection.
+    uri = f"file:journal-{uuid4().hex}?mode=memory&cache=shared"
+    day = date(2026, 11, 1)
+    start, end = day_bounds(day)
+    service = journal.JournalService.__new__(journal.JournalService)
+    count = journal._LIGHT_BATCH_SIZE * 3
+    insert = "INSERT INTO light_adjustments (timestamp, light_id) VALUES (?, 'A')"
+    params = (start.replace(tzinfo=None).isoformat(" ", timespec="microseconds"),)
+
+    blocked = asyncio.Event()
+    paused = []
+    closed = []
+    returned = []
+    fetchmany, close = Cursor.fetchmany, Cursor.close
+
+    async def pause_mid_read(cursor, *args, **kwargs):
+        if not paused and any(col[0] == "light_id" for col in cursor.description or ()):
+            paused.append(cursor)
+        elif paused and cursor is paused[0]:
+            blocked.set()
+            await asyncio.Event().wait()
+        return await fetchmany(cursor, *args, **kwargs)
+
+    async def observe_close(cursor):
+        await close(cursor)
+        if paused and cursor is paused[0]:
+            closed.append(cursor)
+
+    with closing(sqlite3.connect(uri, uri=True, timeout=0, isolation_level=None)) as writer:
+        writer.executescript(empty_sqlite_schema)
+        writer.executemany(insert, [params] * count)
+        engine = create_async_engine(f"sqlite+aiosqlite:///{uri}&uri=true")
+        event.listen(engine.sync_engine, "checkin", lambda db, _: returned.append(db))
+        monkeypatch.setattr(journal, "async_session", async_sessionmaker(engine))
+        monkeypatch.setattr(Cursor, "fetchmany", pause_mid_read)
+        monkeypatch.setattr(Cursor, "close", observe_close)
+        task = asyncio.create_task(service._collect_sections(start, end, day))
+        try:
+            await asyncio.wait_for(blocked.wait(), timeout=5)
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                writer.execute(insert, params)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert closed == paused
+            assert len(returned) == 1 and returned[0] is not None
+            writer.execute(insert, params)
+            retry = await service._collect_sections(start, end, day)
+            assert retry["lights"]["total"] == count + 1
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await engine.dispose()
+
+
 async def test_lighting_read_preserves_malformed_timestamp_error(db_engine, journal_session):
     day = date(2026, 3, 8)
     start, end = day_bounds(day)
@@ -192,7 +272,7 @@ async def test_lighting_read_preserves_malformed_timestamp_error(db_engine, jour
             (await session.execute(orm_light_query(start, end))).scalars().all()
 
     service = journal.JournalService.__new__(journal.JournalService)
-    with observe_reads(db_engine) as (statements, loads):
+    with observe_reads() as (statements, loads):
         with pytest.raises(type(baseline.value)) as actual:
             await service._collect_sections(start, end, day)
     assert actual.value.args == baseline.value.args
