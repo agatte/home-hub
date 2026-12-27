@@ -55,6 +55,18 @@ PENALTY_SKIP = 1.0             # Skipped within 30s
 PENALTY_DISMISS = 0.5          # Suggestion dismissed
 
 
+def _playback_period(timestamp: datetime | None) -> str:
+    """Use the same local clock as MusicMapper when rebuilding playback arms."""
+    from backend.services.music_mapper import TZ, _time_period
+
+    if timestamp is None:
+        return _time_period(12)
+    # SQLite returns the stored UTC timestamp without tzinfo.
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    return _time_period(timestamp.astimezone(TZ).hour)
+
+
 class MusicBandit(HealthTrackable):
     """Thompson sampling bandit for playlist selection."""
 
@@ -277,8 +289,10 @@ class MusicBandit(HealthTrackable):
             }
             top_per_mode_weather.setdefault(mode, {}).setdefault(weather, []).append(entry)
 
-        # Sort by mean descending within each (mode, weather) bucket and trim.
+        # Count every arm before limiting the display to five per bucket.
+        arms_per_mode = {}
         for mode, by_weather in top_per_mode_weather.items():
+            arms_per_mode[mode] = sum(len(arms) for arms in by_weather.values())
             for weather in by_weather:
                 by_weather[weather].sort(key=lambda e: e["mean"], reverse=True)
                 by_weather[weather] = by_weather[weather][:5]
@@ -286,10 +300,7 @@ class MusicBandit(HealthTrackable):
         return {
             "arm_count": len(self._arms),
             "total_selections": self._total_selections,
-            "arms_per_mode": {
-                m: sum(len(v) for v in by_weather.values())
-                for m, by_weather in top_per_mode_weather.items()
-            },
+            "arms_per_mode": arms_per_mode,
             "top_arms": top_per_mode_weather,
         }
 
@@ -351,9 +362,7 @@ class MusicBandit(HealthTrackable):
             timestamp,
             weather_class: str | None,
         ) -> str:
-            hour = timestamp.hour if timestamp else 12
-            from backend.services.music_mapper import _time_period
-            period = _time_period(hour)
+            period = _playback_period(timestamp)
             weather = weather_class or WEATHER_ANY
             return self._arm_key(mode, period, weather, title)
 
