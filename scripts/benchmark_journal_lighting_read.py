@@ -12,13 +12,15 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from time import perf_counter_ns, process_time_ns
 from types import ModuleType
+from unittest.mock import patch
 
 import sqlalchemy
+from aiosqlite import Cursor
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
-BASE = "0c4734710445aae475a54611c5366081c56d8048"
+BASE = "2861a860d56009d639f7d96e4578ccfc4041442f"
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE = "backend/services/journal_service.py"
 
@@ -78,9 +80,13 @@ async def benchmark(engine, modules, count):
     async def collect(index):
         return await services[index]._collect_sections(start, end, day)
 
-    def record_sql(conn, cursor, statement, parameters, context, executemany):
+    # Observe the common driver boundary, including the direct lighting cursor.
+    execute = Cursor.execute
+
+    async def record_sql(cursor, statement, parameters=None):
         if statement.lstrip().upper().startswith("SELECT"):
             statements.append((statement, parameters))
+        return await execute(cursor, statement, parameters)
 
     def record_load(instance, context):
         nonlocal loads
@@ -88,27 +94,34 @@ async def benchmark(engine, modules, count):
 
     results = []
     traces = []
-    event.listen(engine.sync_engine, "before_cursor_execute", record_sql)
     event.listen(LightAdjustment, "load", record_load)
     try:
-        for index, service in enumerate(services):
-            statements, loads = [], 0
-            sections = await collect(index)
-            assert sections["lights"]["total"] == count
-            results.append((sections, service._compose_markdown(day, sections)))
-            traces.append(statements)
-            assert len(statements) == 4
-            print(f"{count:5} {'base' if index == 0 else 'rows'}: "
-                  f"SELECTs={len(statements)}, ORM light loads={loads}", flush=True)
-            assert loads == (count if index == 0 else 0)
+        with patch.object(Cursor, "execute", record_sql):
+            for index, service in enumerate(services):
+                statements, loads = [], 0
+                sections = await collect(index)
+                assert sections["lights"]["total"] == count
+                results.append((sections, service._compose_markdown(day, sections)))
+                traces.append(statements)
+                assert len(statements) == 4
+                print(f"{count:5} {'base' if index == 0 else 'stream'}: "
+                      f"SELECTs={len(statements)}, ORM light loads={loads}", flush=True)
+                assert loads == 0
     finally:
         event.remove(LightAdjustment, "load", record_load)
-        event.remove(engine.sync_engine, "before_cursor_execute", record_sql)
     assert results[0] == results[1]
-    assert traces[0] == traces[1]
+    assert traces[0][:1] == traces[1][:1] and traces[0][2:] == traces[1][2:]
+    (before, params), (after, new_params) = traces[0][1], traces[1][1]
+    assert before.partition("FROM ")[2].split() == after.partition("FROM ")[2].split()
+    assert params == new_params
+    async with engine.connect() as conn:
+        async def plan(sql):
+            rows = await conn.exec_driver_sql("EXPLAIN QUERY PLAN " + sql, params)
+            return [row[3] for row in rows]
+
+        assert await plan(before) == await plan(after)
     if count == 60:
-        sql, params = traces[0][1]
-        print(sql, params, sep="\n")
+        print(before, after, params, sep="\n")
 
     cpu, wall, peak = ([], []), ([], []), ([], [])
     for pair in range(12):
@@ -130,7 +143,7 @@ async def benchmark(engine, modules, count):
                 peak[index].append(tracemalloc.get_traced_memory()[1] / 1024)
             finally:
                 tracemalloc.stop()
-    for index, label in enumerate(("base", "rows")):
+    for index, label in enumerate(("base", "stream")):
         print(f"{count:5} {label}: CPU {format_timing(cpu[index])} ms, "
               f"wall {format_timing(wall[index])} ms, "
               f"median peak {statistics.median(peak[index]):.1f} KiB", flush=True)
