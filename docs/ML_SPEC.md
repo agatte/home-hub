@@ -249,7 +249,7 @@ that identifies what kind of sound is occurring.
 | **Expected accuracy** | 85%+ on silence/speech/music distinction (pretrained). Social detection improves from "sustained RMS >800 for 2 min" to "multiple voices for 30s". |
 | **CPU cost** | 15-30ms per inference |
 | **RAM** | 50-200MB (model dependent) |
-| **Privacy** | Audio processed as mel-spectrograms in memory. Raw PCM overwritten each read cycle. Only classification labels and confidence scores persist in the database. No audio is ever recorded, stored, or transmitted. |
+| **Privacy** | See [Microphone](#microphone) for the implemented buffer and the data HomeHub can retain. |
 
 **Historical proposed mode mapping from audio classes:**
 
@@ -1016,12 +1016,30 @@ class MLDecision(Base):
 
 ### Microphone
 
-| Guarantee | Implementation |
-|-----------|---------------|
-| No audio recording | Raw PCM chunks overwritten each 1s read cycle (existing behavior) |
-| Mel-spectrograms are one-way | Spectrograms cannot be inverted to intelligible audio |
-| Only labels persist | `"speech_multiple"`, `"silence"`, etc. with confidence scores in DB |
-| Same guarantees as current RMS | Current system already processes mic data in memory; ML adds spectrogram step but same lifecycle |
+| Data | How the monitor handles it |
+|------|----------------------------|
+| Raw audio | The monitor and classifier process samples in memory. They do not write the waveform to disk or include it in logs or network reports. |
+| Classifier input | YAMNet takes 15,600 mono samples at 16 kHz. That is 0.975 seconds of audio. Sample age depends on the capture schedule and when the buffer is cleared. |
+| Derived data | HomeHub can log or store average volume (RMS), scene labels, confidence scores, mode signals and inference times. |
+
+When classification is enabled and the model is loaded, the monitor
+drains the reported backlog and reads 16 consecutive blocks of 1,024
+samples. Only the last 15,600 samples enter inference. The next poll
+starts a new window. With classification off the monitor reads a single
+block for RMS.
+
+The five-second limit is a freshness check. A slow read or inference
+can hold samples in memory for longer. The monitor rejects stale input
+and late results once control returns. The monitor records submission to
+fusion separately from acceptance of the requested mode. Only a matching
+mode acceptance receipt marks an audio decision as applied.
+
+The [earlier rolling buffer in #756](https://github.com/agatte/home-hub/blob/4c44ffb85b65c8404ab8cc651949a6b97280df72/backend/services/pc_agent/ambient_monitor.py)
+receives 1,024 samples per successful poll while the classifier is loaded.
+Filling the window takes 16 reads. With a one-second wait between polls,
+the oldest samples can be at least 15 seconds old. The five-second check
+before inference applies to the **newest** successful read. It does not
+expire older samples in the window.
 
 ### Model Data
 
