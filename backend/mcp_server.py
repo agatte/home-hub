@@ -155,72 +155,27 @@ async def get_automation_status() -> dict:
 
 @mcp.tool()
 async def get_camera_snapshot(annotate: bool = True, source: str = "latitude") -> Any:
-    """Capture one JPEG frame from either the Latitude or the desktop webcam.
+    """Capture a JPEG from the enabled Latitude camera, optionally annotated.
 
-    Args:
-        annotate: (Latitude only) overlay MediaPipe face box + lux readout.
-        source: "latitude" (default) — capture from the Latitude camera in
-            real time (living-room-mounted since 2026-05-27, framing the
-            couch). "desktop" — request a fresh frame from the desktop
-            pc_agent (used to diagnose the dual-camera arbitration).
-
-    Latitude path: requires `camera_enabled`. Frames are never written to disk.
-    Desktop path: marks a snapshot pending, polls /latest for up to 15s while
-    the desktop pc_agent grabs and uploads the next frame from its 2s capture
-    loop. Saved to `data/diagnostics/desktop_snapshot_<ts>.jpg` on the Latitude
-    (gitignored — investigation artifact).
-
-    Returns the JPEG to the agent, or a plain error string on failure.
+    Only source="latitude" is supported. Desktop snapshot jobs are disabled.
+    Returns the JPEG or a plain error string.
     """
+    if source == "desktop":
+        return "Desktop snapshot diagnostics are disabled."
+    if source != "latitude":
+        return f"unknown source '{source}' — expected 'latitude'"
+
     from fastmcp.utilities.types import Image
 
-    if source == "latitude":
-        async with _client() as c:
-            r = await c.get(f"/api/camera/snapshot?annotate={'true' if annotate else 'false'}")
-            if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/"):
-                return Image(data=r.content, format="jpeg")
-            try:
-                detail = r.json().get("detail", r.text)
-            except Exception:
-                detail = r.text
-            return f"snapshot unavailable (HTTP {r.status_code}): {detail}"
-
-    if source == "desktop":
-        import asyncio
-
-        async with _client() as c:
-            # Capture the current latest_ts so we know when a fresh upload arrives.
-            head = await c.get("/api/camera/desktop/snapshot/latest")
-            prior_ts = head.headers.get("X-Snapshot-Ts") if head.status_code == 200 else None
-
-            req = await c.post("/api/camera/desktop/snapshot/request")
-            if req.status_code >= 400:
-                try:
-                    detail = req.json().get("detail", req.text)
-                except Exception:
-                    detail = req.text
-                return f"desktop snapshot request failed (HTTP {req.status_code}): {detail}"
-
-            # Poll /latest for up to 15s waiting for a new ts. Desktop capture
-            # cadence is 2s, plus encode + upload — typical arrival 2–5s.
-            deadline = 15.0
-            interval = 0.75
-            elapsed = 0.0
-            while elapsed < deadline:
-                await asyncio.sleep(interval)
-                elapsed += interval
-                latest = await c.get("/api/camera/desktop/snapshot/latest")
-                if latest.status_code != 200:
-                    continue
-                ts = latest.headers.get("X-Snapshot-Ts")
-                if ts and ts != prior_ts:
-                    return Image(data=latest.content, format="jpeg")
-            return (
-                "desktop snapshot timed out after 15s — is the pc_agent supervisor "
-                "running on 192.168.86.30 with desktop_presence_enabled=true?"
-            )
-
-    return f"unknown source '{source}' — expected 'latitude' or 'desktop'"
+    async with _client() as c:
+        r = await c.get(f"/api/camera/snapshot?annotate={'true' if annotate else 'false'}")
+        if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/"):
+            return Image(data=r.content, format="jpeg")
+        try:
+            detail = r.json().get("detail", r.text)
+        except Exception:
+            detail = r.text
+        return f"snapshot unavailable (HTTP {r.status_code}): {detail}"
 
 
 @mcp.tool()
@@ -504,7 +459,9 @@ def _is_read_only_sql(sql: str) -> bool:
 
 
 @mcp.tool()
-async def query_db(sql: str) -> list[dict]:
+async def query_db(
+    sql: str, start_utc: Optional[str] = None, stop_utc: Optional[str] = None,
+) -> list[dict]:
     """
     Run a read-only SQL query against the Home Hub SQLite database.
     Only SELECT (or WITH ... SELECT) statements are permitted.
@@ -523,10 +480,11 @@ async def query_db(sql: str) -> list[dict]:
       light_adjustments     id, timestamp, light_id, light_name,
                             bri_before, bri_after, hue_before, hue_after,
                             sat_before, sat_after, ct_before, ct_after,
-                            mode_at_time, trigger
+                            mode_at_time, zone_at_time, posture_at_time, trigger, weather_class
                             (NO on/off column — on/off lives implicit in bri)
       sonos_playback_events id, timestamp, event_type, favorite_title,
-                            mode_at_time, volume, triggered_by, weather_class
+                            mode_at_time, volume, triggered_by, weather_class,
+                            session_id, ownership_lease_id
       scene_activations     id, timestamp, scene_id, scene_name, source,
                             mode_at_time
       ml_decisions          id, timestamp, predicted_mode, actual_mode,
@@ -540,17 +498,21 @@ async def query_db(sql: str) -> list[dict]:
       learned_rules         id, day_of_week, hour, predicted_mode, confidence,
                             sample_count, enabled, created_at, updated_at
 
-    Timestamps are stored as SPACE-separated UTC -- ``'YYYY-MM-DD HH:MM:SS'``,
-    NOT ISO-with-``T``. Comparing a column against a ``'...T...'`` literal
-    silently mis-sorts (space 0x20 < 'T' 0x54) and returns wrong/empty rows --
-    filter with space-format literals (``timestamp >= '2026-05-29 23:30:00'``)
-    or ``datetime(timestamp,'localtime')`` for local-time windows. (None of this
-    applies to ml_metrics.date, which is a bare Date.) ``light_adjustments.trigger``
+    For an event window supply both UTC instants. Use
+    ``WHERE timestamp >= :start_db AND timestamp < :stop_db`` with unquoted
+    bindings. The backend converts UTC to SQLite's space-separated format,
+    preserving microseconds. Comparing ISO strings containing T directly
+    against these event columns can silently drop rows. Convert local
+    boundaries to UTC individually. ml_metrics.date is a date only.
+
+    ``light_adjustments.trigger``
     values: "ws" / "rest" / "scene" / "automation" / "all_lights" /
     "transit" / "celebration:<key>". Full schemas in backend/models.py.
 
     Args:
         sql: A SELECT query, e.g. "SELECT * FROM mode_playlists"
+        start_utc: Inclusive UTC start, e.g. 2026-05-29T23:30:00.012345Z.
+        stop_utc: Exclusive UTC stop, e.g. 2026-05-30T00:00:00+00:00.
 
     Returns:
         List of rows as dicts.
@@ -563,8 +525,13 @@ async def query_db(sql: str) -> list[dict]:
             "Only SELECT (or WITH ... SELECT) queries are permitted via this tool."
         )
 
+    params = {"sql": sql}
+    if start_utc is not None:
+        params["start_utc"] = start_utc
+    if stop_utc is not None:
+        params["stop_utc"] = stop_utc
     async with _client() as c:
-        r = await c.get("/api/debug/query", params={"sql": sql})
+        r = await c.get("/api/debug/query", params=params)
         r.raise_for_status()
         return r.json()["result"]
 

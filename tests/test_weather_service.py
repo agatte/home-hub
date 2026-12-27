@@ -4,6 +4,7 @@ Tests for the weather service — caching, response parsing, error handling.
 Mocks httpx to avoid real API calls. Targets the NWS-based WeatherService
 (replaced OpenWeatherMap integration for free severe-weather alerts).
 """
+import asyncio
 import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -16,6 +17,7 @@ from backend.services.weather_service import (
     OBSERVATION_FRESHNESS_MAX_SECONDS,
     OBSERVATION_FUTURE_SKEW_SECONDS,
     WeatherService,
+    _nws_icon_code,
 )
 
 # Fixtures matching NWS API response shapes.
@@ -90,8 +92,10 @@ class TestCaching:
         svc = _make_service()
         svc._cache = {"temp": 72, "cached": True}
         svc._cache_time = time.time()  # just now
-        result = await svc.get_current()
-        assert result["cached"] is True  # returned without HTTP call
+        with patch("backend.services.weather_service.httpx.AsyncClient") as client:
+            result = await svc.get_current()
+        client.assert_not_called()
+        assert result["cached"] is True
 
     async def test_cache_expired_triggers_fetch(self):
         svc = _make_service()
@@ -110,6 +114,49 @@ class TestCaching:
         assert result is not None
         assert result["temp"] == 72
         assert "old" not in result
+
+    @pytest.mark.parametrize("cancel", [False, True])
+    async def test_refresh_never_gives_old_conditions_a_new_timestamp(self, cancel):
+        svc = _make_service()
+        old = datetime.now(timezone.utc) - timedelta(hours=2)
+        svc._cache = {"temp": 50, "description": "Rain"}
+        svc._source_observation_at = old
+        svc._station_id = "KOLD"
+        client = _mock_client([NWS_OBS_RESPONSE, NWS_ALERTS_RESPONSE, SUNRISE_RESPONSE])
+        observed = []
+
+        async def forecast(_client):
+            observed.append((svc.get_cache_snapshot(), svc.get_actuator_context()))
+            await asyncio.sleep(0)
+            if cancel:
+                raise asyncio.CancelledError
+            return 80, 60
+
+        with (
+            patch("backend.services.weather_service.httpx.AsyncClient", return_value=client),
+            patch.object(svc, "_fetch_daily_range", forecast),
+        ):
+            if cancel:
+                with pytest.raises(asyncio.CancelledError):
+                    await svc.get_current()
+            else:
+                first, second = await asyncio.gather(svc.get_current(), svc.get_current())
+                assert first == second
+
+        [(during, authority)] = observed
+        assert during["provider_description"] == "Rain"
+        assert during["observed_at"] == old.isoformat()
+        assert during["station_id"] == "KOLD"
+        assert not during["actuator_usable"]
+        assert authority is None
+        after = svc.get_actuator_context()
+        if cancel:
+            assert after is None
+            assert svc.get_cache_snapshot()["observed_at"] == old.isoformat()
+        else:
+            assert after["station_id"] == "KIND"
+            assert after["weather"]["description"] == "Clear"
+            assert after["source_observation_at"] == NWS_OBS_RESPONSE["properties"]["timestamp"]
 
     async def test_stale_cache_returned_on_failure(self):
         svc = _make_service()
@@ -186,6 +233,22 @@ class TestCaching:
 
 class TestResponseParsing:
     """Verify fields are correctly extracted from NWS responses."""
+
+    @pytest.mark.parametrize("description,icon", [
+        ("Partly Cloudy", "02"), ("Mostly Cloudy", "04"), ("Cloudy", "03"),
+    ])
+    def test_cloud_icons_preserve_coverage(self, description, icon):
+        assert _nws_icon_code(description, True) == icon + "d"
+        assert _nws_icon_code(description, False) == icon + "n"
+
+    def test_zero_fahrenheit_wind_chill_is_a_real_reading(self):
+        observation = {"properties": {
+            "temperature": {"value": -10},
+            "windChill": {"value": -17.78},
+        }}
+        result = _make_service()._build_weather_dict(observation, None, None)
+        assert result["temp"] == 14
+        assert result["feels_like"] == 0
 
     async def test_parses_all_fields(self):
         svc = WeatherService(latitude=40.0, longitude=-86.0)
@@ -282,8 +345,10 @@ class TestWeatherFoundation:
             {"features": [{"properties": {"stationIdentifier": "KIND"}}]},
             observation,
         ])
-        result = await svc._fetch_observations(client)
+        result, station, observed_at = await svc._fetch_observations(client)
         assert result == observation
+        assert station == "KUMP"
+        assert observed_at.isoformat() == observation["properties"]["timestamp"]
         assert "KUMP" in client.get.await_args_list[2].args[0]
 
     async def test_invalid_point_urls_are_rejected(self):
@@ -401,9 +466,10 @@ class TestWeatherFoundation:
             }
         }
         client = _mock_client([stale, fresh])
-        result = await svc._fetch_observations(client)
+        result, station, observed_at = await svc._fetch_observations(client)
         assert result == fresh
-        assert svc._station_id == "KIND"
+        assert station == "KIND"
+        assert observed_at.isoformat() == fresh["properties"]["timestamp"]
 
 
     def test_cache_snapshot_exposes_canonical_family_and_alert_provenance(self):

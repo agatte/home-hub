@@ -11,6 +11,9 @@ Finish reversible preparation before asking for any remaining consequential step
 Inspect canonical Git state, intended diff/ancestry, and relevant validation.
 Preserve unrelated work and the canonical untracked `=` file. Commit or push only
 when authorized, stage only intended files, and do not hide unrelated failures.
+Keep a rehearsal inside its test environment. Never hand off a simulated
+release as a live command. Verify the actual PR, head and required checks
+before reporting release readiness. Distinguish integration from deployment.
 
 For production deployment, capture current Latitude build/state, lifecycle
 holds, and Git contract: clean tracked tree, `master`, permanent `origin`,

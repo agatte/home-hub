@@ -370,6 +370,10 @@
     if (elapsed < FRAME_INTERVAL) return
     lastFrameTime = timestamp - (elapsed % FRAME_INTERVAL)
 
+    drawFrame()
+  }
+
+  function drawFrame() {
     if (!ctx || !canvas) return
 
     const w = canvas.clientWidth
@@ -416,41 +420,40 @@
   }
 
   function stopLoop() {
+    if (!running) return
     running = false
     cancelAnimationFrame(animationId)
   }
 
-  function handleVisibility() {
-    if (document.hidden) stopLoop()
-    else startLoop()
-  }
-
   onMount(() => {
-    initCanvas()
-    window.addEventListener('resize', initCanvas)
-    document.addEventListener('visibilitychange', handleVisibility)
+    const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)')
 
-    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
-    if (motionQuery.matches) {
-      // Render a single static frame so the canvas isn't a black rectangle,
-      // then stay stopped. Cancel the rAF that `animate` queued on its way
-      // through — otherwise we leave an orphan handle that the visibility
-      // listener might try to resume.
-      running = true
-      animate(performance.now())
-      running = false
-      cancelAnimationFrame(animationId)
-      animationId = 0
-      return
+    function syncMotion() {
+      if (document.hidden || motion?.matches) {
+        stopLoop()
+        if (!document.hidden) drawFrame()
+      } else startLoop()
     }
 
-    startLoop()
+    function resize() {
+      initCanvas()
+      syncMotion()
+    }
+
+    resize()
+    window.addEventListener('resize', resize)
+    document.addEventListener('visibilitychange', syncMotion)
+    motion?.addEventListener('change', syncMotion)
+
+    return () => {
+      stopLoop()
+      window.removeEventListener('resize', resize)
+      document.removeEventListener('visibilitychange', syncMotion)
+      motion?.removeEventListener('change', syncMotion)
+    }
   })
 
   onDestroy(() => {
-    stopLoop()
-    window.removeEventListener('resize', initCanvas)
-    document.removeEventListener('visibilitychange', handleVisibility)
     unsubMode()
     unsubLights()
     unsubSonos()

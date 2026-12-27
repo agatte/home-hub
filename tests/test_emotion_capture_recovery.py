@@ -109,7 +109,9 @@ def _configure_tick_fakes(monkeypatch, agent):
     )
     monkeypatch.setitem(sys.modules, "mediapipe", mp)
     monkeypatch.setitem(sys.modules, "cv2", cv2)
-    monkeypatch.setattr(agent, "_maybe_upload_snapshot", lambda **_kwargs: None)
+    monkeypatch.setattr(agent._client, "get", lambda *args, **kwargs: pytest.fail(
+        "Capture tick must not poll retired desktop snapshot jobs"
+    ))
     monkeypatch.setattr(agent, "_post_blendshapes", lambda *_args, **_kwargs: None)
 
 
@@ -122,6 +124,7 @@ def _agent(monkeypatch):
     # Tests that need temporal burst/full-range fallback override explicitly.
     monkeypatch.setattr(ec, "FACE_MISS_BURST_RETRIES", 0)
     monkeypatch.setattr(ec, "_init_face_detector", lambda: None)
+    monkeypatch.setattr(ec, "_init_person_segmenter", lambda: None)
     agent.set_enabled(emotion=True)
     return agent
 
@@ -306,16 +309,96 @@ def test_segmenter_fallback_posts_presence_without_inventing_desk(monkeypatch):
     monkeypatch.setattr(agent, "_detect_pose_landmarks", lambda _image: None)
     monkeypatch.setattr(agent, "_detect_segmented_person", lambda _image: (True, 0.35))
     posts = []
-    monkeypatch.setattr(agent, "_post_observation", lambda **kwargs: posts.append(kwargs))
+
+    def post(url, *, json):
+        posts.append((url, json))
+        return SimpleNamespace(status_code=200)
+
+    monkeypatch.setattr(agent._client, "post", post)
     agent._cap = _Cap()
     try:
         agent.tick()
         assert len(posts) == 1
-        assert posts[0]["face_present"] is True
-        assert posts[0]["face_confidence"] == 0.0
-        assert posts[0]["detection_source"] == "segmenter"
-        assert posts[0]["zone"] is None
-        assert posts[0]["posture"] is None
+        url, payload = posts[0]
+        assert url == "http://test:8000/api/camera/observation"
+        assert payload["face_present"] is True
+        assert payload["face_confidence"] == 0.0
+        assert payload["detection_source"] == "segmenter"
+        assert set(payload) == {
+            "source", "captured_at", "face_present", "face_confidence", "detection_source",
+            "pose_visible_landmarks",
+        }
+    finally:
+        agent.close()
+
+
+@pytest.mark.parametrize("failure", ["init", "exception", "missing", "small", "nonfinite"])
+@pytest.mark.parametrize("committed", [None, True, False])
+def test_unusable_segmentation_abstains_and_breaks_dwell(monkeypatch, failure, committed):
+    from backend.services.pc_agent import emotion_capture as ec
+
+    agent = _agent(monkeypatch)
+    agent.set_enabled(presence=True)
+    agent._cap = _Cap()
+    posts = []
+    monkeypatch.setattr(ec, "_init_face_landmarker", lambda: _Landmarker([_empty_result()]))
+    monkeypatch.setattr(agent, "_landmark_haar_face_crop", lambda **_kwargs: (None, None))
+    monkeypatch.setattr(agent, "_detect_pose_landmarks", lambda _image: None)
+    monkeypatch.setattr(agent, "_post_observation", lambda **kwargs: posts.append(kwargs))
+
+    def segment(_image):
+        if failure == "exception":
+            raise RuntimeError("lost frame")
+        if failure == "missing":
+            return SimpleNamespace(confidence_masks=[])
+        mask = np.ones((1, 1)) if failure == "small" else np.full((8, 8), np.nan)
+        return SimpleNamespace(confidence_masks=[SimpleNamespace(numpy_view=lambda: mask)])
+
+    if failure != "init":
+        agent._person_segmenter = SimpleNamespace(segment=segment)
+    agent._segmenter_committed = committed
+    agent._segmenter_candidate = not committed
+    agent._segmenter_candidate_streak = 2
+    try:
+        agent.tick()
+        assert posts == []
+        assert agent._update_segmenter_candidate(True) is None
+        assert agent._update_segmenter_candidate(True) is None
+        assert agent._update_segmenter_candidate(True) is True
+    finally:
+        agent.close()
+
+
+def test_unknown_segmentation_does_not_refresh_bed_from_zone_history(monkeypatch):
+    from backend.services.pc_agent import emotion_capture as ec
+
+    agent = _agent(monkeypatch)
+    agent.set_enabled(presence=True)
+    agent._cap = _Cap()
+    agent._face_detector = _FaceDetector([])
+    agent._zone_committed = "bed"
+    agent._segmenter_committed = True
+    posts = []
+    bed = [SimpleNamespace(x=0.1, visibility=0.95) for _ in range(33)]
+    bed[ec.POSE_RIGHT_SHOULDER].x = 0.17
+    poses = iter([None, None, bed, None, None, None])
+    monkeypatch.setattr(ec, "_init_face_landmarker", lambda: _Landmarker([_empty_result()] * 6))
+    monkeypatch.setattr(agent, "_landmark_haar_face_crop", lambda **_kwargs: (None, None))
+    monkeypatch.setattr(agent, "_detect_pose_landmarks", lambda _image: next(poses))
+    monkeypatch.setattr(agent, "_post_observation", lambda **kwargs: posts.append(kwargs))
+    try:
+        agent.tick()
+        agent.tick()
+        assert agent._zone_committed == "bed"
+        assert posts == []
+        agent.tick()
+        assert len(posts) == 1
+        assert posts[0]["zone"] == "bed" and posts[0]["detection_source"] == "pose"
+        assert posts[0]["pose_visible_landmarks"] == len(bed)
+        for _ in range(3):
+            agent.tick()
+        assert agent._zone_committed is None
+        assert len(posts) == 1
     finally:
         agent.close()
 
@@ -622,6 +705,7 @@ def test_lux_reopen_gate_blocks_dark_actual_frame_then_allows_second_bright(monk
     landmarker = _Landmarker([_empty_result()])
     monkeypatch.setattr(ec, "_init_face_landmarker", lambda: landmarker)
     monkeypatch.setattr(agent, "_detect_pose_landmarks", lambda _image: None)
+    monkeypatch.setattr(agent, "_detect_segmented_person", lambda _image: (False, 0.0))
     posts = []
     monkeypatch.setattr(agent, "_post_observation", lambda **kwargs: posts.append(kwargs))
     agent._cap = _Cap(reads=[
