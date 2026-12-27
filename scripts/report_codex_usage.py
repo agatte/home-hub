@@ -51,8 +51,16 @@ def _usage_logs(task_folder: Path) -> tuple[dict[str, int], int]:
         if events.is_symlink() or not events.is_file():
             continue
         with events.open(encoding="utf-8-sig", errors="replace") as handle:
-            for line in handle:
+            while line := handle.readline(MAX_EVENT_LINE + 1):
                 if len(line) > MAX_EVENT_LINE:
+                    # Drain the rest of this record without buffering it or
+                    # treating a JSON-looking suffix as another event.
+                    while line and not line.endswith("\n"):
+                        line = handle.readline(64 * 1024)
+                    continue
+                # Skip unrelated payloads. JSON can also spell the type with
+                # Unicode escapes, so keep those on the normal decoding path.
+                if "turn.completed" not in line and "\\u" not in line:
                     continue
                 try:
                     event = json.loads(line)

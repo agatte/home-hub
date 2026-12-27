@@ -189,6 +189,7 @@ async def test_retained_queue_is_identity_not_authority_and_expires():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("initial_volume", [0, 15, 25])
+@pytest.mark.usefixtures("fast_simulated_sonos_poll")
 async def test_session_new_ticket_can_repeat_ordinary_queue(initial_volume):
     from tests.test_music_selected_manual_integration import session
 
@@ -393,6 +394,7 @@ async def test_repeat_saved_playlist_refuses_unverified_expansion_or_receipt(ser
     assert not sonos.play_calls and not started
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("fast_simulated_sonos_poll")
 async def test_repeat_saved_favorite_session_dispatch():
     from tests.test_music_selected_manual_integration import session
 

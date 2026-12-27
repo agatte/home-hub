@@ -242,7 +242,14 @@ async def build_training_data(days: int = 60) -> list[dict]:
     )
 
     rows: list[dict] = []
+    transitions_by_day: dict[str, int] = {}
     for i, ev in enumerate(events):
+        # Count all prior events on this local day, including modes that
+        # are not training targets. The current event counts only for later rows.
+        day_key = _to_local(ev.timestamp).strftime("%Y-%m-%d")
+        transitions_today = transitions_by_day.get(day_key, 0)
+        transitions_by_day[day_key] = transitions_today + 1
+
         if ev.mode not in MODE_ENCODING:
             continue
 
@@ -256,15 +263,9 @@ async def build_training_data(days: int = 60) -> list[dict]:
         if i > 0 and events[i - 1].duration_seconds:
             prev_duration = events[i - 1].duration_seconds
 
-        day_key = _to_local(ts).strftime("%Y-%m-%d")
         wake = wake_times.get(day_key)
         minutes_since_wake = (
             (ts - wake).total_seconds() / 60 if wake and ts > wake else 0
-        )
-
-        transitions_today = sum(
-            1 for e in events[:i]
-            if _to_local(e.timestamp).strftime("%Y-%m-%d") == day_key
         )
 
         features.update({
@@ -380,8 +381,7 @@ async def build_runtime_features(
     ``build_training_data`` does, then delegates to
     ``build_current_features`` for assembly.
 
-    All four queries are tiny aggregates against an indexed timestamp
-    column; cost at the 60s automation cadence is negligible.
+    Read history in one statement so the indexed lookups share a snapshot.
     """
     now = datetime.now(timezone.utc)
     # Local midnight, expressed as UTC for the indexed timestamp query.
@@ -392,42 +392,36 @@ async def build_runtime_features(
     ).astimezone(timezone.utc)
     week_ago = now - timedelta(days=7)
 
+    # Keep the latest timestamp and zone together, even if the last
+    # transition predates both windows or its zone is unknown.
+    latest = (
+        select(ActivityEvent.timestamp, ActivityEvent.zone)
+        .order_by(ActivityEvent.timestamp.desc())
+        .limit(1)
+        .subquery()
+    )
+    first_active = (
+        select(ActivityEvent.timestamp)
+        .where(ActivityEvent.timestamp >= today_start, ActivityEvent.mode != "idle")
+        .order_by(ActivityEvent.timestamp.asc())
+        .limit(1)
+    )
+    transitions = select(func.count()).where(ActivityEvent.timestamp >= today_start)
+    overrides = select(func.count()).where(
+        ActivityEvent.timestamp >= week_ago, ActivityEvent.source == "manual",
+    )
+
     async with async_session() as session:
-        wake_result = await session.execute(
-            select(ActivityEvent.timestamp)
-            .where(ActivityEvent.timestamp >= today_start)
-            .where(ActivityEvent.mode != "idle")
-            .order_by(ActivityEvent.timestamp.asc())
-            .limit(1)
-        )
-        wake = wake_result.scalar_one_or_none()
+        result = await session.execute(select(
+            latest.c.timestamp, latest.c.zone, first_active.scalar_subquery(),
+            transitions.scalar_subquery(), overrides.scalar_subquery(),
+        ))
+        history = result.one_or_none()
 
-        transitions_result = await session.execute(
-            select(func.count())
-            .select_from(ActivityEvent)
-            .where(ActivityEvent.timestamp >= today_start)
-        )
-        transitions_today = int(transitions_result.scalar() or 0)
-
-        overrides_result = await session.execute(
-            select(func.count())
-            .select_from(ActivityEvent)
-            .where(ActivityEvent.timestamp >= week_ago)
-            .where(ActivityEvent.source == "manual")
-        )
-        manual_overrides_7d = int(overrides_result.scalar() or 0)
-
-        last_result = await session.execute(
-            select(ActivityEvent.timestamp, ActivityEvent.zone)
-            .order_by(ActivityEvent.timestamp.desc())
-            .limit(1)
-        )
-        last_row = last_result.first()
-        last_ts = last_row[0] if last_row else None
-        # zone on the most recent activity_event row — i.e. the zone at the
-        # moment the current mode started. Mirrors the prev_zone pattern in
-        # build_training_data which reads events[i-1].zone.
-        previous_zone = last_row[1] if last_row else None
+    # Only an empty activity table has no latest row.
+    last_ts, previous_zone, wake, transitions_today, manual_overrides_7d = (
+        history if history is not None else (None, None, None, 0, 0)
+    )
 
     wake = _to_utc(wake) if wake else None
     last_ts = _to_utc(last_ts) if last_ts else None

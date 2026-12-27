@@ -9,12 +9,13 @@ Each log call is fire-and-forget: errors are logged but never
 re-raised so ML logging never disrupts the automation loop.
 """
 
+import asyncio
 import logging
-from collections import deque
+from collections import Counter, deque
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
-from sqlalchemy import Integer, delete, func, select, update
+from sqlalchemy import Integer, Text, delete, func, select, tuple_, type_coerce, update
 
 from backend.database import async_session
 from backend.models import ActivityEvent, MLDecision, MLMetric
@@ -22,6 +23,106 @@ from backend.services.ml.confidence_fusion import MODE_ACCURACY_SOURCES
 from backend.services.ml.feature_builder import PREDICTABLE_MODES
 
 logger = logging.getLogger("home_hub.ml")
+
+
+_FUSION_PAGE_SIZE = 512
+_COMPARISON_SOURCES = ("rule_engine", "process")
+
+
+def _count_fusion_batch(rows, totals, correct, *, compare: bool) -> None:
+    """Count the same trusted votes for both reports, including legacy rows."""
+    sources = _COMPARISON_SOURCES if compare else MODE_ACCURACY_SOURCES
+    for row in rows:
+        actual, factors = row[:2]
+        if compare:
+            predicted = row[2]
+            totals["fusion"] += 1
+            if predicted == actual:
+                correct["fusion"] += 1
+
+        if not isinstance(factors, dict):
+            continue
+        details = factors.get("signal_details") or {}
+        # Tuning skips malformed details. Comparison still surfaces a bad read.
+        if not compare and not isinstance(details, dict):
+            continue
+        for source in sources:
+            signal = details.get(source)
+            if not isinstance(signal, dict):
+                continue
+            status = signal.get("vote_status")
+            if status is not None:
+                if status not in ("agrees", "disagrees"):
+                    continue
+            elif signal.get("stale") or signal.get("untrusted"):
+                continue
+            mode = signal.get("mode")
+            if not mode:
+                continue
+            totals[source] += 1
+            if mode == actual:
+                correct[source] += 1
+
+
+async def _fusion_counts(
+    cutoff: datetime, *, compare: bool,
+) -> tuple[Counter[str], Counter[str]]:
+    """Read short SQLite pages, discarding any scan that spans a commit."""
+    columns = [MLDecision.actual_mode, MLDecision.factors]
+    if compare:
+        columns.append(MLDecision.predicted_mode)
+    query = select(*columns).where(
+        MLDecision.decision_source == "fusion",
+        MLDecision.actual_mode.isnot(None),
+        MLDecision.quarantined.is_(False),
+    )
+    # Preserve the exact stored timestamp, including legacy text without
+    # fractional seconds. A datetime round-trip can skip ties on the next page.
+    stamp = type_coerce(MLDecision.timestamp, Text)
+    key = tuple_(stamp, MLDecision.id)
+    pages = (
+        query.add_columns(stamp, MLDecision.id)
+        .order_by(stamp, MLDecision.id)
+        .limit(_FUSION_PAGE_SIZE)
+    )
+
+    async with async_session() as session:
+        conn = await session.connection()
+        driver = (await conn.get_raw_connection()).driver_connection
+
+        async def version():
+            # data_version sees commits on other connections. total_changes
+            # also covers sessions sharing one in-memory SQLite connection.
+            return (await conn.exec_driver_sql(
+                "SELECT data_version, total_changes() FROM pragma_data_version"
+            )).one()
+
+        # Retry once, then use one statement for a coherent snapshot under
+        # continuous writes. Core execute buffers raw rows in aiosqlite before
+        # we decode JSON in small batches, so decoding holds no open cursor.
+        for can_page in (True, True, False):
+            totals, correct = Counter(), Counter()
+            initial = await version() if can_page else None
+            # A rollback of writes already pending on a shared connection
+            # changes neither counter. Read those rows in one statement.
+            paged = can_page and not driver.in_transaction
+            statement = pages if paged else query
+            after = None
+            while True:
+                # Retaining the cutoff alongside the seek can rescan old pages.
+                start = MLDecision.timestamp >= cutoff if after is None else key > after
+                with await conn.execute(statement.where(start)) as result:
+                    if after is not None and await version() != initial:
+                        break
+                    count = 0
+                    for batch in result.partitions(64):
+                        _count_fusion_batch(batch, totals, correct, compare=compare)
+                        count += len(batch)
+                        if paged:
+                            after = batch[-1][-2:]
+                        await asyncio.sleep(0)
+                    if not paged or count < _FUSION_PAGE_SIZE:
+                        return totals, correct
 
 
 class MLDecisionLogger:
@@ -116,7 +217,6 @@ class MLDecisionLogger:
                     decision.timestamp = forecast_at
                 session.add(decision)
                 await session.commit()
-                await session.refresh(decision)
                 if (
                     self._last_mode is None and decision_source == "ml"
                     and not applied and not quarantined and isinstance(factors, dict)
@@ -398,42 +498,7 @@ class MLDecisionLogger:
         """
         try:
             cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-            async with async_session() as session:
-                result = await session.execute(
-                    select(MLDecision.factors, MLDecision.actual_mode)
-                    .where(
-                        MLDecision.decision_source == "fusion",
-                        MLDecision.actual_mode.isnot(None),
-                        MLDecision.quarantined.is_(False),
-                        MLDecision.timestamp >= cutoff,
-                    )
-                )
-                rows = result.all()
-
-            totals: dict[str, int] = {}
-            correct: dict[str, int] = {}
-            for factors, actual in rows:
-                if not factors or not isinstance(factors, dict):
-                    continue
-                signal_details = factors.get("signal_details") or {}
-                if not isinstance(signal_details, dict):
-                    continue
-                for src in MODE_ACCURACY_SOURCES:
-                    sig = signal_details.get(src)
-                    if not isinstance(sig, dict):
-                        continue
-                    vote_status = sig.get("vote_status")
-                    if vote_status is not None:
-                        if vote_status not in ("agrees", "disagrees"):
-                            continue
-                    elif sig.get("stale") or sig.get("untrusted"):
-                        continue
-                    mode = sig.get("mode")
-                    if not mode:
-                        continue
-                    totals[src] = totals.get(src, 0) + 1
-                    if mode == actual:
-                        correct[src] = correct.get(src, 0) + 1
+            totals, correct = await _fusion_counts(cutoff, compare=False)
 
             return {
                 src: {
@@ -595,52 +660,7 @@ class MLDecisionLogger:
         """
         try:
             cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-            async with async_session() as session:
-                result = await session.execute(
-                    select(
-                        MLDecision.predicted_mode,
-                        MLDecision.actual_mode,
-                        MLDecision.factors,
-                    )
-                    .where(
-                        MLDecision.decision_source == "fusion",
-                        MLDecision.actual_mode.isnot(None),
-                        MLDecision.quarantined.is_(False),
-                        MLDecision.timestamp >= cutoff,
-                    )
-                )
-                rows = result.all()
-
-            strategies = ("fusion", "rule_engine", "process")
-            totals = {s: 0 for s in strategies}
-            correct = {s: 0 for s in strategies}
-
-            for predicted, actual, factors in rows:
-                # fusion: compare the decision's chosen mode to actual.
-                totals["fusion"] += 1
-                if predicted == actual:
-                    correct["fusion"] += 1
-
-                if not factors or not isinstance(factors, dict):
-                    continue
-                signal_details = factors.get("signal_details") or {}
-
-                for strat in ("rule_engine", "process"):
-                    sig = signal_details.get(strat)
-                    if not isinstance(sig, dict):
-                        continue
-                    vote_status = sig.get("vote_status")
-                    if vote_status is not None:
-                        if vote_status not in ("agrees", "disagrees"):
-                            continue
-                    elif sig.get("stale") or sig.get("untrusted"):
-                        continue
-                    mode = sig.get("mode")
-                    if not mode:
-                        continue
-                    totals[strat] += 1
-                    if mode == actual:
-                        correct[strat] += 1
+            totals, correct = await _fusion_counts(cutoff, compare=True)
 
             return {
                 strat: {
@@ -651,7 +671,7 @@ class MLDecisionLogger:
                         if totals[strat] > 0 else None
                     ),
                 }
-                for strat in strategies
+                for strat in ("fusion", *_COMPARISON_SOURCES)
             }
         except Exception as exc:
             logger.error(
