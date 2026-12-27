@@ -9,8 +9,10 @@
   import SettingToggle from '$lib/components/settings/SettingToggle.svelte'
   import SettingButton from '$lib/components/settings/SettingButton.svelte'
 
-  /** @type {any} */
+  /** @type {{enabled: boolean, override_timeout_hours: number, gaming_effect: string | null} | null} */
   let autoConfig = null
+  let savingAuto = ''
+  let autoError = ''
   const switches = /** @type {const} */ ([
     {
       key: 'personality_enabled',
@@ -59,16 +61,42 @@
   }
 
   onMount(async () => {
-    try { autoConfig = await apiGet('/api/automation/config') } catch {}
+    await loadAutoConfig()
     if (!disposed) await loadPreferences()
   })
 
-  /** @param {Record<string, any>} updates */
+  async function loadAutoConfig() {
+    try {
+      const { enabled, override_timeout_hours, gaming_effect } = await apiGet('/api/automation/config')
+      if (typeof enabled !== 'boolean' || !Number.isInteger(override_timeout_hours)
+        || (gaming_effect !== null && typeof gaming_effect !== 'string')) {
+        throw new Error('Incomplete engine settings')
+      }
+      autoConfig = { enabled, override_timeout_hours, gaming_effect }
+    } catch {
+      autoConfig = null
+      autoError = 'Engine settings unavailable. Reload to check them.'
+    }
+  }
+
+  /** @param {{enabled: boolean} | {override_timeout_hours: number}} updates */
   async function saveAutoConfig(updates) {
-    autoConfig = { ...autoConfig, ...updates }
-    saving = 'auto'
-    try { await apiPut('/api/automation/config', autoConfig) } catch {}
-    saving = null
+    if (!autoConfig || savingAuto) return
+    const next = { ...autoConfig, ...updates }
+    savingAuto = 'enabled' in updates ? 'enabled' : 'timeout'
+    autoError = ''
+    try {
+      const result = await apiPut('/api/automation/config', next)
+      if (result?.status !== 'ok') throw new Error('Save unconfirmed')
+      autoConfig = next
+    } catch {
+      if (!disposed) {
+        await loadAutoConfig()
+        if (autoConfig) autoError = 'Could not confirm the change. Showing the latest engine settings.'
+      }
+    } finally {
+      savingAuto = ''
+    }
   }
 
   async function toggleCamera() {
@@ -151,20 +179,23 @@
   description="Master controls for autonomous behavior — what's allowed to drive the apartment without you."
   icon={Sliders}
 >
+  {#if autoError}<p role="alert">{autoError}</p>{/if}
   {#if autoConfig}
     <SettingGroup title="Engine">
       <SettingRow label="Autonomous mode detection" hint="Auto-flip between gaming / working / watching / relax based on process + camera + audio signals">
         <SettingToggle
+          label="Autonomous mode detection"
           checked={autoConfig.enabled}
-          saving={saving === 'auto' ? '…' : undefined}
+          disabled={!!savingAuto}
+          saving={savingAuto === 'enabled' ? '…' : undefined}
           onChange={(v) => saveAutoConfig({ enabled: v })}
         />
       </SettingRow>
       <SettingRow label="Manual override timeout" hint="How long a manual mode choice sticks before auto-detection resumes">
         <div class="stepper">
-          <SettingButton variant="ghost" ariaLabel="Decrease manual override timeout" on:click={() => stepHours(-1)}>−</SettingButton>
-          <span class="stepper-val">{autoConfig.override_timeout_hours}h</span>
-          <SettingButton variant="ghost" ariaLabel="Increase manual override timeout" on:click={() => stepHours(1)}>+</SettingButton>
+          <SettingButton variant="ghost" ariaLabel="Decrease manual override timeout" disabled={!!savingAuto || autoConfig.override_timeout_hours <= 1} on:click={() => stepHours(-1)}>−</SettingButton>
+          <span class="stepper-val" aria-live="polite">{savingAuto === 'timeout' ? '…' : autoConfig.override_timeout_hours + 'h'}</span>
+          <SettingButton variant="ghost" ariaLabel="Increase manual override timeout" disabled={!!savingAuto || autoConfig.override_timeout_hours >= 12} on:click={() => stepHours(1)}>+</SettingButton>
         </div>
       </SettingRow>
     </SettingGroup>

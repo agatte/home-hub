@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/sv
 import Personalization from '../../src/routes/personality/+page.svelte'
 import QuietAtlasPersonalization from '../../src/routes/quiet-atlas/personalization/+page.svelte'
 import AutomationSection from '../../src/routes/settings/sections/AutomationSection.svelte'
-import { apiGet, apiPost } from '$lib/api.js'
+import { apiGet, apiPost, apiPut } from '$lib/api.js'
 
 vi.mock('$lib/api.js',()=>({apiGet:vi.fn(),apiPost:vi.fn(),apiPut:vi.fn()}))
 const settings={
@@ -232,10 +232,13 @@ const retained = {
   desktop_emotion_enabled: false, desktop_presence_enabled: true,
 }
 
+const configPath = '/api/automation/config'
+const confirmed = { enabled: true, override_timeout_hours: 4, gaming_effect: 'candle' }
+
 function renderAutomation() {
   vi.mocked(apiGet).mockImplementation(async path => {
     if (path === settingsPath) return { ...retained }
-    if (path === '/api/automation/config') return null
+    if (path === configPath) return { ...confirmed }
     throw new Error('Unexpected request')
   })
   return render(AutomationSection)
@@ -286,4 +289,48 @@ it('shows unavailable after a rejected desktop change and an incomplete reread',
   expect(screen.queryByRole('button', { name: 'Personality enabled' })).not.toBeInTheDocument()
   expect(settingsReads()).toBe(2)
   expect(apiPost).toHaveBeenCalledExactlyOnceWith(settingsPath, { desktop_presence_enabled: false })
+})
+
+it('keeps a rejected engine toggle out of the next timeout edit', async () => {
+  const pending = Promise.withResolvers()
+  vi.mocked(apiPut).mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ status: 'ok' })
+  renderAutomation()
+  const more = await screen.findByRole('button', { name: 'Increase manual override timeout' })
+  const toggle = screen.getByRole('button', { pressed: true, name: /On|Autonomous mode detection/ })
+  await fireEvent.click(toggle)
+  expect(apiPut).toHaveBeenCalledExactlyOnceWith(configPath, { ...confirmed, enabled: false })
+  expect(toggle).toHaveAttribute('aria-pressed', 'true')
+  expect(more).toBeDisabled()
+  pending.reject(new Error('rejected'))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/latest engine settings/)
+  await fireEvent.click(more)
+  expect(apiPut).toHaveBeenLastCalledWith(configPath, { ...confirmed, override_timeout_hours: 5 })
+  expect(apiPut).toHaveBeenCalledTimes(2)
+  expect(screen.getByText('5h')).toBeVisible()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
+it('uses a fresh confirmed timeout if the receipt was lost', async () => {
+  renderAutomation()
+  await screen.findByRole('button', { name: 'Personality enabled' })
+  vi.mocked(apiPut).mockResolvedValueOnce({ status: 'error' }).mockResolvedValueOnce({ status: 'ok' })
+  vi.mocked(apiGet).mockResolvedValueOnce({ ...confirmed, override_timeout_hours: 3, gaming_effect: null })
+  await fireEvent.click(screen.getByRole('button', { name: 'Decrease manual override timeout' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/latest engine settings/)
+  expect(screen.getByText('3h')).toBeVisible()
+  await fireEvent.click(screen.getByRole('button', { name: 'Autonomous mode detection' }))
+  expect(apiPut).toHaveBeenLastCalledWith(configPath, { enabled: false, override_timeout_hours: 3, gaming_effect: null })
+  expect(apiPut).toHaveBeenCalledTimes(2)
+})
+
+it('blocks further engine edits if the reread would omit a saved field', async () => {
+  renderAutomation()
+  await screen.findByRole('button', { name: 'Personality enabled' })
+  vi.mocked(apiPut).mockRejectedValueOnce(new Error('unavailable'))
+  vi.mocked(apiGet).mockResolvedValueOnce({ enabled: true, override_timeout_hours: 4 })
+  await fireEvent.click(screen.getByRole('button', { name: 'Increase manual override timeout' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Engine settings unavailable/)
+  expect(screen.queryByRole('button', { name: 'Increase manual override timeout' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Personality enabled' })).toBeEnabled()
+  expect(apiPut).toHaveBeenCalledTimes(1)
 })
