@@ -15,24 +15,24 @@ from backend.main import app
 
 pytestmark = pytest.mark.usefixtures("offline_lifespan_adapters")
 
-def test_one_close_failing_does_not_block_others(caplog):
+def test_one_close_failing_does_not_block_others():
     """Patch hue_v2.close to raise; assert rec_service.close still ran."""
     rec_close = AsyncMock()
     hue_v2_close = AsyncMock(side_effect=RuntimeError("boom"))
 
-    # We can't easily patch instance methods on services that aren't
-    # instantiated yet, so we patch _safe_shutdown's behavior via the
-    # close attributes after lifespan startup. Instead, patch on the class.
     from backend.services.hue_v2_service import HueV2Service
     from backend.services.recommendation_service import RecommendationService
 
     with patch.object(HueV2Service, "close", hue_v2_close), \
          patch.object(RecommendationService, "close", rec_close):
-        with TestClient(app) as _client:
-            pass  # context manager exit triggers shutdown
+        with TestClient(app):
+            assert app.state.bootstrap_ready is True
+            hue_v2_close.assert_not_called()
+            rec_close.assert_not_called()
 
-    hue_v2_close.assert_called()
-    rec_close.assert_called()
+    assert app.state.bootstrap_ready is False
+    hue_v2_close.assert_awaited_once_with()
+    rec_close.assert_awaited_once_with()
 
 
 def test_ambient_sound_and_tts_close_are_called_on_shutdown():
@@ -44,11 +44,12 @@ def test_ambient_sound_and_tts_close_are_called_on_shutdown():
     close_mock = AsyncMock(return_value=None)
     with patch.object(AmbientSoundService, "shutdown", shutdown_mock), \
          patch.object(TTSService, "close", close_mock):
-        with TestClient(app) as _client:
-            pass
+        with TestClient(app):
+            shutdown_mock.assert_not_called()
+            close_mock.assert_not_called()
 
-    shutdown_mock.assert_called()
-    close_mock.assert_called()
+    shutdown_mock.assert_awaited_once_with()
+    close_mock.assert_awaited_once_with()
 
 
 def test_event_logger_retry_and_heartbeat_registry_during_lifespan():

@@ -80,7 +80,7 @@ async def test_no_skip_when_state_not_playing():
     """User paused mid-track; the next observation may differ but it's not a skip."""
     s, el = _make_service()
     prev = {"state": "PLAYING", "track": "Song A", "position": "0:00:30", "duration": "0:04:00"}
-    new = {"state": "PAUSED_PLAYBACK", "track": "Song A", "position": "0:00:30", "duration": "0:04:00"}
+    new = {"state": "PAUSED_PLAYBACK", "track": "Song B", "position": "0:00:01", "duration": "0:04:00"}
     await s._maybe_emit_skip(prev, new)
     assert el.calls == []
 

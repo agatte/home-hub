@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -79,6 +80,7 @@ class FakeTasteProvider:
 class FakeBandit:
     def __init__(self):
         self.calls = 0
+        self.record_reward = Mock()
 
     def get_status(self):
         self.calls += 1
@@ -224,7 +226,7 @@ async def test_bandit_evidence_ranks_without_mutation():
     assert [s.candidate.title for s in result.suggestions][:1] == ["Known Favorite"]
     assert result.suggestions[0].bandit_mean == 0.9
     assert bandit.calls >= 1
-    assert not hasattr(bandit, "record_reward")
+    bandit.record_reward.assert_not_called()
 
 
 @pytest.mark.asyncio

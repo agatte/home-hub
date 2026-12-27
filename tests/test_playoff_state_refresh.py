@@ -572,11 +572,15 @@ class TestRefreshPlayoffState:
         """If ESPN fetch fails, refresh logs + returns {} without persisting."""
         import httpx
 
+        requests = []
+
         class _BoomClient:
             def __init__(self, *a, **kw): pass
             async def __aenter__(self): return self
             async def __aexit__(self, *a): return False
-            async def get(self, url): raise httpx.HTTPError("boom")
+            async def get(self, url, *, params):
+                requests.append((url, params))
+                raise httpx.HTTPError("boom")
 
         monkeypatch.setattr(httpx, "AsyncClient", _BoomClient)
 
@@ -585,6 +589,9 @@ class TestRefreshPlayoffState:
             nonlocal save_called
             save_called = True
 
-        result = await refresh_playoff_state(fake_save)
+        result = await refresh_playoff_state(
+            fake_save, today=datetime(2026, 9, 15, tzinfo=timezone.utc),
+        )
+        assert requests == [(_SCHEDULE_URL, {"season": 2026, "seasontype": 2})]
         assert result == {}
         assert save_called is False
