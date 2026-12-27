@@ -265,10 +265,10 @@
     </SettingGroup>
   {/if}
 
-  <SettingGroup title="Cameras" hint="PresenceFusion merges both webcams into one presence + zone + lux read. Posture (reclined/upright) is dormant since the 2026-05-27 Latitude relocation — no camera frames the bed.">
+  <SettingGroup title="Cameras" hint="The desktop camera can tell when you're at the desk or on the bed. Bed location alone never means you're asleep.">
     <SettingRow
       label="Latitude camera"
-      hint="Kiosk webcam in the living room — couch presence (zone=couch since 2026-05-27; previously desk/bed when bedroom-mounted) and ambient lux baseline. Off by default."
+      hint="The living room camera checks for people, identifies the couch area and measures ambient light."
     >
       {#if cameraReading && !saving}
         <SettingButton disabled ariaLabel="Latitude camera">Checking…</SettingButton>

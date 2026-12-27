@@ -1354,18 +1354,29 @@ async def test_uncertain_watching_write_retires_only_its_own_sample(
 
 
 @pytest.mark.parametrize("stage", ["sample", "queue", "worker"])
-@pytest.mark.parametrize("change", ["legacy", "weak", "unchanged", "equal", "unknown", "night", "upright"])
+@pytest.mark.parametrize("change", [
+    "legacy", "weak", "unchanged", "equal", "unknown", "night", "upright",
+    "weak_saved", "upright_saved", "equal_saved", "weak_default", "legacy_default",
+])
 async def test_watching_vetoes_only_levels_above_the_current_cap(trip, monkeypatch, stage, change):
     from backend.services.presence_fusion import PresenceReading
 
     frame, sync, calls = await _night_video(trip, monkeypatch, ["2", "5"])
-    await trip.tick(1, "couch" if change == "legacy" else "bed", poll=False)
+    entering_bed = change in {"legacy", "weak", "upright", "equal", "legacy_default"}
+    await trip.tick(1, "couch" if entering_bed else "bed", poll=False)
     engine = trip.engine
     period = "evening"
     monkeypatch.setattr(engine, "_get_time_period", lambda now=None: period)
     # Seed the real evening Watching baseline (30/15), including smoothing.
     await engine.reapply_current_mode(force_resend=True)
     calls.clear()
+    # Test the same saved ceiling before sampling and on Bed entry
+    # during dispatch. A weak Couch posture alone cannot change the cap.
+    saved = change.endswith("_saved")
+    defaults = change.endswith("_default")
+    change = change.removesuffix("_saved").removesuffix("_default")
+    if change in {"legacy", "weak"} and not defaults:
+        sync.set_cap_override("watching", "bed", "reclined", 24)
     if change == "upright":
         sync.set_cap_override("watching", "bed", "upright", 12)
     if change == "equal":
@@ -1378,6 +1389,11 @@ async def test_watching_vetoes_only_levels_above_the_current_cap(trip, monkeypat
         changed = True
         trip.now += timedelta(milliseconds=250)
         fusion = trip.fusion
+        if entering_bed and change != "legacy":
+            fusion.on_observation(replace(
+                fusion.get_source_reading("desktop"), captured_at=trip.now,
+                zone="bed", detection_source="pose", pose_visible_landmarks=17,
+            ))
         if change == "unknown":
             fusion.invalidate_source("desktop")
         elif change == "night":
@@ -1430,11 +1446,17 @@ async def test_watching_vetoes_only_levels_above_the_current_cap(trip, monkeypat
         "legacy": {5: 17}, "weak": {5: 17}, "upright": {5: 17}, "equal": {2: 34},
         "night": {2: 30, 5: 16} if stage == "sample" else {5: 17},
     }.get(change, {2: 34, 5: 17})
+    if defaults:
+        expected = {2: 34, 5: 17}
+    if saved:
+        # A pre-existing cap affects the target before the 40% evening
+        # smoothing step. The first rise from 30 toward 34 is 31.
+        expected = {"weak": {2: 24, 5: 17}, "upright": {2: 12, 5: 17}, "equal": {2: 31, 5: 15}}[change]
     assert [(lid, state["bri"]) for lid, state in calls] == list(expected.items())
     assert result["lights"] == [str(lid) for lid in expected]
     assert sync.fresh_owned_light_ids() == set(result["lights"])
-    if change in {"legacy", "weak", "equal"}:
-        assert engine._current_zone_posture() == ("bed", "reclined")
+    if change in {"legacy", "weak", "equal", "upright"}:
+        assert engine._current_zone_posture() == ("bed", None)
     calls.clear()
     assert (await frame(True, (5, 250, 31)))["lights"] == ["2", "5"]
     for lid in ("2", "5"):

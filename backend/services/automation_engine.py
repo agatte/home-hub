@@ -3953,7 +3953,7 @@ class AutomationEngine:
         return True
 
     def _current_zone_posture(self) -> tuple[Optional[str], Optional[str]]:
-        """Return the freshest fused zone/posture, falling back to camera state."""
+        """Resolve a single observation. Raw fallback never supplies posture."""
         presence = self._presence_fusion
         if presence is not None:
             try:
@@ -3967,15 +3967,14 @@ class AutomationEngine:
                     # source gate and one clock. Retain only this pair.
                     snapshot = presence.get_status()
                     return snapshot["zone"], snapshot["posture"]
-                return presence.latest_zone(), presence.latest_posture()
+                # Older providers do not establish a same-observation pair.
+                return presence.latest_zone(), None
             except Exception:
-                pass
-        camera = self._camera_service
-        zone = self._fresh_camera_attr(camera, "zone", "zone_committed_at")
-        posture = self._fresh_camera_attr(
-            camera, "posture", "posture_committed_at"
-        )
-        return zone, posture
+                return None, None
+        # Retain the historical Desk attendance veto when fusion is not
+        # wired. No direct camera reading can supply Bed or posture.
+        zone = self._fresh_camera_attr(self._camera_service, "zone", "zone_committed_at")
+        return (zone if zone in ("desk", "couch") else None), None
 
 
     def _glass_ceiling_zone(self, mode: str) -> Optional[str]:
@@ -4055,13 +4054,8 @@ class AutomationEngine:
     def set_bed_reclined_l1_night(self, value: int) -> None:
         """Runtime override for the L1 night brightness when watching reclined.
 
-        Evening and late_night L1 scale proportionally so a single slider
-        tunes the whole reclined profile coherently. Accepts 1..100 and
-        clamps; the settings page does its own range validation too.
-
-        DORMANT since 2026-05-27 (Latitude→living-room move retired the
-        bed-zone source the consuming overlay branch depends on). Setter
-        still accepts writes so the stored value survives for revival.
+        Preserve the historical value. Desktop Bed has no reclined label,
+        so the current location-only path cannot apply this setting.
         """
         self._bed_reclined_l1_night = max(1, min(100, int(value)))
 
@@ -8733,18 +8727,9 @@ class AutomationEngine:
                                 broadcast=False,
                             )
 
-                # Zone+posture → relax actuation (shadow-mode by default).
-                # Safe to run late in the loop: uses committed camera state
-                # that doesn't mutate during this tick, and only acts via
-                # set_manual_override which will be respected by the next
-                # tick's own manual_override gates.
-                await self._evaluate_zone_posture_rule(now)
-
-                # Watching → sleeping guard. Catches "fell asleep with
-                # YouTube on the projector" — the case late_night_rescue
-                # can't reach because watching ≠ working/idle. Same
-                # camera-state safety as zone+posture above.
-                await self._evaluate_watching_sleep_guard(now)
+                # #80: the retired bedroom camera rules are intentionally
+                # disconnected. Desktop Bed is location only and cannot
+                # initiate Relax, Sleeping or an asleep stamp.
 
                 # Periodic pipeline broadcast — keeps the pipeline view fresh
                 # even when no mode changes occur (e.g., time period transitions)
@@ -8764,11 +8749,9 @@ class AutomationEngine:
     async def _evaluate_zone_posture_rule(self, now: datetime) -> None:
         """Zone+posture → relax actuation rule.
 
-        DORMANT since the 2026-05-27 Latitude→living-room move: no camera
-        produces ``zone="bed"`` anymore, so the bed+reclined gate can never
-        pass and this rule no-ops every tick. Kept (not deleted) pending a
-        possible light-touch desktop bed-detection path; remove this and the
-        ``ZONE_POSTURE_RULE_APPLY`` env gate if bed coverage is abandoned.
+        Historical replay and direct legacy tests only. No runtime caller.
+        The retained setting cannot enable this rule. Desktop Bed supplies
+        location only. #138 owns any future wind-down behavior.
 
         First mode-changing sensor actuation — fires when the camera
         observes bed+reclined sustained for ``ZONE_POSTURE_RULE_DWELL_SECONDS``,
@@ -8975,11 +8958,8 @@ class AutomationEngine:
     async def _evaluate_watching_sleep_guard(self, now: datetime) -> None:
         """Watching → sleeping guard rule.
 
-        DORMANT since the 2026-05-27 Latitude→living-room move: needs
-        ``zone="bed"`` + ``posture="reclined"`` to start its dwell, neither of
-        which any camera produces now, so it never fires (it had also fired 0×
-        in production before the move). Kept pending possible desktop
-        bed-detection; safe to remove if bed coverage is abandoned for good.
+        Historical implementation only. No runtime caller. Neither a
+        Desktop Bed reading nor a living-room posture implies sleep.
 
         Catches the "fell asleep with YouTube on the projector" case the
         existing late_night_rescue can't reach (rescue is gated to
@@ -8987,8 +8967,7 @@ class AutomationEngine:
         Fires when ``mode == watching`` AND the camera observes
         ``zone == bed`` AND ``posture == reclined`` for
         ``WATCHING_SLEEP_GUARD_DWELL_SECONDS`` continuously inside the
-        ``late_night`` time period. Always live (no shadow gate) — this
-        is a comfort/safety rule, not an experimental classifier.
+        ``late_night`` time period in the historical implementation.
 
         Gate ordering follows the same silent-rejection-before-stamp-burn
         pattern as ``_evaluate_zone_posture_rule`` (per
@@ -9137,11 +9116,7 @@ class AutomationEngine:
             "dwell_required": WATCHING_SLEEP_GUARD_DWELL_SECONDS,
             "hour": now.hour,
         }
-        # Source attribution (Commit 3 of multi-camera fusion). For this
-        # rule both will resolve to "latitude" today (zone=bed and
-        # posture=reclined are Latitude-only); tagging makes that explicit
-        # in ml_decisions and future-proofs the row if a bedroom-facing
-        # source ever joins the fusion.
+        # Preserve the source annotation for historical inputs only.
         self._attach_presence_attribution(factors, zone=zone, posture=posture)
 
         logger.info(

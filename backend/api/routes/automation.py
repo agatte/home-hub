@@ -71,6 +71,7 @@ _schedule_lock = asyncio.Lock()
 _brightness_lock = asyncio.Lock()
 _brightness_values = TypeAdapter(dict[str, BrightnessMultiplier])
 _volume_lock = asyncio.Lock()
+_watching_lock = asyncio.Lock()
 BRIGHTNESS_CONFIG_KEY = "mode_brightness_config"
 SCREEN_SYNC_LAPTOP_KEY = "screen_sync_laptop_enabled"
 WATCHING_POSTURE_KEY = "watching_posture_config"
@@ -1237,14 +1238,14 @@ async def _apply_screen_color(report: ScreenColorReport, request: Request, sampl
     def screen_position():
         if presence is None:
             camera = getattr(request.app.state, "camera_service", None)
-            return getattr(camera, "zone", None), getattr(camera, "posture", None)
+            return ("couch" if getattr(camera, "zone", None) == "couch" else None), None
         paired = getattr(type(presence), "latest_zone_posture", None)
         if callable(paired):
             return paired(presence)
         if isinstance(presence, PresenceFusion):
             snapshot = presence.get_status()
             return snapshot["zone"], snapshot["posture"]
-        return presence.latest_zone(), presence.latest_posture()
+        return presence.latest_zone(), None
 
     zone, posture = screen_position()
 
@@ -1897,11 +1898,39 @@ async def edit_mode_volume(changes: dict[str, dict[str, StrictInt]], request: Re
 
 
 # ---------------------------------------------------------------------------
-# Watching posture tuning — runtime knobs for projector-in-bed brightness.
-# Desktop bedroom localization can now produce zone="bed", but these knobs are
-# still posture-specific. They remain inactive unless a trustworthy bed posture
-# (reclined/upright) is available; Bed location alone is not posture evidence.
+# Historical projector settings. Desktop Bed supplies location only.
+# A selected sync ceiling can only lower the existing Watching limit.
+# The reclined L1 setting does not acquire location-only authority.
 # ---------------------------------------------------------------------------
+
+_WATCHING_SYNC_KEYS = ("reclined_sync_cap", "upright_sync_cap")
+
+
+def _watching_values(saved: dict) -> dict:
+    return {key: saved.get(key, default) for key, default in WATCHING_POSTURE_DEFAULTS.items()}
+
+
+def _selected_sync_caps(saved: dict) -> set[str]:
+    # Legacy saves expanded even partial requests to all defaults. Recover
+    # only distinct values from those rows. New saves record the fields
+    # actually submitted so an intentional factory value survives restart.
+    selected = saved.get("_selected_sync_caps")
+    if not isinstance(selected, list):
+        selected = []
+    return {
+        key for key in _WATCHING_SYNC_KEYS if key in saved
+        and (key in selected or saved[key] != WATCHING_POSTURE_DEFAULTS[key])
+    }
+
+
+def apply_watching_posture(saved, sync, engine) -> None:
+    saved = saved or {}
+    if sync is not None:
+        for key in _selected_sync_caps(saved):
+            sync.set_cap_override("watching", "bed", key.removesuffix("_sync_cap"), saved[key])
+    if engine is not None:
+        engine.set_bed_reclined_l1_night(_watching_values(saved)["reclined_l1_night"])
+
 
 @router.get("/watching-posture")
 async def get_watching_posture() -> dict:
@@ -1910,8 +1939,9 @@ async def get_watching_posture() -> dict:
     Reads from persisted storage if present, otherwise returns the defaults
     that match the in-code fallback in screen_sync.py and automation_engine.
     """
-    saved = await load_setting(WATCHING_POSTURE_KEY)
-    return {**WATCHING_POSTURE_DEFAULTS, **(saved or {})}
+    async with _watching_lock:
+        saved = await load_setting(WATCHING_POSTURE_KEY)
+        return _watching_values(saved or {})
 
 
 @router.put("/watching-posture", dependencies=[Depends(require_api_key)])
@@ -1930,17 +1960,19 @@ async def update_watching_posture(config: dict, request: Request) -> dict:
     if not cleaned:
         raise HTTPException(status_code=400, detail="No valid keys provided")
 
-    saved = await load_setting(WATCHING_POSTURE_KEY) or {}
-    merged = {**WATCHING_POSTURE_DEFAULTS, **saved, **cleaned}
-    await save_setting(WATCHING_POSTURE_KEY, merged)
-
-    sync = getattr(request.app.state, "screen_sync", None)
-    engine = getattr(request.app.state, "automation", None)
-    if sync is not None:
-        sync.set_cap_override("watching", "bed", "reclined", merged["reclined_sync_cap"])
-        sync.set_cap_override("watching", "bed", "upright",  merged["upright_sync_cap"])
-    if engine is not None:
-        engine.set_bed_reclined_l1_night(merged["reclined_l1_night"])
+    async with _watching_lock:
+        saved = await load_setting(WATCHING_POSTURE_KEY) or {}
+        merged = {**_watching_values(saved), **cleaned}
+        selected = _selected_sync_caps(saved) | (cleaned.keys() & _WATCHING_SYNC_KEYS)
+        # Replace only owned fields. Do not accept or expose any unrelated keys.
+        record = {**saved, **merged, "_selected_sync_caps": sorted(selected)}
+        await save_and_publish(
+            save_setting(WATCHING_POSTURE_KEY, record),
+            lambda: apply_watching_posture(
+                record, getattr(request.app.state, "screen_sync", None),
+                getattr(request.app.state, "automation", None),
+            ),
+        )
 
     logger.info(f"Watching posture tuning updated: {cleaned}")
     return {"status": "ok", "config": merged}

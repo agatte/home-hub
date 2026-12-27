@@ -207,6 +207,7 @@ def test_private_lan_presence_and_lux_ingestion_still_work_without_key(client):
     presence = MagicMock()
     presence.latest_zone.return_value = None
     presence.latest_posture.return_value = None
+    presence.latest_zone_posture.return_value = (None, None)
     channel = MagicMock()
     client.app.state.presence = presence
     client.app.state.bedroom_lux = channel

@@ -1243,8 +1243,8 @@ async def test_sonos_result_belongs_to_the_original_lighting_tick(room, hour, in
 @pytest.mark.parametrize("change", ["same", "enroll", "relink"])
 @pytest.mark.parametrize("path, expected", [
     ("couch", "physical_context_relax"), ("release_couch", None), ("release_ambient", None),
-    ("timeout", None), ("predictor", "behavioral_predictor"), ("zone", "zone_posture_rule"),
-    ("sleep", "watching_sleep_guard"),
+    ("timeout", None), ("predictor", "behavioral_predictor"), ("zone", None),
+    ("sleep", None),
 ])
 async def test_tick_persistence_cannot_renew_a_later_delegated_enrollment(room, path, expected, change):
     from types import SimpleNamespace
@@ -1312,7 +1312,13 @@ async def test_tick_persistence_cannot_renew_a_later_delegated_enrollment(room, 
         await _single_lighting_tick(room)
     assert called
     assert e._override_source == expected
-    assert e.current_mode == ("working" if expected is None else "sleeping" if path == "sleep" else "relax")
+    if path in {"zone", "sleep"}:
+        # Old bedroom observations cannot delegate any lighting or mode change.
+        assert e.current_mode == ("idle" if path == "zone" else "watching")
+        assert e._last_bed_reclined_during_watching_at is None
+    else:
+        assert e.current_mode == ("working" if expected is None else "relax")
+    # Ordinary mode reconciliation stays bound to its original enrollment.
     assert set(e._last_applied_per_light) == set(ALL_LIGHT_IDS)
     assert bool(room.adapter.calls) == (change == "same")
     # An independent decision on the same task after this tick is still eligible.

@@ -170,6 +170,45 @@ state. No optical output, camera feedback, human response, Hue transition
 tracking, or other device behavior is simulated.
 
 
+### Camera timing and older checkpoints
+
+A capture resolves the Working location and posture from the same camera
+reading at the checkpoint UTC and monotonic time. Both reads and the final
+attachment check use that instant. Snapshotting does not refresh a reading,
+advance a presence timer or enable collection.
+
+The v1 fusion value can include `posture_window`. Version 1 contains
+`remaining_ns` keyed by exactly the camera sources in `readings`. Each
+integer is the lesser of the elapsed-clock budget and the remaining
+eight seconds from capture. Zero includes the checkpoint instant only.
+Minus one means already expired. Replay restores deadlines without
+generating arrival or absence events. It rejects malformed, incomplete
+or inflated timing claims.
+
+The signed `offset_us` field records the observed UTC difference from
+the mapped checkpoint within 250 ms. If the clocks disagree on the
+initial zone and posture, capture stops. Replay waits until both clocks
+would allow a future-dated observation. An equal stamp cannot advance
+that onset. This constraint applies only to the replay copy.
+
+For subsequent camera observations, normalization provenance records
+the gap in microseconds between the wall clock sampled for admission
+and the UTC value mapped from the arrival tick. Both paths use the same
+admission calculation. This matters near the two-second threshold for
+replacing an out-of-order reading. An unrecorded offset or one beyond
+the existing 250 ms clock tolerance makes a versioned replay unsupported.
+The recorder cannot delay the original arrival time. Subsequent evaluations
+still use the mapped clock, which can shorten the effective interval.
+An equal timestamp cannot renew the original deadline.
+
+For a checkpoint without this field, replay derives age from the available
+UTC evidence only when the legacy and paired interpretations agree at the
+checkpoint and no camera capture is in the future. Where they disagree,
+keep the original fixture and use its matching implementation. Do not
+rewrite the evidence or impute a posture. Earlier clock adjustments and
+receipt times cannot be reconstructed from an old checkpoint. Synthetic
+round trips do not satisfy the separate #240 real-evidence requirement.
+
 ## 5. Ordering and checkpoint manifest
 
 * Replay ingress begins **after timestamp normalization**, at the normalized,
@@ -206,7 +245,7 @@ tracking, or other device behavior is simulated.
 
 | Row | Exact current path/symbol |
 |---|---|
-| Fusion readings/high-water | `backend/services/presence_fusion.py:PresenceReading`; `PresenceFusion.on_observation()`, `invalidate_source()`, `latest_zone()`, `latest_posture()`, `is_strongly_present_any()`, `seconds_since_at_desk()` |
+| Fusion readings/high-water | `backend/services/presence_fusion.py:PresenceReading`; `PresenceFusion.on_observation()`, `invalidate_source()`, `latest_zone()`, `latest_zone_posture()`, `is_strongly_present_any()`, `seconds_since_at_desk()` |
 | Desktop ingress normalization | `backend/api/routes/camera.py:post_observation()`; `backend/api/_guards.py:clamp_client_timestamp()`; replay begins at the resulting `PresenceReading`, not in the route |
 | Latitude ingress provenance | `backend/bootstrap.py` registration of `camera_service.register_observation_callback(presence.on_observation)`; capture normalized `PresenceReading` at the fusion boundary, do not run `CameraService` |
 | Narrow authority/expiry | `backend/services/automation_engine.py:AutomationEngine.current_mode`, `house_state`, `activity`, `effective_mode`, `_has_fresh_mode_replacement()`, `_override_is_user_owned()`, `is_recent_desktop_interaction()`, and the manual-expiry block in `run_loop()` |

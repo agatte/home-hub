@@ -69,6 +69,23 @@ def _root(tmp_path: Path, mutate=None) -> NavigationV1Replay:
     return NavigationV1Replay.from_bundle(bundle)
 
 
+def test_restore_camera_age_before_advancing_replay(tmp_path):
+    def scenario(parts):
+        parts["inputs"] = []
+        initial = parts["initial"]
+        initial["fusion"]["value"]["readings"]["latitude"]["posture"] = "reclined"
+        initial["working_context"]["value"]["zone_posture"]["posture"] = "reclined"
+
+    root = _root(tmp_path, scenario)
+    assert root.fusion.latest_zone_posture() == ("couch", "reclined")
+    # Fixture was already one second old at the checkpoint.
+    expiry = root.clock.monotonic_ns() + 7_000_000_000
+    root.clock.advance_to(expiry)
+    assert root.fusion.latest_zone_posture() == ("couch", "reclined")
+    root.clock.advance_to(expiry + 1)
+    assert root.fusion.latest_zone_posture() == ("couch", None)
+
+
 def _make_absent_ready(parts: dict, *, result_policy=None) -> None:
     reading = parts["initial"]["fusion"]["value"]["readings"]["latitude"]
     reading.update(
@@ -568,3 +585,89 @@ async def test_runtime_tripwire_root_execution_does_not_touch_live_io(tmp_path, 
         socket.socket()
     with pytest.raises(AssertionError, match="tripwire"):
         subprocess.run(["forbidden"])
+
+
+def test_replay_respects_original_posture_deadline_even_if_wall_time_gained(tmp_path):
+    def scenario(parts):
+        parts["inputs"] = []
+        initial = parts["initial"]
+        fusion = initial["fusion"]["value"]
+        fusion["readings"]["latitude"]["posture"] = "reclined"
+        fusion["posture_window"] = {"version": 1, "offset_us": 0, "remaining_ns": {"latitude": 900_000_000}}
+        initial["working_context"]["value"]["zone_posture"]["posture"] = "reclined"
+
+    root = _root(tmp_path, scenario)
+    assert root.fusion.latest_zone_posture() == ("couch", "reclined")
+    root.clock.advance_to(root.clock.monotonic_ns() + 900_000_001)
+    assert root.fusion.latest_zone_posture() == ("couch", None)
+
+
+@pytest.mark.parametrize("record", [
+    None, {}, {"version": True, "offset_us": 0, "remaining_ns": {"latitude": 1}},
+    {"version": 1, "remaining_ns": {"latitude": 1}},
+    {"version": 1, "offset_us": False, "remaining_ns": {"latitude": 1}},
+    {"version": 1, "offset_us": 250_001, "remaining_ns": {"latitude": 1}},
+    {"version": 1, "offset_us": -250_001, "remaining_ns": {"latitude": 1}},
+    {"version": 2, "offset_us": 0, "remaining_ns": {"latitude": 1}},
+    {"version": 1, "offset_us": 0, "remaining_ns": {}},
+    {"version": 1, "offset_us": 0, "remaining_ns": {"latitude": True}},
+    {"version": 1, "offset_us": 0, "remaining_ns": {"latitude": -2}},
+    {"version": 1, "offset_us": 0, "remaining_ns": {"latitude": 7_000_000_001}},
+    {"version": 1, "offset_us": 0, "remaining_ns": {"latitude": 1, "desktop": 1}},
+])
+def test_replay_rejects_unusable_timing_evidence(tmp_path, record):
+    def scenario(parts):
+        parts["initial"]["fusion"]["value"]["posture_window"] = record
+
+    with pytest.raises(UnsupportedNavigationReplay, match="posture window"):
+        _root(tmp_path, scenario)
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_only_a_versioned_window_can_disambiguate_an_old_cross_camera_checkpoint(tmp_path, marked):
+    def scenario(parts):
+        parts["inputs"] = []
+        initial = parts["initial"]
+        fusion = initial["fusion"]["value"]
+        couch = fusion["readings"]["latitude"]
+        couch["posture"] = "reclined"
+        fusion["readings"]["desktop"] = dict(
+            couch, source="desktop", captured_at=_iso_at(0), zone="bed",
+            detection_source="pose", posture=None,
+        )
+        fusion["reading_order"].append("desktop")
+        initial["working_context"]["value"]["zone_posture"] = {"zone": "bed", "posture": None}
+        if marked:
+            fusion["posture_window"] = {
+                "version": 1, "offset_us": 0, "remaining_ns": {"desktop": 8_000_000_000, "latitude": 7_000_000_000},
+            }
+
+    if not marked:
+        with pytest.raises(UnsupportedNavigationReplay, match="ambiguous unversioned"):
+            _root(tmp_path, scenario)
+        return
+    root = _root(tmp_path, scenario)
+    assert root.fusion.latest_zone_posture() == ("bed", None)
+
+
+def test_replay_does_not_guess_an_unversioned_future_camera_deadline(tmp_path):
+    def scenario(parts):
+        parts["inputs"] = []
+        fusion = parts["initial"]["fusion"]["value"]
+        fusion["readings"]["latitude"]["captured_at"] = _iso_at(1_000_000_000)
+
+    with pytest.raises(UnsupportedNavigationReplay, match="unversioned future"):
+        _root(tmp_path, scenario)
+
+
+@pytest.mark.parametrize("offset", [None, False, -250_001, 250_001])
+def test_versioned_checkpoint_requires_a_bounded_observed_clock(tmp_path, offset):
+    def scenario(parts):
+        parts["initial"]["fusion"]["value"]["posture_window"] = {
+            "version": 1, "offset_us": 0, "remaining_ns": {"latitude": 7_000_000_000},
+        }
+        if offset is not None:
+            parts["inputs"][0]["normalization_provenance"]["value"]["ingest_offset_us"] = offset
+
+    with pytest.raises(UnsupportedNavigationReplay, match="INCOMPLETE_INPUT: obs-1 camera clock offset"):
+        _root(tmp_path, scenario)

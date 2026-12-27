@@ -2130,7 +2130,8 @@ class TestZonePostureOverlay:
 
     def test_bed_reclined_night_lowers_l1_and_l2(self, engine):
         """Reclined in bed at night → L1 and L2 drop below baseline."""
-        engine._camera_service = _FakeCamera(zone="bed", posture="reclined")
+        # Only exercise the historical calculation with a supplied pair.
+        engine._current_zone_posture = lambda: ("bed", "reclined")
         out = engine._apply_zone_overlay(self._night_watching_state(), "watching", "night")
         assert out["1"]["bri"] == 25  # below baseline 45
         assert out["2"]["bri"] == 8   # below baseline 20
@@ -2148,7 +2149,8 @@ class TestZonePostureOverlay:
 
     def test_bed_reclined_day_unchanged(self, engine):
         """Day period has no reclined target — natural light handles it."""
-        engine._camera_service = _FakeCamera(zone="bed", posture="reclined")
+        # Only exercise the historical calculation with a supplied pair.
+        engine._current_zone_posture = lambda: ("bed", "reclined")
         baseline = {
             "1": {"on": True, "bri": 80, "ct": 320},
             "2": {"on": True, "bri": 70, "ct": 370},
@@ -2194,23 +2196,17 @@ class TestZonePostureOverlay:
         assert out["1"]["bri"] == baseline["1"]["bri"]
         assert out["2"]["bri"] == baseline["2"]["bri"]
 
-    def test_fresh_commit_still_lowers(self, engine):
-        """A recent commit (well under the freshness window) still applies."""
-        recent = datetime.now(timezone.utc) - timedelta(seconds=30)
+    def test_recent_raw_bed_cannot_lower_watching_lights(self, engine):
+        recent = datetime.now(timezone.utc)
         engine._camera_service = _FakeCameraWithFreshness(
-            zone="bed",
-            posture="reclined",
-            zone_committed_at=recent,
+            zone="bed", posture="reclined", zone_committed_at=recent,
             posture_committed_at=recent,
         )
-        out = engine._apply_zone_overlay(
-            self._night_watching_state(), "watching", "night",
-        )
-        assert out["1"]["bri"] == 25
-        assert out["2"]["bri"] == 8
+        original = self._night_watching_state()
+        assert engine._apply_zone_overlay(dict(original), "watching", "night") == original
 
     def test_bed_reclined_lowers_in_working_mode(self, engine):
-        """Bed+reclined is a physical fact — lower L1/L2 even when mode=working.
+        """Historical paired input — lower L1/L2 even when mode=working.
 
         Regression: previously _apply_zone_overlay was watching-only, so
         a watching→working flip while reclined snapped L2 to working's
@@ -2220,7 +2216,8 @@ class TestZonePostureOverlay:
         text needs to be legible. Watching/relax/idle take the
         watching-projector dim (L2=8 at night).
         """
-        engine._camera_service = _FakeCamera(zone="bed", posture="reclined")
+        # Only exercise the historical calculation with a supplied pair.
+        engine._current_zone_posture = lambda: ("bed", "reclined")
         state = {
             "1": {"on": True, "bri": 60, "ct": 2270},
             "2": {"on": True, "bri": 130, "ct": 2700},
@@ -2231,7 +2228,8 @@ class TestZonePostureOverlay:
 
     def test_bed_reclined_lowers_in_relax_and_idle(self, engine):
         """Reclined-lower applies across non-task modes."""
-        engine._camera_service = _FakeCamera(zone="bed", posture="reclined")
+        # Only exercise the historical calculation with a supplied pair.
+        engine._current_zone_posture = lambda: ("bed", "reclined")
         state = {
             "1": {"on": True, "bri": 80, "ct": 454},
             "2": {"on": True, "bri": 60, "ct": 454},
@@ -2243,7 +2241,8 @@ class TestZonePostureOverlay:
 
     def test_bed_reclined_sleeping_passes_through(self, engine):
         """Sleeping baseline is already below the reclined targets — no-op."""
-        engine._camera_service = _FakeCamera(zone="bed", posture="reclined")
+        # Only exercise the historical calculation with a supplied pair.
+        engine._current_zone_posture = lambda: ("bed", "reclined")
         state = {
             "1": {"on": True, "bri": 20, "ct": 454},
             "2": {"on": True, "bri": 5, "ct": 454},
@@ -2315,7 +2314,8 @@ class TestWatchingPostureRuntimeTuning:
         assert sync.get_cap("working", "2", None, None) > 0
 
     def test_engine_l1_override_scales_reclined_night(self, engine):
-        engine._camera_service = _FakeCamera(zone="bed", posture="reclined")
+        # Only exercise the historical calculation with a supplied pair.
+        engine._current_zone_posture = lambda: ("bed", "reclined")
         state = {
             "1": {"on": True, "bri": 45, "ct": 454},
             "2": {"on": True, "bri": 20, "ct": 454},
@@ -2325,7 +2325,8 @@ class TestWatchingPostureRuntimeTuning:
         assert out["1"]["bri"] == 10  # night ratio = 1.0
 
     def test_engine_l1_override_scales_evening(self, engine):
-        engine._camera_service = _FakeCamera(zone="bed", posture="reclined")
+        # Only exercise the historical calculation with a supplied pair.
+        engine._current_zone_posture = lambda: ("bed", "reclined")
         state = {
             "1": {"on": True, "bri": 65, "ct": 400},
             "2": {"on": True, "bri": 40, "ct": 400},
@@ -3587,6 +3588,9 @@ class _StickyDeskPresence:
 
     def latest_posture(self):
         return None
+
+    def latest_zone_posture(self):
+        return self._zone, None
 
     def get_sources(self):
         return {}
@@ -6437,6 +6441,7 @@ class TestDeskFixtureComfortIntegration:
         presence = MagicMock()
         presence.latest_zone.return_value = "desk"
         presence.latest_posture.return_value = None
+        presence.latest_zone_posture.return_value = ('desk', None)
         return presence
 
     async def test_working_learner_clear_overlay_cannot_relift_l5(
@@ -6959,6 +6964,7 @@ class TestGamingResolutionIntegration:
         presence = MagicMock()
         presence.latest_zone.return_value = "desk"
         presence.latest_posture.return_value = None
+        presence.latest_zone_posture.return_value = ('desk', None)
         engine._presence_fusion = presence
         engine._now = MagicMock(
             return_value=datetime(2026, 4, 13, 13, 0, tzinfo=TZ),
@@ -8869,3 +8875,41 @@ async def test_active_neutral_releases_only_ambient_soft_default_370(mock_hue, m
     await _drive_one_tick(engine)
     assert engine.manual_override is remains
     assert engine.current_mode == ("relax" if remains else "idle")
+
+
+@pytest.mark.asyncio
+async def test_periodic_loop_does_not_dispatch_retired_camera_rules(ml_db, mock_hue, mock_hue_v2, mock_ws):
+    engine = AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
+    engine._current_mode = "watching"
+    engine._camera_service = _FakeCamera(zone="bed", posture="reclined")
+    engine._evaluate_zone_posture_rule = AsyncMock()
+    engine._evaluate_watching_sleep_guard = AsyncMock()
+    engine._broadcast_pipeline = AsyncMock()
+    await _drive_one_tick(engine)
+    engine._broadcast_pipeline.assert_awaited()
+    engine._evaluate_zone_posture_rule.assert_not_awaited()
+    engine._evaluate_watching_sleep_guard.assert_not_awaited()
+
+
+def test_no_fusion_cannot_create_a_bed_posture_from_living_room(mock_hue, mock_hue_v2, mock_ws):
+    engine = AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
+    engine._camera_service = _FakeCamera(zone="bed", posture="reclined")
+    assert engine._current_zone_posture() == (None, None)
+    engine._presence_fusion = SimpleNamespace(
+        latest_zone=lambda: "bed", latest_posture=lambda: "reclined",
+    )
+    assert engine._current_zone_posture() == ("bed", None)
+
+
+def test_location_only_bed_ignores_a_distant_face_and_old_couch(mock_hue, mock_hue_v2, mock_ws):
+    engine = AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
+    engine._presence_fusion = fusion = PresenceFusion()
+    now = datetime.now(timezone.utc)
+    fusion.on_observation(PresenceReading(
+        "latitude", now-timedelta(seconds=1), True, .99, "yolo", "couch", "reclined",
+    ))
+    fusion.on_observation(PresenceReading("desktop", now, True, .99, "pose", "bed", "slouched"))
+    assert engine._current_zone_posture() == ("bed", None)
+    assert not engine._is_likely_still_asleep(now)
+    state = {"1": {"on": True, "bri": 45}, "2": {"on": True, "bri": 20}}
+    assert engine._apply_zone_overlay(state, "watching", "night") == state

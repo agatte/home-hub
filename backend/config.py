@@ -130,8 +130,8 @@ class Settings(BaseSettings):
     # callers (X-Tunnel-Origin: cloudflare); ignored everywhere else.
     HOME_HUB_SKILL_TOKEN: Optional[str] = None
 
-    # Legacy/dormant zone+posture → relax setting pending #80. Retained for
-    # compatibility; it does not indicate an active bed-zone capability.
+    # Legacy configuration compatibility only. The former bedroom rule
+    # has no periodic caller. Desktop Bed supplies location alone.
     ZONE_POSTURE_RULE_APPLY: bool = True
 
     # #198 shadow-only camera challenger harness. Disabled by default.

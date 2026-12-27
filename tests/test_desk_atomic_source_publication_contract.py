@@ -29,7 +29,7 @@ def load_source_slice():
         if isinstance(node, ast.ClassDef) and node.name == "PresenceFusion"
     )
     methods = {
-        "on_observation", "invalidate_source", "physical_source_generation",
+        "on_observation", "_admit_at", "invalidate_source", "physical_source_generation",
         "physical_source_acceptance_gate",
     }
     source_class.body = [

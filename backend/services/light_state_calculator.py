@@ -1750,31 +1750,15 @@ def apply_zone_overlay(
 ) -> dict[str, Any]:
     """Zone- and posture-aware per-light adjustments as the final overlay.
 
-    Two branches:
+    The engine supplies the location and posture together.
 
-    1. ``zone=desk`` + watching: LIFT L2 above the projector-safe dim —
-       watching at the desk is YouTube / a monitor stream and the
-       projector is off, so the default dim L2 reads as too dark.
-       (LIVE — `zone="desk"` now sourced from the desktop pc_agent via
-       PresenceFusion since the 2026-05-27 Latitude→living-room move.)
-    2. ``zone=bed + posture=reclined`` (any mode except sleeping):
-       LOWER L1 and L2 below the baseline. ``bed + reclined`` is a
-       physical fact about the user's body, not a mode label — when
-       you're lying down with the projector on, bright bedside lamps
-       compete with the screen and hit eyes directly regardless of
-       what the activity detector thinks you're doing.
-       **DORMANT since 2026-05-27** — no camera produces `zone="bed"`
-       after the Latitude relocated to the living room. Branch never
-       fires; kept (with the third bed+upright variant lower in this
-       function) pending revival via desktop pose-based bed detection.
-
-    Only ever moves brightness in one direction per branch (lift-only
-    for desk, lower-only for reclined) so a learned override stays
-    preserved if it already moved the same way.
-
-    ``zone`` and ``posture`` are passed in pre-resolved — the engine
-    handles freshness-gating via the camera service. ``None`` for
-    either means "no fresh reading" and the overlay is a no-op.
+    * Watching at Desk can lift the shaded lamp (L2). The glass lamp
+      retains its own glare protection.
+    * Desktop Bed has no posture. In Working or Idle after dark the
+      location alone can lower L1 and L2 under existing room limits.
+    * Explicit Bed and reclined is a historical input retained for
+      direct compatibility tests. No current camera supplies that pair.
+    A missing zone leaves the state unchanged.
     """
     is_per_light = all(isinstance(v, dict) for v in state.values()) and "2" in state
     if not is_per_light:
@@ -1823,13 +1807,7 @@ def apply_zone_overlay(
         if ratio is None or l2_target is None:
             return state
         l1_target = max(1, min(254, int(bed_reclined_l1_night * ratio)))
-    # Branch 3 — bed zone, posture not committed as "reclined". Triggers
-    # when posture is None (face-only detection — laptop blocks hip /
-    # shoulder landmarks) or "upright" (sitting up in bed). Scoped to
-    # working/idle during evening/night/late_night so brief bed visits
-    # in active modes (gaming/watching/social/cooking) keep their
-    # baselines. Targets are bedside-reading levels — between the
-    # working baseline and the full reclined dim.
+    # Desktop Bed supplies location alone. Preserve explicit upright for historical replay.
     elif (
         zone == "bed"
         and posture in (None, "upright")

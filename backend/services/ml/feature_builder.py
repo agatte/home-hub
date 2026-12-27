@@ -286,12 +286,8 @@ async def build_training_data(days: int = 60) -> list[dict]:
             "posture_enc": _encode_posture(getattr(ev, "posture", None)),
             "audio_class_enc": _encode_audio_class(getattr(ev, "audio_class", None)),
             "lux": _encode_lux(getattr(ev, "lux", None)),
-            # Previous-event zone mirrors the previous_mode pattern above —
-            # gives the model context to distinguish desk→bed→watching from
-            # desk→couch→watching (added 2026-05-25 per
-            # project_predictor_v2_motion_features.md and the 5/25 promotion
-            # advisor verdict that watching over-prediction is the new
-            # dominant per-class failure).
+            # Keep historical bedroom labels encodable. New mode events
+            # still receive Latitude enrichment, not fused Desktop location.
             "previous_zone_enc": _encode_zone(prev_zone),
         })
 
