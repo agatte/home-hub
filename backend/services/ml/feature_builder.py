@@ -5,15 +5,16 @@ full behavioral feature vectors for the behavioral predictor.
 """
 
 import logging
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 
 from backend.config import settings
 from backend.database import async_session
-from backend.models import ActivityEvent, LightAdjustment
+from backend.models import ActivityEvent, LightAdjustment, MLDecision
 
 # Apartment-local zone for temporal feature extraction. Hour/day-of-week/
 # time-period buckets are user-facing semantics that must follow the wall
@@ -50,7 +51,7 @@ def _to_utc(dt: datetime) -> datetime:
         return dt
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
-    return dt
+    return dt.astimezone(timezone.utc)
 
 
 def _to_local(dt: datetime) -> datetime:
@@ -197,19 +198,22 @@ async def build_training_data(days: int = 60) -> list[dict]:
     """Build feature rows from activity_events for predictor training.
 
     Each row represents a mode transition with temporal, behavioral,
-    and contextual features.  Only events whose ``mode`` is in
-    ``PREDICTABLE_MODES`` are used as positive training examples.
+    and contextual features. The training targets are the encoded modes,
+    including idle. Other modes still contribute to prior history.
 
     Returns:
         List of feature dicts, each with a ``target`` key for the mode.
     """
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days)
+    week = timedelta(days=7)
 
+    # Prime the first target's history without turning older rows into targets.
     async with async_session() as session:
         result = await session.execute(
             select(ActivityEvent)
-            .where(ActivityEvent.timestamp >= cutoff)
-            .order_by(ActivityEvent.timestamp.asc())
+            .where(ActivityEvent.timestamp.between(cutoff - week, now))
+            .order_by(ActivityEvent.timestamp, ActivityEvent.id)
         )
         events = result.scalars().all()
 
@@ -233,35 +237,35 @@ async def build_training_data(days: int = 60) -> list[dict]:
         if day_key not in wake_times and ev.mode != "idle":
             wake_times[day_key] = ev.timestamp
 
-    # Count manual overrides in last 7 days (rolling, computed once)
-    now_utc = datetime.now(timezone.utc)
-    override_cutoff = now_utc - timedelta(days=7)
-    override_count = sum(
-        1 for ev in events
-        if ev.source == "manual" and ev.timestamp >= override_cutoff
-    )
-
     rows: list[dict] = []
     transitions_by_day: dict[str, int] = {}
+    overrides: deque[datetime] = deque()
     for i, ev in enumerate(events):
+        ts = ev.timestamp
+        week_ago = ts - week
+        while overrides and overrides[0] < week_ago:
+            overrides.popleft()
+        override_count = len(overrides)
+        if ev.source == "manual":
+            overrides.append(ts)
+
         # Count all prior events on this local day, including modes that
         # are not training targets. The current event counts only for later rows.
         day_key = _to_local(ev.timestamp).strftime("%Y-%m-%d")
         transitions_today = transitions_by_day.get(day_key, 0)
         transitions_by_day[day_key] = transitions_today + 1
 
-        if ev.mode not in MODE_ENCODING:
+        if ts < cutoff or ev.mode not in MODE_ENCODING:
             continue
 
-        ts = ev.timestamp
         features = get_temporal_features(ts)
 
         # Behavioral features from event sequence
         prev_mode = events[i - 1].mode if i > 0 else "idle"
         prev_zone = getattr(events[i - 1], "zone", None) if i > 0 else None
-        prev_duration = ev.duration_seconds or 0
-        if i > 0 and events[i - 1].duration_seconds:
-            prev_duration = events[i - 1].duration_seconds
+        # Match live dwell, including ties and sub-second transitions. The
+        # target's own duration is not known until a later event closes it.
+        prev_duration = (ts - events[i - 1].timestamp).total_seconds() if i else 0
 
         wake = wake_times.get(day_key)
         minutes_since_wake = (
@@ -270,7 +274,7 @@ async def build_training_data(days: int = 60) -> list[dict]:
 
         features.update({
             "previous_mode": MODE_ENCODING.get(prev_mode, len(MODE_ENCODING)),
-            "previous_mode_duration_min": prev_duration / 60 if prev_duration else 0,
+            "previous_mode_duration_min": prev_duration / 60,
             "minutes_since_wake": minutes_since_wake,
             "mode_transitions_today": transitions_today,
             "manual_override_count_7d": override_count,
@@ -336,30 +340,27 @@ def build_current_features(
     return features
 
 
-async def latest_audio_class(window_seconds: int = 60) -> Optional[str]:
-    """Return the top_class from the most recent audio_ml ml_decisions row
-    within the last N seconds, or None if no such row exists or the query
-    fails. Best-effort — never raises.
-
-    Used by the behavioral predictor's runtime feature builder and the
-    automation engine's predict() call site to give the model the same
-    audio context that EventLogger captured at training time.
-    """
+async def latest_audio_class(
+    window_seconds: int = 60, *, as_of: Optional[datetime] = None, session_factory=None,
+) -> Optional[str]:
+    """Use the same closed UTC window for live predictions and recorded events."""
     try:
-        async with async_session() as session:
-            result = await session.execute(
-                text(
-                    "SELECT json_extract(factors, '$.top_class') "
-                    "FROM ml_decisions "
-                    "WHERE decision_source = 'audio_ml' "
-                    "  AND timestamp >= datetime('now', :window) "
-                    "ORDER BY timestamp DESC LIMIT 1"
-                ),
-                {"window": f"-{int(window_seconds)} seconds"},
+        end = _to_utc(as_of) if as_of is not None else datetime.now(timezone.utc)
+        start = end - timedelta(seconds=int(window_seconds))
+        sessions = async_session if session_factory is None else session_factory
+        async with sessions() as session:
+            return await session.scalar(
+                select(func.json_extract(MLDecision.factors, "$.top_class"))
+                .where(
+                    MLDecision.decision_source == "audio_ml",
+                    MLDecision.quarantined.is_(False),
+                    MLDecision.timestamp.between(start, end),
+                )
+                .order_by(MLDecision.timestamp.desc(), MLDecision.id.desc())
+                .limit(1)
             )
-            row = result.fetchone()
-            return row[0] if row else None
     except Exception:
+        # Missing audio context must not prevent a decision or history record.
         return None
 
 
@@ -396,19 +397,20 @@ async def build_runtime_features(
     # transition predates both windows or its zone is unknown.
     latest = (
         select(ActivityEvent.timestamp, ActivityEvent.zone)
-        .order_by(ActivityEvent.timestamp.desc())
+        .where(ActivityEvent.timestamp <= now)
+        .order_by(ActivityEvent.timestamp.desc(), ActivityEvent.id.desc())
         .limit(1)
         .subquery()
     )
     first_active = (
         select(ActivityEvent.timestamp)
-        .where(ActivityEvent.timestamp >= today_start, ActivityEvent.mode != "idle")
+        .where(ActivityEvent.timestamp.between(today_start, now), ActivityEvent.mode != "idle")
         .order_by(ActivityEvent.timestamp.asc())
         .limit(1)
     )
-    transitions = select(func.count()).where(ActivityEvent.timestamp >= today_start)
+    transitions = select(func.count()).where(ActivityEvent.timestamp.between(today_start, now))
     overrides = select(func.count()).where(
-        ActivityEvent.timestamp >= week_ago, ActivityEvent.source == "manual",
+        ActivityEvent.timestamp.between(week_ago, now), ActivityEvent.source == "manual",
     )
 
     async with async_session() as session:

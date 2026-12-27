@@ -18,6 +18,8 @@ describe('autonomy diagnostic presentation', () => {
     expect(card).toContain('Autonomy diagnostics unavailable. Try refreshing.')
     expect(card).toContain('{:else if !loading && !loadError}')
     expect(card).toContain('Comparison data unavailable or not yet recorded.')
+    expect(card).toContain('Only mode changes tagged “manual” count here.')
+    expect(card).toContain('Historical target')
     expect(card).toContain('fusion cannot apply or override modes')
     expect(card).toContain('missing or stale signal votes are skipped')
     expect(card).toContain('validAccuracy(s.accuracy) ? s.accuracy * 100 : 0')

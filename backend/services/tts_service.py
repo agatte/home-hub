@@ -10,7 +10,7 @@ import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from backend.services.audio_ownership import (
     AUDIO_DIMENSIONS,
@@ -336,6 +336,7 @@ class TTSService:
         manual_source: Optional[str] = None,
         manual_reason: Optional[str] = None,
         prepared_audio: Optional[PreparedSpeech] = None,
+        admission: Callable[[], Awaitable[bool]] | None = None,
     ) -> bool:
         """Generate TTS and conditionally duck/restore Sonos.
 
@@ -355,6 +356,10 @@ class TTSService:
             self._speech_tasks.add(current)
         try:
             async with self._speak_lock:
+                # Skip stale requests before synthesis. Both paths check again
+                # at dispatch, then let the interruption and its restore finish.
+                if admission is not None and not await admission():
+                    return False
                 if self._shutdown:
                     return False
                 vol = volume if volume is not None else self._default_volume
@@ -367,6 +372,7 @@ class TTSService:
                         text,
                         vol,
                         prepared_audio=prepared_audio,
+                        admission=admission,
                     )
                 return await self._speak_with_ownership(
                     text,
@@ -374,6 +380,7 @@ class TTSService:
                     manual_source=manual_source,
                     manual_reason=manual_reason,
                     prepared_audio=prepared_audio,
+                    admission=admission,
                 )
         finally:
             if current is not None:
@@ -385,6 +392,7 @@ class TTSService:
         vol: int,
         *,
         prepared_audio: Optional[PreparedSpeech] = None,
+        admission: Callable[[], Awaitable[bool]] | None = None,
     ) -> bool:
         """Legacy fallback for tests/partial bootstrap without #274 authority."""
         mp3_path: Optional[Path] = None
@@ -396,14 +404,18 @@ class TTSService:
             mp3_path = self._consume_prepared(text, prepared_audio)
             if mp3_path is None:
                 mp3_path = await self._generate_audio(text)
-            if not mp3_path:
+            if not mp3_path or (admission is not None and not await admission()):
                 return False
             audio_url = (
                 f"http://{self._local_ip}:{self._server_port}"
                 f"/static/tts/{mp3_path.name}"
             )
-            snapshot = await self._sonos.get_current_playback_snapshot()
+            captured = await self._sonos.get_current_playback_snapshot()
             status = await self._sonos.get_status()
+            # Only arm restoration when we are about to issue a speaker write.
+            if admission is not None and not await admission():
+                return False
+            snapshot = captured
             original_volume = status.get("volume", vol)
             success = await self._sonos.play_uri(audio_url, volume=vol)
             if success:
@@ -438,6 +450,7 @@ class TTSService:
         manual_source: Optional[str],
         manual_reason: Optional[str],
         prepared_audio: Optional[PreparedSpeech] = None,
+        admission: Callable[[], Awaitable[bool]] | None = None,
     ) -> bool:
         mp3_path: Optional[Path] = None
         snapshot = None
@@ -454,7 +467,7 @@ class TTSService:
             mp3_path = self._consume_prepared(text, prepared_audio)
             if mp3_path is None:
                 mp3_path = await self._generate_audio(text)
-            if not mp3_path:
+            if not mp3_path or (admission is not None and not await admission()):
                 return False
             audio_url = (
                 f"http://{self._local_ip}:{self._server_port}"
@@ -505,6 +518,13 @@ class TTSService:
             )
 
             async def _play_owned() -> tuple[bool, dict[str, Any] | None]:
+                nonlocal snapshot
+                if admission is not None:
+                    # A refusal or cancellation here has no speaker state to restore.
+                    captured, snapshot = snapshot, None
+                    if not await admission():
+                        return False, None
+                    snapshot = captured
                 played = await self._sonos.play_uri_if_unchanged(
                     preflight,
                     audio_url,
