@@ -88,25 +88,38 @@ export function initGamedayFeed() {
   // A newly owned feed must not paint a retained frame from an earlier route
   // visit before current viewer authority is resolved. Invalidate any older
   // in-flight REST prime at the same time.
-  const generation = ++feedGeneration
-  gameday.update((prev) => ({
-    ...prev, viewerState: null, viewerSync: null, viewerSyncLoaded: false,
-    schedule: [], scheduleLoaded: false, scheduleFailed: false,
-  }))
-  fetchGamedayInitial(generation)
+  let generation = ++feedGeneration
+  let connected = false
+  gameday.set({ ...initial })
+
+  // Prefer a snapshot taken after subscription. If opening the socket is
+  // slow or fails, still let the page show a provisional REST snapshot.
+  const fallback = setTimeout(() => fetchGamedayInitial(generation), 1000)
 
   const socket = new HubSocket(
     (msg) => {
+      if (generation !== feedGeneration) return
       const { type, data } = /** @type {{ type: string, data: any }} */ (msg)
       if (['gameday_state', 'gameday_viewer_state', 'gameday_viewer_sync', 'gameday_play', 'gameday_celebration'].includes(type)) {
         dispatchGamedayMessage(type, data)
       }
     },
-    () => {},
+    (online) => {
+      if (generation !== feedGeneration || connected === online) return
+      connected = online
+      clearTimeout(fallback)
+      generation = ++feedGeneration
+      gameday.set({ ...initial })
+      if (online) fetchGamedayInitial(generation)
+    },
   )
   socket.connect()
   return () => {
-    if (feedGeneration === generation) feedGeneration += 1
+    clearTimeout(fallback)
+    if (feedGeneration === generation) {
+      feedGeneration += 1
+      gameday.set({ ...initial })
+    }
     socket.close()
   }
 }
@@ -119,6 +132,7 @@ export async function fetchGamedayInitial(generation = feedGeneration) {
   if (generation !== feedGeneration) return
   // Resolve viewer authority before canonical score/clock. Pages fail safe
   // while this is unknown, preventing a canonical future-state flash on mount.
+  const stateRevisionAtStart = stateRevision
   const viewerAuthorityRevisionAtStart = viewerAuthorityRevision
   try {
     const viewerSync = /** @type {any} */ (await apiGet('/api/gameday/viewer-sync'))
@@ -141,7 +155,6 @@ export async function fetchGamedayInitial(generation = feedGeneration) {
   // chain another request after this feed loses ownership.
   if (generation !== feedGeneration) return
 
-  const stateRevisionAtStart = stateRevision
   try {
     const state = /** @type {any} */ (await apiGet('/api/gameday/state'))
     if (generation !== feedGeneration) return

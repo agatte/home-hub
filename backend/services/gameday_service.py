@@ -735,7 +735,11 @@ class GameDayService:
             except Exception:
                 logger.exception("GameDayService tick failed")
 
-            interval = POLL_INTERVAL_LIVE if self._in_live_window() else POLL_INTERVAL_IDLE
+            try:
+                interval = POLL_INTERVAL_LIVE if self._in_live_window() else POLL_INTERVAL_IDLE
+            except Exception:
+                logger.exception("Game Day schedule unavailable for poll timing")
+                interval = POLL_INTERVAL_IDLE
             try:
                 await asyncio.sleep(interval)
             except asyncio.CancelledError:
@@ -873,30 +877,17 @@ class GameDayService:
 
         # Emit play events (oldest first). Scoring plays fire first so
         # their celebrations are not gated behind any momentum 8s cooldown.
-        for play in new_plays:
-            await self._fire_play_event(play)
-            try:
-                await self._ws_manager.broadcast("gameday_play", _play_event_payload(play))
-            except Exception:
-                logger.exception("ws broadcast gameday_play failed")
-
         # Lower-amp semantic football events second. These can bypass the
         # 15% WPA event threshold only while the game remains competitive.
-        for play in new_semantic_plays:
-            await self._fire_play_event(play)
-            try:
-                await self._ws_manager.broadcast("gameday_play", _play_event_payload(play))
-            except Exception:
-                logger.exception("ws broadcast gameday_play failed")
-
         # Generic high-WPA momentum plays last. The 8s cooldown coalesces
         # bursts (consecutive big plays on a single drive) into one fire.
-        for play in new_momentum_plays:
-            await self._fire_play_event(play)
-            try:
-                await self._ws_manager.broadcast("gameday_play", _play_event_payload(play))
-            except Exception:
-                logger.exception("ws broadcast gameday_play failed")
+        for plays in (new_plays, new_semantic_plays, new_momentum_plays):
+            for play in plays:
+                await self._fire_play_event(play)
+                try:
+                    await self._ws_manager.broadcast("gameday_play", _play_event_payload(play))
+                except Exception:
+                    logger.exception("ws broadcast gameday_play failed")
 
     async def _update_state(
         self,
@@ -906,10 +897,10 @@ class GameDayService:
         queue_viewer_state: bool = True,
         viewer_apply_program_time_offset: Optional[bool] = None,
     ) -> None:
-        self._current_state = new_state
-        if new_state is None:
+        if new_state is None and self._current_state is None:
             return
-        payload = gameday_state_payload(new_state)
+        self._current_state = new_state
+        payload = gameday_state_payload(new_state) if new_state is not None else {"status": "no-game"}
         try:
             await self._ws_manager.broadcast("gameday_state", payload)
         except Exception:
@@ -917,7 +908,7 @@ class GameDayService:
 
         # Presentation synchronization consumes a copy only after canonical
         # state is already published. It never delays provider truth.
-        if self._viewer_sync is not None and queue_viewer_state:
+        if new_state is not None and self._viewer_sync is not None and queue_viewer_state:
             try:
                 anchor = (
                     viewer_anchor
@@ -958,18 +949,20 @@ class GameDayService:
                 resp = await client.get(SCHEDULE_URL, params=self._schedule_query_params())
                 resp.raise_for_status()
                 data = resp.json()
+            events = data.get("events")
+            if not isinstance(events, list):
+                raise ValueError("Missing schedule events")
+            normalized = [
+                game for event in events
+                if (game := self._normalize_schedule_event(event)) is not None
+            ]
+            if events and not normalized:
+                raise ValueError("No usable schedule events")
         except Exception as exc:
             self._record_provider_failure(
                 self._schedule_provider, exc, SCHEDULE_RETRY_BACKOFFS, "schedule"
             )
             raise
-
-        events = data.get("events", []) or []
-        normalized: list[dict[str, Any]] = []
-        for evt in events:
-            game = self._normalize_schedule_event(evt)
-            if game is not None:
-                normalized.append(game)
 
         self._schedule_cache = normalized
         self._schedule_cache_time = time.time()
@@ -980,12 +973,17 @@ class GameDayService:
     def _normalize_schedule_event(evt: dict) -> Optional[dict[str, Any]]:
         """Flatten an ESPN schedule event into the fields we need."""
         try:
-            game_id = str(evt.get("id"))
+            raw_id = evt.get("id")
             date_str = evt.get("date")
-            if not game_id or not date_str:
+            if isinstance(raw_id, bool) or not isinstance(raw_id, (str, int)):
+                return None
+            game_id = str(raw_id).strip()
+            if not game_id or not isinstance(date_str, str):
                 return None
 
             kickoff_utc = _parse_espn_datetime(date_str)
+            if kickoff_utc is None:
+                return None
             comps = evt.get("competitions") or []
             comp = comps[0] if comps else {}
             comp_status_type = (comp.get("status") or {}).get("type") or {}
@@ -1156,8 +1154,7 @@ class GameDayService:
             upcoming.sort(key=lambda g: g["kickoff_utc"])
             return upcoming[0]
 
-        # Recent final (within last 30 min) — still relevant for the post-game
-        # clear scheduler to pick up.
+        # Retain a final through the four-hour window measured from kickoff.
         for game in self._schedule_cache:
             if self._schedule_game_phase(game) == "final":
                 age = (now_utc - game["kickoff_utc"]).total_seconds()
