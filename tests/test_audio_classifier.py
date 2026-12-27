@@ -89,6 +89,35 @@ class TestSceneState:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("failure", [None, "invoke", "cleanup"])
+def test_inference_clears_interpreter_audio_even_on_failure(failure):
+    classifier = AudioSceneClassifier()
+    classifier._loaded = True
+    classifier._input_details = [{"index": 1, "shape": (1, YAMNET_SAMPLES)}]
+    classifier._output_details = [{"index": 2}]
+    written = []
+
+    def store(index, waveform):
+        assert index == 1
+        written.append(waveform.copy())
+        if len(written) == 2 and failure == "cleanup":
+            raise RuntimeError("clear failed")
+
+    model = classifier._interpreter = MagicMock()
+    model.set_tensor.side_effect = store
+    model.get_tensor.return_value = np.zeros(521, dtype=np.float32)
+    if failure == "invoke":
+        model.invoke.side_effect = RuntimeError("inference failed")
+    sample = np.ones(YAMNET_SAMPLES, dtype=np.float32)
+    result = classifier.classify(sample)
+    assert (result is not None) is (failure is None)
+    assert len(written) == 2 and written[0].all() and not written[1].any()
+    assert sample.all()
+    assert classifier.is_loaded is (failure != "cleanup")
+    if failure == "cleanup":
+        assert classifier._interpreter is None
+
+
 class TestTemporalSmoothing:
     """Verify that temporal smoothing averages over the window."""
 
