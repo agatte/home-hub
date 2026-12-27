@@ -25,36 +25,24 @@ async function safeFetch(method, path, fetcher, { timeout = DEFAULT_TIMEOUT_MS }
   const timeoutId = timeout ? setTimeout(() => ac.abort(), timeout) : null
   /** @type {Response} */
   let res
+  let text = ''
   try {
     res = await fetcher(ac.signal)
+    if (res.ok) text = await res.text()
   } catch (e) {
-    if (timeoutId) clearTimeout(timeoutId)
     if (ac.signal.aborted) {
       addError(`${method} ${path}: timed out (${timeout}ms)`)
     } else {
       addError(`${method} ${path}: network error`)
     }
     throw e
+  } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId)
   }
-  if (timeoutId) clearTimeout(timeoutId)
   if (!res.ok) {
     addError(`${method} ${path}: ${res.status}`)
     throw new Error(`${method} ${path} failed: ${res.status}`)
   }
-  return res
-}
-
-/**
- * Read the response body as JSON. Returns null for an empty body (HTTP 204
- * style) so write endpoints that don't echo a payload still resolve cleanly.
- * Surfaces a real parse failure (server bug producing malformed JSON) via
- * addError + throw — the previous .catch(() => null) swallowed those.
- * @param {string} method
- * @param {string} path
- * @param {Response} res
- */
-async function parseJsonOrNull(method, path, res) {
-  const text = await res.text()
   if (!text) return null
   try {
     return JSON.parse(text)
@@ -70,12 +58,11 @@ async function parseJsonOrNull(method, path, res) {
  * @param {{ timeout?: number }} [options]
  */
 export async function apiGet(path, init, options) {
-  const res = await safeFetch(
+  return safeFetch(
     'GET', path,
     (signal) => fetch(path, { ...init, signal }),
     options,
   )
-  return parseJsonOrNull('GET', path, res)
 }
 
 /**
@@ -84,7 +71,7 @@ export async function apiGet(path, init, options) {
  * @param {{ timeout?: number }} [options]
  */
 export async function apiPost(path, body, options) {
-  const res = await safeFetch(
+  return safeFetch(
     'POST', path,
     (signal) => fetch(path, {
       method: 'POST',
@@ -94,7 +81,6 @@ export async function apiPost(path, body, options) {
     }),
     options,
   )
-  return parseJsonOrNull('POST', path, res)
 }
 
 /**
@@ -103,7 +89,7 @@ export async function apiPost(path, body, options) {
  * @param {{ timeout?: number }} [options]
  */
 export async function apiPut(path, body, options) {
-  const res = await safeFetch(
+  return safeFetch(
     'PUT', path,
     (signal) => fetch(path, {
       method: 'PUT',
@@ -113,7 +99,6 @@ export async function apiPut(path, body, options) {
     }),
     options,
   )
-  return parseJsonOrNull('PUT', path, res)
 }
 
 /**
@@ -121,10 +106,9 @@ export async function apiPut(path, body, options) {
  * @param {{ timeout?: number }} [options]
  */
 export async function apiDelete(path, options) {
-  const res = await safeFetch(
+  return safeFetch(
     'DELETE', path,
     (signal) => fetch(path, { method: 'DELETE', signal }),
     options,
   )
-  return parseJsonOrNull('DELETE', path, res)
 }
