@@ -112,21 +112,23 @@ class ModelManager:
             # Assume it's a path-like or string — caller handles persistence
             pass
 
-        self._models[name] = data
-        self._meta[name] = {
+        info = {
             "file": file_name,
             "version": datetime.now(timezone.utc).isoformat(),
             "status": "active",
             **(metadata or {}),
         }
-        self._save_meta()
+        # Keep the old model and its reported metrics together if persistence fails.
+        self._save_meta({**self._meta, name: info})
+        self._meta[name] = info
+        self._models[name] = data
         logger.info("Saved model '%s' → %s", name, path)
 
-    def _save_meta(self) -> None:
+    def _save_meta(self, metadata: Optional[dict] = None) -> None:
         """Write model_meta.json to disk."""
         meta_path = self._data_dir / "model_meta.json"
         meta_path.write_text(
-            json.dumps(self._meta, indent=2, default=str),
+            json.dumps(self._meta if metadata is None else metadata, indent=2, default=str),
             encoding="utf-8",
         )
 
@@ -165,6 +167,13 @@ class ModelManager:
                     if k not in ("file", "status", "version")
                 },
             }
+            if name == "mode_predictor":
+                # Report the legacy metric consistently with predictor status,
+                # without rewriting metadata or exposing artifact digests.
+                health[name].pop("calibration", None)
+                if "accuracy_7d" in info:
+                    health[name].setdefault("validation_accuracy", info["accuracy_7d"])
+                    health[name]["accuracy_7d"] = None
         return health
 
     # ------------------------------------------------------------------

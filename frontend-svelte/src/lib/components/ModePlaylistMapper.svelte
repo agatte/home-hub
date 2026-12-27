@@ -76,30 +76,21 @@
   /** @param {string} mode */
   async function handleAdd(mode) {
     const row = addRowState[mode]
-    if (!row.title) return
+    if (row.saving || !row.title) return
     row.saving = true
     addRowState = { ...addRowState }
+    const mapping = {
+      mode,
+      favorite_title: row.title,
+      vibe: row.vibe || null,
+      auto_play: row.autoPlay,
+    }
     try {
-      const data = await apiPost('/api/music/mode-playlists', {
-        mode,
-        favorite_title: row.title,
-        vibe: row.vibe || null,
-        auto_play: row.autoPlay,
-      })
-      mappings = {
-        ...mappings,
-        [mode]: [
-          ...(mappings[mode] || []),
-          {
-            id: data.id,
-            mode,
-            favorite_title: row.title,
-            vibe: row.vibe || null,
-            auto_play: row.autoPlay,
-            priority: 0,
-          },
-        ],
-      }
+      const { id } = await apiPost('/api/music/mode-playlists', mapping)
+      const entries = [...(mappings[mode] || [])]
+      const index = entries.findIndex(entry => entry.id === id)
+      entries[index < 0 ? entries.length : index] = { id, ...mapping, priority: 0 }
+      mappings = { ...mappings, [mode]: entries }
       addRowState[mode] = { title: '', vibe: '', autoPlay: false, saving: false }
       addRowState = { ...addRowState }
     } catch {
@@ -129,7 +120,7 @@
 
 <div class="mode-playlist-mapper">
   <button class="refresh-btn" on:click={refreshFavorites} disabled={refreshing} title="Refresh Sonos favorites">
-    {refreshing ? '↻' : '↻'} Refresh favorites
+    ↻ Refresh favorites
   </button>
   {#each MODE_CONFIG as { mode, label, icon } (mode)}
     {@const entries = mappings[mode] || []}
@@ -164,6 +155,7 @@
               class="setting-select mode-playlist-select"
               aria-label="Add favorite for {mode} mode"
               bind:value={addRowState[mode].title}
+              disabled={addRowState[mode].saving}
             >
               <option value="">Add favorite…</option>
               {#each favorites as fav (fav.title)}
@@ -176,7 +168,7 @@
               class="setting-select vibe-select"
               aria-label="Vibe for {mode} mode"
               bind:value={addRowState[mode].vibe}
-              disabled={!addRowState[mode].title}
+              disabled={!addRowState[mode].title || addRowState[mode].saving}
             >
               {#each VIBES as v (v.value)}
                 <option value={v.value}>{v.label}</option>
@@ -186,7 +178,7 @@
               class="toggle-btn"
               class:toggle-on={addRowState[mode].autoPlay}
               on:click={() => { addRowState[mode].autoPlay = !addRowState[mode].autoPlay; addRowState = { ...addRowState } }}
-              disabled={!addRowState[mode].title}
+              disabled={!addRowState[mode].title || addRowState[mode].saving}
               title={addRowState[mode].autoPlay ? 'Auto-play on mode change' : 'Manual play only'}
             >
               {addRowState[mode].autoPlay ? 'Auto' : 'Manual'}
