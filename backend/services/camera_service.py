@@ -2992,14 +2992,27 @@ async def _replace_camera(app: "FastAPI", *, reason: str, enabled: bool) -> dict
     if source_trust is not None:
         camera.set_source_trust_registry(source_trust)
 
+    registered = False
     try:
         await camera.start()
-        if camera.enabled and emotion is not None:
-            await emotion.replace_camera(camera)
+        if camera.enabled:
+            # start() just removed its temporary Sleep listener. Restore
+            # coverage before waiting on the emotion preferences lock.
+            automation.register_on_mode_change(camera.on_mode_change)
+            registered = True
+            automation.set_camera_service(camera)
+            if emotion is not None:
+                await emotion.replace_camera(camera)
     except (Exception, asyncio.CancelledError):
-        if emotion is not None:
-            await emotion.replace_camera(None)
-        await camera.close()
+        if registered:
+            automation.deregister_on_mode_change(camera.on_mode_change)
+            automation.set_camera_service(None)
+        # Never hold the capture open while waiting to detach a subscriber.
+        try:
+            await camera.close()
+        finally:
+            if registered and emotion is not None:
+                await emotion.replace_camera(None)
         raise
 
     if not camera.enabled:
@@ -3013,8 +3026,6 @@ async def _replace_camera(app: "FastAPI", *, reason: str, enabled: bool) -> dict
         }
 
     app.state.camera_service = camera
-    automation.register_on_mode_change(camera.on_mode_change)
-    automation.set_camera_service(camera)
     # Re-wire the rest of the subscriber set so a respawn restores all
     # context (zone enrichment on activity_events rows, presence-aware
     # ambient volume policy) — not just the mode-change dispatch.

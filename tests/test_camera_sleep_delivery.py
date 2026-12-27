@@ -254,6 +254,83 @@ async def test_cancelled_disable_finishes_before_queued_recovery(camera_request,
     routines.save_setting.assert_awaited_once_with("camera_enabled", {"enabled": False})
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", ["sleep", "cancel", "bind_error"])
+async def test_camera_stays_guarded_while_emotion_binding_waits(camera_request, monkeypatch, event):
+    state = camera_request.app.state
+    callbacks = []
+    state.latitude_camera_configured = True
+    engine = state.automation = SimpleNamespace(
+        current_mode="working", _camera_service=None,
+        register_on_mode_change=callbacks.append,
+        deregister_on_mode_change=callbacks.remove,
+    )
+    engine.set_camera_service = lambda service: setattr(engine, "_camera_service", service)
+    emotion = state.emotion_service = EmotionService(None, None, None, None)
+    attached, discarded = asyncio.Event(), asyncio.Event()
+    opened = []
+
+    async def start(service):
+        service._enabled = True
+        service._cap = Mock()
+        service._discard_async = AsyncMock(side_effect=lambda handle: discarded.set())
+        opened.append(service)
+
+    bind = emotion.replace_camera
+
+    async def replace(service):
+        if service is not None:
+            attached.set()
+            if event == "bind_error":
+                await bind(service)
+                raise RuntimeError("bind failed")
+        await bind(service)
+
+    monkeypatch.setattr(camera.settings, "CAMERA_SHADOW_BAKEOFF_ENABLED", False)
+    monkeypatch.setattr(camera.CameraService, "_start_capture", start)
+    monkeypatch.setattr(camera.CameraService, "poll_loop", AsyncMock())
+    monkeypatch.setattr(emotion, "replace_camera", replace)
+    if event != "bind_error":
+        # Let the initial detach finish. Then simulate another preference
+        # update holding the emotion lock during a replacement.
+        async def start_and_hold(service):
+            await start(service)
+            await emotion._lock.acquire()
+
+        monkeypatch.setattr(camera.CameraService, "_start_capture", start_and_hold)
+    job = asyncio.create_task(camera.spawn_camera_service(camera_request.app, reason="recovery"))
+    try:
+        await asyncio.wait_for(attached.wait(), 2)
+        service, = opened
+        if event == "cancel":
+            job.cancel()
+        elif event == "sleep":
+            engine.current_mode = "sleeping"
+            for callback in tuple(callbacks):
+                await callback("sleeping")
+        await asyncio.wait_for(discarded.wait(), 1)
+        assert service._cap is None
+        service._discard_async.assert_awaited_once()
+    finally:
+        if emotion._lock.locked():
+            emotion._lock.release()
+        await asyncio.gather(job, return_exceptions=True)
+
+    if event == "sleep":
+        assert job.result()["status"] == "ok"
+        assert service._paused and state.camera_service is engine._camera_service is service
+        assert callbacks == [service.on_mode_change]
+        await camera.set_camera_preference(camera_request.app, False)
+    elif event == "bind_error":
+        with pytest.raises(RuntimeError, match="bind failed"):
+            job.result()
+    else:
+        assert job.cancelled()
+    assert not callbacks and emotion._camera is None and service._closed
+    assert state.camera_service is engine._camera_service is None
+    service._discard_async.assert_awaited_once()
+
+
 @pytest.fixture
 def watchdog_app(camera_request, monkeypatch):
     app = camera_request.app

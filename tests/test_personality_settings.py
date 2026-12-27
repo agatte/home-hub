@@ -377,8 +377,11 @@ async def test_desktop_priority_expires_while_both_sources_are_enabled(sensing, 
 
 
 @pytest.mark.parametrize("revoked", ["desktop", "latitude"])
-async def test_revoking_one_source_drops_its_smoothing_and_late_input(sensing, revoked):
+async def test_revoking_one_source_drops_its_smoothing_and_late_input(sensing, revoked, monkeypatch):
     update, service, camera, request = sensing
+    # Both test sessions share one in-memory SQLite connection. Drive persistence
+    # explicitly so cancelling a writer cannot close the settings transaction.
+    monkeypatch.setattr(service, "poll_loop", asyncio.Event().wait)
     await update(personality_enabled=True, emotion_enabled=True, desktop_emotion_enabled=True)
     now = datetime.now(timezone.utc)
     if revoked == "desktop":
@@ -393,6 +396,10 @@ async def test_revoking_one_source_drops_its_smoothing_and_late_input(sensing, r
         await service.on_blendshape({"mouthSmileLeft": 1.0}, 1.0, now)
     assert_gate(service, camera, revoked == "desktop", revoked == "latitude")
     assert service.last_vector is None
+    await service._maybe_persist()
+    async with personality.async_session() as session:
+        assert (await session.scalar(select(MoodSample))) is None
+    assert_saved_gate(service, camera, await personality.get_settings())
     if revoked == "desktop":
         await service.on_blendshape({"mouthFrownLeft": 1.0}, 1.0, datetime.now(timezone.utc))
     else:
