@@ -7,6 +7,7 @@ surface; mood-ring actuation remains gated behind Phase B.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
@@ -14,8 +15,9 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.api._guards import clamp_client_timestamp
+from backend.api._guards import clamp_client_timestamp, finish_opt_out
 from backend.api.auth import require_api_key, source_from_request
 from backend.api.routes.routines import load_setting, save_setting
 from backend.database import async_session
@@ -121,8 +123,8 @@ async def get_mood_history(hours: int = 24) -> dict:
 class CalibrationSubmit(BaseModel):
     """User's self-report against the detector's live reading.
 
-    Sliders run -1..1 for V/A and 0..1 for F; values outside that are
-    clamped server-side. Detector fields are optional — the UI snapshots
+    Sliders run -1..1 for V/A and 0..1 for F. The server rejects
+    self-reports outside those ranges. Detector fields are optional — the UI snapshots
     them from /mood/current at form open and posts them back.
     """
     self_valence: float = Field(ge=-1.0, le=1.0)
@@ -277,26 +279,27 @@ async def post_blendshape(payload: BlendshapeSubmit, request: Request) -> dict:
     # Pydantic enforces dict[str, float] coercion but not per-value ranges;
     # validate [0, 1] bounds inline.
     for name, value in payload.blendshapes.items():
-        if value < 0.0 or value > 1.0:
+        if not 0.0 <= value <= 1.0:
             raise HTTPException(
                 status_code=400,
                 detail=f"blendshape '{name}' out of range [0, 1]: {value}",
             )
 
-    # Server clock wins on forward skew — EmotionService stores this
-    # timestamp verbatim (``_last_source_seen`` / mood-sample ``ts``); a
-    # future stamp would suppress the Latitude lane and freeze freshness
-    # checks until real time catches up.
+    # Latitude uses a local callback, never this desktop endpoint.
+    if payload.source != "desktop":
+        return {"status": "ignored"}
+
+    # A future timestamp can suppress Latitude readings until the clock catches up.
     ts = clamp_client_timestamp(
         payload.timestamp, source=f"{payload.source}:blendshape",
     )
-    await svc.on_blendshape(
+    accepted = await svc.on_blendshape(
         payload.blendshapes,
         float(payload.face_confidence),
         ts,
         source=payload.source,
     )
-    return {"status": "ok"}
+    return {"status": "ok" if accepted else "ignored"}
 
 
 # ---------------------------------------------------------------------------
@@ -344,9 +347,12 @@ class PersonalitySettings(BaseModel):
     mood_ring_light_id: Optional[str] = None
 
 
-@router.get("/settings")
-async def get_settings() -> dict:
-    # Desktop polls these together every 30s. Read one fresh snapshot per request.
+# Keep the committed preferences and this process's live gate in write order.
+_settings_lock = asyncio.Lock()
+
+
+async def _settings_snapshot(session: AsyncSession, changes: dict) -> dict:
+    """Read the seven stored settings once and stage only the submitted fields."""
     toggles = (
         SETTING_PERSONALITY_ENABLED,
         SETTING_EMOTION_ENABLED,
@@ -355,12 +361,16 @@ async def get_settings() -> dict:
         SETTING_MOOD_RING_ENABLED,
     )
     keys = (*toggles, SETTING_MOOD_RING_LIGHT_ID, SETTING_CALIBRATION_BIAS)
-    async with async_session() as session:
-        result = await session.execute(
-            select(AppSetting.key, AppSetting.value).where(AppSetting.key.in_(keys))
-        )
-        values = dict(result.all())
+    result = await session.scalars(select(AppSetting).where(AppSetting.key.in_(keys)))
+    rows = {row.key: row for row in result}
+    for key, value in changes.items():
+        field = "light_id" if key == SETTING_MOOD_RING_LIGHT_ID else "enabled"
+        if key not in rows:
+            rows[key] = AppSetting(key=key)
+            session.add(rows[key])
+        rows[key].value = {field: value}
 
+    values = {key: row.value for key, row in rows.items()}
     return {
         **{key: (values.get(key) or {}).get("enabled", False) for key in toggles},
         "mood_ring_light_id": (values.get(SETTING_MOOD_RING_LIGHT_ID) or {}).get("light_id", "1"),
@@ -370,44 +380,71 @@ async def get_settings() -> dict:
     }
 
 
+@router.get("/settings")
+async def get_settings() -> dict:
+    async with _settings_lock, async_session() as session:
+        return await _settings_snapshot(session, {})
+
+
 @router.post("/settings", dependencies=[Depends(require_api_key)])
 async def post_settings(payload: PersonalitySettings, request: Request) -> dict:
-    """Update one or more personality sub-toggles. Returns the new state."""
-    if payload.personality_enabled is not None:
-        await save_setting(
-            SETTING_PERSONALITY_ENABLED, {"enabled": payload.personality_enabled},
-        )
-    if payload.emotion_enabled is not None:
-        await save_setting(
-            SETTING_EMOTION_ENABLED, {"enabled": payload.emotion_enabled},
-        )
-        svc = _emotion_service(request)
-        if svc is not None:
-            await svc.set_enabled(payload.emotion_enabled)
-    if payload.desktop_emotion_enabled is not None:
-        # Desktop agent polls this setting on a 30s cadence to learn
-        # whether it should be POSTing. No backend-side service to flip
-        # — the pc_agent owns its own enable state.
-        await save_setting(
-            SETTING_DESKTOP_EMOTION_ENABLED,
-            {"enabled": payload.desktop_emotion_enabled},
-        )
-    if payload.desktop_presence_enabled is not None:
-        # Same poll cadence on the desktop agent as the emotion toggle
-        # — the pc_agent flips POSTing presence on/off when this changes.
-        await save_setting(
-            SETTING_DESKTOP_PRESENCE_ENABLED,
-            {"enabled": payload.desktop_presence_enabled},
-        )
-    if payload.mood_ring_enabled is not None:
-        await save_setting(
-            SETTING_MOOD_RING_ENABLED, {"enabled": payload.mood_ring_enabled},
-        )
-    if payload.mood_ring_light_id is not None:
-        await save_setting(
-            SETTING_MOOD_RING_LIGHT_ID, {"light_id": payload.mood_ring_light_id},
-        )
-    return await get_settings()
+    """Apply a partial update atomically. Desktop presence keeps its own preference."""
+    changes = payload.model_dump(exclude_none=True)
+    sensing = {
+        SETTING_PERSONALITY_ENABLED, SETTING_EMOTION_ENABLED,
+        SETTING_DESKTOP_EMOTION_ENABLED, SETTING_DESKTOP_PRESENCE_ENABLED,
+    }
+    async with _settings_lock:
+        if not sensing.intersection(changes) or any(value is not False for value in changes.values()):
+            return await _save_preferences(changes, request)
+
+        return await finish_opt_out(_save_preferences(changes, request))
+
+
+def emotion_sources(state: dict) -> tuple[bool, bool]:
+    """Apply the same two explicit opt-ins at startup and on every edit."""
+    master = state[SETTING_PERSONALITY_ENABLED] is True
+    return (
+        master and state[SETTING_EMOTION_ENABLED] is True,
+        master and state[SETTING_DESKTOP_EMOTION_ENABLED] is True,
+    )
+
+
+async def _save_preferences(changes: dict, request: Request) -> dict:
+    gates = {SETTING_PERSONALITY_ENABLED, SETTING_EMOTION_ENABLED, SETTING_DESKTOP_EMOTION_ENABLED}
+    edited = gates.intersection(changes)
+    service = _emotion_service(request) if edited else None
+    try:
+        async with async_session() as session:
+            state = await _settings_snapshot(session, changes)
+            latitude, desktop = emotion_sources(state)
+            if service is None and (latitude or desktop) and any(changes[key] for key in edited):
+                raise HTTPException(status_code=503, detail="Emotion service unavailable")
+            if service is not None:
+                live_latitude, live_desktop = await service.selected_sources()
+                # An edit of one input must not reopen a different input
+                # that stopped after a storage or camera failure.
+                if SETTING_PERSONALITY_ENABLED not in edited:
+                    if SETTING_EMOTION_ENABLED not in edited:
+                        latitude = latitude and live_latitude
+                    if SETTING_DESKTOP_EMOTION_ENABLED not in edited:
+                        desktop = desktop and live_desktop
+                # Revoke before commit. Only a confirmed save may add a source.
+                if (live_latitude and not latitude) or (live_desktop and not desktop):
+                    await service.set_enabled(
+                        latitude and live_latitude,
+                        desktop_enabled=desktop and live_desktop,
+                    )
+            await session.commit()
+        if service is not None and (latitude or desktop):
+            await service.set_enabled(latitude, desktop_enabled=desktop)
+        return state
+    except (Exception, asyncio.CancelledError):
+        # A failed commit can leave the old opt-in stored. Keep this process
+        # off until another explicit gate update or a restart.
+        if service is not None:
+            await service.set_enabled(False)
+        raise
 
 
 @router.post("/nudge/fire", dependencies=[Depends(require_api_key)])

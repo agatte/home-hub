@@ -71,6 +71,7 @@ class LuxChannel:
         self._baseline_lux: Optional[float] = baseline_lux
         self._ema_lux: Optional[float] = None
         self._last_update: Optional[datetime] = None
+        self._readings_since: Optional[datetime] = None
 
     @_locked
     def update(
@@ -90,6 +91,8 @@ class LuxChannel:
         now = captured_at or datetime.now(timezone.utc)
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
+        if self._readings_since is not None and now < self._readings_since:
+            return  # delivered after calibration, captured at the old exposure
         if self._last_update is not None and now < self._last_update:
             stored_skew_s = (
                 self._last_update - datetime.now(timezone.utc)
@@ -119,8 +122,14 @@ class LuxChannel:
         self._generation += 1
 
     @_locked
-    def set_baseline(self, baseline_lux: Optional[float]) -> None:
-        """Set the calibrated baseline (from a calibration POST)."""
+    def set_baseline(
+        self, baseline_lux: Optional[float], *, reset_readings: bool = False
+    ) -> None:
+        """Start a fresh series after an exposure sweep, preserving baseline-only edits."""
+        if reset_readings:
+            self._readings_since = datetime.now(timezone.utc)
+            self._ema_lux = None
+            self._last_update = None
         self._generation += 1
         self._baseline_lux = (
             float(baseline_lux) if baseline_lux is not None else None

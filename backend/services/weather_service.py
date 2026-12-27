@@ -58,9 +58,9 @@ _NWS_TO_OWM_ICON: list[tuple[str, str, str]] = [
     ("haze", "50d", "50n"),
     ("smoke", "50d", "50n"),
     ("overcast", "04d", "04n"),
-    ("cloudy", "03d", "03n"),
     ("mostly cloudy", "04d", "04n"),
     ("partly cloudy", "02d", "02n"),
+    ("cloudy", "03d", "03n"),
     ("partly sunny", "02d", "02n"),
     ("mostly sunny", "02d", "02n"),
     ("mostly clear", "02d", "02n"),
@@ -207,6 +207,7 @@ class WeatherService:
         self._sky_cover: dict[str, Any] | None = None
         self._background_tasks: list[asyncio.Task] = []
         self._point_lock = asyncio.Lock()
+        self._current_lock = asyncio.Lock()
 
     @property
     def configured(self) -> bool:
@@ -375,18 +376,21 @@ class WeatherService:
         """
         if not self._configured:
             return None
-        now = time.time()
-        if self._cache and (now - self._cache_time) < CACHE_TTL:
-            return self.get_cached()
+        async with self._current_lock:
+            if self._cache and time.time() - self._cache_time < CACHE_TTL:
+                return self.get_cached()
+            return await self._refresh_current()
 
+    async def _refresh_current(self) -> Optional[dict[str, Any]]:
         try:
             async with httpx.AsyncClient(
                 timeout=10.0, headers=NWS_HEADERS, follow_redirects=True,
             ) as client:
-                obs = await self._fetch_observations(client)
-                if not obs:
+                reading = await self._fetch_observations(client)
+                if reading is None:
                     self._cache_is_stale_fallback = self._cache is not None
                     return self.get_cached()  # Return stale display data on failure
+                obs, station_id, observed_at = reading
 
                 # Fetch forecast for high/low (less frequent, piggyback)
                 day_high, day_low = await self._fetch_daily_range(client)
@@ -403,8 +407,11 @@ class WeatherService:
                 await self._fetch_sunrise_sunset(client)
 
             weather = self._build_weather_dict(obs, day_high, day_low)
+            # Publish the reading and its provenance together after all I/O completes.
             self._cache = weather
-            self._cache_time = now
+            self._station_id = station_id
+            self._source_observation_at = observed_at
+            self._cache_time = time.time()
             self._cache_is_stale_fallback = False
             self._last_fetch_at = datetime.now(timezone.utc)
             logger.info(
@@ -479,7 +486,7 @@ class WeatherService:
 
         return {
             "temp": temp_f or 0,
-            "feels_like": feels_like or temp_f or 0,
+            "feels_like": feels_like if feels_like is not None else (temp_f or 0),
             "temp_min": day_low if day_low is not None else (temp_f or 0),
             "temp_max": day_high if day_high is not None else (temp_f or 0),
             "description": description,
@@ -526,7 +533,7 @@ class WeatherService:
 
     async def _fetch_observations(
         self, client: httpx.AsyncClient,
-    ) -> Optional[dict[str, Any]]:
+    ) -> tuple[dict[str, Any], str, datetime] | None:
         """Fetch a fresh usable observation, preferring configured stations."""
         if not await self._ensure_point_metadata(client):
             return None
@@ -542,9 +549,7 @@ class WeatherService:
                 if not self._observation_is_usable(observation, observed_at):
                     logger.info("NWS station %s has no fresh usable observation", station_id)
                     continue
-                self._station_id = station_id
-                self._source_observation_at = observed_at
-                return observation
+                return observation, station_id, observed_at
             except httpx.HTTPStatusError as exc:
                 logger.warning("NWS observation request failed for %s: %s", station_id, exc)
             except Exception as exc:
