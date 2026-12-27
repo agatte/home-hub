@@ -1062,7 +1062,10 @@ async def test_shared_navigation_window_does_not_restart_at_late_switch(walk, de
         services = (walk.transit, walk.desk) if transit_first else (walk.desk, walk.transit)
         jobs = [asyncio.create_task(service._check()) for service in services]
         await asyncio.sleep(0)
-        walk.now += timedelta(seconds=delay)
+        # Isolate the trip timeout from the independent camera timeout.
+        for elapsed in range(2, delay, 2):
+            await walk.tick(26 + elapsed, poll=False)
+        walk.now = walk.start + timedelta(seconds=26 + delay)
     await asyncio.gather(*jobs)
     assert walk.commands("3") == walk.commands("4")
     if delay < 600:
@@ -1647,3 +1650,307 @@ async def test_legacy_requested_transit_and_guarded_receipts(walk, shim, fail_l4
         assert cache["4"]["bri"] == 20
     else:
         assert set(engine._transit_light_overrides) == {"1", "3", "4"}
+
+
+async def _desktop_exit_sample(walk, t, signal):
+    """One real Desktop observation shape and an independent clear Latitude."""
+    walk.now = walk.start + timedelta(seconds=t)
+    at = walk.now.astimezone(timezone.utc)
+    walk.fusion.on_observation(PresenceReading("latitude", at, False))
+    if signal == "lost":
+        walk.fusion.invalidate_source("desktop")
+    elif signal != "silent":
+        detected = {"pending": None, "absent": False}.get(signal, True)
+        walk.fusion.on_observation(PresenceReading(
+            source="desktop", captured_at=at, face_present=detected,
+            detection_source=signal if detected else None,
+            pose_visible_landmarks=17 if signal == "pending" else 0,
+        ))
+    for service in ((walk.transit, walk.desk) if walk.transit_first else (walk.desk, walk.transit)):
+        await service._check()
+
+
+@pytest.mark.parametrize("hour,delay", [(21, 10), (23, 8)])
+@pytest.mark.parametrize("transit_first", [False, True])
+@pytest.mark.parametrize("kind", ["face", "segmenter", "pending", "brief"])
+async def test_kitchen_origin_unlocalized_before_exit(walk, hour, delay, transit_first, kind):
+    walk.start = walk.start.replace(hour=hour)
+    walk.engine._current_mode = "watching"
+    walk.transit_first = transit_first
+    await walk.tick(0, "desk")
+    # A brief face in mid-dwell resets it too. No new Desk was published.
+    last = 20 if kind == "brief" else 24
+    for t in range(2, last + 2, 2):
+        signal = ("face" if t == last else "absent") if kind == "brief" else kind
+        await _desktop_exit_sample(walk, t, signal)
+        assert not walk.commands("3") and not walk.commands("4")
+        if hour == 23:
+            assert not walk.commands("1")
+    assert walk.fusion.seconds_since_at_desk() == last
+    for t in range(last + 2, 82, 2):
+        await walk.tick(t)
+        assert len(walk.commands("3")) == int(t >= last + 2 + delay)
+    assert walk.commands("3") == walk.commands("4")
+    assert walk.writers("3") == ["corridor" if hour == 23 else "desk_exit_kitchen"]
+
+
+@pytest.mark.parametrize("hour", [21, 23])
+@pytest.mark.parametrize("event", ["silent", "lost", "pending", "stale", "cold", "manual"])
+async def test_kitchen_origin_cannot_be_invented_or_extended(walk, hour, event):
+    walk.start = walk.start.replace(hour=hour)
+    walk.engine._current_mode = "watching"
+    await walk.tick(0, None if event == "cold" else "desk")
+    for t in range(2, 26, 2):
+        await _desktop_exit_sample(walk, t, "face")
+    if event == "manual":
+        walk.engine.mark_light_manual("3", {"on": False})
+    if event == "stale":
+        for t in range(26, 322, 2):
+            await _desktop_exit_sample(walk, t, "segmenter")
+    if event == "lost":
+        await _desktop_exit_sample(walk, 26, "lost")
+    for t in range(322 if event == "stale" else 28, 382, 2):
+        if event in {"pending", "silent"}:
+            await _desktop_exit_sample(walk, t, event)
+        else:
+            await walk.tick(t)
+    assert not walk.commands("3") and not walk.commands("4")
+    if event != "manual":
+        await walk.tick(382, "desk")
+        for t in range(384, 418, 2):
+            await walk.tick(t)
+        # Clearing the old L1 transit can also restore the room to Off.
+        assert sum(cmd["on"] for cmd in walk.commands("3")) == 1
+        assert len(walk.writers("3")) == 1
+        assert walk.commands("3") == walk.commands("4")
+
+
+@pytest.mark.parametrize("hour,at", [(21, 26), (23, 22), (23, 24)])
+@pytest.mark.parametrize("queued", [False, True])
+async def test_kitchen_origin_pending_pose_is_not_clearance(walk, hour, at, queued):
+    walk.start = walk.start.replace(hour=hour)
+    await walk.tick(0, "desk")
+    for t in range(2, at, 2):
+        await walk.tick(t)
+    await walk.tick(at, poll=False)
+    async with walk.engine.lighting_transition_boundary.serialized():
+        if queued:
+            job = asyncio.create_task(walk.desk._check())
+            await asyncio.sleep(0)
+        walk.now += timedelta(milliseconds=10)
+        walk.fusion.on_observation(PresenceReading(
+            "desktop", walk.now, None, pose_visible_landmarks=17,
+        ))
+    if queued:
+        await job
+    else:
+        await walk.desk._check()
+    assert not walk.commands("3") and not walk.commands("4")
+    if at == 22:
+        await walk.tick(24)
+        assert not walk.commands("1") and not walk.commands("3")
+
+
+@pytest.mark.parametrize("hour,at,lamps", [(21, 26, {3, 4}), (23, 22, {1}), (23, 24, {3, 4})])
+@pytest.mark.parametrize("change", [
+    "pending", "lost", "pending_return", "lost_return", "fresh", "late", "rollback", "boundary",
+    "latitude_restart", "latitude_blind", "latitude_person",
+])
+async def test_desktop_exit_rechecks_clearance_at_native_dispatch(walk, monkeypatch, hour, at, lamps, change):
+    from tests.test_ws_manual_light_guard import soft_latched_bridge
+
+    _, hue, _, calls = soft_latched_bridge.__wrapped__(monkeypatch)
+    engine = walk.engine
+    engine._hue = hue
+    hue.set_transition_boundary(engine.lighting_transition_boundary)
+    engine._current_mode = "watching"
+    walk.start = walk.start.replace(hour=hour)
+    await walk.tick(0, "desk")
+    await engine._apply_mode("watching", force_resend=True)
+    for seconds in range(2, at, 2):
+        await walk.tick(seconds)
+    calls.clear()
+    # Keep the two clocks independent to simulate delayed delivery and NTP.
+    tick = walk.fusion._clock.monotonic_ns()
+    monkeypatch.setattr(walk.fusion._clock, "monotonic_ns", lambda: tick)
+    await walk.tick(at, poll=False)
+    ready, release = asyncio.Event(), asyncio.Event()
+    original = asyncio.to_thread
+
+    async def occupy(fn, *args, **kwargs):
+        if fn.__name__ == "guarded_call":
+            ready.set()
+            await release.wait()
+        return await original(fn, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", occupy)
+    task = asyncio.create_task(walk.desk._check())
+    try:
+        await asyncio.wait_for(ready.wait(), 3)
+        assert not calls
+        walk.now += timedelta(milliseconds=20)
+        if change.startswith("lost"):
+            walk.fusion.invalidate_source("desktop")
+        elif change.startswith("pending"):
+            walk.fusion.on_observation(PresenceReading("desktop", walk.now, None))
+        elif change.startswith("latitude_"):
+            # The second camera can become unavailable and recover between
+            # worker rendezvous even if Desktop stays explicitly clear.
+            if change == "latitude_restart":
+                walk.fusion.invalidate_source("latitude")
+            else:
+                visible = change == "latitude_person"
+                walk.fusion.on_observation(PresenceReading(
+                    "latitude", walk.now, True if visible else None,
+                    detection_source="yolo" if visible else None,
+                ))
+            walk.now += timedelta(milliseconds=20)
+            walk.fusion.on_observation(PresenceReading("latitude", walk.now, False))
+        elif change in {"late", "rollback", "boundary"}:
+            tick += (8 if change == "boundary" else 10) * 1_000_000_000
+            wall = {"late": 10, "rollback": 1, "boundary": 8}[change]
+            walk.now = walk.start + timedelta(seconds=at + wall)
+            stamp = walk.start + timedelta(seconds=at + min(wall, 7))
+            walk.fusion.on_observation(PresenceReading("desktop", stamp, False))
+        if change == "fresh" or change.endswith("_return"):
+            walk.now += timedelta(milliseconds=20)
+            walk.fusion.on_observation(PresenceReading("desktop", walk.now, False))
+    finally:
+        release.set()
+        await task
+
+    assert {lid for lid, cmd in calls if cmd.get("on")} == (lamps if change in {"fresh", "boundary"} else set())
+
+
+@pytest.mark.parametrize("hour,at", [(21, 26), (23, 22)])
+@pytest.mark.parametrize("change", ["pending", "lost", "face"])
+async def test_interrupted_desk_clearance_cannot_count_as_continuous(walk, hour, at, change):
+    walk.start = walk.start.replace(hour=hour)
+    walk.engine._current_mode = "watching"
+    await walk.tick(0, "desk")
+    for t in range(2, at, 2):
+        await walk.tick(t)
+    # A short ambiguous or interrupted update followed by a real
+    # absence, both between two service polls.
+    walk.now += timedelta(seconds=1)
+    if change == "lost":
+        walk.fusion.invalidate_source("desktop")
+    else:
+        walk.fusion.on_observation(PresenceReading(
+            "desktop", walk.now, None if change == "pending" else True,
+            detection_source="face" if change == "face" else None,
+        ))
+    await walk.tick(at)
+    if hour == 23:
+        assert not walk.commands("1")
+    assert not walk.commands("3") and not walk.commands("4")
+
+
+@pytest.mark.parametrize("hour,at,delay", [(21, 36, 10), (23, 32, 8)])
+@pytest.mark.parametrize("transit_first", [True, False])
+@pytest.mark.parametrize("event", ["uncertain", "unlocalized", "silence", "lost", "bed", "couch", "fresh"])
+async def test_blocked_first_worker_cannot_spend_or_extend_a_desktop_departure(
+    walk, monkeypatch, hour, at, delay, transit_first, event,
+):
+    from tests.test_ws_manual_light_guard import soft_latched_bridge
+
+    _, hue, _, calls = soft_latched_bridge.__wrapped__(monkeypatch)
+    engine = walk.engine
+    engine._hue = hue
+    hue.set_transition_boundary(engine.lighting_transition_boundary)
+    engine._current_mode = "watching"
+    walk.start = walk.start.replace(hour=hour)
+    walk.transit_first = transit_first
+    await walk.tick(0, "desk")
+    await engine._apply_mode("watching", force_resend=True)
+    for t in range(2, 26, 2):
+        await _desktop_exit_sample(walk, t, "face")
+    for t in range(26, at, 2):
+        await walk.tick(t)
+    calls.clear()
+    wait, release = asyncio.Event(), asyncio.Event()
+    original = asyncio.to_thread
+
+    async def occupy(fn, *args, **kwargs):
+        if fn.__name__ == "guarded_call":
+            wait.set()
+            await release.wait()
+        return await original(fn, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", occupy)
+    task = asyncio.create_task(walk.tick(at))
+    try:
+        await asyncio.wait_for(wait.wait(), 3)
+        assert not calls
+        if event == "silence":
+            walk.now += timedelta(seconds=10)
+        else:
+            walk.now += timedelta(milliseconds=10)
+            if event == "uncertain":
+                walk.fusion.on_observation(PresenceReading("desktop", walk.now, None))
+            elif event == "unlocalized":
+                walk.fusion.on_observation(PresenceReading("desktop", walk.now, True, .98, "face"))
+            elif event == "lost":
+                walk.fusion.invalidate_source("desktop")
+            elif event in {"bed", "couch"}:
+                await walk.tick(at + .01, event, poll=False)
+            await walk.tick(at + .02, poll=False)
+    finally:
+        release.set()
+        await task
+
+    def lifts(lid):
+        return [cmd for lamp, cmd in calls if lamp == lid and cmd.get("on")]
+
+    if event != "fresh":
+        assert not lifts(3) and not lifts(4)
+        if hour == 23:
+            assert not lifts(1)
+    first = at + (12 if event == "silence" else 2)
+    for t in range(first, at + 46, 2):
+        await walk.tick(t)
+        if event in ("unlocalized", "uncertain"):
+            # A new, complete dwell begins only after the veto.
+            expected = int(t >= first + delay)
+        elif event == "fresh":
+            # The 20 ms worker wait pushes the two-second L1 ramp just
+            # beyond the next poll.
+            expected = int(t >= at + (4 if hour == 23 else 0))
+        else:
+            expected = 0
+        assert len(lifts(3)) == len(lifts(4)) == expected, t
+        if hour == 23:
+            assert len(lifts(1)) <= 1
+
+
+@pytest.mark.parametrize("hour", [21, 23])
+@pytest.mark.parametrize("transit_first", [False, True])
+async def test_camera_replacement_requires_new_desk_before_kitchen(walk, hour, transit_first):
+    from backend.services.camera_service import CameraService
+
+    camera = CameraService(AsyncMock(), walk.engine)
+    camera.register_observation_invalidation_callback(walk.fusion.invalidate_source)
+    walk.start = walk.start.replace(hour=hour)
+    walk.transit_first = transit_first
+    walk.engine._current_mode = "watching"
+    await walk.tick(0, "desk")
+    for t in range(2, 22, 2):
+        await walk.tick(t)
+    # A complete pause/resume between polls must not manufacture a trip
+    # or clear the independent Desktop reading.
+    reading = walk.fusion.get_source_reading("desktop")
+    camera._invalidate_live_detection_state()
+    assert walk.fusion.get_source_reading("desktop") is reading
+    assert walk.fusion.get_source_reading("latitude") is None
+    for t in range(22, 52, 2):
+        await walk.tick(t)
+    assert not walk.commands("3") and not walk.commands("4")
+    await walk.tick(52, "desk")
+    for t in range(54, 94, 2):
+        await walk.tick(t)
+    assert walk.commands("3") == walk.commands("4")
+    # The independent evening Transit lamp restores the room to Off
+    # on Desk return, before the one new kitchen lift.
+    expected = [False, True] if hour == 21 else [True]
+    assert [cmd["on"] for cmd in walk.commands("3")] == expected
+    await camera.close()

@@ -124,6 +124,12 @@ class PresenceFusion:
 
         self._physical_source_gate = RLock()
         self._physical_source_generations: dict[str, int] = {}
+        # A Desktop departure can be interrupted between service polls.
+        # Keep only the identity of the current run of explicit negatives.
+        self._desktop_absence: object | None = None
+        # This origin ends on a real move, even if the next observation
+        # overwrites that move before the navigation poll or writer resumes.
+        self._desktop_departure: object | None = None
         self._lifetimes: dict[str, _PostureWindow] = {}
         self._incident_capture = incident_capture
         self._readings: dict[str, PresenceReading] = {}
@@ -280,8 +286,28 @@ class PresenceFusion:
                 future_skew_s = prior_skew_s
             had_strong_presence = strong_presence_at_snapshot(now)
             if tick is not None:
+                # Compare with the previous observation before replacing it.
+                # A delayed negative cannot bridge a gap in live coverage.
+                if reading.source == "desktop" and not self._desktop_clear_at(now, tick):
+                    self._desktop_absence = None
                 self._publish_lifetime(reading, now, tick)
+                if self._is_at_desk(reading):
+                    self._desktop_departure = object() if reading.source == "desktop" else None
+                    self._desktop_absence = None
+                elif self._is_strongly_present(reading):
+                    # Any visible person interrupts the dwell. A known
+                    # destination also ends the original Desk departure.
+                    self._desktop_absence = None
+                    if reading.zone is not None:
+                        self._desktop_departure = None
+                elif reading.source == "latitude" and reading.face_present is None:
+                    self._desktop_absence = None
             self._readings[reading.source] = reading
+            if tick is not None and reading.source == "desktop":
+                if not self._desktop_clear_at(now, tick):
+                    self._desktop_absence = None
+                elif self._desktop_absence is None:
+                    self._desktop_absence = object()
             generations = self.__dict__.setdefault("_physical_source_generations", {})
             generations[reading.source] = generations.get(reading.source, 0) + 1
             has_strong_presence = strong_presence_at_snapshot(now)
@@ -359,6 +385,12 @@ class PresenceFusion:
 
         with getattr(self, "_physical_source_gate", nullcontext()):
             self._readings.pop(source, None)
+            if source in ("desktop", "latitude"):
+                # A restart or loss of camera authority can be invisible
+                # to both polls. Keep source-local readings independent,
+                # but never carry a Desk trip through that loss.
+                self._desktop_absence = None
+                self._desktop_departure = None
             getattr(self, "_lifetimes", {}).pop(source, None)
             generations = self.__dict__.setdefault("_physical_source_generations", {})
             generations[source] = generations.get(source, 0) + 1
@@ -767,6 +799,34 @@ class PresenceFusion:
                 return None
             candidates.sort()  # smallest age first
             return candidates[0][1]
+
+    def desktop_departure_token(self) -> object | None:
+        """Last Desktop Desk sighting with no confirmed move elsewhere."""
+        with self.physical_source_acceptance_gate():
+            return self._desktop_departure
+
+    def fresh_desktop_absence(self, token: object) -> bool:
+        """An uninterrupted clear Desktop still inside both freshness limits."""
+        now = self._sample_utc_now()
+        tick = self._sample_tick_ns()
+        with self.physical_source_acceptance_gate():
+            return token is not None and token is self._desktop_absence and self._desktop_clear_at(now, tick)
+
+    def _desktop_clear_at(self, now: datetime, tick: int | None) -> bool:
+        """Caller holds the source gate and has already sampled both clocks."""
+        window = self._lifetimes.get("desktop")
+        return (
+            self._desktop_departure is not None
+            and window is not None and window.reading is self._readings.get("desktop")
+            and window.reading.face_present is False and window.reading.zone is None
+            and 0 <= (now - window.reading.captured_at).total_seconds() <= STRONG_PRESENCE_FRESHNESS_S
+            and tick is not None and window.received_ns <= tick <= window.deadline_ns
+        )
+
+    def desktop_absence_token(self) -> object | None:
+        """Continuity only. The caller still checks origin, age and permission."""
+        with self.physical_source_acceptance_gate():
+            return self._desktop_absence
 
     def get_source_reading(self, source: str) -> Optional[PresenceReading]:
         """Return the latest immutable reading for one named source.

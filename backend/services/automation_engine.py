@@ -5827,6 +5827,7 @@ class AutomationEngine:
         self, trigger: str, ids: set[str], deadline: datetime,
         selected_period: Callable[[], str] | None = None,
         *, started: datetime | None = None, late_deadline: datetime | None = None,
+        desktop_absence: object | None = None,
     ):
         from backend.services.transit_lighting_service import transit_block_reason
 
@@ -5838,8 +5839,18 @@ class AutomationEngine:
         original_period = self.get_time_period()
         lease = self._transition_boundary.authority.issue(trigger, ids)
 
+        def uninterrupted() -> bool:
+            # Safe at native acceptance under the shared source lock.
+            # No clock sampling, callbacks or hardware access.
+            return desktop_absence is None or (
+                presence is not None and presence is self._presence_fusion
+                and presence.desktop_absence_token() is desktop_absence
+            )
+
         def current() -> bool:
-            if self._camera_service is not camera or self._presence_fusion is not presence:
+            if self._camera_service is not camera or self._presence_fusion is not presence or not uninterrupted():
+                return False
+            if desktop_absence is not None and not presence.fresh_desktop_absence(desktop_absence):
                 return False
             if camera is not None:
                 status = camera.get_status()
@@ -5892,8 +5903,10 @@ class AutomationEngine:
 
                 def accept():
                     authority = self._transition_boundary.authority
+                    if desktop_absence is not None and not presence.fresh_desktop_absence(desktop_absence):
+                        return None
                     with authority.publication_gate():
-                        if current.dispatch_accepted or not authority._valid_raw(lease):
+                        if current.dispatch_accepted or not authority._valid_raw(lease) or not uninterrupted():
                             return None
                         current.dispatch_accepted = True
                         return True
@@ -5922,6 +5935,13 @@ class AutomationEngine:
                 return
         self._navigation_started_at = None
 
+    def _navigation_unattempted(self, started: datetime, ids: set[str]) -> bool:
+        """An uncertain attempt consumes its group for the original trip."""
+        return (
+            self._navigation_started_at == started
+            and ids.isdisjoint(self._overrides.attempted_navigation_groups(started))
+        )
+
     def _navigation_start(self, now: datetime) -> datetime:
         """A break in camera authority can reset dwell, never the trip."""
         if self._navigation_started_at is None:
@@ -5931,6 +5951,7 @@ class AutomationEngine:
     async def _apply_scheduled_navigation(
         self, trigger: str, select: Callable[[str], dict[str, dict]], duration_seconds: int,
         *, started: datetime, late_limit: int | None = None,
+        desktop_absence: object | None = None,
     ) -> tuple[set[str], str, dict[str, dict]]:
         """Fence the two independent groups before queueing.
 
@@ -5953,6 +5974,7 @@ class AutomationEngine:
                 # Per-worker acceptance, with the same pair-wide authority.
                 validators[lid] = self._navigation_validator(
                     trigger, ids, deadline, lambda: period, started=started, late_deadline=late_deadline,
+                    desktop_absence=desktop_absence,
                 )
 
         def receipt_deadline():
