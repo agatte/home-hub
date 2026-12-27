@@ -9,6 +9,12 @@
   import SettingButton from '$lib/components/settings/SettingButton.svelte'
   import HueDiscovery from '$lib/components/HueDiscovery.svelte'
 
+  export let indexView = false
+  let narrow = false
+  // SettingsLayout hides the index detail pane on narrow screens. Leave
+  // diagnostic actions mounted, but discard health reads while out of view.
+  $: panelHidden = indexView && narrow
+
   /** @type {any} */
   let health = null
   let healthPhase = 'checking'
@@ -16,6 +22,10 @@
   let lastSuccessfulCheck = null
   /** @type {(() => Promise<void>) | undefined} */
   let refreshConnections
+  /** @type {((hidden: boolean) => void) | undefined} */
+  let syncHealthPolling
+  $: syncHealthPolling?.(panelHidden)
+
   /** @type {string | null} */
   let saving = null
   /** @type {string | null} */
@@ -41,7 +51,7 @@
     }
 
     async function refresh() {
-      if (disposed || active || document.visibilityState === 'hidden') return
+      if (disposed || active || panelHidden || document.visibilityState === 'hidden') return
       const request = new AbortController()
       active = request
       health = null
@@ -89,12 +99,28 @@
       if (document.visibilityState !== 'hidden') void refresh()
     }
 
+    const viewport = window.matchMedia?.('(max-width: 1120px)')
+    const canTrackWidth = typeof viewport?.addEventListener === 'function' &&
+      typeof viewport?.removeEventListener === 'function'
+    function updateWidth() { narrow = viewport.matches }
+    if (canTrackWidth) {
+      updateWidth()
+      viewport.addEventListener('change', updateWidth)
+    }
+
+    /** @type {ReturnType<typeof setInterval> | undefined} */
+    let interval
     refreshConnections = refresh
-    const interval = setInterval(refresh, 30000)
+    syncHealthPolling = hidden => {
+      clearInterval(interval)
+      if (hidden) return invalidate()
+      void refresh()
+      interval = setInterval(refresh, 30000)
+    }
     document.addEventListener('visibilitychange', onVisibilityChange)
-    onVisibilityChange()
     return () => {
       disposed = true
+      if (canTrackWidth) viewport.removeEventListener('change', updateWidth)
       clearInterval(interval)
       document.removeEventListener('visibilitychange', onVisibilityChange)
       invalidate()

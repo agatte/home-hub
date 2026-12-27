@@ -7,7 +7,8 @@ import { MORE_DESTINATIONS, activeQuietAtlasSection, shouldUseQuietAtlasShell, s
 
 describe('Functional redesigned Settings (#461)', () => {
   it('retains all eleven original setting sections in three task groups', () => {
-    for (const component of ['Overview','Host','Automation','Dnd','Schedule','Modes','Music','Audio','Network','Learning','GameDay']) expect(settings).toContain('<'+component+'Section />')
+    expect(settings).toContain('<OverviewSection {indexView} />')
+    for (const component of ['Host','Automation','Dnd','Schedule','Modes','Music','Audio','Network','Learning','GameDay']) expect(settings).toContain('<'+component+'Section />')
     for (const group of ['Systems & access','How HomeHub behaves','Listening & experiences']) expect(settings).toContain("group: '"+group+"'")
     expect(settings).toContain('<SettingsLayout sections={SECTIONS} {activeId} {indexView} {indexHref} onSelect={select}>')
     expect(rail).toContain('{#each groups as group (group)}')

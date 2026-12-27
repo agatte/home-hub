@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 
 import { LAYER_CONFIGS } from '$lib/backgrounds/layer-config.js'

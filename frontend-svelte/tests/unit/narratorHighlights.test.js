@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { createHighlightsLoader, emptyHighlights, parseHighlights } from '$lib/analytics/highlights.js'
 const now = new Date('2026-12-01T04:59:00Z')
