@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+from enum import Enum
 from types import SimpleNamespace
 
 import pytest
@@ -97,10 +99,8 @@ def isolated_monitors(monkeypatch) -> None:
 
     monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=unexpected_probe))
-    monkeypatch.setattr(mb, "sbc", None)
     monkeypatch.setattr(mb, "_PRIMARY_MONITOR_INDEX", None)
     monkeypatch.setattr(mb, "_PRIMARY_LUMINANCE_MAX", None)
-    monkeypatch.setattr(mb, "_SUPPORTED_COLOR_PRESETS", None)
 
 
 def test_brightness_scale_helpers_support_non_100_vcp_range():
@@ -140,6 +140,30 @@ def test_selector_refuses_ambiguous_multiple_ddc_monitors(monkeypatch):
     assert mb.set_brightness(40) is False
     assert first.vcp.set_calls == []
     assert second.vcp.set_calls == []
+
+
+@pytest.mark.parametrize("connected", [False, True])
+def test_cached_selection_refuses_a_second_ddc_responder(monkeypatch, connected):
+    first = _FakeMonitor(vcp=_FakeGainVCP())
+    second = _FakeMonitor(vcp=_FakeVCP(supported=False))
+    monitors = [first, second] if connected else [first]
+    monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: monitors))
+    assert mb.get_current_brightness() == 50
+
+    if not connected:
+        monitors.append(second)
+    second.vcp.supported = True
+    assert mb.set_brightness(60) is False
+    assert mb.set_rgb_gain_warmth("night") is False
+    assert mb.set_color_preset("day") is False
+    assert mb.get_current_brightness() is None
+    assert first.vcp.set_calls == second.vcp.set_calls == []
+    assert first.set_presets == second.set_presets == []
+    assert mb._PRIMARY_MONITOR_INDEX is mb._PRIMARY_LUMINANCE_MAX is None
+
+    monitors[:] = [_FakeMonitor(vcp=_FakeVCP(maximum=80))]
+    assert mb.set_brightness(50)
+    assert monitors[0].vcp.set_calls == [(0x10, 40)]
 
 
 def test_transient_luminance_probe_failure_is_not_cached_and_write_is_deferred(monkeypatch):
@@ -191,6 +215,38 @@ def test_set_brightness_returns_false_when_monitor_ignores_write(monkeypatch):
     assert monitor.vcp.set_calls == [(0x10, 40)]
 
 
+def test_brightness_does_not_verify_against_a_replacement_monitor(monkeypatch):
+    selected = _FakeMonitor(vcp=_FakeVCP(current=35, maximum=100, apply_write=False))
+    replacement = _FakeMonitor(vcp=_FakeVCP(current=80, maximum=200))
+
+    def monitors():
+        return [replacement if selected.vcp.set_calls else selected]
+
+    monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=monitors))
+    monkeypatch.setattr(mb, "BRIGHTNESS_VERIFY_DELAY_S", 0.0)
+    assert mb.get_current_brightness() == 35
+    assert mb.set_brightness(80) is False
+    assert selected.vcp.set_calls == [(0x10, 80)]
+    assert replacement.vcp.set_calls == []
+    assert mb.get_current_brightness() == 40
+
+
+def test_brightness_rejects_a_changed_range_during_verification(monkeypatch):
+    monitor = _FakeMonitor(vcp=_FakeVCP(current=35, maximum=100))
+    write = monitor.vcp.set_vcp_feature
+
+    def change_range(code, value):
+        write(code, value)
+        monitor.vcp.maximum = 200
+
+    monitor.vcp.set_vcp_feature = change_range
+    monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [monitor]))
+    monkeypatch.setattr(mb, "BRIGHTNESS_VERIFY_DELAY_S", 0.0)
+    assert mb.set_brightness(80) is False
+    assert monitor.vcp.set_calls == [(0x10, 80)]
+    assert mb.get_current_brightness() == 40
+
+
 def test_failed_brightness_write_is_not_claimed_by_reconciler(monkeypatch):
     reconciler = mb.Reconciler()
     monkeypatch.setattr(mb, "get_current_brightness", lambda: 58)
@@ -240,33 +296,50 @@ def test_supported_color_presets_falls_back_to_raw_vendor_caps(monkeypatch):
     ]
 
 
-def test_5000k_does_not_silently_fall_back_to_6500k(monkeypatch):
+def test_5000k_does_not_silently_fall_back_to_6500k():
     if mb.ColorPreset is None:
         pytest.skip("monitorcontrol not installed")
-    monkeypatch.setattr(
-        mb,
-        "_supported_color_presets",
-        lambda: [
-            mb.ColorPreset.COLOR_TEMP_6500K,
-            mb.ColorPreset.COLOR_TEMP_9300K,
-            mb.ColorPreset.COLOR_TEMP_USER1,
-            mb.ColorPreset.COLOR_TEMP_USER2,
-        ],
-    )
+    supported = [
+        mb.ColorPreset.COLOR_TEMP_6500K,
+        mb.ColorPreset.COLOR_TEMP_9300K,
+        mb.ColorPreset.COLOR_TEMP_USER1,
+        mb.ColorPreset.COLOR_TEMP_USER2,
+    ]
+    assert mb._resolve_preset("COLOR_TEMP_6500K", supported) == mb.ColorPreset.COLOR_TEMP_6500K
+    assert mb._resolve_preset("COLOR_TEMP_5000K", supported) is None
 
-    assert mb._resolve_preset("COLOR_TEMP_6500K") == mb.ColorPreset.COLOR_TEMP_6500K
-    assert mb._resolve_preset("COLOR_TEMP_5000K") is None
+
+@pytest.mark.parametrize("new_maximum", [100, 200])
+def test_color_preset_requires_support_on_the_selected_monitor(monkeypatch, new_maximum):
+    class Preset(Enum):
+        COLOR_TEMP_6500K = 5
+
+    preset = Preset.COLOR_TEMP_6500K
+    selected = _FakeMonitor(
+        structured_caps={"color_presets": [preset]}, vcp=_FakeVCP(maximum=100),
+    )
+    monitors = [selected]
+    monkeypatch.setattr(mb, "ColorPreset", Preset)
+    monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: monitors))
+    assert mb._supported_color_presets() == [preset]
+
+    replacement = _FakeMonitor(vcp=_FakeVCP(maximum=new_maximum))
+    monitors[:] = [replacement]
+    assert mb.set_color_preset("day") is False
+    assert selected.set_presets == replacement.set_presets == []
+    replacement.structured_caps = {"color_presets": [preset]}
+    assert mb.set_color_preset("day") is True
+    assert replacement.set_presets == [preset]
 
 
 def test_set_color_preset_targets_selected_ddc_monitor_only(monkeypatch):
     if mb.ColorPreset is None:
         pytest.skip("monitorcontrol not installed")
     projector = _FakeMonitor(vcp=_FakeVCP(supported=False))
-    samsung = _FakeMonitor(vcp=_FakeVCP())
+    samsung = _FakeMonitor(structured_caps={"color_presets": [mb.ColorPreset.COLOR_TEMP_6500K]})
     monkeypatch.setattr(
         mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [projector, samsung])
     )
-    monkeypatch.setattr(mb, "_resolve_preset", lambda _name: mb.ColorPreset.COLOR_TEMP_6500K)
 
     assert mb.set_color_preset("day") is True
     assert projector.set_presets == []
@@ -320,6 +393,23 @@ def test_successful_color_attempt_marks_applied(monkeypatch):
 
     assert reconciler._last_attempted_period_for_color == "day"
     assert reconciler._last_applied_period_for_color == "day"
+
+
+@pytest.mark.parametrize("month,day", [(1, 15), (3, 8), (11, 1)])
+def test_sun_cache_expires_at_local_midnight(month, day):
+    midnight = datetime(2026, month, day, tzinfo=mb._INDY_TZ)
+    rise = midnight.replace(hour=7)
+    sunset = midnight.replace(hour=20)
+    yesterday = timedelta(days=1)
+
+    def period(now, sunrise, sundown):
+        return mb._sun_aware_time_period(sunrise.timestamp(), sundown.timestamp(), now.timestamp())
+
+    assert period(midnight.replace(minute=1), rise - yesterday, sunset - yesterday) == "late_night"
+    evening = midnight.replace(hour=18)
+    assert period(evening, rise, sunset) == "day"
+    assert period(evening, rise - yesterday, sunset) == "evening"
+    assert period(evening, rise, sunset - yesterday) == "evening"
 
 
 def test_visual_comfort_curve_is_time_dominant_and_activity_bounded():
@@ -399,6 +489,26 @@ def test_late_night_ceiling_does_not_change_day_evening_or_night():
     assert mb.resolve_target("gaming", "evening", None, None) == 50
     assert mb.resolve_target("gaming", "night", None, None) == 35
     assert mb.resolve_target("gaming", "late_night", None, None) == 15
+
+
+@pytest.mark.parametrize("status", [{"calibrated": False}, {"calibrating": True}])
+def test_lux_provider_drops_untrusted_readings_and_prior_cache(monkeypatch, status):
+    body = {"ema_lux": 100, "baseline_lux": 80, "calibrated": True}
+    response = SimpleNamespace(raise_for_status=lambda: None, json=lambda: body)
+    client = SimpleNamespace(get=lambda url: response)
+    monkeypatch.setattr(mb.httpx, "Client", lambda **kwargs: client)
+    provider = mb.LuxProvider("http://unused")
+    provider.refresh()
+    assert provider.snapshot() == (100, 80)
+
+    body.update(ema_lux=190, **status)
+    provider.refresh()
+    assert provider.snapshot() == (None, None)
+
+    # Older status responses have no calibration flags.
+    body = {"ema_lux": 90, "baseline_lux": 70}
+    provider.refresh()
+    assert provider.snapshot() == (90, 70)
 
 
 def test_visual_comfort_curve_lux_only_nudges_within_ten_percent():
