@@ -397,12 +397,24 @@ async def list_guest_scenes() -> dict:
     }
 
 
+async def _guest_hold(automation, mode: str) -> bool | None:
+    """A completed scene or playlist must not be retried if the hold fails."""
+    if automation is None:
+        return False
+    try:
+        held = await automation.set_manual_override(mode, source="guest")
+    except Exception:
+        logger.exception("Could not confirm guest mode hold")
+        return None
+    return held if isinstance(held, bool) else None
+
+
 @router.post("/scene/{name}", dependencies=[Depends(require_api_key)])
 async def activate_guest_scene(name: str, request: Request) -> dict:
     """Activate one of a small set of guest-safelisted curated scenes.
 
     Validates `name` against `GUEST_SCENE_WHITELIST`, enforces a global
-    cooldown, applies the matching curated preset, and sets a manual
+    cooldown, applies the matching curated preset, and requests a manual
     override on the automation engine tagged source="guest" so the next
     automation tick doesn't immediately revert.
 
@@ -467,9 +479,7 @@ async def activate_guest_scene(name: str, request: Request) -> dict:
     # (per project_override_caller_telemetry memory). Map party → social,
     # everything else → relax — best-fit existing modes for the lighting
     # vibe each preset establishes.
-    if automation:
-        target_mode = "social" if name == "party" else "relax"
-        await automation.set_manual_override(target_mode, source="guest")
+    held = await _guest_hold(automation, "social" if name == "party" else "relax")
 
     await _log_scene_activation(
         request, preset_id, preset.get("display_name"), "guest"
@@ -482,7 +492,8 @@ async def activate_guest_scene(name: str, request: Request) -> dict:
     )
 
     return {
-        "status": "ok",
+        "status": "ok" if held else "partial",
+        "hold_applied": held,
         "scene": preset["display_name"],
         "cooldown_seconds": GUEST_SCENE_COOLDOWN_SECONDS,
     }
@@ -581,7 +592,7 @@ async def activate_guest_vibe(name: str, request: Request) -> dict:
     Validates `name` against GUEST_VIBE_LABELS, enforces a separate
     cooldown from the scene picker (lights and music are independent
     visitor controls), resolves the favorite title via _resolve_vibe_mapping,
-    and calls SonosService.play_favorite. Sets a "social" manual override
+    and calls SonosService.play_favorite. Requests a "social" manual override
     tagged source="guest" so the engine doesn't immediately roll the mode
     back to whatever was detected.
 
@@ -645,8 +656,7 @@ async def activate_guest_vibe(name: str, request: Request) -> dict:
         )
 
     automation = getattr(request.app.state, "automation", None)
-    if automation:
-        await automation.set_manual_override("social", source="guest")
+    held = await _guest_hold(automation, "social")
 
     logger.info(
         "Guest activated vibe '%s' → favorite '%s' from %s",
@@ -655,7 +665,8 @@ async def activate_guest_vibe(name: str, request: Request) -> dict:
     )
 
     return {
-        "status": "ok",
+        "status": "ok" if held else "partial",
+        "hold_applied": held,
         "vibe": GUEST_VIBE_LABELS[name],
         "playlist": favorite_title,
         "cooldown_seconds": GUEST_VIBE_COOLDOWN_SECONDS,
@@ -687,18 +698,17 @@ async def guest_sonos_volume(direction: str, request: Request) -> dict:
         raise HTTPException(status_code=503, detail="Sonos not connected")
     async def _manual_guest_volume() -> tuple[bool, int]:
         status = await sonos.get_status()
-        current = int(status.get("volume") or GUEST_SONOS_VOLUME_FLOOR)
-        delta = (
-            GUEST_SONOS_VOLUME_STEP
-            if direction == "up"
-            else -GUEST_SONOS_VOLUME_STEP
-        )
-        target = max(
-            GUEST_SONOS_VOLUME_FLOOR,
-            min(GUEST_SONOS_VOLUME_CEILING, current + delta),
-        )
-        if target == current:
-            return True, current
+        current = status.get("volume")
+        if type(current) is not int or not 0 <= current <= 100:
+            raise HTTPException(status_code=502, detail="Sonos volume unavailable")
+        if direction == "up":
+            target = min(current + GUEST_SONOS_VOLUME_STEP, GUEST_SONOS_VOLUME_CEILING)
+            if target <= current or target < GUEST_SONOS_VOLUME_FLOOR:
+                return True, current
+        else:
+            target = max(current - GUEST_SONOS_VOLUME_STEP, GUEST_SONOS_VOLUME_FLOOR)
+            if target >= current or target > GUEST_SONOS_VOLUME_CEILING:
+                return True, current
         return await sonos.set_volume(target), target
 
     ok, target = await _run_guest_audio(
@@ -852,7 +862,7 @@ async def activate_guest_effect(name: str, request: Request) -> dict:
 
 async def _apply_brightness_steps(
     request: Request, steps: int
-) -> tuple[list[dict], int]:
+) -> dict:
     """Apply N ±10% brightness steps to every on-light in one shot.
 
     Positive = brighter, negative = dimmer. Compounds the same per-step
@@ -860,7 +870,7 @@ async def _apply_brightness_steps(
     with the GUEST_BRIGHTNESS_MIN_STEP perceptibility floor) so a 3-step
     batch lands at the same place 3 sequential up taps would.
 
-    Stamps manual overrides identically. Returns `(updated, ceiling)`.
+    Claim manual ownership only for confirmed bridge writes.
     Raises 503 if the Hue bridge isn't reachable (not-connected OR breaker open).
     """
     hue = request.app.state.hue
@@ -878,10 +888,14 @@ async def _apply_brightness_steps(
 
     lights = await hue.get_all_lights()
     updated: list[dict] = []
+    failed = []
     for light in lights:
-        if not light.get("on") or "bri" not in light:
+        current = light.get("bri")
+        # Hue reports zero for unavailable brightness. Never brighten a dim request.
+        if not light.get("on") or type(current) is not int or not 1 <= current <= 254:
             continue
-        current = light["bri"]
+        if sign > 0 and current >= ceiling:
+            continue
         # Compound N times rather than `current * 1.10**N` so the
         # GUEST_BRIGHTNESS_MIN_STEP floor still kicks in at each step —
         # ensures perceptibility at low bri even on multi-step jumps.
@@ -891,7 +905,9 @@ async def _apply_brightness_steps(
         if current == light["bri"]:
             continue
         light_id = light["light_id"]
-        await hue.set_light(light_id, {"bri": current})
+        if await hue.set_light(light_id, {"bri": current}) is not True:
+            failed.append(light_id)
+            continue
         # Stamp manual override so the engine's next 60s tick doesn't
         # revert the tweak. The guest's existing override (set when they
         # picked the scene) keeps the mode pinned; this stamp keeps the
@@ -901,18 +917,40 @@ async def _apply_brightness_steps(
             await automation.persist_manual_light_ownership()
         updated.append({"id": light_id, "bri": current})
 
-    return updated, ceiling
+    if failed and not updated:
+        raise HTTPException(status_code=502, detail="No brightness changes were confirmed")
+    logger.info(
+        "Guest brightness %+d confirmed on %d lights, %d failed (ceiling=%d) from %s",
+        steps, len(updated), len(failed), ceiling,
+        request.client.host if request.client else "unknown",
+    )
+    return {
+        "status": "partial" if failed else "ok",
+        "updated": updated,
+        "failed": failed,
+        "ceiling": ceiling,
+    }
+
+
+async def _claim_guest_brightness_slot() -> None:
+    global _last_guest_brightness_at
+    async with _guest_brightness_lock:
+        now = time.monotonic()
+        elapsed = now - _last_guest_brightness_at
+        if elapsed < GUEST_BRIGHTNESS_COOLDOWN_SECONDS:
+            retry_after = max(1, int(GUEST_BRIGHTNESS_COOLDOWN_SECONDS - elapsed) + 1)
+            raise HTTPException(
+                status_code=429,
+                detail="Slow down a sec",
+                headers={"Retry-After": str(retry_after)},
+            )
+        _last_guest_brightness_at = now
 
 
 # Card-fill drag on /guest/vibe can span multiple levels in a single
 # gesture; sequential up/down calls would chain 6 × 800ms = ~5s for a
 # −3→+3 swing. This endpoint applies the whole delta in one POST. Same
 # cooldown as up/down so spamming the gesture is still rate-limited.
-#
-# Registered BEFORE the wildcard `/brightness/{direction}` route because
-# FastAPI/Starlette is first-match-wins on path segments: a parameterized
-# segment is greedy and `direction="step"` would otherwise consume every
-# /brightness/step/* path before this handler sees it.
 GUEST_BRIGHTNESS_STEP_CAP = 6
 
 
@@ -925,44 +963,18 @@ async def step_guest_brightness(delta: int, request: Request) -> dict:
     cooldown + same per-step semantics as `/brightness/up`/`/down`, so
     a multi-step batch lands where N sequential taps would.
     """
-    global _last_guest_brightness_at
-
     if not -GUEST_BRIGHTNESS_STEP_CAP <= delta <= GUEST_BRIGHTNESS_STEP_CAP:
         raise HTTPException(
             status_code=400,
             detail=f"Delta must be in -{GUEST_BRIGHTNESS_STEP_CAP}..+{GUEST_BRIGHTNESS_STEP_CAP}",
         )
 
-    async with _guest_brightness_lock:
-        now = time.monotonic()
-        elapsed = now - _last_guest_brightness_at
-        if elapsed < GUEST_BRIGHTNESS_COOLDOWN_SECONDS:
-            retry_after = max(1, int(GUEST_BRIGHTNESS_COOLDOWN_SECONDS - elapsed) + 1)
-            raise HTTPException(
-                status_code=429,
-                detail="Slow down a sec",
-                headers={"Retry-After": str(retry_after)},
-            )
-        _last_guest_brightness_at = now
+    await _claim_guest_brightness_slot()
 
     if delta == 0:
-        return {"status": "ok", "delta": 0, "updated": [], "ceiling": None}
+        return {"status": "ok", "delta": 0, "updated": [], "failed": [], "ceiling": None}
 
-    updated, ceiling = await _apply_brightness_steps(request, delta)
-
-    logger.info(
-        "Guest brightness step %+d on %d lights (ceiling=%d) from %s",
-        delta,
-        len(updated),
-        ceiling,
-        request.client.host if request.client else "unknown",
-    )
-    return {
-        "status": "ok",
-        "delta": delta,
-        "updated": updated,
-        "ceiling": ceiling,
-    }
+    return {"delta": delta, **await _apply_brightness_steps(request, delta)}
 
 
 @router.post("/brightness/{direction}", dependencies=[Depends(require_api_key)])
@@ -974,42 +986,16 @@ async def adjust_guest_brightness(direction: str, request: Request) -> dict:
     multiplier comes from `mode_brightness_config[current_mode]` (default 1.0).
     Off-lights are skipped — guests don't get to turn lights ON via this knob.
     """
-    global _last_guest_brightness_at
-
     if direction not in {"up", "down"}:
         raise HTTPException(
             status_code=400,
             detail="Direction must be 'up' or 'down'",
         )
 
-    async with _guest_brightness_lock:
-        now = time.monotonic()
-        elapsed = now - _last_guest_brightness_at
-        if elapsed < GUEST_BRIGHTNESS_COOLDOWN_SECONDS:
-            retry_after = max(1, int(GUEST_BRIGHTNESS_COOLDOWN_SECONDS - elapsed) + 1)
-            raise HTTPException(
-                status_code=429,
-                detail="Slow down a sec",
-                headers={"Retry-After": str(retry_after)},
-            )
-        _last_guest_brightness_at = now
+    await _claim_guest_brightness_slot()
 
     sign = 1 if direction == "up" else -1
-    updated, ceiling = await _apply_brightness_steps(request, sign)
-
-    logger.info(
-        "Guest brightness %s on %d lights (ceiling=%d) from %s",
-        direction,
-        len(updated),
-        ceiling,
-        request.client.host if request.client else "unknown",
-    )
-    return {
-        "status": "ok",
-        "direction": direction,
-        "updated": updated,
-        "ceiling": ceiling,
-    }
+    return {"direction": direction, **await _apply_brightness_steps(request, sign)}
 
 
 @router.post("/toast", dependencies=[Depends(require_api_key)])
