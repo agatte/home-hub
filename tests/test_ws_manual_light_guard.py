@@ -42,6 +42,8 @@ def real_validator():
 
 class Engine:
     validate_lighting_lease = real_validator()
+    override_source = None
+    override_user_owned = False
 
     def __init__(self):
         self._transition_boundary = LightingTransitionBoundary(None)
@@ -80,6 +82,9 @@ class Engine:
 
     def _active_external_light_owners(self):
         return self._legacy_owners
+
+    def dnd_status(self):
+        return {"enabled": self._dnd_active, "expiry_utc": None, "minutes_remaining": 0}
 
     def is_dnd_active(self):
         return self._dnd_active

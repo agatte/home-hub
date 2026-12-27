@@ -53,3 +53,17 @@ describe('Functional scene application in Control', () => {
     expect(onApplied).not.toHaveBeenCalled()
   })
 })
+
+it.each([
+  ['effect', { effect: 'candle' }],
+  ['raw brightness', { lights: { 1: { on: true, bri: 179 } } }],
+  ['extra target setting', { lights: { 1: { on: true, bri: 178, transitiontime: 3 } } }],
+])('does not apply a changed %s even if the preview is identical', async (_, change) => {
+  const row = { ...rows[0], lights: { 1: { on: true, bri: 178 } } }
+  const scene = reviewSceneDraft(row.id, [row], { connected: true, loading: false, error: '' })
+  vi.mocked(apiGet).mockResolvedValue({ scenes: [{ ...row, ...change }] })
+  render(SceneApply, { scene, connected: true })
+  await fireEvent.click(screen.getByRole('button', { name: 'Apply scene' }))
+  await screen.findByText(/Scene changed/)
+  expect(apiPost).not.toHaveBeenCalled()
+})

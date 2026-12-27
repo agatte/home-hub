@@ -14,7 +14,9 @@ from fastapi.testclient import TestClient
 from fastapi.websockets import WebSocketDisconnect
 
 from backend.api import owner_session
+from backend.api.routes.automation import get_status
 from backend.main import websocket_endpoint
+from tests.support.socket_automation import socket_automation
 
 
 @pytest.fixture(scope="module")
@@ -27,10 +29,7 @@ def client():
     fake_app.state.hue = SimpleNamespace(connected=False)
     fake_app.state.sonos = SimpleNamespace(connected=False)
     fake_app.state.build_id = "test"
-    fake_app.state.automation = SimpleNamespace(
-        current_mode="idle", mode_source="test", manual_override=None,
-        house_state="home", activity="general", get_time_period=lambda: "day",
-    )
+    fake_app.state.automation = socket_automation()
     fake_app.add_api_websocket_route("/ws", websocket_endpoint)
     with TestClient(fake_app, raise_server_exceptions=False) as c:
         yield c
@@ -49,7 +48,16 @@ async def test_initial_websocket_mode_snapshot_is_fresh_and_read_only(
     automation = SimpleNamespace(
         current_mode="idle",
         mode_source="test",
-        manual_override=None,
+        manual_override=True,
+        override_mode="idle",
+        override_source="guest",
+        override_user_owned=True,
+        last_activity_change=None,
+        manual_light_overrides=set(),
+        enabled=True,
+        dnd_status=lambda: {
+            "enabled": True, "expiry_utc": "2030-01-02T01:02:00Z", "minutes_remaining": 26,
+        },
         house_state=house_state,
         activity=activity,
         get_time_period=lambda: "afternoon",
@@ -78,7 +86,16 @@ async def test_initial_websocket_mode_snapshot_is_fresh_and_read_only(
     ]
     assert frames[1]["data"]["house_state"] == house_state
     assert frames[1]["data"]["activity"] == activity
-    assert frames[1]["data"]["mode"] == "idle"
+    status = await get_status(SimpleNamespace(app=websocket.app))
+    data = frames[1]["data"]
+    assert data["mode"] == status.current_mode == "idle"
+    assert data["source"] == status.mode_source == "test"
+    assert data["manual_override"] is status.manual_override is True
+    assert data["override_source"] == status.override_source == "guest"
+    assert data["override_user_owned"] is status.override_user_owned is True
+    assert data["dnd_enabled"] is status.dnd_enabled is True
+    assert data["dnd_expiry_utc"] == status.dnd_expiry_utc == "2030-01-02T01:02:00Z"
+    assert data["dnd_minutes_remaining"] == status.dnd_minutes_remaining == 26
     manager.connect.assert_awaited_once_with(websocket)
     manager.disconnect.assert_called_once_with(websocket)
 
@@ -102,6 +119,8 @@ class TestWebSocketConnection:
             assert "mode" in msg["data"]
             assert "source" in msg["data"]
             assert "manual_override" in msg["data"]
+            assert msg["data"]["override_user_owned"] is False
+            assert msg["data"]["dnd_enabled"] is False
             # A newly opened WS must provide a fresh lifecycle snapshot.
             assert msg["data"]["house_state"] in {
                 "away", "home", "winding_down", "sleeping"

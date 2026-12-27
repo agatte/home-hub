@@ -72,7 +72,7 @@
         return
       }
       const current = reviewSceneDraft(intended.id, result?.scenes, { connected, loading: false, error: '' })
-      if (!current || JSON.stringify(current) !== JSON.stringify(intended)) {
+      if (!current || current.activationKey !== intended.activationKey) {
         feedback = 'Scene changed. Refresh the library before trying it.'
         return
       }

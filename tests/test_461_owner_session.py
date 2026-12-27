@@ -13,6 +13,7 @@ from fastapi.websockets import WebSocketDisconnect
 from backend.api import owner_session as owner
 from backend.api.auth import require_owner_or_explicit_key
 from backend.main import websocket_endpoint
+from tests.support.socket_automation import socket_automation
 
 
 @pytest.fixture(autouse=True)
@@ -67,7 +68,7 @@ async def test_socket_owner_and_revocation(monkeypatch, caplog):
     monkeypatch.setattr(owner.settings, 'HOME_HUB_OWNER_ALLOWED_ORIGINS', 'https://hub.example')
     owner._sessions['fake-token'] = owner.time.monotonic() + 60
     manager = SimpleNamespace(connect=AsyncMock(), disconnect=Mock())
-    state = SimpleNamespace(ws_manager=manager, hue=SimpleNamespace(connected=True), sonos=SimpleNamespace(connected=True), build_id='fake', automation=SimpleNamespace(current_mode='idle', mode_source='test', manual_override=None, house_state='home', activity='general', get_time_period=lambda: 'day'))
+    state = SimpleNamespace(ws_manager=manager, hue=SimpleNamespace(connected=True), sonos=SimpleNamespace(connected=True), build_id='fake', automation=socket_automation())
     frame = json.dumps({'type': 'light_command', 'data': {'command_id': 'fixture_123', 'light_id': '1', 'on': True}})
     async def receive():
         if not hasattr(receive, 'count'):
@@ -266,7 +267,7 @@ async def test_sonos_session_revalidated_and_authenticated_validation(monkeypatc
     owner._sessions['fake-token'] = owner.time.monotonic() + 60
     manager = SimpleNamespace(connect=AsyncMock(), disconnect=Mock())
     sonos = SimpleNamespace(connected=True, pause=AsyncMock(return_value=True))
-    state = SimpleNamespace(ws_manager=manager, hue=SimpleNamespace(connected=True), sonos=sonos, build_id='fake', automation=SimpleNamespace(current_mode='idle', mode_source='test', manual_override=None, house_state='home', activity='general', get_time_period=lambda: 'day'))
+    state = SimpleNamespace(ws_manager=manager, hue=SimpleNamespace(connected=True), sonos=sonos, build_id='fake', automation=socket_automation())
     commands = iter([
         {'type': 'light_command', 'data': {'light_id': '1', 'bri': 9999}},
         {'type': 'sonos_command', 'data': {'action': 'pause'}},
@@ -298,7 +299,7 @@ async def test_anonymous_and_expired_sonos_denied(monkeypatch, expiry):
         owner._sessions['fake-token'] = expiry
     manager = SimpleNamespace(connect=AsyncMock(), disconnect=Mock())
     sonos = SimpleNamespace(connected=True, pause=AsyncMock())
-    state = SimpleNamespace(ws_manager=manager, hue=SimpleNamespace(connected=True), sonos=sonos, build_id='fake', automation=SimpleNamespace(current_mode='idle', mode_source='test', manual_override=None, house_state='home', activity='general', get_time_period=lambda: 'day'))
+    state = SimpleNamespace(ws_manager=manager, hue=SimpleNamespace(connected=True), sonos=sonos, build_id='fake', automation=socket_automation())
     socket = SimpleNamespace(app=SimpleNamespace(state=state), headers={'origin': 'https://hub.example', 'host': 'hub.example'}, scope={'scheme': 'ws'}, cookies={owner.COOKIE: 'fake-token'}, client=SimpleNamespace(host='192.0.2.1'), send_text=AsyncMock(), receive_text=AsyncMock(side_effect=[json.dumps({'type': 'sonos_command', 'data': {'action': 'pause'}}), WebSocketDisconnect()]))
     await websocket_endpoint(socket)
     assert json.loads(socket.send_text.await_args_list[-1].args[0])['data']['reason'] == 'unauthorized'
