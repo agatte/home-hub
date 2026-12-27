@@ -292,7 +292,6 @@ def test_invalid_power_snapshot_is_treated_as_unknown(motion, monkeypatch):
 
 def test_owner_activity_scene_is_minimal_and_independent_of_power(motion, monkeypatch, tmp_path):
     from datetime import datetime, timedelta, timezone
-    from types import SimpleNamespace
 
     from backend.api.routes import host
     from backend.services.presence_fusion import PresenceFusion, PresenceReading

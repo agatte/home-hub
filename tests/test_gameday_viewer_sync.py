@@ -32,17 +32,18 @@ def _dt(epoch: float) -> datetime:
     return datetime.fromtimestamp(epoch, tz=timezone.utc)
 
 
+async def _record_hulu(sync: GameDayViewerSync, fake: FakeTime, media: float, *, status="Playing"):
+    await sync.record_sample(
+        service="hulu", player="chromium", playback_status=status,
+        media_timestamp=media, observed_at=_dt(fake.wall),
+    )
+
+
 async def _trust_chrome_hulu(sync: GameDayViewerSync, fake: FakeTime, media: float) -> None:
     for offset in (0.0, 1.0, 2.0):
         if offset:
             fake.advance(1.0)
-        await sync.record_sample(
-            service="hulu",
-            player="chromium",
-            playback_status="Playing",
-            media_timestamp=media + offset,
-            observed_at=_dt(fake.wall),
-        )
+        await _record_hulu(sync, fake, media + offset)
 
 
 @pytest.mark.asyncio
@@ -51,24 +52,15 @@ async def test_chrome_hulu_requires_consecutive_normal_samples_before_authority(
     sync = GameDayViewerSync(clock=fake.clock, monotonic=fake.monotonic)
     media = fake.wall - 30.5
 
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=media, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, media)
     assert sync.snapshot()["authoritative"] is False
 
     fake.advance(1)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=media + 1, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, media + 1)
     assert sync.snapshot()["authoritative"] is False
 
     fake.advance(1)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=media + 2, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, media + 2)
     snap = sync.snapshot()
     assert snap["authoritative"] is True
     assert snap["lag_seconds"] == pytest.approx(30.5)
@@ -82,10 +74,7 @@ async def test_paused_trusted_clock_holds_authority_and_defers_future_event():
     await _trust_chrome_hulu(sync, fake, media)
 
     fake.advance(1)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Paused",
-        media_timestamp=media + 2, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, media + 2, status="Paused")
     snap = sync.snapshot()
     assert snap["authoritative"] is True
     assert snap["playback_status"] == "Paused"
@@ -104,10 +93,7 @@ async def test_playing_clock_that_stops_advancing_loses_authority():
     assert sync.snapshot()["authoritative"] is True
 
     fake.advance(1)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=media + 2, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, media + 2)
     snap = sync.snapshot()
     assert snap["reason"] == "stalled"
     assert snap["authoritative"] is False
@@ -144,10 +130,7 @@ async def test_forward_seek_skips_pending_event_crossed_by_jump_to_live():
     )
     await asyncio.sleep(0)
     fake.advance(1)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=media + 25.0, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, media + 25.0)
 
     assert await waiter == ViewerReleaseResult.SKIPPED_BY_SEEK
     assert sync.snapshot()["reason"] == "forward_seek"
@@ -200,37 +183,19 @@ async def test_viewer_state_tracks_media_clock_and_can_rewind():
     assert sync.snapshot()["viewer_state"] == {"clock": "11:50"}
 
     fake.advance(1)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=base + 25, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, base + 25)
     fake.advance(1)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=base + 26, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, base + 26)
     fake.advance(1)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=base + 27, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, base + 27)
     assert sync.snapshot()["viewer_state"] == {"clock": "11:40"}
 
     fake.advance(1)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=base + 8, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, base + 8)
     fake.advance(1)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=base + 9, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, base + 9)
     fake.advance(1)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=base + 10, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, base + 10)
     assert sync.snapshot()["viewer_state"] == {"clock": "11:50"}
 
 
@@ -245,10 +210,7 @@ async def test_stalled_playing_clock_falls_back_after_shared_grace_window():
     frozen = media + 2.0
     for _ in range(int(sync.UNTRUSTED_GRACE_SECONDS) + 1):
         fake.advance(1)
-        await sync.record_sample(
-            service="hulu", player="chromium", playback_status="Playing",
-            media_timestamp=frozen, observed_at=_dt(fake.wall),
-        )
+        await _record_hulu(sync, fake, frozen)
 
     snap = sync.snapshot()
     assert snap["authoritative"] is False
@@ -264,10 +226,7 @@ async def test_new_event_discovered_inside_completed_forward_seek_is_dropped():
     await _trust_chrome_hulu(sync, fake, media)
 
     fake.advance(1)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=media + 25.0, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, media + 25.0)
 
     decision = sync.release_decision(_dt(media + 15.0))
     assert decision.defer is False
@@ -292,10 +251,7 @@ async def test_initial_chrome_confidence_window_holds_presentation_timeline():
     fake = FakeTime()
     sync = GameDayViewerSync(clock=fake.clock, monotonic=fake.monotonic)
     media = fake.wall - 30.0
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=media, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, media)
     snap = sync.snapshot()
     assert snap["authoritative"] is False
     assert snap["presentation_active"] is True
@@ -309,15 +265,9 @@ async def test_forward_seek_while_paused_is_recorded_and_drops_skipped_event():
     await _trust_chrome_hulu(sync, fake, media)
 
     fake.advance(1)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Paused",
-        media_timestamp=media + 2.0, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, media + 2.0, status="Paused")
     fake.advance(1)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Paused",
-        media_timestamp=media + 25.0, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, media + 25.0, status="Paused")
 
     snap = sync.snapshot()
     assert snap["reason"] == "forward_seek"
@@ -335,15 +285,9 @@ async def test_earlier_forward_seek_range_survives_later_backward_seek():
     await _trust_chrome_hulu(sync, fake, media)
 
     fake.advance(1)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=media + 25.0, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, media + 25.0)
     fake.advance(1)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=media + 10.0, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, media + 10.0)
 
     assert sync.snapshot()["last_seek_direction"] == "backward"
     decision = sync.release_decision(_dt(media + 15.0))
@@ -367,10 +311,7 @@ async def test_backward_seek_clears_published_viewer_frame_until_safe_state_rese
     ws.broadcast.reset_mock()
 
     fake.advance(1.0)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=base + 5.0, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, base + 5.0)
 
     snap = sync.snapshot()
     assert snap["reason"] == "backward_seek"
@@ -382,15 +323,9 @@ async def test_backward_seek_clears_published_viewer_frame_until_safe_state_rese
     )
 
     fake.advance(1.0)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=base + 6.0, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, base + 6.0)
     fake.advance(1.0)
-    await sync.record_sample(
-        service="hulu", player="chromium", playback_status="Playing",
-        media_timestamp=base + 7.0, observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, base + 7.0)
     assert sync.snapshot()["viewer_state"] == {"clock": "12:00"}
 
 
@@ -439,13 +374,7 @@ async def test_hulu_program_offset_applies_to_viewer_state_selection() -> None:
     assert sync.snapshot()["viewer_state"] is None
 
     fake.advance(1.0)
-    await sync.record_sample(
-        service="hulu",
-        player="chromium",
-        playback_status="Playing",
-        media_timestamp=provider_anchor + 29.0,
-        observed_at=_dt(fake.wall),
-    )
+    await _record_hulu(sync, fake, provider_anchor + 29.0)
     assert sync.snapshot()["viewer_state"] == {"clock": "score"}
 
 

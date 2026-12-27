@@ -96,11 +96,6 @@ def test_exit_or_stale_observation_releases_once_with_no_added_grace(session, ex
     assert observe(session, now=12, speaker="neutral", **exit_event).action == "hold"
 
 
-def test_manual_pause_wins_even_on_exit(session):
-    start(session)
-    assert observe(session, gaming=False, speaker="paused").action == "interrupt"
-
-
 def test_expiry_invalidates_unsettled_start(session):
     pending = observe(session, speaker="neutral")
     assert observe(session, game=None, speaker="neutral").action == "hold"

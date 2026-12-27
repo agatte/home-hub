@@ -9,10 +9,8 @@ The DB-backed tests patch each module's ``async_session`` to an in-memory
 SQLite engine with the real schema (same approach as test_event_logger.py).
 """
 
-from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
-import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 

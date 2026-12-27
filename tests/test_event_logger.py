@@ -5,7 +5,6 @@ The retry path is exercised by patching `async_session` so the first call
 fails with a transient `OperationalError` and the second call succeeds. We
 then drive the drain function manually instead of waiting 30s.
 """
-import asyncio
 import logging
 from contextlib import asynccontextmanager
 from unittest.mock import MagicMock, patch
@@ -55,10 +54,7 @@ def _failing_then_succeeding_session(fail_times: int):
             raise OperationalError("stmt", {}, Exception("locked"))
         s = _FakeSession()
         state["sessions"].append(s)
-        try:
-            yield s
-        finally:
-            pass
+        yield s
 
     return cm, state
 
@@ -90,7 +86,7 @@ async def test_transient_error_enqueues_then_drain_succeeds():
 
 @pytest.mark.asyncio
 async def test_persistent_error_drops_after_max_attempts():
-    """3 failed attempts → entry drops out, drop_count increments."""
+    """A transient failure gets three retries before its first drop."""
     cm, _state = _failing_then_succeeding_session(fail_times=999)
     el = EventLogger()
 
@@ -99,14 +95,14 @@ async def test_persistent_error_drops_after_max_attempts():
         # Initial enqueue (attempts=1) — no drop yet.
         assert el.get_drop_counts()["mode"] == 0
 
-        # Drain twice more: attempts 2, 3 → still queued / dropped after 3.
-        await el._drain_once()  # attempt 2 — requeue at attempts=3? actually 3
-        # First drain: attempts is 1 → fails → requeue at 2.
-        await el._drain_once()  # attempt 3 — fails → requeue at 4 > MAX, drops
-        await el._drain_once()  # nothing to do (or final drop)
+        for _ in range(2):
+            await el._drain_once()
+            assert el.get_queue_depth() == 1
+            assert el.get_drop_counts()["mode"] == 0
 
+        await el._drain_once()
         assert el.get_queue_depth() == 0
-        assert el.get_drop_counts()["mode"] >= 1
+        assert el.get_drop_counts()["mode"] == 1
 
 
 @pytest.mark.asyncio
@@ -156,15 +152,16 @@ async def test_warn_threshold_logged(caplog):
         with caplog.at_level(logging.WARNING, logger="home_hub.events"):
             # Force overflow drops so the drop counter reaches the threshold
             # without depending on retry-loop scheduling.
-            for _ in range(RETRY_QUEUE_MAXLEN + threshold):
+            for _ in range(RETRY_QUEUE_MAXLEN + threshold - 1):
                 await el.log_mode_change(mode="m", previous_mode=None, source="t")
+            assert el.get_drop_counts()["mode"] == threshold - 1
+            assert not any("drops" in rec.message for rec in caplog.records)
+            await el.log_mode_change(mode="m", previous_mode=None, source="t")
 
-    assert el.get_drop_counts()["mode"] >= threshold
-    warn_messages = [
-        rec.message for rec in caplog.records
-        if rec.levelno >= logging.WARNING and "drops" in rec.message
-    ]
-    assert any(f"{threshold} drops" in m or "drops" in m for m in warn_messages)
+    assert el.get_drop_counts()["mode"] == threshold
+    warnings = [rec.message for rec in caplog.records if rec.levelno == logging.WARNING and "drops" in rec.message]
+    assert len(warnings) == 1
+    assert warnings[0].startswith(f"event_logger mode: {threshold} drops ")
 
 
 @pytest.mark.asyncio

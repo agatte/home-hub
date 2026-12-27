@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import unittest
-from dataclasses import dataclass
 
 from scripts.apple_music_local_handoff_rehearsal import (
     ArtistHandoffRehearsal, SAFE_CANCEL, SAFE_COMPLETE, SAFE_ERROR, main,
@@ -195,9 +194,6 @@ class RehearsalTests(unittest.TestCase):
             self.assertNotIn(bad,source)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 # Dialogs can temporarily hand control to other UI callbacks. Never accept
 # consent against a review state changed while the modal was visible.
 class ConcurrentReviewChangeTests(unittest.TestCase):
@@ -228,3 +224,7 @@ class ConcurrentReviewChangeTests(unittest.TestCase):
         w.confirm = change
         self.assertFalse(ArtistHandoffRehearsal(w).review_selected())
         self.assertEqual(w.count.text, SAFE_ERROR)
+
+
+if __name__ == "__main__":
+    unittest.main()
