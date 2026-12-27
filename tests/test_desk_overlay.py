@@ -129,21 +129,39 @@ def test_second_launch_signals_only_existing_instance(monkeypatch):
     assert not overlay.stop_if_running()
 
 
-@pytest.fixture(scope="module")
-def sign_in_root():
-    tk = pytest.importorskip("tkinter")
-    root = tk.Tk()
-    root.withdraw()
-    try:
-        yield root
-    finally:
-        root.destroy()
+def _run_hidden_check(case):
+    # Tk binds native windows to its thread. A short-lived interpreter lets
+    # Windows release that desktop even if initialization or an assertion fails.
+    import subprocess
+    from pathlib import Path
+
+    pytest.importorskip("tkinter")
+    subprocess.run(
+        # Ignore PYTHONOPTIMIZE so child assertions cannot silently disappear.
+        [sys.executable, "-E", "-B", "-m", "tests.test_desk_overlay", case],
+        cwd=Path(__file__).resolve().parents[1], creationflags=subprocess.CREATE_NO_WINDOW,
+        check=True, timeout=20,
+    )
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="requires a Windows Tk window held hidden")
-def test_window_bounds_and_styles_are_applied_before_mapping(sign_in_root):
-    tk = pytest.importorskip("tkinter")
-    user = overlay._user_api()
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows Tk")
+def test_window_bounds_and_styles_are_applied_before_mapping():
+    _run_hidden_check("bounds")
+
+
+def _check_window(sign_in_root, tk, user):
+    # Tk 8.6.15 activates its first window, even when withdrawn. Real sign-in
+    # precedes the overlay. Give the test a known active window and keyboard target.
+    reference = tk.Toplevel(sign_in_root)
+    reference.update()
+    reference_hwnd = int(reference.wm_frame(), 0)
+    activate = overlay._bind(user, "SetActiveWindow", wintypes.HWND, wintypes.HWND)
+    active = overlay._bind(user, "GetActiveWindow", wintypes.HWND)
+    focus = overlay._bind(user, "GetFocus", wintypes.HWND)
+    activate(reference_hwnd)
+    reference.update()
+    focused = focus()
+    assert active() == reference_hwnd and focused
     get_rect = overlay._bind(user, "GetWindowRect", wintypes.BOOL,
                              wintypes.HWND, ctypes.POINTER(wintypes.RECT))
     foreground = overlay._bind(user, "GetForegroundWindow", wintypes.HWND)
@@ -172,6 +190,8 @@ def test_window_bounds_and_styles_are_applied_before_mapping(sign_in_root):
             assert not window_enabled(hwnd)
             assert not window_visible(hwnd)
             assert foreground() == before
+            assert active() == reference_hwnd
+            assert focus() == focused
             rect = wintypes.RECT()
             assert get_rect(hwnd, ctypes.byref(rect))
             assert (rect.left, rect.top, rect.right, rect.bottom) == (16, 16, 392, 276)
@@ -182,10 +202,13 @@ def test_window_bounds_and_styles_are_applied_before_mapping(sign_in_root):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires Windows Tk")
-def test_timeout_closes_hidden_overlay_even_while_callback_is_pending(monkeypatch, sign_in_root):
+def test_timeout_closes_hidden_overlay_even_while_callback_is_pending():
+    _run_hidden_check("timeout")
+
+
+def _check_timeout(sign_in_root, tk, monkeypatch):
     from threading import Event
 
-    tk = pytest.importorskip("tkinter")
     real_tk = tk.Toplevel
     began, release, finished = Event(), Event(), Event()
 
@@ -209,3 +232,42 @@ def test_timeout_closes_hidden_overlay_even_while_callback_is_pending(monkeypatc
     finally:
         release.set()
     assert finished.wait(1)
+
+
+def _run_on_private_desktop(case):
+    import tkinter as tk
+
+    user = overlay._user_api()
+    create = overlay._bind(user, "CreateDesktopW", wintypes.HANDLE, wintypes.LPCWSTR,
+                           wintypes.LPCWSTR, wintypes.LPVOID, wintypes.DWORD,
+                           wintypes.DWORD, wintypes.LPVOID)
+    attach = overlay._bind(user, "SetThreadDesktop", wintypes.BOOL, wintypes.HANDLE)
+    info = overlay._bind(user, "GetUserObjectInformationW", wintypes.BOOL, wintypes.HANDLE,
+                         ctypes.c_int, wintypes.LPVOID, wintypes.DWORD, wintypes.LPDWORD)
+    # Read objects, create windows and write objects. No desktop switch access.
+    access = 0x0001 | 0x0002 | 0x0080
+    desktop = overlay._checked(create(f"HomeHubTest-{uuid4()}", None, None, 0, access, None))
+    overlay._checked(attach(desktop))
+    receives_input = wintypes.BOOL()
+    uoi_io = 6
+    overlay._checked(info(desktop, uoi_io, ctypes.byref(receives_input),
+                          ctypes.sizeof(receives_input), None))
+    if receives_input.value:
+        raise RuntimeError("Refusing to run the overlay check on the input desktop")
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        if case == "bounds":
+            _check_window(root, tk, user)
+        elif case == "timeout":
+            with pytest.MonkeyPatch.context() as patch:
+                _check_timeout(root, tk, patch)
+        else:
+            raise ValueError(case)
+    finally:
+        root.destroy()
+
+
+if __name__ == "__main__":
+    _run_on_private_desktop(sys.argv[1])
