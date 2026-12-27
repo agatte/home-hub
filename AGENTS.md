@@ -64,6 +64,12 @@ their subject is actually involved.
   shell, including cancellation, error handling and safe resume. Fix failures
   before handoff. Give one tested entry per necessary trust boundary and a
   short result. Keep secrets, private receipts and raw logs out of chat.
+- For regression checks and handoffs, use the
+  [review skill](.agents/skills/regression-review/SKILL.md). For a saved
+  report or database discrepancy, start with
+  [diagnosis](.agents/skills/homehub-diagnose/SKILL.md). Use the
+  [Windows skill](.agents/skills/windows-shell/SKILL.md) for shell or
+  export problems.
 
 ## Durable knowledge workflow
 
@@ -93,6 +99,9 @@ results and avoid duplicate investigations. Reassess as scope changes without
 asking the owner to classify tasks. Six helpers is the owner's requested
 ceiling per session. Honor lower runtime limits. Do not create or message
 separate chats without explicit permission.
+
+Before a heavy local job, [check what else is running](docs/KNOWLEDGE_WORKFLOW.md#keeping-an-investigation-within-the-available-compute)
+on the same machine. Stagger work when CPU or memory is tight.
 
 For major visual redesigns, let designers explore three or four genuinely
 different directions within the product and safety constraints. Share rough
@@ -151,9 +160,11 @@ and denied reviews.
 
 Test changed behavior on disposable data. Broaden coverage when shared
 behavior or a failure warrants it. Verify the usable outcome on the intended
-surface when authorized. Distinguish a passing test, integrated source,
-deployment and observed use. Tell the owner what works, what remains and
-any decision that actually blocks it.
+surface when authorized. Reopen the delivered version and compare its
+inputs with the latest relevant source. Check links from the recipient's
+workspace and preserve the original failure evidence. Distinguish a passing
+test, integrated source, deployment and observed use. Tell the owner what
+works, what remains and any decision that actually blocks it.
 
 
 ## Publishing and live-system boundaries

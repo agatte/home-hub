@@ -10,9 +10,7 @@ Covers:
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
-import pytest
+from datetime import datetime
 
 from backend.services.ml.health_mixin import (
     DEFAULT_FAILURE_THRESHOLD,

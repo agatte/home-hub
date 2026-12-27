@@ -97,6 +97,12 @@ async def test_failed_step_stops_future_steps(engine, morning, failure):
     assert engine._hue.set_light.await_count == 2
 
 
+async def _loop_checkpoint():
+    checkpoint = asyncio.Event()
+    asyncio.get_running_loop().call_soon(checkpoint.set)
+    await checkpoint.wait()
+
+
 @pytest.mark.parametrize("authority", AUTHORITIES)
 async def test_final_step_rechecks_after_boundary(engine, morning, monkeypatch, authority):
     reached = asyncio.Event()
@@ -115,9 +121,7 @@ async def test_final_step_rechecks_after_boundary(engine, morning, monkeypatch, 
     await reached.wait()
     async with engine._transition_boundary.serialized():
         resume.set()
-        checkpoint = asyncio.Event()
-        asyncio.get_running_loop().call_soon(checkpoint.set)
-        await checkpoint.wait()
+        await _loop_checkpoint()
         assert engine._hue.set_light.await_count == 15
         assert not task.done()
         block(engine, authority)
@@ -150,9 +154,7 @@ async def test_overlap_and_cancellation_restart(engine, morning, monkeypatch, lo
         blocker = asyncio.create_task(hold_boundary())
         await entered.wait()
         task = asyncio.create_task(morning.sunrise_ramp())
-        checkpoint = asyncio.Event()
-        asyncio.get_running_loop().call_soon(checkpoint.set)
-        await checkpoint.wait()
+        await _loop_checkpoint()
         assert await asyncio.wait_for(morning.sunrise_ramp(), 0.5) is False
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -168,7 +170,7 @@ async def test_overlap_and_cancellation_restart(engine, morning, monkeypatch, lo
             # #323 retains the final Hue fence until an acknowledged local
             # mutation actually settles; cancellation must not release the
             # boundary while the fake bridge write is still in flight.
-            await asyncio.sleep(0)
+            await _loop_checkpoint()
             assert not task.done()
             assert engine._transition_boundary._lock.locked()
             wait.set()

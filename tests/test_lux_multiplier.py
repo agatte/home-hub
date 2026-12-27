@@ -89,22 +89,10 @@ class TestLuxToMultiplierWithBaseline:
     the raw anchors, preserving original behavior for legacy callers.
     """
 
-    def test_default_baseline_preserves_original_curve(self):
-        # Without a baseline kwarg, default baseline=90 anchors line up with
-        # the raw curve values.
-        assert lux_to_multiplier(20.0) == pytest.approx(1.30)
-        assert lux_to_multiplier(40.0) == pytest.approx(1.20)
-        assert lux_to_multiplier(90.0) == pytest.approx(1.00)
-        assert lux_to_multiplier(180.0) == pytest.approx(0.85)
-
     def test_baseline_90_matches_default(self):
         # Explicit baseline=90 produces the same numbers as the default arg.
         for lux in (0.0, 40.0, 65.0, 90.0, 120.0, 180.0, 255.0):
             assert lux_to_multiplier(lux, 90.0) == pytest.approx(lux_to_multiplier(lux))
-
-    def test_baseline_141_lux_at_baseline_is_neutral(self):
-        # The core Anthony-room case: calibrated at 141 → 141 should be 1.00×.
-        assert lux_to_multiplier(141.0, 141.0) == pytest.approx(1.00)
 
     def test_baseline_141_lux_below_baseline_lifts(self):
         # Effective lux = 91 - 141 + 90 = 40 → 1.20 lift.
@@ -150,7 +138,8 @@ class TestLuxToMultiplierWithBaseline:
 # _apply_lux_multiplier — engine method
 # ---------------------------------------------------------------------------
 
-def _make_engine(mock_hue, mock_hue_v2, mock_ws) -> AutomationEngine:
+@pytest.fixture
+def engine(mock_hue, mock_hue_v2, mock_ws) -> AutomationEngine:
     return AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
 
 
@@ -178,10 +167,6 @@ def _fake_camera(ema_lux: float | None, *, age_seconds: float = 0.0,
 
 class TestApplyLuxMultiplierGuards:
     """Every guard path returns the state unchanged."""
-
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return _make_engine(mock_hue, mock_hue_v2, mock_ws)
 
     def test_mode_not_in_lux_modes_returns_unchanged(self, engine):
         # Only relax is in LUX_MODES now (2026-05-30, room-correct scope).
@@ -239,10 +224,6 @@ class TestApplyLuxMultiplierGuards:
 class TestApplyLuxMultiplierArithmetic:
     """The multiplier produces correct per-light brightness values."""
 
-    @pytest.fixture
-    def engine(self, mock_hue, mock_hue_v2, mock_ws):
-        return _make_engine(mock_hue, mock_hue_v2, mock_ws)
-
     def test_relax_at_bright_dims_bri(self, engine):
         engine.set_camera_service(_fake_camera(180.0))
         state = {"1": {"on": True, "bri": 200, "ct": 250}}
@@ -260,7 +241,7 @@ class TestApplyLuxMultiplierArithmetic:
         assert result["1"]["bri"] == 180
 
     def test_kitchen_pair_preserved_in_relax(self, engine):
-        engine.set_camera_service(_fake_camera(135.0))
+        engine.set_camera_service(_fake_camera(180.0))
         state = {
             "1": {"on": True, "bri": 200, "ct": 233},
             "2": {"on": True, "bri": 254, "ct": 200},
@@ -269,7 +250,7 @@ class TestApplyLuxMultiplierArithmetic:
         }
         result = engine._apply_lux_multiplier(state, "relax")
         # Kitchen pair (L3/L4) must scale together
-        assert result["3"]["bri"] == result["4"]["bri"]
+        assert result["3"]["bri"] == result["4"]["bri"] == 144
 
     def test_relax_night_low_bri_clamps_to_min_1(self, engine):
         engine.set_camera_service(_fake_camera(180.0))  # multiplier 0.85
@@ -289,16 +270,19 @@ class TestApplyLuxMultiplierArithmetic:
         state = {
             "1": {"on": True, "bri": 200},
             "2": {"on": False},
+            "3": {"on": False, "bri": 100},
         }
         result = engine._apply_lux_multiplier(state, "relax")
         assert result["2"] == {"on": False}  # no bri added
+        assert result["3"] == {"on": False, "bri": 100}
+        assert result["1"]["bri"] == 240
 
     def test_bri_clamp_upper_bound(self, engine):
         engine.set_camera_service(_fake_camera(40.0))  # multiplier 1.20
-        state = {"2": {"on": True, "bri": 254}}
+        state = {"1": {"on": True, "bri": 240}, "3": {"on": True, "bri": 100}}
         result = engine._apply_lux_multiplier(state, "relax")
-        # 254 * 1.20 = 304.8 -> clamped to 254
-        assert result["2"]["bri"] == 254
+        assert result["1"]["bri"] == 254
+        assert result["3"]["bri"] == 120
 
     def test_hysteresis_avoids_tiny_changes(self, engine):
         # Warm up the hysteresis tracker
@@ -319,8 +303,6 @@ class TestApplyLuxMultiplierArithmetic:
         # modes the living-room camera can't see; cooking/social keep their
         # explicit palettes. See the LUX_MODES note in light_state_calculator.
         assert LUX_MODES == frozenset({"relax"})
-        for excluded in ("working", "gaming", "watching", "cooking", "social"):
-            assert excluded not in LUX_MODES
 
     def test_baseline_makes_calibrated_room_neutral(self, engine):
         # User's room calibrates at lux=141. At lux=141 the multiplier must

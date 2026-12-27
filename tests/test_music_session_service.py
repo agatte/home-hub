@@ -29,19 +29,6 @@ class Planner:
                                      (song("11"), song("12")))
 
 
-class Runtime:
-    def __init__(self):
-        self.reason = None
-        self.volume = 15
-        self._lifecycle_state = lambda: {}
-
-    def _policy_reason(self):
-        return self.reason
-
-    async def _runtime_preflight(self, **kwargs):
-        return {"reason": self.reason, "volume_used": self.volume}
-
-
 async def fixture(monkeypatch):
     async def load(key):
         return {}
@@ -53,7 +40,7 @@ async def fixture(monkeypatch):
     state = SimpleNamespace(
         audio_ownership=authority,
         music_mapper=SimpleNamespace(_manual_music_block_revision=0),
-        music_assisted_playback=Runtime(),
+        music_assisted_playback=SimpleNamespace(_lifecycle_state=lambda: {}),
         automation=SimpleNamespace(current_mode="general", house_state="home", _get_time_period=lambda: "night"),
         away_manager=SimpleNamespace(away=False),
         tts=SimpleNamespace(is_speaking=False),
@@ -346,19 +333,6 @@ async def test_stale_start_validation_waiting_for_writer_lock_abstains(monkeypat
     receipt = await start(service, ticket(service))
     assert receipt.status == "suppressed"
     assert not writes
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["artist_mix", "favorite"])
-@pytest.mark.usefixtures("fast_simulated_sonos_poll")
-async def test_explicit_selection_starts_verified_stopped_source_once(kind):
-    from tests.test_music_stopped_source_integration import make_session
-    _, device, _, play = await make_session(kind)
-    assert (await play()).status == "started"
-    writes = list(device.writes)
-    assert writes.count("Play") == 1
-    assert (await play()).status == "suppressed"
-    assert device.writes == writes
 
 
 @pytest.mark.asyncio

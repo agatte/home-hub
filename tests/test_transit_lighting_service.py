@@ -22,7 +22,6 @@ from backend.services.transit_lighting_service import (
     PRESENT_CLEAR_SECONDS,
     REFIRE_COOLDOWN_SECONDS,
     STATIONARY_ZONES,
-    TRIGGER_MODES,
     TransitLightingService,
 )
 
@@ -146,7 +145,6 @@ async def _drive_absent_window(svc):
     await svc._check()
     # Backdate the timer past the trigger window so the next tick fires.
     if svc._camera_absent_since is not None:
-        from datetime import timedelta
         svc._camera_absent_since -= timedelta(seconds=ABSENT_TRIGGER_SECONDS + 1)
     await svc._check()
 
@@ -181,20 +179,8 @@ class TestActivateGuards:
         assert svc._active is False
         assert svc._presence_armed is False
 
-    async def test_activates_when_camera_absent_and_eligible_mode(
-        self, monkeypatch,
-    ):
-        # Pin to mid-day so the productive-evening kitchen-cede (working in
-        # evening/late_night → L3/L4 yielded to DeskExitKitchen, shipped
-        # 88725d8 on 2026-05-18) doesn't reduce the payload to L1-only.
-        # The non-ceding window is the legitimate "transit owns all three"
-        # path this test asserts. Productive-evening cede has its own test
-        # in TestNavigationStates.
-        monkeypatch.setattr(
-            "backend.services.transit_lighting_service.datetime",
-            _FrozenDatetime(2026, 4, 26, 10, 0),
-        )
-        svc, auto, _ = _make_service(mode="working")
+    async def test_activates_when_camera_absent_and_eligible_mode(self):
+        svc, auto, _ = _make_service(mode="working", cam_zone=None)
         await _drive_absent_window(svc)
         assert svc.active is True
         assert len(auto.transit_calls) == 1
@@ -278,7 +264,6 @@ class TestStationaryZoneGate:
         # fires transit. Mirrors the bed-exit weak-face bypass: after
         # BED_EXIT_ABSENT_FRAMES polls without strong presence, the
         # STATIONARY_ZONES gate steps aside.
-        from datetime import timedelta
         from backend.services.transit_lighting_service import (
             BED_EXIT_ABSENT_FRAMES,
         )
@@ -304,13 +289,6 @@ class TestStationaryZoneGate:
         await svc._check()
         assert svc.active is True
         assert len(auto.transit_calls) == 1
-
-    async def test_activates_when_zone_is_unknown(self):
-        # Stub cameras (older tests) and pre-commit windows return None for
-        # zone — fall through to the existing absent-dwell logic.
-        svc, auto, cam = _make_service(mode="working", cam_zone=None)
-        await _drive_absent_window(svc)
-        assert svc.active is True
 
     async def test_deactivates_when_zone_flips_to_bed_mid_transit(self):
         # Transit fired while zone was uncommitted (mid-walk); he then sat
@@ -370,7 +348,6 @@ class TestStationaryZoneGate:
         # present and ticks up — after BED_EXIT_ABSENT_FRAMES polls the
         # STATIONARY_ZONES gate bypasses, the absent-dwell timer accumulates
         # for ABSENT_TRIGGER_SECONDS, then transit fires.
-        from datetime import timedelta
         from backend.services.transit_lighting_service import (
             BED_EXIT_ABSENT_FRAMES,
         )
@@ -620,7 +597,6 @@ class TestFlapSuppression:
     """
 
     async def test_single_frame_present_does_not_reset_absent_timer(self):
-        from datetime import timedelta
         svc, auto, cam = _make_service(
             mode="working", cam_detection="absent",
         )
@@ -649,7 +625,6 @@ class TestFlapSuppression:
         assert svc.active is True
 
     async def test_sustained_present_does_reset_absent_timer(self):
-        from datetime import timedelta
         svc, auto, cam = _make_service(
             mode="working", cam_detection="absent",
         )
@@ -671,20 +646,6 @@ class TestFlapSuppression:
         assert svc._camera_absent_since is None
         assert svc._presence_during_absent_since is None
 
-    async def test_presence_tracker_clears_on_each_absent_frame(self):
-        svc, _, cam = _make_service(mode="working", cam_detection="absent")
-        await _arm_presence(svc)
-        await svc._check()  # timer starts
-
-        # Flap to present, then back. The tracker should reset cleanly.
-        cam.last_detection = "present"
-        await svc._check()
-        assert svc._presence_during_absent_since is not None
-
-        cam.last_detection = "absent"
-        await svc._check()
-        assert svc._presence_during_absent_since is None  # cleared
-
 
 class TestDeactivateGuards:
     """The deactivate path: once active, what tears it down?"""
@@ -702,7 +663,6 @@ class TestDeactivateGuards:
         assert len(auto.clear_calls) == 1
 
     async def test_deactivates_when_camera_returns_for_2s(self):
-        from datetime import timedelta
         svc, auto, cam = _make_service(mode="working")
         await _drive_absent_window(svc)
         assert svc.active is True
@@ -717,7 +677,6 @@ class TestDeactivateGuards:
         assert svc.active is False
 
     async def test_deactivates_on_hard_timeout(self):
-        from datetime import timedelta
         svc, auto, _ = _make_service(mode="working")
         await _drive_absent_window(svc)
         assert svc.active is True
@@ -832,13 +791,6 @@ class TestRefireCooldown:
         await svc._deactivate("test")
         assert svc._last_deactivated_at is not None
 
-    async def test_first_activation_is_not_blocked(self):
-        # Cooldown unset on a fresh service → first fire is unaffected.
-        svc, auto, _ = _make_service(mode="working")
-        await _drive_absent_window(svc)
-        assert svc.active is True
-        assert len(auto.transit_calls) == 1
-
     async def test_cooldown_blocks_immediate_refire(self):
         svc, auto, cam = _make_service(mode="working")
         await _drive_absent_window(svc)
@@ -856,7 +808,6 @@ class TestRefireCooldown:
         assert len(auto.transit_calls) == 1  # no second fire
 
     async def test_continuous_absence_stays_latched_after_cooldown(self):
-        from datetime import timedelta
         svc, auto, cam = _make_service(mode="working")
         await _drive_absent_window(svc)
         await svc._deactivate("test")
@@ -870,7 +821,6 @@ class TestRefireCooldown:
         assert len(auto.transit_calls) == 1
 
     async def test_fresh_presence_rearms_after_cooldown(self):
-        from datetime import timedelta
         svc, auto, cam = _make_service(mode="working")
         await _drive_absent_window(svc)
         await svc._deactivate("test")

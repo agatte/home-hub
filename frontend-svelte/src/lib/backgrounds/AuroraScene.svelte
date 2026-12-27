@@ -161,10 +161,7 @@
   }
 
   onMount(() => {
-    const info = initSceneCanvas(canvas)
-    ctx = info.ctx; w = info.w; h = info.h
-    stars = createStars(120, w, h * 0.55)
-    generateTreeline()
+    handleResize()
     stopLoop = createAnimationLoop(drawFrame)
     window.addEventListener('resize', handleResize)
   })

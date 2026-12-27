@@ -7772,6 +7772,29 @@ class AutomationEngine:
         else:
             self.supersede_screen_sync_lights(set(map(str, light_ids)))
 
+    async def apply_wake_lights(
+        self, schedule_current: Callable[[], bool] | None,
+    ) -> LightApplyResult:
+        """Manual Test bypasses the schedule, but still respects DND and lighting ownership."""
+        owner = (self._mode_transition_revision, self.effective_mode)
+
+        def current() -> bool:
+            return not self.is_dnd_active() and (schedule_current is None or schedule_current())
+
+        async with self._transition_boundary.serialized():
+            if not current() or owner != (self._mode_transition_revision, self.effective_mode):
+                return LightApplyResult(skipped=set(ALL_LIGHT_IDS))
+
+            # A schedule edit can also arrive after delegation, while the
+            # bridge worker is waiting. Reuse the standard per-light checks.
+            epoch_token = mode_apply_epoch.set(owner)
+            physical_token = mode_physical_validator.set(current)
+            try:
+                return await self._apply_state(_morning_ramp(minute_in_window=0))
+            finally:
+                mode_physical_validator.reset(physical_token)
+                mode_apply_epoch.reset(epoch_token)
+
     async def apply_sunrise_light_step(
         self, light_id: str, state: dict[str, Any],
         transitiontime: int | None = None,

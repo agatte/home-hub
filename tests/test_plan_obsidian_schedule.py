@@ -111,7 +111,6 @@ def test_direct_execution_disables_cache_and_imports_no_writer(monkeypatch):
     monkeypatch.setattr(sys, "argv", [str(path), *arguments()])
     monkeypatch.setattr(sys, "dont_write_bytecode", False)
     imported = []
-    import builtins
     real_import = builtins.__import__
 
     def checked_import(name, *args, **kwargs):

@@ -1154,29 +1154,26 @@ class TestScanForSuggestions:
         assert len(suggestions) == 1
         assert suggestions[0]["zone_at_time"] == "desk"
 
-    async def test_high_variance_rejected(self, learner, ml_db):
+    @pytest.mark.parametrize(("values", "learned", "reason"), [
+        ((50, 95, 250, 94, 99), False, "per_light_too_noisy"),
+        ((210, 215, 208, 212, 211), True, "per_light_already_learned"),
+    ])
+    async def test_per_light_rejection_after_evidence_gates(
+        self, learner, ml_db, values, learned, reason,
+    ):
+        if learned:
+            learner._preferences = {
+                "working:day:thunderstorm": {"1": {"bri": 211}},
+            }
         async with ml_db() as session:
-            # 50, 100, 250 — (250-50)/133 = 1.5 way above 0.20 threshold.
-            for v in (50, 100, 250):
+            for days_ago, value in enumerate(values, start=1):
                 session.add(self._recent_adjustment(
-                    bri_after=v, weather_class="rain",
+                    bri_after=value, weather_class="thunderstorm", days_ago=days_ago,
                 ))
             await session.commit()
-        assert await learner.scan_for_suggestions() == []
 
-    async def test_already_learned_bucket_dedupes(self, learner, ml_db):
-        # Pre-seed a learned pref for the bucket the scanner would otherwise
-        # surface — scanner must skip it.
-        learner._preferences = {
-            "working:day:thunderstorm": {"1": {"bri": 211}},
-        }
-        async with ml_db() as session:
-            for v in (210, 215, 208):
-                session.add(self._recent_adjustment(
-                    bri_after=v, weather_class="thunderstorm",
-                ))
-            await session.commit()
         assert await learner.scan_for_suggestions() == []
+        assert learner.get_last_suggestion_scan_status()["rejection_counts"][reason] == 1
 
 
 class TestComputeEma:

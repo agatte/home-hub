@@ -38,17 +38,15 @@ def _iso_at(mono_ns: int) -> str:
 
 
 def _backend_event(
-    parts: dict,
     kind: str,
     mono_ns: int,
     *,
     sequence: int = 10,
-    event_id: str | None = None,
 ) -> dict:
     raw = copy.deepcopy(_base_parts()["inputs"][1])
     stamp = _iso_at(mono_ns)
     raw.update(
-        event_id=event_id or f"{kind}-{sequence}",
+        event_id=f"{kind}-{sequence}",
         kind=kind,
         source_id="backend",
         source_session_id="synthetic-backend-session",
@@ -99,7 +97,30 @@ def _make_absent_ready(parts: dict, *, result_policy=None) -> None:
     transit["camera_absent_since"] = "2026-09-22T11:59:45Z"
     if result_policy is not None:
         parts["initial"]["adapter"]["value"]["result_policy"] = result_policy
-    parts["inputs"] = [_backend_event(parts, "transit_tick", 1_000_000_000)]
+    parts["inputs"] = [_backend_event("transit_tick", 1_000_000_000)]
+
+
+def _make_overdue_transit(parts):
+    _make_absent_ready(parts)
+    transit = parts["initial"]["transit"]["value"]
+    transit.update(
+        active=True,
+        transit_start="2026-09-22T11:49:00Z",
+        owned_lights=["1"],
+        camera_absent_since=None,
+    )
+    state = parts["initial"]["engine_state"]["value"]
+    state["transit_light_overrides"] = {"1": "2026-09-22T12:10:00Z"}
+    state["transit_light_targets"] = {"1": {"on": True, "bri": 120, "ct": 360}}
+    state["last_applied_per_light"] = {"1": {"on": True, "bri": 120, "ct": 360}}
+
+
+def _make_stale_expiry(parts):
+    engine = parts["initial"]["engine"]["value"]
+    engine["override_time"] = "2026-09-22T07:00:00Z"
+    engine["idle_entered_at"] = "2026-09-22T11:30:00Z"
+    engine["last_mode_source_report_at"] = {"synthetic": "2026-09-22T07:00:00Z"}
+    parts["inputs"] = [_backend_event("engine_tick", 1_000_000_000)]
 
 
 @pytest.mark.asyncio
@@ -121,6 +142,7 @@ async def test_transit_success_and_failure_preserve_acknowledgement_semantics(tm
     assert failed.transit._owned_lights == {"1", "3", "4"}
     assert failed.state.transit_light_overrides == {}
     assert failed.state.last_applied_per_light == {}
+    assert [request.light_id for request in failed.sink.requests] == ["1", "3", "4"]
     assert all(request.result is False for request in failed.sink.requests)
 
 
@@ -182,21 +204,7 @@ async def test_working_restoration_uses_applicator_protection_and_dedup(tmp_path
 
 @pytest.mark.asyncio
 async def test_transit_hard_timeout_releases_and_restores_working(tmp_path):
-    def scenario(parts):
-        _make_absent_ready(parts)
-        transit = parts["initial"]["transit"]["value"]
-        transit.update(
-            active=True,
-            transit_start="2026-09-22T11:49:00Z",
-            owned_lights=["1"],
-            camera_absent_since=None,
-        )
-        state = parts["initial"]["engine_state"]["value"]
-        state["transit_light_overrides"] = {"1": "2026-09-22T12:10:00Z"}
-        state["transit_light_targets"] = {"1": {"on": True, "bri": 120, "ct": 360}}
-        state["last_applied_per_light"] = {"1": {"on": True, "bri": 120, "ct": 360}}
-
-    root = _root(tmp_path, scenario)
+    root = _root(tmp_path, _make_overdue_transit)
     await root.run_until(1_000_000_000)
     assert root.transit.active is False
     assert "1" not in root.state.transit_light_overrides
@@ -213,8 +221,8 @@ async def test_engine_tick_expires_manual_pair_before_later_transit(tmp_path):
         state["manual_light_overrides"] = {"4": "2026-09-22T07:00:00Z"}
         state["manual_light_targets"] = {"4": {"on": True, "bri": 90}}
         parts["inputs"] = [
-            _backend_event(parts, "engine_tick", 500_000_000, sequence=10),
-            _backend_event(parts, "transit_tick", 1_000_000_000, sequence=11),
+            _backend_event("engine_tick", 500_000_000, sequence=10),
+            _backend_event("transit_tick", 1_000_000_000, sequence=11),
         ]
 
     root = _root(tmp_path, scenario)
@@ -234,7 +242,7 @@ async def test_engine_expiry_uses_mode_source_reports_and_mutates_checkpoint_sta
         state = parts["initial"]["engine_state"]["value"]
         state["manual_light_overrides"] = {"2": "2026-09-22T07:00:00Z"}
         state["manual_light_targets"] = {"2": {"on": True, "bri": 70}}
-        parts["inputs"] = [_backend_event(parts, "engine_tick", 1_000_000_000)]
+        parts["inputs"] = [_backend_event("engine_tick", 1_000_000_000)]
 
     fresh_root = _root(tmp_path / "fresh", fresh)
     await fresh_root.run_until(1_000_000_000)
@@ -245,14 +253,7 @@ async def test_engine_expiry_uses_mode_source_reports_and_mutates_checkpoint_sta
     assert "2" not in fresh_root.state.manual_light_overrides
     assert fresh_root.sink.requests  # release force-reapplied Working
 
-    def stale(parts):
-        engine = parts["initial"]["engine"]["value"]
-        engine["override_time"] = "2026-09-22T07:00:00Z"
-        engine["idle_entered_at"] = "2026-09-22T11:30:00Z"
-        engine["last_mode_source_report_at"] = {"synthetic": "2026-09-22T07:00:00Z"}
-        parts["inputs"] = [_backend_event(parts, "engine_tick", 1_000_000_000)]
-
-    stale_root = _root(tmp_path / "stale", stale)
+    stale_root = _root(tmp_path / "stale", _make_stale_expiry)
     await stale_root.run_until(1_000_000_000)
     assert stale_root.engine["manual_override"] is True
     assert stale_root.engine["override_expiry_deferred"] is True
@@ -267,7 +268,7 @@ def test_rejects_unavailable_profile_ambiguity_and_adapter_completion(tmp_path):
         _root(tmp_path / "desktop", stale_desktop)
 
     def adapter_completion(parts):
-        event = _backend_event(parts, "adapter_completion", 1_000_000_000)
+        event = _backend_event("adapter_completion", 1_000_000_000)
         parts["inputs"] = [event]
 
     with pytest.raises(UnsupportedNavigationReplay, match="adapter_completion"):

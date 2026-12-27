@@ -1,6 +1,8 @@
 // Quiet Atlas #157: backend weather receipts are NOT proof of NWS observation freshness.
 // Do not let cached provider data, failed reads, or connectivity changes appear authoritative.
 import { weatherIconCode } from './widgetTone.js'
+import { validTicket } from './readTicket.js'
+export { beginRead as beginWeatherRead } from './readTicket.js'
 
 export const WEATHER_REPORT_MAX_AGE_MS = 6 * 60 * 1000
 
@@ -46,20 +48,6 @@ export function weatherConnectionChanged(state, connected) {
 export function invalidateWeatherRead(state) {
   return { ...state, generation: state.generation + 1, pending: false, receivedAt: null,
     reported: null, failed: false }
-}
-
-/** @param {ReturnType<typeof newWeatherSnapshot>} state */
-export function beginWeatherRead(state) {
-  if (!state.connected || state.pending) return { state, ticket: null }
-  const requestId = state.requestId + 1
-  return { state: { ...state, requestId, pending: true, failed: false },
-    ticket: { generation: state.generation, requestId } }
-}
-
-/** @param {ReturnType<typeof newWeatherSnapshot>} state @param {{generation:number,requestId:number}|null} ticket */
-function validTicket(state, ticket) {
-  return !!(ticket && state.connected && state.pending && state.generation === ticket.generation &&
-    state.requestId === ticket.requestId)
 }
 
 /** @param {ReturnType<typeof newWeatherSnapshot>} state

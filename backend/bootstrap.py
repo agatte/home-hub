@@ -829,40 +829,19 @@ async def lifespan(app: FastAPI):
         google_maps_key=settings.GOOGLE_MAPS_API_KEY,
         home_address=settings.HOME_ADDRESS,
         work_address=settings.WORK_ADDRESS,
-        morning_volume=saved_config.get("volume", settings.MORNING_VOLUME),
     )
     app.state.morning_routine = morning
 
     # Scheduler
     scheduler = AsyncScheduler()
 
-    morning_hour = saved_config.get("hour", settings.MORNING_ROUTINE_HOUR)
-    morning_minute = saved_config.get("minute", settings.MORNING_ROUTINE_MINUTE)
-    morning_enabled = saved_config.get("enabled", True)
-
-    # Sunrise ramp — 30 minutes before morning routine
-    ramp_total = morning_hour * 60 + morning_minute - 30
-    if ramp_total < 0:
-        ramp_total += 1440  # Wrap past midnight
-    ramp_hour, ramp_minute = divmod(ramp_total, 60)
-
-    scheduler.add_task(ScheduledTask(
-        name="sunrise_ramp",
-        hour=ramp_hour,
-        minute=ramp_minute,
-        weekdays=[0, 1, 2, 3, 4],
-        callback=morning.sunrise_ramp,
-        enabled=morning_enabled,
-    ))
-
-    scheduler.add_task(ScheduledTask(
-        name="morning_routine",
-        hour=morning_hour,
-        minute=morning_minute,
-        weekdays=[0, 1, 2, 3, 4],  # Monday-Friday
-        callback=morning.execute,
-        enabled=morning_enabled,
-    ))
+    morning.configure_schedule(
+        scheduler,
+        hour=saved_config.get("hour", settings.MORNING_ROUTINE_HOUR),
+        minute=saved_config.get("minute", settings.MORNING_ROUTINE_MINUTE),
+        enabled=saved_config.get("enabled", True),
+        volume=saved_config.get("volume", settings.MORNING_VOLUME),
+    )
 
     # Nightly ML retrain at 4:00 AM
     scheduler.add_task(ScheduledTask(

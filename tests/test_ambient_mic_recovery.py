@@ -133,6 +133,33 @@ def test_classification_consumes_fresh_buffer_and_policy(monkeypatch):
     assert monitor._audio_sample_sequence == monitor._classified_sample_sequence == 0
 
 
+def test_classifier_receives_independent_rolling_pcm_windows():
+    monitor = module.AmbientMonitor()
+    monitor._classifier_enabled = True
+    monitor._classifier_gate = ClassifierGate(True)
+    windows = []
+    monitor._classifier = SimpleNamespace(classify=windows.append)
+    monitor._scene_state = object()
+    samples = np.arange(18 * module.CHUNK_SIZE, dtype=np.int16) - 9000
+    samples[-4:] = [-32768, -1, 0, 32767]
+    chunks = iter(samples.reshape(-1, module.CHUNK_SIZE))
+    monitor._stream = SimpleNamespace(read=lambda *a, **kw: next(chunks).tobytes())
+
+    ends = []
+    for end in range(module.CHUNK_SIZE, len(samples) + 1, module.CHUNK_SIZE):
+        monitor.check()
+        monitor.classify_scene()
+        monitor.classify_scene()  # No second inference on the same read.
+        if end >= module.YAMNET_SAMPLES:
+            ends.append(end)
+
+    assert len(windows) == len(ends)
+    for waveform, end in zip(windows, ends):
+        expected = samples[end - module.YAMNET_SAMPLES:end].astype(np.float32) / 32768.0
+        assert waveform.dtype == np.float32
+        np.testing.assert_array_equal(waveform, expected)
+
+
 def test_merge_ages_audio_without_changing_other_agents():
     report = {"classifier": {"audio": {"stream_state": "healthy", "sample_age_seconds": 1}},
               "agents": {"activity_detector": {"status": "running"}}}

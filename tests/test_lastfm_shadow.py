@@ -38,7 +38,10 @@ class SourceTests(unittest.TestCase):
         result = page([row(), row(), row(artist="other"), row(title="other"), row(live=True)])
         self.assertEqual(len(result.fingerprints), 3)
         self.assertNotIn(PRIVATE, repr(result))
-        self.assertNotEqual(result.fingerprints, page([row()], b"y" * 32).fingerprints)
+        one = page([row()]).fingerprints
+        self.assertEqual(len(one), 1)
+        self.assertEqual(one, page([row()]).fingerprints)
+        self.assertNotEqual(one, page([row()], b"y" * 32).fingerprints)
 
     def test_missing_labels_dates_and_future_abstain(self):
         missing = row()

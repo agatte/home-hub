@@ -9,7 +9,6 @@ import importlib.util
 from dataclasses import replace
 from datetime import date, datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 

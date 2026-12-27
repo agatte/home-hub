@@ -6,6 +6,7 @@ smoke test on `refresh_playoff_state` with a mocked save_setting callable.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import pytest
@@ -386,6 +387,42 @@ class TestComputeTeamForm:
         assert form["season_year"] == 2026
 
 
+@contextmanager
+def _standings_refresh(monkeypatch, standings):
+    import httpx
+
+    requests = []
+    captured = {}
+
+    class FakeResponse:
+        def __init__(self, payload): self.payload = payload
+        def raise_for_status(self): pass
+        def json(self): return self.payload
+
+    class FakeClient:
+        def __init__(self, *, timeout): self.timeout = timeout
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): return False
+
+        async def get(self, url, **kwargs):
+            requests.append((url, self.timeout))
+            if url == _STANDINGS_URL:
+                if isinstance(standings, httpx.HTTPError):
+                    raise standings
+                return FakeResponse(standings)
+            return FakeResponse({"events": [_final_game(colts_score=24, opp_score=10)]})
+
+    async def fake_save(key, value):
+        captured[key] = value
+
+    with monkeypatch.context() as patch:
+        patch.setattr(httpx, "AsyncClient", FakeClient)
+        yield fake_save, captured
+
+    # The refresh catches fetch errors, so verify the requests after it returns.
+    assert requests == [(_SCHEDULE_URL, 10.0), (_STANDINGS_URL, 10.0)]
+
+
 class TestRefreshPlayoffState:
 
     @pytest.mark.asyncio
@@ -400,17 +437,15 @@ class TestRefreshPlayoffState:
             def json(self): return self._p
 
         class _FakeClient:
-            init_kwargs: dict = {}
-            get_kwargs: dict = {}
+            init_kwargs: list[dict] = []
             get_calls: list[tuple[str, dict]] = []
 
             def __init__(self, *args, **kwargs):
-                self.__class__.init_kwargs = kwargs
+                self.__class__.init_kwargs.append(kwargs)
                 self._schedule_payload = {"events": [_final_game(colts_score=24, opp_score=10)]}
             async def __aenter__(self): return self
             async def __aexit__(self, *a): return False
             async def get(self, url, **kwargs):
-                self.__class__.get_kwargs = kwargs
                 self.__class__.get_calls.append((url, kwargs))
                 if url == _STANDINGS_URL:
                     return _FakeResponse(_standings_payload_colts_lead_1_0())
@@ -432,7 +467,11 @@ class TestRefreshPlayoffState:
         assert captured[TEAM_FORM_KEY]["season_year"] == 2026
         assert captured[TEAM_FORM_KEY]["season_record"] == [1, 0, 0]
         assert result["record"] == [1, 0, 0]
-        assert "headers" not in _FakeClient.init_kwargs
+        assert _SCHEDULE_URL == (
+            "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/11/schedule"
+        )
+        assert all("headers" not in kwargs for kwargs in _FakeClient.init_kwargs)
+        assert [kwargs["timeout"] for kwargs in _FakeClient.init_kwargs] == [10.0, 10.0]
         assert _FakeClient.get_calls == [
             (_SCHEDULE_URL, {"params": {"season": 2026, "seasontype": 2}}),
             (
@@ -449,31 +488,9 @@ class TestRefreshPlayoffState:
 
     @pytest.mark.asyncio
     async def test_mismatched_standings_record_is_ignored(self, monkeypatch):
-        import httpx
-
-        class _FakeResponse:
-            def __init__(self, payload): self.payload = payload
-            def raise_for_status(self): pass
-            def json(self): return self.payload
-
-        class _FakeClient:
-            def __init__(self, *a, **kw): pass
-            async def __aenter__(self): return self
-            async def __aexit__(self, *a): return False
-            async def get(self, url, **kwargs):
-                if url == _STANDINGS_URL:
-                    return _FakeResponse(
-                        _standings_payload(wins=0, losses=2, ties=1, games_behind=2.5)
-                    )
-                return _FakeResponse(
-                    {"events": [_final_game(colts_score=24, opp_score=10)]}
-                )
-
-        monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
-        captured = {}
-        async def fake_save(key, value): captured[key] = value
-
-        result = await refresh_playoff_state(fake_save)
+        standings = _standings_payload()
+        with _standings_refresh(monkeypatch, standings) as (fake_save, captured):
+            result = await refresh_playoff_state(fake_save)
         assert result["record"] == [1, 0, 0]
         assert result["division_gap_games"] is None
         assert captured[PLAYOFF_STATE_KEY] == result
@@ -482,85 +499,35 @@ class TestRefreshPlayoffState:
     async def test_standings_failure_persists_schedule_fallback(self, monkeypatch):
         import httpx
 
-        class _FakeResponse:
-            def raise_for_status(self): pass
-            def json(self): return {"events": [_final_game(colts_score=24, opp_score=10)]}
-
-        class _FakeClient:
-            def __init__(self, *a, **kw): pass
-            async def __aenter__(self): return self
-            async def __aexit__(self, *a): return False
-            async def get(self, url, **kwargs):
-                if url == _STANDINGS_URL:
-                    raise httpx.HTTPError("standings boom")
-                return _FakeResponse()
-
-        monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
-        captured = {}
-        async def fake_save(key, value): captured[key] = value
-
-        result = await refresh_playoff_state(fake_save)
+        error = httpx.HTTPError("standings boom")
+        with _standings_refresh(monkeypatch, error) as (fake_save, captured):
+            result = await refresh_playoff_state(fake_save)
         assert result["record"] == [1, 0, 0]
         assert result["division_gap_games"] is None
         assert captured[PLAYOFF_STATE_KEY] == result
 
     @pytest.mark.asyncio
     async def test_malformed_standings_persists_schedule_fallback(self, monkeypatch):
-        import httpx
-
-        class _FakeResponse:
-            def __init__(self, payload): self.payload = payload
-            def raise_for_status(self): pass
-            def json(self): return self.payload
-
-        class _FakeClient:
-            def __init__(self, *a, **kw): pass
-            async def __aenter__(self): return self
-            async def __aexit__(self, *a): return False
-            async def get(self, url, **kwargs):
-                if url == _STANDINGS_URL:
-                    return _FakeResponse(_standings_payload(losses="bad"))
-                return _FakeResponse({"events": [_final_game(colts_score=24, opp_score=10)]})
-
-        monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
-        captured = {}
-        async def fake_save(key, value): captured[key] = value
-
-        result = await refresh_playoff_state(fake_save)
+        standings = _standings_payload(losses="bad")
+        with _standings_refresh(monkeypatch, standings) as (fake_save, captured):
+            result = await refresh_playoff_state(fake_save)
         assert result["record"] == [1, 0, 0]
         assert result["division_gap_games"] is None
         assert captured[PLAYOFF_STATE_KEY] == result
 
     @pytest.mark.asyncio
     async def test_team_form_history_is_keyed_by_season(self, monkeypatch):
-        import httpx
-
-        class _FakeResponse:
-            def __init__(self, payload): self.payload = payload
-            def raise_for_status(self): pass
-            def json(self): return self.payload
-
-        class _FakeClient:
-            def __init__(self, *a, **kw): pass
-            async def __aenter__(self): return self
-            async def __aexit__(self, *a): return False
-            async def get(self, url, **kwargs):
-                if url == _STANDINGS_URL:
-                    return _FakeResponse(_standings_payload_colts_lead_1_0())
-                return _FakeResponse({"events": [_final_game(colts_score=24, opp_score=10)]})
-
-        monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
-        captured = {}
-        async def fake_save(key, value): captured[key] = value
         async def fake_load(key):
             assert key == TEAM_FORM_HISTORY_KEY
             return {"2025": {"season_year": 2025, "season_record": [9, 8, 0]}}
 
-        await refresh_playoff_state(
-            fake_save,
-            load_setting_fn=fake_load,
-            today=datetime(2026, 9, 15, tzinfo=timezone.utc),
-        )
+        standings = _standings_payload_colts_lead_1_0()
+        with _standings_refresh(monkeypatch, standings) as (fake_save, captured):
+            await refresh_playoff_state(
+                fake_save,
+                load_setting_fn=fake_load,
+                today=datetime(2026, 9, 15, tzinfo=timezone.utc),
+            )
 
         history = captured[TEAM_FORM_HISTORY_KEY]
         assert history["2025"]["season_record"] == [9, 8, 0]
@@ -572,11 +539,15 @@ class TestRefreshPlayoffState:
         """If ESPN fetch fails, refresh logs + returns {} without persisting."""
         import httpx
 
+        requests = []
+
         class _BoomClient:
-            def __init__(self, *a, **kw): pass
+            def __init__(self, *, timeout): self.timeout = timeout
             async def __aenter__(self): return self
             async def __aexit__(self, *a): return False
-            async def get(self, url): raise httpx.HTTPError("boom")
+            async def get(self, url, *, params):
+                requests.append((url, params, self.timeout))
+                raise httpx.HTTPError("boom")
 
         monkeypatch.setattr(httpx, "AsyncClient", _BoomClient)
 
@@ -585,6 +556,9 @@ class TestRefreshPlayoffState:
             nonlocal save_called
             save_called = True
 
-        result = await refresh_playoff_state(fake_save)
+        result = await refresh_playoff_state(
+            fake_save, today=datetime(2026, 9, 15, tzinfo=timezone.utc),
+        )
+        assert requests == [(_SCHEDULE_URL, {"season": 2026, "seasontype": 2}, 10.0)]
         assert result == {}
         assert save_called is False

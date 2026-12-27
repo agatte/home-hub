@@ -434,8 +434,7 @@ def test_period_reconciliation_keeps_candidate_and_does_not_count_as_evolution()
     assert curator.current_status()["session"]["evolved"] is False
 
 
-@pytest.mark.asyncio
-async def test_history_advances_only_after_genuine_successful_application() -> None:
+def _logged_plan():
     log_activation = AsyncMock()
     curator = LivingRoomAtmosphereCurator(
         enabled=True,
@@ -443,6 +442,12 @@ async def test_history_advances_only_after_genuine_successful_application() -> N
         now_provider=Clock(),
     )
     plan = _decide(curator, _envelope())
+    return curator, plan, log_activation
+
+
+@pytest.mark.asyncio
+async def test_history_advances_only_after_genuine_successful_application() -> None:
+    curator, plan, log_activation = _logged_plan()
 
     await curator.observe_application(
         plan,
@@ -468,13 +473,7 @@ async def test_history_advances_only_after_genuine_successful_application() -> N
 
 @pytest.mark.asyncio
 async def test_protected_target_does_not_block_successful_history() -> None:
-    log_activation = AsyncMock()
-    curator = LivingRoomAtmosphereCurator(
-        enabled=True,
-        log_activation=log_activation,
-        now_provider=Clock(),
-    )
-    plan = _decide(curator, _envelope())
+    curator, plan, log_activation = _logged_plan()
 
     await curator.observe_application(
         plan,
@@ -493,13 +492,7 @@ async def test_protected_target_does_not_block_successful_history() -> None:
 
 @pytest.mark.asyncio
 async def test_all_protected_targets_do_not_persist_history() -> None:
-    log_activation = AsyncMock()
-    curator = LivingRoomAtmosphereCurator(
-        enabled=True,
-        log_activation=log_activation,
-        now_provider=Clock(),
-    )
-    plan = _decide(curator, _envelope())
+    curator, plan, log_activation = _logged_plan()
 
     await curator.observe_application(
         plan,
@@ -575,6 +568,17 @@ def test_disabled_switch_keeps_would_be_selection_observable_but_not_applied() -
     assert status["application"]["reason"] == "feature_disabled"
 
 
+def _configure_evening_relax(engine: AutomationEngine, curator: LivingRoomAtmosphereCurator) -> None:
+    engine.set_living_room_decision_gate(FakeGate(_envelope()))
+    engine.set_living_room_atmosphere_curator(curator)
+    engine._manual_override = True
+    engine._override_mode = "relax"
+    engine._override_source = "physical_context_relax"
+    engine._override_time = START
+    _pin_evening_outside_winddown_ramp(engine)
+    engine._get_time_period = lambda now=None: "evening"
+
+
 @pytest.mark.asyncio
 async def test_engine_uses_existing_dedup_and_preserves_l2_l5(
     mock_hue, mock_hue_v2, mock_ws,
@@ -586,14 +590,7 @@ async def test_engine_uses_existing_dedup_and_preserves_l2_l5(
         hue_v2=mock_hue_v2,
         ws_manager=mock_ws,
     )
-    engine.set_living_room_decision_gate(FakeGate(_envelope()))
-    engine.set_living_room_atmosphere_curator(curator)
-    engine._manual_override = True
-    engine._override_mode = "relax"
-    engine._override_source = "physical_context_relax"
-    engine._override_time = START
-    _pin_evening_outside_winddown_ramp(engine)
-    engine._get_time_period = lambda now=None: "evening"
+    _configure_evening_relax(engine, curator)
     engine._effect_manager.needs_reconcile = lambda _desired: False
     calls: list[str] = []
     original = mock_hue.set_light
@@ -665,14 +662,7 @@ async def test_manual_plant_wash_target_is_not_overwritten_by_curator(
 ) -> None:
     curator = LivingRoomAtmosphereCurator(enabled=True, now_provider=Clock())
     engine = AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
-    engine.set_living_room_decision_gate(FakeGate(_envelope()))
-    engine.set_living_room_atmosphere_curator(curator)
-    engine._manual_override = True
-    engine._override_mode = "relax"
-    engine._override_source = "physical_context_relax"
-    engine._override_time = START
-    _pin_evening_outside_winddown_ramp(engine)
-    engine._get_time_period = lambda now=None: "evening"
+    _configure_evening_relax(engine, curator)
     engine._effect_manager.needs_reconcile = lambda _desired: False
     manual = {"on": True, "bri": 42, "hue": 12000, "sat": 90}
     mock_hue._lights["6"].update(manual)
@@ -703,14 +693,7 @@ async def test_engine_live_evening_lux_case_floors_only_atmosphere_lights(
         ws_manager=mock_ws,
     )
     engine.set_camera_service(FreshLuxCamera())
-    engine.set_living_room_decision_gate(FakeGate(_envelope()))
-    engine.set_living_room_atmosphere_curator(curator)
-    engine._manual_override = True
-    engine._override_mode = "relax"
-    engine._override_source = "physical_context_relax"
-    engine._override_time = START
-    _pin_evening_outside_winddown_ramp(engine)
-    engine._get_time_period = lambda now=None: "evening"
+    _configure_evening_relax(engine, curator)
     engine._effect_manager.needs_reconcile = lambda _desired: False
 
     await engine._apply_mode("relax", force_resend=True)
@@ -750,14 +733,7 @@ async def test_learner_cannot_replace_atmosphere_owned_lights(
         ws_manager=mock_ws,
         lighting_learner=OrdinaryRelaxLearner(),
     )
-    engine.set_living_room_decision_gate(FakeGate(_envelope()))
-    engine.set_living_room_atmosphere_curator(curator)
-    engine._manual_override = True
-    engine._override_mode = "relax"
-    engine._override_source = "physical_context_relax"
-    engine._override_time = START
-    _pin_evening_outside_winddown_ramp(engine)
-    engine._get_time_period = lambda now=None: "evening"
+    _configure_evening_relax(engine, curator)
     engine._mode_brightness["relax"] = 0.80
     engine._effect_manager.needs_reconcile = lambda _desired: False
 
@@ -783,14 +759,7 @@ async def test_configured_scene_override_wins_before_curator_palette(
         hue_v2=mock_hue_v2,
         ws_manager=mock_ws,
     )
-    engine.set_living_room_decision_gate(FakeGate(_envelope()))
-    engine.set_living_room_atmosphere_curator(curator)
-    engine._manual_override = True
-    engine._override_mode = "relax"
-    engine._override_source = "physical_context_relax"
-    engine._override_time = START
-    _pin_evening_outside_winddown_ramp(engine)
-    engine._get_time_period = lambda now=None: "evening"
+    _configure_evening_relax(engine, curator)
     engine._scene_overrides = {"relax": {"evening": "bridge-scene"}}
     engine._effect_manager.replace_with_action = AsyncMock(return_value=True)
     mock_hue.set_light = AsyncMock(return_value=True)
@@ -814,14 +783,7 @@ async def test_selector_failure_falls_back_to_ordinary_relax(
         hue_v2=mock_hue_v2,
         ws_manager=mock_ws,
     )
-    engine.set_living_room_decision_gate(FakeGate(_envelope()))
-    engine.set_living_room_atmosphere_curator(curator)
-    engine._manual_override = True
-    engine._override_mode = "relax"
-    engine._override_source = "physical_context_relax"
-    engine._override_time = START
-    _pin_evening_outside_winddown_ramp(engine)
-    engine._get_time_period = lambda now=None: "evening"
+    _configure_evening_relax(engine, curator)
     engine._effect_manager.needs_reconcile = lambda _desired: False
 
     await engine._apply_mode("relax", force_resend=True)

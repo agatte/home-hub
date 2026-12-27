@@ -12,7 +12,6 @@ from backend.services.living_room_context import (
     CapabilityHealth,
     CapabilitySnapshotV1,
     CapabilityStatus,
-    DecisionContextV1,
     DecisionEnvelope,
     DecisionOutcome,
     Evidence,
@@ -136,12 +135,8 @@ def _snapshot(**changes) -> CapabilitySnapshotV1:
     return replace(base, **changes)
 
 
-def _decision(snapshot: CapabilitySnapshotV1) -> DecisionContextV1:
-    return evaluate_living_room_context(snapshot)
-
-
 def test_fresh_latitude_couch_and_healthy_hue_is_shadow_eligible() -> None:
-    result = _decision(_snapshot())
+    result = evaluate_living_room_context(_snapshot())
     assert result.outcome == DecisionOutcome.ELIGIBLE
     assert result.eligible_for_scene_curator is True
     assert result.scene_selected is False
@@ -161,7 +156,7 @@ def test_active_process_veto_makes_gate_ineligible() -> None:
         idle_seconds=0.0,
     )
 
-    result = _decision(_snapshot(process_arbitration=arbitration))
+    result = evaluate_living_room_context(_snapshot(process_arbitration=arbitration))
 
     assert result.outcome == DecisionOutcome.SAFE_FALLBACK
     assert result.eligible_for_scene_curator is False
@@ -183,7 +178,7 @@ def test_discounted_desktop_intent_is_observable_but_non_blocking() -> None:
         gaming_qualification="foreground_game",
     )
 
-    result = _decision(_snapshot(process_arbitration=arbitration))
+    result = evaluate_living_room_context(_snapshot(process_arbitration=arbitration))
 
     assert result.outcome == DecisionOutcome.ELIGIBLE
     assert result.eligible_for_scene_curator is True
@@ -198,7 +193,7 @@ def test_process_watching_cannot_replace_fresh_latitude_absence() -> None:
     absent = _evidence(
         "latitude", present=False, zone=None, authoritative=True
     )
-    result = _decision(_snapshot(
+    result = evaluate_living_room_context(_snapshot(
         living_room_presence=absent,
         couch_zone_evidence=absent,
         process_activity=_evidence("process", state="watching"),
@@ -224,7 +219,7 @@ def test_non_process_watching_does_not_emit_process_mismatch(
     absent = _evidence(
         "latitude", present=False, zone=None, authoritative=True
     )
-    result = _decision(_snapshot(
+    result = evaluate_living_room_context(_snapshot(
         living_room_presence=absent,
         couch_zone_evidence=absent,
         process_activity=_evidence(source, state="watching"),
@@ -239,7 +234,7 @@ def test_device_qualified_process_watching_emits_process_mismatch() -> None:
     absent = _evidence(
         "latitude", present=False, zone=None, authoritative=True
     )
-    result = _decision(_snapshot(
+    result = evaluate_living_room_context(_snapshot(
         living_room_presence=absent,
         couch_zone_evidence=absent,
         process_activity=_evidence("process:desktop", state="watching"),
@@ -252,7 +247,7 @@ def test_desktop_presence_plus_latitude_absence_remains_living_room_absent() -> 
     absent = _evidence(
         "latitude", present=False, zone=None, authoritative=True
     )
-    result = _decision(_snapshot(
+    result = evaluate_living_room_context(_snapshot(
         living_room_presence=absent,
         couch_zone_evidence=absent,
         desktop_physical_presence=_evidence(
@@ -287,7 +282,7 @@ def test_latitude_eight_second_freshness_boundary(
         }
     })
     snapshot = builder()
-    result = _decision(snapshot)
+    result = evaluate_living_room_context(snapshot)
 
     assert snapshot.living_room_presence.freshness == expected_freshness
     assert result.outcome == expected_outcome
@@ -312,7 +307,7 @@ def test_latitude_disabled_and_unavailable_are_distinct(
         status=status,
         freshness=FreshnessStatus.MISSING,
     )
-    result = _decision(_snapshot(
+    result = evaluate_living_room_context(_snapshot(
         latitude_service_health=_health("latitude", status),
         living_room_presence=missing,
         couch_zone_evidence=missing,
@@ -327,7 +322,7 @@ def test_uncommitted_couch_zone_skips() -> None:
     uncommitted = _evidence(
         "latitude", present=True, zone=None, authoritative=True
     )
-    result = _decision(_snapshot(
+    result = evaluate_living_room_context(_snapshot(
         living_room_presence=uncommitted,
         couch_zone_evidence=uncommitted,
     ))
@@ -335,7 +330,7 @@ def test_uncommitted_couch_zone_skips() -> None:
 
 
 def test_stale_weather_is_ignored_for_eligibility() -> None:
-    result = _decision(_snapshot(weather=_evidence(
+    result = evaluate_living_room_context(_snapshot(weather=_evidence(
         "weather_cache",
         state="Rain",
         freshness=FreshnessStatus.STALE,
@@ -346,7 +341,7 @@ def test_stale_weather_is_ignored_for_eligibility() -> None:
 
 
 def test_stale_living_room_lux_is_ignored() -> None:
-    result = _decision(_snapshot(living_room_lux=_evidence(
+    result = evaluate_living_room_context(_snapshot(living_room_lux=_evidence(
         "latitude_lux",
         state="100",
         freshness=FreshnessStatus.STALE,
@@ -357,7 +352,7 @@ def test_stale_living_room_lux_is_ignored() -> None:
 
 
 def test_sonos_unavailable_is_ignored() -> None:
-    result = _decision(_snapshot(
+    result = evaluate_living_room_context(_snapshot(
         music_sonos_health=_health(
             "sonos", CapabilityStatus.UNAVAILABLE
         )
@@ -367,7 +362,7 @@ def test_sonos_unavailable_is_ignored() -> None:
 
 
 def test_face_emotion_is_not_authoritative_mood_context() -> None:
-    result = _decision(_snapshot(mood_context=replace(
+    result = evaluate_living_room_context(_snapshot(mood_context=replace(
         _evidence("emotion_detector", state="healthy"),
         authoritative=False,
     )))
@@ -387,7 +382,7 @@ def test_face_emotion_is_not_authoritative_mood_context() -> None:
     ],
 )
 def test_hue_unhealthy_never_eligible(status: CapabilityStatus) -> None:
-    result = _decision(_snapshot(hue_health=_health("hue", status)))
+    result = evaluate_living_room_context(_snapshot(hue_health=_health("hue", status)))
     assert result.outcome == DecisionOutcome.DEGRADED_SKIP
     assert "hue_unavailable" in result.reason_codes
 
@@ -403,7 +398,7 @@ def test_hue_unhealthy_never_eligible(status: CapabilityStatus) -> None:
 def test_policy_vetoes_safe_fallback(
     field_name: str, reason: str,
 ) -> None:
-    result = _decision(_snapshot(**{field_name: True}))
+    result = evaluate_living_room_context(_snapshot(**{field_name: True}))
     assert result.outcome == DecisionOutcome.SAFE_FALLBACK
     assert reason in result.reason_codes
 
@@ -418,7 +413,7 @@ def test_manual_mode_and_source_are_preserved() -> None:
         authoritative=True,
     )
     snapshot = _snapshot(manual_mode_override=manual)
-    result = _decision(snapshot)
+    result = evaluate_living_room_context(snapshot)
     assert result.outcome == DecisionOutcome.SAFE_FALLBACK
     assert "manual_mode_override_active" in result.reason_codes
     assert snapshot.manual_mode_override.source == "api:dashboard"
@@ -431,7 +426,7 @@ def test_physical_context_relax_is_not_user_manual_intent() -> None:
         "manual_mode": "relax",
         "manual_mode_source": "physical_context_relax",
     })()
-    result = _decision(snapshot)
+    result = evaluate_living_room_context(snapshot)
     assert snapshot.manual_mode_override.present is False
     assert snapshot.manual_mode_override.source == "physical_context_relax"
     assert result.eligible_for_scene_curator is True
@@ -444,7 +439,7 @@ def test_actual_user_selected_relax_remains_manual_veto() -> None:
         "manual_mode": "relax",
         "manual_mode_source": "api:dashboard",
     })()
-    result = _decision(snapshot)
+    result = evaluate_living_room_context(snapshot)
     assert snapshot.manual_mode_override.present is True
     assert result.outcome == DecisionOutcome.SAFE_FALLBACK
     assert "manual_mode_override_active" in result.reason_codes
@@ -466,7 +461,7 @@ def test_privacy_or_camera_health_loss_blocks_curator(
     camera_status: dict,
 ) -> None:
     snapshot = _builder(camera_status=lambda: camera_status)()
-    result = _decision(snapshot)
+    result = evaluate_living_room_context(snapshot)
     assert result.eligible_for_scene_curator is False
     assert any(code.startswith("latitude_") for code in result.reason_codes)
 
@@ -477,7 +472,7 @@ def test_manual_per_light_ids_are_exact_and_veto_v1() -> None:
         source="manual_per_light",
         light_ids=("2", "4"),
     )
-    result = _decision(_snapshot(manual_light_override=owner))
+    result = evaluate_living_room_context(_snapshot(manual_light_override=owner))
     assert result.outcome == DecisionOutcome.SAFE_FALLBACK
     assert "manual_light_override_active" in result.reason_codes
     assert owner.light_ids == ("2", "4")
@@ -490,7 +485,7 @@ def test_desktop_screen_sync_bedroom_pair_is_nonblocking() -> None:
         light_ids=("2", "5"),
         freshness=FreshnessStatus.FRESH,
     )
-    result = _decision(_snapshot(screen_sync_ownership=owner))
+    result = evaluate_living_room_context(_snapshot(screen_sync_ownership=owner))
     assert result.outcome == DecisionOutcome.ELIGIBLE
     assert "screen_sync_living_room_owner" not in result.reason_codes
 
@@ -502,7 +497,7 @@ def test_laptop_screen_sync_living_room_is_safe_fallback() -> None:
         light_ids=("1", "3", "4"),
         freshness=FreshnessStatus.FRESH,
     )
-    result = _decision(_snapshot(screen_sync_ownership=owner))
+    result = evaluate_living_room_context(_snapshot(screen_sync_ownership=owner))
     assert result.outcome == DecisionOutcome.SAFE_FALLBACK
     assert "screen_sync_living_room_owner" in result.reason_codes
 
@@ -515,7 +510,7 @@ def test_plant_wash_is_living_room_ownership() -> None:
         light_ids=("6",),
         freshness=FreshnessStatus.FRESH,
     )
-    result = _decision(_snapshot(screen_sync_ownership=owner))
+    result = evaluate_living_room_context(_snapshot(screen_sync_ownership=owner))
     assert result.outcome == DecisionOutcome.SAFE_FALLBACK
     assert "screen_sync_living_room_owner" in result.reason_codes
 
@@ -597,7 +592,7 @@ def test_screen_sync_source_overlap_union_and_serialization(
         "desk_exit": {},
     })
     snapshot = builder()
-    result = _decision(snapshot)
+    result = evaluate_living_room_context(snapshot)
 
     assert snapshot.screen_sync_ownership.light_ids == expected_ids
     assert tuple(
@@ -619,7 +614,7 @@ def test_transit_and_desk_exit_living_room_ownership_veto(
         source=owner_field,
         light_ids=("1", "3"),
     )
-    result = _decision(_snapshot(**{owner_field: owner}))
+    result = evaluate_living_room_context(_snapshot(**{owner_field: owner}))
     assert result.outcome == DecisionOutcome.SAFE_FALLBACK
     assert (
         "transit_or_desk_exit_living_room_owner"
@@ -629,7 +624,7 @@ def test_transit_and_desk_exit_living_room_ownership_veto(
 
 
 def test_simultaneous_couch_and_desktop_physical_presence_conflicts() -> None:
-    result = _decision(_snapshot(
+    result = evaluate_living_room_context(_snapshot(
         desktop_physical_presence=_evidence(
             "desktop", present=True, zone="desk", authoritative=True
         )
@@ -652,7 +647,7 @@ def test_latitude_streaming_never_becomes_physical_authority() -> None:
         },
     )
     snapshot = builder()
-    result = _decision(snapshot)
+    result = evaluate_living_room_context(snapshot)
     assert snapshot.living_room_presence.source == "latitude"
     assert snapshot.living_room_presence.present is None
     assert "latitude_unavailable" in result.reason_codes
@@ -671,7 +666,7 @@ def test_restart_without_latitude_or_hue_post_start_evidence_never_eligible() ->
         },
     )
     snapshot = builder()
-    result = _decision(snapshot)
+    result = evaluate_living_room_context(snapshot)
     assert snapshot.latitude_service_health.status == CapabilityStatus.UNKNOWN
     assert snapshot.hue_health.status == CapabilityStatus.UNKNOWN
     assert result.outcome == DecisionOutcome.DEGRADED_SKIP
@@ -700,7 +695,7 @@ def test_hue_health_requires_all_read_side_signals(hue_patch: dict) -> None:
     base.update(hue_patch)
     snapshot = _builder(hue_status=lambda: base)()
     assert snapshot.hue_health.status != CapabilityStatus.HEALTHY
-    assert "hue_unavailable" in _decision(snapshot).reason_codes
+    assert "hue_unavailable" in evaluate_living_room_context(snapshot).reason_codes
 
 
 def test_sonos_cached_snapshot_is_coarse_and_read_only() -> None:
@@ -829,7 +824,7 @@ def test_snapshot_projects_engine_arbitration_without_recreating_policy() -> Non
     }
 
     snapshot = _builder(activity_context=lambda: activity)()
-    decision = _decision(snapshot)
+    decision = evaluate_living_room_context(snapshot)
 
     assert snapshot.process_arbitration.state == "discounted"
     assert snapshot.process_arbitration.candidate_mode == "idle"
@@ -861,7 +856,7 @@ async def test_persistence_semantic_change_checkpoint_and_history_bound(
 ) -> None:
     recorder = LivingRoomDecisionRecorder(session_factory)
     snapshot = _snapshot()
-    envelope = DecisionEnvelope(snapshot, _decision(snapshot))
+    envelope = DecisionEnvelope(snapshot, evaluate_living_room_context(snapshot))
 
     assert await recorder.persist_if_needed(envelope, now=NOW) is True
     same_snapshot = replace(
@@ -889,7 +884,7 @@ async def test_persistence_semantic_change_checkpoint_and_history_bound(
     ) is True
 
     away_snapshot = replace(same_snapshot, apartment_away=True)
-    away_envelope = DecisionEnvelope(away_snapshot, _decision(away_snapshot))
+    away_envelope = DecisionEnvelope(away_snapshot, evaluate_living_room_context(away_snapshot))
     assert await recorder.persist_if_needed(
         away_envelope, now=NOW + timedelta(minutes=16)
     ) is True
@@ -903,7 +898,7 @@ async def test_persistence_semantic_change_checkpoint_and_history_bound(
 
 def test_semantic_fingerprint_ignores_only_raw_continuous_evidence() -> None:
     snapshot = _snapshot()
-    envelope = DecisionEnvelope(snapshot, _decision(snapshot))
+    envelope = DecisionEnvelope(snapshot, evaluate_living_room_context(snapshot))
     jittered = replace(
         snapshot,
         living_room_lux=replace(snapshot.living_room_lux, value=121.7),
@@ -920,7 +915,7 @@ def test_semantic_fingerprint_ignores_only_raw_continuous_evidence() -> None:
             confidence=0.22,
         ),
     )
-    jittered_envelope = DecisionEnvelope(jittered, _decision(jittered))
+    jittered_envelope = DecisionEnvelope(jittered, evaluate_living_room_context(jittered))
 
     assert semantic_fingerprint(jittered_envelope) == semantic_fingerprint(
         envelope
@@ -952,9 +947,9 @@ def test_semantic_fingerprint_ignores_only_raw_continuous_evidence() -> None:
         ),
     )
     assert semantic_fingerprint(
-        DecisionEnvelope(heartbeat, _decision(heartbeat))
+        DecisionEnvelope(heartbeat, evaluate_living_room_context(heartbeat))
     ) == semantic_fingerprint(
-        DecisionEnvelope(repeated_heartbeat, _decision(repeated_heartbeat))
+        DecisionEnvelope(repeated_heartbeat, evaluate_living_room_context(repeated_heartbeat))
     )
 
     stale_lux = replace(
@@ -964,7 +959,7 @@ def test_semantic_fingerprint_ignores_only_raw_continuous_evidence() -> None:
             freshness=FreshnessStatus.STALE,
         ),
     )
-    stale_envelope = DecisionEnvelope(stale_lux, _decision(stale_lux))
+    stale_envelope = DecisionEnvelope(stale_lux, evaluate_living_room_context(stale_lux))
     assert semantic_fingerprint(stale_envelope) != semantic_fingerprint(
         jittered_envelope
     )
@@ -978,7 +973,7 @@ async def test_lux_jitter_dedups_but_transition_and_checkpoint_persist_exact(
 
     async def persist(snapshot, *, seconds: int) -> bool:
         return await recorder.persist_if_needed(
-            DecisionEnvelope(snapshot, _decision(snapshot)),
+            DecisionEnvelope(snapshot, evaluate_living_room_context(snapshot)),
             now=NOW + timedelta(seconds=seconds),
         )
 
@@ -1034,11 +1029,11 @@ async def test_ninety_day_pruning_is_deterministic(session_factory) -> None:
     current = NOW
     first = _snapshot(evaluated_at=old.isoformat())
     await recorder.persist_if_needed(
-        DecisionEnvelope(first, _decision(first)), now=old
+        DecisionEnvelope(first, evaluate_living_room_context(first)), now=old
     )
     changed = _snapshot(apartment_away=True)
     await recorder.persist_if_needed(
-        DecisionEnvelope(changed, _decision(changed)), now=current
+        DecisionEnvelope(changed, evaluate_living_room_context(changed)), now=current
     )
     assert await recorder.prune(now=current) == 1
     history = await recorder.history(100)
@@ -1082,19 +1077,20 @@ class _WriterTripwire:
         return _snapshot()
 
 
+class _NoopRecorder:
+    healthy = True
+
+    async def initialize(self):
+        return None
+
+    async def persist_if_needed(self, *_args, **_kwargs):
+        return False
+
+    def health(self):
+        return {"status": "healthy"}
+
+
 async def test_gate_dependency_shape_cannot_reach_apartment_writers() -> None:
-    class _NoopRecorder:
-        healthy = True
-
-        async def initialize(self):
-            return None
-
-        async def persist_if_needed(self, *_args, **_kwargs):
-            return False
-
-        def health(self):
-            return {"status": "healthy"}
-
     source = _WriterTripwire()
     gate = LivingRoomDecisionGate(
         source.snapshot,
@@ -1177,18 +1173,6 @@ async def test_recorder_recovery_reconciles_current_health_and_history_once(
 
 
 async def test_evaluator_failure_is_visible_and_no_actuation() -> None:
-    class _NoopRecorder:
-        healthy = True
-
-        async def initialize(self):
-            return None
-
-        async def persist_if_needed(self, *_args, **_kwargs):
-            return False
-
-        def health(self):
-            return {"status": "healthy"}
-
     def broken(_snapshot_value):
         raise RuntimeError("boom")
 

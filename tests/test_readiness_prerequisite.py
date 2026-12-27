@@ -114,11 +114,22 @@ class AdmissionTests(unittest.TestCase):
         del self.reviewed[self.old]
         self.assertFalse(self.admit())
 
-    def test_unknown_missing_or_ambiguous_marker_before_blob_reads(self):
-        for marker in ("", "master", "a" * 7, "c" * 40, self.old + "\n", "A" * 40):
-            self.read.reset_mock()
-            self.assertFalse(self.admit(last=marker))
-            self.read.assert_not_called()
+    def test_malformed_but_reviewed_marker_refused_before_blob_reads(self):
+        original = self.reviewed[self.old]
+        for marker in ("", "master", "a" * 7, self.old + "\n", "A" * 40):
+            with self.subTest(marker=marker):
+                self.reviewed[marker] = readiness.ReviewedTarget(
+                    marker, original.contract, original.digests)
+                for path in readiness.ARTIFACTS:
+                    self.blobs[marker, path] = self.blobs[self.old, path]
+                self.assertFalse(self.admit(last=marker, rollback=marker))
+                self.read.assert_not_called()
+
+    def test_unreviewed_target_and_mismatched_rollback(self):
+        unknown = "c" * 40
+        self.assertFalse(self.admit(last=unknown, forward=unknown, rollback=unknown))
+        self.assertFalse(self.admit(last=self.new, rollback=self.old))
+        self.read.assert_not_called()
 
     def test_retained_new_controller_checks_old_helper_and_rejects_drift(self):
         # The running controller remains new after a hypothetical checkout rollback.

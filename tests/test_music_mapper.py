@@ -6,6 +6,7 @@ to avoid database round-trips.
 """
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -99,8 +100,6 @@ class TestPickPlaylist:
 
     @patch("backend.services.music_mapper.datetime")
     def test_morning_prefers_focus(self, mock_dt, mapper):
-        from datetime import datetime
-        from zoneinfo import ZoneInfo
         mock_dt.now.return_value = datetime(2026, 4, 12, 7, 0, tzinfo=ZoneInfo("America/Indiana/Indianapolis"))
         mapper._cache["working"] = [
             _entry("Energetic Mix", "energetic"),
@@ -111,8 +110,6 @@ class TestPickPlaylist:
 
     @patch("backend.services.music_mapper.datetime")
     def test_day_prefers_energetic(self, mock_dt, mapper):
-        from datetime import datetime
-        from zoneinfo import ZoneInfo
         mock_dt.now.return_value = datetime(2026, 4, 12, 14, 0, tzinfo=ZoneInfo("America/Indiana/Indianapolis"))
         mapper._cache["working"] = [
             _entry("Focus Flow", "focus"),
@@ -123,8 +120,6 @@ class TestPickPlaylist:
 
     @patch("backend.services.music_mapper.datetime")
     def test_evening_prefers_mellow(self, mock_dt, mapper):
-        from datetime import datetime
-        from zoneinfo import ZoneInfo
         mock_dt.now.return_value = datetime(2026, 4, 12, 20, 0, tzinfo=ZoneInfo("America/Indiana/Indianapolis"))
         mapper._cache["relax"] = [
             _entry("Energetic Mix", "energetic"),
@@ -234,6 +229,10 @@ def _decision(
     )
 
 
+async def _async_noop(*_a, **_k):
+    return None
+
+
 class TestDispatchPregameAudio:
 
     def test_pregame_tts_volume_preserves_late_night_cap(self):
@@ -253,8 +252,6 @@ class TestDispatchPregameAudio:
 
     async def test_tts_only_when_no_hype(self, mapper):
         # Patch sleep to avoid waiting in the test.
-        async def _async_noop(*_a, **_k):
-            return None
         with (
             patch("backend.services.music_mapper.asyncio.sleep", new=_async_noop),
             patch(
@@ -272,8 +269,6 @@ class TestDispatchPregameAudio:
 
     async def test_silent_decision_fires_nothing(self, mapper):
         d = _decision(tts_line=None, sonos_hype_play=False)
-        async def _async_noop(*_a, **_k):
-            return None
         with patch("backend.services.music_mapper.asyncio.sleep", new=_async_noop):
             result = await mapper.dispatch_pregame_audio(d)
         assert result["tts_fired"] is False
@@ -289,8 +284,6 @@ class TestDispatchPregameAudio:
             tts_line="Colts and {opp} in 30.",
             sonos_hype_play=True,
         )
-        async def _async_noop(*_a, **_k):
-            return None
         with patch("backend.services.music_mapper.asyncio.sleep", new=_async_noop):
             result = await mapper.dispatch_pregame_audio(d)
         assert result["tts_fired"] is True
@@ -300,8 +293,6 @@ class TestDispatchPregameAudio:
 
     async def test_hype_unavailable_when_no_mapping_or_default_favorite(self, mapper):
         d = _decision(sonos_hype_play=True)
-        async def _async_noop(*_a, **_k):
-            return None
         with patch("backend.services.music_mapper.asyncio.sleep", new=_async_noop):
             result = await mapper.dispatch_pregame_audio(d)
         assert result["tts_fired"] is True
@@ -314,8 +305,6 @@ class TestDispatchPregameAudio:
             {"title": DEFAULT_PREGAME_HYPE_FAVORITE, "uri": "x-rincon-cpcontainer:playlist"},
         ])
         d = _decision(tier="standard", sonos_hype_play=True)
-        async def _async_noop(*_a, **_k):
-            return None
         with patch("backend.services.music_mapper.asyncio.sleep", new=_async_noop):
             result = await mapper.dispatch_pregame_audio(d)
         assert result["sonos_fired"] is True
@@ -331,8 +320,6 @@ class TestDispatchPregameAudio:
             {"title": DEFAULT_PREGAME_HYPE_FAVORITE, "uri": "x-rincon-cpcontainer:playlist"},
         ])
         d = _decision(tier="standard", sonos_hype_play=True)
-        async def _async_noop(*_a, **_k):
-            return None
         with patch("backend.services.music_mapper.asyncio.sleep", new=_async_noop):
             result = await mapper.dispatch_pregame_audio(d)
         assert result["picked_title"] == "Configured Colts Mix"
@@ -341,8 +328,6 @@ class TestDispatchPregameAudio:
     async def test_disconnected_sonos_reports_distinct_hype_reason(self, mapper):
         mapper._sonos.connected = False
         d = _decision(sonos_hype_play=True)
-        async def _async_noop(*_a, **_k):
-            return None
         with patch("backend.services.music_mapper.asyncio.sleep", new=_async_noop):
             result = await mapper.dispatch_pregame_audio(d)
         assert result["sonos_fired"] is False
@@ -353,8 +338,6 @@ class TestDispatchPregameAudio:
             {"title": DEFAULT_PREGAME_HYPE_FAVORITE, "uri": ""},
         ])
         d = _decision(sonos_hype_play=True)
-        async def _async_noop(*_a, **_k):
-            return None
         with patch("backend.services.music_mapper.asyncio.sleep", new=_async_noop):
             result = await mapper.dispatch_pregame_audio(d)
         assert result["sonos_fired"] is False
@@ -372,8 +355,6 @@ class TestDispatchPregameAudio:
             sonos_hype_play=True,
             sonos_vibe="mellow",
         )
-        async def _async_noop(*_a, **_k):
-            return None
         with patch("backend.services.music_mapper.asyncio.sleep", new=_async_noop):
             result = await mapper.dispatch_pregame_audio(d)
         assert result["picked_title"] == "Chill Pregame"
@@ -385,8 +366,6 @@ class TestDispatchPregameAudio:
             _entry("Chill Pregame", "mellow", auto_play=True, priority=0),
         ]
         d = _decision(sonos_hype_play=True, sonos_vibe=None)
-        async def _async_noop(*_a, **_k):
-            return None
         with patch("backend.services.music_mapper.asyncio.sleep", new=_async_noop):
             result = await mapper.dispatch_pregame_audio(d)
         # First entry in cache list — _reload_mode sorts by priority DESC,
@@ -398,8 +377,6 @@ class TestDispatchPregameAudio:
         m = MusicMapper(mock_sonos, mock_ws)  # no tts_service
         m._cache["pregameday"] = [_entry("Hype", "energetic", auto_play=True)]
         d = _decision(sonos_hype_play=True)
-        async def _async_noop(*_a, **_k):
-            return None
         with patch("backend.services.music_mapper.asyncio.sleep", new=_async_noop):
             result = await m.dispatch_pregame_audio(d)
         assert result["tts_fired"] is False

@@ -10,8 +10,12 @@ function Fake([string]$name,[bool]$dir,[bool]$reparse=$false){
     [pscustomobject]@{Name=$name;PSIsContainer=$dir;Attributes=$attr}
 }
 function Refuses([object[]]$items,[string]$part){
-    try{$null=Test-SiblingShape -Entries $items;throw 'UNEXPECTED_SUCCESS'}
-    catch{if($_.Exception.Message -notlike ('*'+$part+'*')){throw}}
+    try{$null=Test-SiblingShape -Entries $items}
+    catch{
+        if($_.Exception.Message -notlike ('*'+$part+'*')){throw}
+        return
+    }
+    throw 'UNEXPECTED_SUCCESS'
 }
 $p='.HomeHub Knowledge Vault-homehub-';$a='a'*32;$b='b'*32
 $items=@((Fake ($p+'backup-'+$a) $true),(Fake ($p+'completed-stage-'+$a) $true),

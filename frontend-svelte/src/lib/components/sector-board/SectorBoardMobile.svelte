@@ -3,22 +3,13 @@
   import { sectorBoard, displayedWeather } from '$lib/stores/sectorBoard.js'
   import { modeColor } from '$lib/theme.js'
   import { decisionModeLabel, fusionConfidenceLabel } from './decisionPresentation.js'
+  import { SECTORS, SECTOR_INDEX } from './sectors.js'
   import { voterWeightLabel, lightPresentation } from './presentation.js'
 
   const ICON_MAP = { cpu: Cpu, video: Video, mic: Mic, clock: Clock, sun: Sun, cloud: Cloud, music: Music, lightbulb: Lightbulb }
 
   // Order for the 2-col input grid (lights split out as a footer row).
   const INPUT_IDS = ['process', 'camera', 'audio', 'rules', 'time', 'weather', 'sonos']
-
-  const META = {
-    process: { label: 'Process', icon: 'cpu' },
-    camera:  { label: 'Camera',  icon: 'video' },
-    audio:   { label: 'Audio',   icon: 'mic' },
-    rules:   { label: 'Rules',   icon: 'clock' },
-    time:    { label: 'Time',    icon: 'sun' },
-    weather: { label: 'Weather', icon: 'cloud' },
-    sonos:   { label: 'Sonos',   icon: 'music' },
-  }
 
   $: fusedMode = $sectorBoard.mode.current
   $: confidenceLabel = fusionConfidenceLabel($sectorBoard.mode.confidence)
@@ -41,7 +32,7 @@
   <div class="input-grid">
     {#each INPUT_IDS as id}
       {@const data = id === 'weather' ? $displayedWeather : $sectorBoard.sectors[id]}
-      {@const meta = META[id]}
+      {@const meta = SECTORS[SECTOR_INDEX[id]]}
       {@const Icon = ICON_MAP[meta.icon]}
       {@const weightLabel = voterWeightLabel(data?.kind, data)}
       <article

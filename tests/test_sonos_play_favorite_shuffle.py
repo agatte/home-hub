@@ -235,8 +235,7 @@ def _make_passthrough_safe_call():
     return safe_call
 
 
-@pytest.mark.asyncio
-async def test_owned_playlist_replace_rechecks_exact_preflight_before_clear():
+def _owned_playlist():
     service = SonosService.__new__(SonosService)
     service._connected = True
     service._device = MagicMock()
@@ -258,6 +257,12 @@ async def test_owned_playlist_replace_rechecks_exact_preflight_before_clear():
         "transport_state": "STOPPED",
         "current_uri": "x-rincon-queue:RINCON_TEST#0",
     }
+    return service, fake_pl, expected
+
+
+@pytest.mark.asyncio
+async def test_owned_playlist_replace_rechecks_exact_preflight_before_clear():
+    service, fake_pl, expected = _owned_playlist()
     service._queue_ownership_evidence_sync = MagicMock(return_value=expected)
     service._shuffle_and_play = MagicMock()
 
@@ -272,27 +277,7 @@ async def test_owned_playlist_replace_rechecks_exact_preflight_before_clear():
 
 @pytest.mark.asyncio
 async def test_owned_playlist_replace_refuses_changed_sonos_without_clear():
-    service = SonosService.__new__(SonosService)
-    service._connected = True
-    service._device = MagicMock()
-    service._safe_call = _make_passthrough_safe_call()
-    service._safe_mutation_call = _make_passthrough_safe_call()
-    fake_pl = MagicMock()
-    fake_pl.title = "Social Mix"
-
-    async def cached():
-        return [fake_pl]
-
-    service._get_sonos_playlists_cached = cached
-    expected = {
-        "queue_uid": "RINCON_TEST",
-        "queue_update_id": "8",
-        "queue_size": 0,
-        "queue_first_item_hash": None,
-        "play_mode": "NORMAL",
-        "transport_state": "STOPPED",
-        "current_uri": "x-rincon-queue:RINCON_TEST#0",
-    }
+    service, fake_pl, expected = _owned_playlist()
     changed = dict(expected, queue_update_id="9")
     service._queue_ownership_evidence_sync = MagicMock(return_value=changed)
     service._shuffle_and_play = MagicMock()

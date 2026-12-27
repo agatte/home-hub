@@ -12,6 +12,22 @@ from backend.services.pc_agent.latitude_streaming_detector import (
 )
 
 
+LIST_NAMES = (
+    "gdbus", "call", "--session", "--dest", "org.freedesktop.DBus",
+    "--object-path", "/org/freedesktop/DBus", "--method",
+    "org.freedesktop.DBus.ListNames",
+)
+
+
+def _property_command(name: str, prop: str) -> tuple[str, ...]:
+    return (
+        "gdbus", "call", "--session", "--dest", name,
+        "--object-path", "/org/mpris/MediaPlayer2", "--method",
+        "org.freedesktop.DBus.Properties.Get",
+        "org.mpris.MediaPlayer2.Player", prop,
+    )
+
+
 class FakeClock:
     def __init__(self, now: float = 0.0) -> None:
         self.now = now
@@ -37,17 +53,7 @@ class FakeDetector(LatitudeStreamingDetector):
 def test_open_stremio_without_playback_does_not_report_watching():
     detector = FakeDetector(
         outputs={
-            (
-                "gdbus",
-                "call",
-                "--session",
-                "--dest",
-                "org.freedesktop.DBus",
-                "--object-path",
-                "/org/freedesktop/DBus",
-                "--method",
-                "org.freedesktop.DBus.ListNames",
-            ): "([],)"
+            LIST_NAMES: "([],)",
         }
     )
     detector.processes = ["stremio"]
@@ -59,34 +65,10 @@ def test_open_stremio_without_playback_does_not_report_watching():
 
 
 def test_mpris_playing_reports_watching():
-    list_cmd = (
-        "gdbus",
-        "call",
-        "--session",
-        "--dest",
-        "org.freedesktop.DBus",
-        "--object-path",
-        "/org/freedesktop/DBus",
-        "--method",
-        "org.freedesktop.DBus.ListNames",
-    )
-    status_cmd = (
-        "gdbus",
-        "call",
-        "--session",
-        "--dest",
-        "org.mpris.MediaPlayer2.stremio",
-        "--object-path",
-        "/org/mpris/MediaPlayer2",
-        "--method",
-        "org.freedesktop.DBus.Properties.Get",
-        "org.mpris.MediaPlayer2.Player",
-        "PlaybackStatus",
-    )
     detector = FakeDetector(
         outputs={
-            list_cmd: "(['org.mpris.MediaPlayer2.stremio'],)",
-            status_cmd: "(<('Playing',)>,)",
+            LIST_NAMES: "(['org.mpris.MediaPlayer2.stremio'],)",
+            _property_command("org.mpris.MediaPlayer2.stremio", "PlaybackStatus"): "(<('Playing',)>,)",
         }
     )
 
@@ -100,17 +82,7 @@ def test_mpris_playing_reports_watching():
 def test_pipewire_media_stream_reports_watching():
     detector = FakeDetector(
         outputs={
-            (
-                "gdbus",
-                "call",
-                "--session",
-                "--dest",
-                "org.freedesktop.DBus",
-                "--object-path",
-                "/org/freedesktop/DBus",
-                "--method",
-                "org.freedesktop.DBus.ListNames",
-            ): "([],)",
+            LIST_NAMES: "([],)",
             ("wpctl", "status"): """
 Audio
  └─ Streams:
@@ -160,56 +132,13 @@ def test_build_factors_include_latitude_device_and_playback_state():
 
 
 def test_mpris_browser_streaming_page_reports_watching():
-    list_cmd = (
-        "gdbus",
-        "call",
-        "--session",
-        "--dest",
-        "org.freedesktop.DBus",
-        "--object-path",
-        "/org/freedesktop/DBus",
-        "--method",
-        "org.freedesktop.DBus.ListNames",
-    )
-    status_cmd = (
-        "gdbus",
-        "call",
-        "--session",
-        "--dest",
-        "org.mpris.MediaPlayer2.firefox.instance42",
-        "--object-path",
-        "/org/mpris/MediaPlayer2",
-        "--method",
-        "org.freedesktop.DBus.Properties.Get",
-        "org.mpris.MediaPlayer2.Player",
-        "PlaybackStatus",
-    )
-    metadata_cmd = (
-        "gdbus",
-        "call",
-        "--session",
-        "--dest",
-        "org.mpris.MediaPlayer2.firefox.instance42",
-        "--object-path",
-        "/org/mpris/MediaPlayer2",
-        "--method",
-        "org.freedesktop.DBus.Properties.Get",
-        "org.mpris.MediaPlayer2.Player",
-        "Metadata",
-    )
-    position_cmd = (
-        "gdbus", "call", "--session", "--dest",
-        "org.mpris.MediaPlayer2.firefox.instance42",
-        "--object-path", "/org/mpris/MediaPlayer2",
-        "--method", "org.freedesktop.DBus.Properties.Get",
-        "org.mpris.MediaPlayer2.Player", "Position",
-    )
+    firefox = "org.mpris.MediaPlayer2.firefox.instance42"
     detector = FakeDetector(
         outputs={
-            list_cmd: "(['org.mpris.MediaPlayer2.firefox.instance42'],)",
-            status_cmd: "(<('Playing',)>,)",
-            metadata_cmd: "{'xesam:url': <'https://www.hulu.com/watch/abc'>, 'xesam:title': <'Hulu'>, 'mpris:length': <int64 987000000>}",
-            position_cmd: "(<int64 123000000>,)",
+            LIST_NAMES: "(['org.mpris.MediaPlayer2.firefox.instance42'],)",
+            _property_command(firefox, "PlaybackStatus"): "(<('Playing',)>,)",
+            _property_command(firefox, "Metadata"): "{'xesam:url': <'https://www.hulu.com/watch/abc'>, 'xesam:title': <'Hulu'>, 'mpris:length': <int64 987000000>}",
+            _property_command(firefox, "Position"): "(<int64 123000000>,)",
         }
     )
 
@@ -225,48 +154,12 @@ def test_mpris_browser_streaming_page_reports_watching():
 
 
 def test_mpris_browser_non_streaming_page_does_not_report_watching():
-    list_cmd = (
-        "gdbus",
-        "call",
-        "--session",
-        "--dest",
-        "org.freedesktop.DBus",
-        "--object-path",
-        "/org/freedesktop/DBus",
-        "--method",
-        "org.freedesktop.DBus.ListNames",
-    )
-    status_cmd = (
-        "gdbus",
-        "call",
-        "--session",
-        "--dest",
-        "org.mpris.MediaPlayer2.firefox.instance42",
-        "--object-path",
-        "/org/mpris/MediaPlayer2",
-        "--method",
-        "org.freedesktop.DBus.Properties.Get",
-        "org.mpris.MediaPlayer2.Player",
-        "PlaybackStatus",
-    )
-    metadata_cmd = (
-        "gdbus",
-        "call",
-        "--session",
-        "--dest",
-        "org.mpris.MediaPlayer2.firefox.instance42",
-        "--object-path",
-        "/org/mpris/MediaPlayer2",
-        "--method",
-        "org.freedesktop.DBus.Properties.Get",
-        "org.mpris.MediaPlayer2.Player",
-        "Metadata",
-    )
+    firefox = "org.mpris.MediaPlayer2.firefox.instance42"
     detector = FakeDetector(
         outputs={
-            list_cmd: "(['org.mpris.MediaPlayer2.firefox.instance42'],)",
-            status_cmd: "(<('Playing',)>,)",
-            metadata_cmd: "{'xesam:url': <'https://example.com'>, 'xesam:title': <'Example'>}",
+            LIST_NAMES: "(['org.mpris.MediaPlayer2.firefox.instance42'],)",
+            _property_command(firefox, "PlaybackStatus"): "(<('Playing',)>,)",
+            _property_command(firefox, "Metadata"): "{'xesam:url': <'https://example.com'>, 'xesam:title': <'Example'>}",
         }
     )
 
@@ -278,17 +171,7 @@ def test_mpris_browser_non_streaming_page_does_not_report_watching():
 def test_pipewire_browser_streaming_title_reports_watching():
     detector = FakeDetector(
         outputs={
-            (
-                "gdbus",
-                "call",
-                "--session",
-                "--dest",
-                "org.freedesktop.DBus",
-                "--object-path",
-                "/org/freedesktop/DBus",
-                "--method",
-                "org.freedesktop.DBus.ListNames",
-            ): "([],)",
+            LIST_NAMES: "([],)",
             ("wpctl", "status"): """
 Audio
  └─ Streams:
@@ -310,17 +193,7 @@ Video
 def test_pipewire_browser_audio_without_streaming_title_does_not_report_watching():
     detector = FakeDetector(
         outputs={
-            (
-                "gdbus",
-                "call",
-                "--session",
-                "--dest",
-                "org.freedesktop.DBus",
-                "--object-path",
-                "/org/freedesktop/DBus",
-                "--method",
-                "org.freedesktop.DBus.ListNames",
-            ): "([],)",
+            LIST_NAMES: "([],)",
             ("wpctl", "status"): """
 Audio
  └─ Streams:
@@ -348,27 +221,14 @@ def test_chromium_live_length_sentinel_is_unknown():
 def test_viewer_clock_snapshot_prefers_chromium_hulu_and_keeps_pause():
     firefox = "org.mpris.MediaPlayer2.firefox.instance42"
     chromium = "org.mpris.MediaPlayer2.chromium.instance99"
-    list_cmd = (
-        "gdbus", "call", "--session", "--dest", "org.freedesktop.DBus",
-        "--object-path", "/org/freedesktop/DBus", "--method",
-        "org.freedesktop.DBus.ListNames",
-    )
-
-    def prop_cmd(name: str, prop: str) -> tuple[str, ...]:
-        return (
-            "gdbus", "call", "--session", "--dest", name,
-            "--object-path", "/org/mpris/MediaPlayer2", "--method",
-            "org.freedesktop.DBus.Properties.Get",
-            "org.mpris.MediaPlayer2.Player", prop,
-        )
     detector = FakeDetector(outputs={
-        list_cmd: f"(['{firefox}', '{chromium}'],)",
-        prop_cmd(firefox, "Metadata"): "{'xesam:title': <'Hulu | Live TV'>}",
-        prop_cmd(firefox, "PlaybackStatus"): "(<('Playing',)>,)",
-        prop_cmd(firefox, "Position"): "(<int64 1789501000000000>,)",
-        prop_cmd(chromium, "Metadata"): "{'xesam:title': <'Hulu | Live TV'>}",
-        prop_cmd(chromium, "PlaybackStatus"): "(<('Paused',)>,)",
-        prop_cmd(chromium, "Position"): "(<int64 1789502000500000>,)",
+        LIST_NAMES: f"(['{firefox}', '{chromium}'],)",
+        _property_command(firefox, "Metadata"): "{'xesam:title': <'Hulu | Live TV'>}",
+        _property_command(firefox, "PlaybackStatus"): "(<('Playing',)>,)",
+        _property_command(firefox, "Position"): "(<int64 1789501000000000>,)",
+        _property_command(chromium, "Metadata"): "{'xesam:title': <'Hulu | Live TV'>}",
+        _property_command(chromium, "PlaybackStatus"): "(<('Paused',)>,)",
+        _property_command(chromium, "Position"): "(<int64 1789502000500000>,)",
     })
 
     snapshot = detector.viewer_clock_snapshot()

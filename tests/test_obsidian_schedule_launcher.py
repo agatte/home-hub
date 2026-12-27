@@ -57,9 +57,13 @@ def test_default_has_no_attempted_writes_or_operations(tool):
     (package, ["--spec-json", "{}"]), (package, ["--spec-json", "garbage", "--xml"]),
 ])
 def test_single_keys_and_bad_json_never_act(tool, args):
-    with patch.object(package, "prepare", side_effect=AssertionError("stage")), \
-            patch.object(launch, "verified_bundle", side_effect=AssertionError("verify")):
+    with (
+        patch.object(package, "prepare", side_effect=AssertionError("stage")) as prepare,
+        patch.object(launch, "verified_bundle", side_effect=AssertionError("verify")) as verify,
+    ):
         assert tool.main(args, output=StringIO()) == 2
+    prepare.assert_not_called()
+    verify.assert_not_called()
 
 
 @pytest.mark.parametrize("tool,args", [(launch, ["--ru"]), (launch, ["--vault", ROOT]),

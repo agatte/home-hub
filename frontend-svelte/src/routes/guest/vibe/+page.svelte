@@ -10,9 +10,6 @@
   import { modeLabel, modeColor } from '$lib/theme.js'
   import { lightStateToCSS } from '$lib/utils/lightColor.js'
 
-  // Map automation modes to Lucide components. modeLucide() returns icon
-  // names as strings, but lucide-svelte needs the actual component, so we
-  // do the mapping here. Falls back to Sparkles for any unknown mode.
   const MODE_ICONS = {
     gaming: Gamepad2, working: Monitor, watching: Tv, social: PartyPopper,
     relax: Flame, cooking: ChefHat, sleeping: Moon, idle: Sparkles, auto: Bot,

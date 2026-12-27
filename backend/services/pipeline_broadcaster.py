@@ -13,10 +13,8 @@ the engine assigns its WS manager after construction; evaluating at
 broadcast time mirrors the original late-binding behavior.
 """
 import logging
-from datetime import datetime
+from time import monotonic
 from typing import Any, Callable, Optional
-
-from backend.services.automation_constants import TZ
 
 # Same logger name as the engine so journald output is unchanged.
 logger = logging.getLogger("home_hub.automation")
@@ -39,7 +37,7 @@ class PipelineBroadcaster:
         self._ws_manager_getter = ws_manager_getter
         self._build_state = state_builder
         self._history: list[dict] = []
-        self._last_broadcast: Optional[datetime] = None
+        self._last_broadcast: Optional[float] = None
 
     @property
     def history(self) -> list[dict]:
@@ -48,11 +46,10 @@ class PipelineBroadcaster:
 
     async def broadcast(self) -> None:
         """Build a snapshot, append to the ring, and emit (throttled)."""
-        now = datetime.now(tz=TZ)
+        now = monotonic()
         if (
-            self._last_broadcast
-            and (now - self._last_broadcast).total_seconds()
-            < MIN_BROADCAST_INTERVAL_SECONDS
+            self._last_broadcast is not None
+            and now - self._last_broadcast < MIN_BROADCAST_INTERVAL_SECONDS
         ):
             return
         self._last_broadcast = now

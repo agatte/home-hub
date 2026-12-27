@@ -4,7 +4,7 @@
   import { startWeatherPolling, stopWeatherPolling } from '$lib/stores/weather.js'
   import { pulseLinks, initPulseLinks } from '$lib/stores/pulseLinks.js'
   import { narratorHighlights, loadNarratorHighlights } from '$lib/stores/narratorHighlights.js'
-  import { SECTORS, SECTOR_INDEX, sectorBounds, inputBubblePosition, subBubblePositions, sectorPath, sectorMidAngle } from './sectors.js'
+  import { SECTORS, SECTOR_INDEX, inputBubblePosition, subBubblePositions, sectorPath } from './sectors.js'
   import InputWedge from './InputWedge.svelte'
   import LightWedge from './LightWedge.svelte'
   import ModeNucleusV2 from './ModeNucleusV2.svelte'
@@ -77,14 +77,13 @@
     meta: s,
     index: i,
     pos: inputBubblePosition(i, cx, cy, R_INPUT),
-    bounds: sectorBounds(i),
   }))
 
   // Lights wedge sub-bubble positions, indexed by light_id, for the pulse
   // layer to look up actuation targets without re-walking the lights array.
   $: lightPosById = (() => {
     const lights = $sectorBoard.sectors.lights?.lights || []
-    const positions = subBubblePositions(SECTOR_INDEX.lights, cx, cy, R_INPUT, R_SUB, lights.length)
+    const positions = subBubblePositions(SECTOR_INDEX.lights, cx, cy, R_SUB, lights.length)
     /** @type {Record<string, {x:number,y:number}>} */
     const out = {}
     lights.forEach((l, i) => {
@@ -126,7 +125,6 @@
             index={sp.index}
             {cx}
             {cy}
-            R_input={R_INPUT}
             R_sub={R_SUB}
             position={sp.pos}
           />
@@ -138,7 +136,6 @@
             fusedMode={$sectorBoard.mode.current}
             {cx}
             {cy}
-            R_input={R_INPUT}
             R_sub={R_SUB}
             position={sp.pos}
             isHeadline={$narratorHighlights.headline_input === sp.meta.id}
