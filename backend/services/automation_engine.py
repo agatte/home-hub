@@ -4261,6 +4261,11 @@ class AutomationEngine:
                 mode, factors, report_now, detected_at=detected_at,
             )
 
+        audio = source in {"ambient", "audio_ml"}
+        fusion_receipt = {"included_in_fusion": False}
+        if audio:
+            fusion_receipt.update(fusion_submitted=False, fusion_eligible_at_submission=False)
+
         # Raw process diagnostics intentionally remain observable while
         # automation is disabled.  They abstain before physical arbitration,
         # accepted semantics, fusion, authority, or ActivityEvent handling.
@@ -4278,7 +4283,7 @@ class AutomationEngine:
                 "reason": "automation_disabled",
                 "semantic_mode": None,
                 "authoritative_mode": self.current_mode,
-                "included_in_fusion": False,
+                **fusion_receipt,
             }
 
         if observation is not None:
@@ -4299,8 +4304,15 @@ class AutomationEngine:
         # accepted-semantic path below; raw device reports never vote directly.
         fusion = getattr(self, "_confidence_fusion", None)
         if fusion:
-            if source == "ambient":
-                fusion.report_signal("audio_ml", mode, 0.7, factors=factors)
+            if audio:
+                stored = fusion.report_signal(
+                    "audio_ml", mode, 0.7 if source == "ambient" else 0.8, factors=factors,
+                ) is True
+                fusion_receipt.update(
+                    fusion_submitted=True,
+                    included_in_fusion=stored,
+                    fusion_eligible_at_submission=stored and fusion.signal_eligible("audio_ml"),
+                )
             elif source != "process":
                 fusion.report_signal(source, mode, 0.8, factors=factors)
 
@@ -4353,7 +4365,7 @@ class AutomationEngine:
                 "reported_mode": mode, "semantic_disposition": "rejected",
                 "reason": "dnd_active", "semantic_mode": None,
                 "authoritative_mode": self.current_mode,
-                "included_in_fusion": False,
+                **fusion_receipt,
             }
 
         wake_previous_mode: Optional[str] = None
@@ -4443,7 +4455,7 @@ class AutomationEngine:
                         "reason": "source_priority",
                         "semantic_mode": None,
                         "authoritative_mode": self.current_mode,
-                        "included_in_fusion": False,
+                        **fusion_receipt,
                     }
 
         # Sleeping floor — sleeping carries MODE_PRIORITY=0 (the global floor),
@@ -4486,7 +4498,7 @@ class AutomationEngine:
                 "reported_mode": mode, "semantic_disposition": "rejected",
                 "reason": "sleeping_floor", "semantic_mode": None,
                 "authoritative_mode": self.current_mode,
-                "included_in_fusion": False,
+                **fusion_receipt,
             }
 
         # Record this source's last-seen time regardless of whether the report
@@ -4519,7 +4531,7 @@ class AutomationEngine:
                 "reported_mode": mode, "semantic_disposition": "rejected",
                 "reason": "home_awake_confirmed", "semantic_mode": None,
                 "authoritative_mode": self.current_mode,
-                "included_in_fusion": False,
+                **fusion_receipt,
             }
 
         # Fresh desk presence is stronger evidence than a passive idle detector
@@ -4549,7 +4561,7 @@ class AutomationEngine:
                 "reported_mode": mode, "semantic_disposition": "rejected",
                 "reason": "recent_desk_presence", "semantic_mode": None,
                 "authoritative_mode": self.current_mode,
-                "included_in_fusion": False,
+                **fusion_receipt,
             }
 
         # Stamp process-working liveness for the late-night rescue veto.
@@ -4717,7 +4729,7 @@ class AutomationEngine:
                 "reported_mode": mode, "semantic_disposition": "accepted",
                 "reason": "manual_override_held", "semantic_mode": mode,
                 "authoritative_mode": self.current_mode,
-                "included_in_fusion": False,
+                **fusion_receipt,
             }
 
         # A newer owner may have arrived during persistence. Keep this
@@ -4740,7 +4752,7 @@ class AutomationEngine:
                 "reported_mode": mode, "semantic_disposition": "accepted",
                 "reason": "accepted_owner_superseded", "semantic_mode": mode,
                 "authoritative_mode": self.current_mode,
-                "included_in_fusion": False,
+                **fusion_receipt,
             }
 
         # Only accepted, unsuppressed Desktop input can establish transient
@@ -4805,7 +4817,7 @@ class AutomationEngine:
                 "reported_mode": mode, "semantic_disposition": "accepted",
                 "reason": "external_off_suppressed", "semantic_mode": mode,
                 "authoritative_mode": self.current_mode,
-                "included_in_fusion": False,
+                **fusion_receipt,
             }
 
         # Apply the appropriate light state. force_resend=True only on a
@@ -4847,10 +4859,14 @@ class AutomationEngine:
         return {
             "reported_mode": mode,
             "semantic_disposition": "accepted",
-            "reason": "accepted",
+            "reason": (
+                "accepted_owner_superseded"
+                if audio and not self._mode_transition_is_current(mode, transition_revision)
+                else "accepted"
+            ),
             "semantic_mode": mode,
             "authoritative_mode": self.current_mode,
-            "included_in_fusion": False,
+            **fusion_receipt,
         }
 
     async def set_manual_override(
@@ -7810,6 +7826,29 @@ class AutomationEngine:
                 invalidate(list(map(str, light_ids)))
         else:
             self.supersede_screen_sync_lights(set(map(str, light_ids)))
+
+    async def apply_wake_lights(
+        self, schedule_current: Callable[[], bool] | None,
+    ) -> LightApplyResult:
+        """Manual Test bypasses the schedule, but still respects DND and lighting ownership."""
+        owner = (self._mode_transition_revision, self.effective_mode)
+
+        def current() -> bool:
+            return not self.is_dnd_active() and (schedule_current is None or schedule_current())
+
+        async with self._transition_boundary.serialized():
+            if not current() or owner != (self._mode_transition_revision, self.effective_mode):
+                return LightApplyResult(skipped=set(ALL_LIGHT_IDS))
+
+            # A schedule edit can also arrive after delegation, while the
+            # bridge worker is waiting. Reuse the standard per-light checks.
+            epoch_token = mode_apply_epoch.set(owner)
+            physical_token = mode_physical_validator.set(current)
+            try:
+                return await self._apply_state(_morning_ramp(minute_in_window=0))
+            finally:
+                mode_physical_validator.reset(physical_token)
+                mode_apply_epoch.reset(epoch_token)
 
     async def apply_sunrise_light_step(
         self, light_id: str, state: dict[str, Any],

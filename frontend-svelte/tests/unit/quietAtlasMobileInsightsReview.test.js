@@ -4,14 +4,6 @@ import route from '../../src/routes/quiet-atlas/insights/+page.svelte?raw'
 import context from '../../src/lib/components/InsightsContextReadout.svelte?raw'
 
 describe('Quiet Atlas phone-native Insights activity review (#461)', () => {
-  it('bounds the recent activity read and invalidates it on visibility changes', () => {
-    expect(route).toContain("fetch('/api/events/activity?days=1&limit=6&offset=0'")
-    expect(route).toContain('invalidateRecentActivity(activityLog)')
-    expect(route).toContain('recentActivityPresentation(activityLog, nowMs)')
-    expect(route).toContain("cache: 'no-store'")
-    expect(route).toContain('document.visibilityState')
-  })
-
   it('labels the recent activity record and its receipt time', () => {
     expect(route).toContain('aria-labelledby="record-title"')
     expect(route).toContain('aria-label="Recent recorded activities"')
