@@ -64,6 +64,12 @@ their subject is actually involved.
   shell, including cancellation, error handling and safe resume. Fix failures
   before handoff. Give one tested entry per necessary trust boundary and a
   short result. Keep secrets, private receipts and raw logs out of chat.
+- For regression checks and handoffs, use the
+  [review skill](.agents/skills/regression-review/SKILL.md). For a saved
+  report or database discrepancy, start with
+  [diagnosis](.agents/skills/homehub-diagnose/SKILL.md). Use the
+  [Windows skill](.agents/skills/windows-shell/SKILL.md) for shell or
+  export problems.
 
 ## Durable knowledge workflow
 
@@ -154,9 +160,11 @@ and denied reviews.
 
 Test changed behavior on disposable data. Broaden coverage when shared
 behavior or a failure warrants it. Verify the usable outcome on the intended
-surface when authorized. Distinguish a passing test, integrated source,
-deployment and observed use. Tell the owner what works, what remains and
-any decision that actually blocks it.
+surface when authorized. Reopen the delivered version and compare its
+inputs with the latest relevant source. Check links from the recipient's
+workspace and preserve the original failure evidence. Distinguish a passing
+test, integrated source, deployment and observed use. Tell the owner what
+works, what remains and any decision that actually blocks it.
 
 
 ## Publishing and live-system boundaries
