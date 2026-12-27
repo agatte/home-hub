@@ -155,72 +155,27 @@ async def get_automation_status() -> dict:
 
 @mcp.tool()
 async def get_camera_snapshot(annotate: bool = True, source: str = "latitude") -> Any:
-    """Capture one JPEG frame from either the Latitude or the desktop webcam.
+    """Capture a JPEG from the enabled Latitude camera, optionally annotated.
 
-    Args:
-        annotate: (Latitude only) overlay MediaPipe face box + lux readout.
-        source: "latitude" (default) — capture from the Latitude camera in
-            real time (living-room-mounted since 2026-05-27, framing the
-            couch). "desktop" — request a fresh frame from the desktop
-            pc_agent (used to diagnose the dual-camera arbitration).
-
-    Latitude path: requires `camera_enabled`. Frames are never written to disk.
-    Desktop path: marks a snapshot pending, polls /latest for up to 15s while
-    the desktop pc_agent grabs and uploads the next frame from its 2s capture
-    loop. Saved to `data/diagnostics/desktop_snapshot_<ts>.jpg` on the Latitude
-    (gitignored — investigation artifact).
-
-    Returns the JPEG to the agent, or a plain error string on failure.
+    Only source="latitude" is supported. Desktop snapshot jobs are disabled.
+    Returns the JPEG or a plain error string.
     """
+    if source == "desktop":
+        return "Desktop snapshot diagnostics are disabled."
+    if source != "latitude":
+        return f"unknown source '{source}' — expected 'latitude'"
+
     from fastmcp.utilities.types import Image
 
-    if source == "latitude":
-        async with _client() as c:
-            r = await c.get(f"/api/camera/snapshot?annotate={'true' if annotate else 'false'}")
-            if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/"):
-                return Image(data=r.content, format="jpeg")
-            try:
-                detail = r.json().get("detail", r.text)
-            except Exception:
-                detail = r.text
-            return f"snapshot unavailable (HTTP {r.status_code}): {detail}"
-
-    if source == "desktop":
-        import asyncio
-
-        async with _client() as c:
-            # Capture the current latest_ts so we know when a fresh upload arrives.
-            head = await c.get("/api/camera/desktop/snapshot/latest")
-            prior_ts = head.headers.get("X-Snapshot-Ts") if head.status_code == 200 else None
-
-            req = await c.post("/api/camera/desktop/snapshot/request")
-            if req.status_code >= 400:
-                try:
-                    detail = req.json().get("detail", req.text)
-                except Exception:
-                    detail = req.text
-                return f"desktop snapshot request failed (HTTP {req.status_code}): {detail}"
-
-            # Poll /latest for up to 15s waiting for a new ts. Desktop capture
-            # cadence is 2s, plus encode + upload — typical arrival 2–5s.
-            deadline = 15.0
-            interval = 0.75
-            elapsed = 0.0
-            while elapsed < deadline:
-                await asyncio.sleep(interval)
-                elapsed += interval
-                latest = await c.get("/api/camera/desktop/snapshot/latest")
-                if latest.status_code != 200:
-                    continue
-                ts = latest.headers.get("X-Snapshot-Ts")
-                if ts and ts != prior_ts:
-                    return Image(data=latest.content, format="jpeg")
-            return (
-                "desktop snapshot timed out after 15s — is the pc_agent supervisor "
-                "running on 192.168.86.30 with desktop_presence_enabled=true?"
-            )
-
-    return f"unknown source '{source}' — expected 'latitude' or 'desktop'"
+    async with _client() as c:
+        r = await c.get(f"/api/camera/snapshot?annotate={'true' if annotate else 'false'}")
+        if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/"):
+            return Image(data=r.content, format="jpeg")
+        try:
+            detail = r.json().get("detail", r.text)
+        except Exception:
+            detail = r.text
+        return f"snapshot unavailable (HTTP {r.status_code}): {detail}"
 
 
 @mcp.tool()
