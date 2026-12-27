@@ -263,7 +263,9 @@ class TestStickyDeskArming:
         svc = DeskExitKitchenService(
             auto, cam, presence_fusion=self._fusion_at_desk(2.0),
         )
-        await _drive_absent_window(svc, arm_from_desk=False)
+        await _drive_absent_window(svc)
+        assert svc._desk_departure_armed
+        assert svc._camera_absent_since is None
         assert svc.active is False
         assert auto.apply_calls == []
 
@@ -540,12 +542,20 @@ class TestFusedStrongPresence:
     async def test_desktop_bed_blocks_late_night_corridor(self):
         auto = _FakeAutomation(mode="watching", period="late_night", at_desk=False)
         cam = _FakeCamera(last_detection="absent")
-        svc = DeskExitKitchenService(
-            auto, cam, presence_fusion=_fusion_desktop_bed(),
-        )
+        fusion = PresenceFusion()
+        svc = DeskExitKitchenService(auto, cam, presence_fusion=fusion)
+        await _observe_desk_then_leave(svc)
+        await svc._check()
+        assert svc._camera_absent_since is not None
+        svc._camera_absent_since -= timedelta(seconds=CORRIDOR_ABSENT_TRIGGER_SECONDS + 1)
+        fusion.on_observation(PresenceReading(
+            source="desktop", captured_at=datetime.now(timezone.utc),
+            face_present=False, detection_source="pose", zone="bed",
+            pose_visible_landmarks=17,
+        ))
         await svc._check()
         assert svc._camera_absent_since is None
-        await svc._check()
+        assert not svc._desk_departure_armed
         assert svc._corridor_active is False
         assert auto.corridor_apply_calls == []
 

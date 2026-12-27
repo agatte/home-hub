@@ -631,16 +631,32 @@ async def test_direct_writer_supersession_clears_cache_freshness_and_all_holds()
     assert sync.fresh_authoritative_state("2") is None
 
 
-def test_failed_direct_write_can_leave_existing_screen_authority_untouched():
-    hue = _FakeHue()
-    sync = ss.ScreenSyncService(hue_service=hue, target_light_ids=["2"])
+@pytest.mark.asyncio
+async def test_only_acknowledged_direct_write_supersedes_screen_authority(
+    mock_hue, mock_hue_v2, mock_ws,
+):
+    from unittest.mock import AsyncMock, call
+    from backend.services.automation_engine import AutomationEngine
+
+    engine = AutomationEngine(mock_hue, mock_hue_v2, mock_ws)
+    engine._current_mode = "relax"
+    sync = ss.ScreenSyncService(hue_service=mock_hue, target_light_ids=["2"])
+    engine._screen_sync = sync
     sync._last_sent_state["2"] = {"hue": 1, "sat": 2, "bri": 3}
     sync._record_source_write("desktop", "2")
+    mock_hue.set_light = AsyncMock(side_effect=[False, True])
+    target = {"on": True, "ct": 330, "bri": 100}
 
-    # Supersession is acknowledgement-driven; a failed writer must not call it.
+    failed = await engine._apply_state({"2": target})
+    assert failed.failed == {"2"}
     assert sync.fresh_authoritative_state("2") == {
         "on": True, "hue": 1, "sat": 2, "bri": 3,
     }
+
+    accepted = await engine._apply_state({"2": target})
+    assert accepted.successful == {"2"}
+    assert mock_hue.set_light.await_args_list == [call("2", target), call("2", target)]
+    assert sync.fresh_authoritative_state("2") is None
 
 
 def test_watching_prime_from_mode_state_seeds_hsb_when_available():

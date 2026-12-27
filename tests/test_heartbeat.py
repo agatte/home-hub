@@ -38,7 +38,8 @@ class TestRegister:
 
     def test_re_register_resets_last_tick(self, registry):
         registry.register("hue", 1.0)
-        # Re-registering must not preserve a stale timestamp from a prior run.
+        registry._beats["hue"].last_tick -= timedelta(seconds=20)
+        assert registry.snapshot()[0]["stale"] is True
         before = datetime.now(timezone.utc)
         registry.register("hue", 5.0)
         rows = registry.snapshot()
