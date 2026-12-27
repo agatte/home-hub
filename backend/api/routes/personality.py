@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.api._guards import clamp_client_timestamp
+from backend.api._guards import clamp_client_timestamp, finish_opt_out
 from backend.api.auth import require_api_key, source_from_request
 from backend.api.routes.routines import load_setting, save_setting
 from backend.database import async_session
@@ -123,8 +123,8 @@ async def get_mood_history(hours: int = 24) -> dict:
 class CalibrationSubmit(BaseModel):
     """User's self-report against the detector's live reading.
 
-    Sliders run -1..1 for V/A and 0..1 for F; values outside that are
-    clamped server-side. Detector fields are optional — the UI snapshots
+    Sliders run -1..1 for V/A and 0..1 for F. The server rejects
+    self-reports outside those ranges. Detector fields are optional — the UI snapshots
     them from /mood/current at form open and posts them back.
     """
     self_valence: float = Field(ge=-1.0, le=1.0)
@@ -279,26 +279,27 @@ async def post_blendshape(payload: BlendshapeSubmit, request: Request) -> dict:
     # Pydantic enforces dict[str, float] coercion but not per-value ranges;
     # validate [0, 1] bounds inline.
     for name, value in payload.blendshapes.items():
-        if value < 0.0 or value > 1.0:
+        if not 0.0 <= value <= 1.0:
             raise HTTPException(
                 status_code=400,
                 detail=f"blendshape '{name}' out of range [0, 1]: {value}",
             )
 
-    # Server clock wins on forward skew — EmotionService stores this
-    # timestamp verbatim (``_last_source_seen`` / mood-sample ``ts``); a
-    # future stamp would suppress the Latitude lane and freeze freshness
-    # checks until real time catches up.
+    # Latitude uses a local callback, never this desktop endpoint.
+    if payload.source != "desktop":
+        return {"status": "ignored"}
+
+    # A future timestamp can suppress Latitude readings until the clock catches up.
     ts = clamp_client_timestamp(
         payload.timestamp, source=f"{payload.source}:blendshape",
     )
-    await svc.on_blendshape(
+    accepted = await svc.on_blendshape(
         payload.blendshapes,
         float(payload.face_confidence),
         ts,
         source=payload.source,
     )
-    return {"status": "ok"}
+    return {"status": "ok" if accepted else "ignored"}
 
 
 # ---------------------------------------------------------------------------
@@ -397,39 +398,46 @@ async def post_settings(payload: PersonalitySettings, request: Request) -> dict:
         if not sensing.intersection(changes) or any(value is not False for value in changes.values()):
             return await _save_preferences(changes, request)
 
-        # A disconnected client must not leave a started opt-out half applied.
-        # Keep the lock through commit, including repeated cancellation.
-        saving = asyncio.create_task(_save_preferences(changes, request))
-        interrupted = False
-        while not saving.done():
-            try:
-                await asyncio.shield(saving)
-            except asyncio.CancelledError:
-                interrupted = True
-        result = saving.result()
-        if interrupted:
-            raise asyncio.CancelledError
-        return result
+        return await finish_opt_out(_save_preferences(changes, request))
+
+
+def emotion_sources(state: dict) -> tuple[bool, bool]:
+    """Apply the same two explicit opt-ins at startup and on every edit."""
+    master = state[SETTING_PERSONALITY_ENABLED] is True
+    return (
+        master and state[SETTING_EMOTION_ENABLED] is True,
+        master and state[SETTING_DESKTOP_EMOTION_ENABLED] is True,
+    )
 
 
 async def _save_preferences(changes: dict, request: Request) -> dict:
-    gate_changed = SETTING_PERSONALITY_ENABLED in changes or SETTING_EMOTION_ENABLED in changes
-    service = _emotion_service(request) if gate_changed else None
+    gates = {SETTING_PERSONALITY_ENABLED, SETTING_EMOTION_ENABLED, SETTING_DESKTOP_EMOTION_ENABLED}
+    edited = gates.intersection(changes)
+    service = _emotion_service(request) if edited else None
     try:
         async with async_session() as session:
             state = await _settings_snapshot(session, changes)
-            enabled = (
-                state[SETTING_PERSONALITY_ENABLED] is True
-                and state[SETTING_EMOTION_ENABLED] is True
-            )
-            if gate_changed and enabled and service is None:
+            latitude, desktop = emotion_sources(state)
+            if service is None and (latitude or desktop) and any(changes[key] for key in edited):
                 raise HTTPException(status_code=503, detail="Emotion service unavailable")
-            # Stop before persisting an opt-out. Never start on an uncommitted opt-in.
-            if service is not None and not enabled:
-                await service.set_enabled(False)
+            if service is not None:
+                live_latitude, live_desktop = await service.selected_sources()
+                # An edit of one input must not reopen a different input
+                # that stopped after a storage or camera failure.
+                if SETTING_PERSONALITY_ENABLED not in edited:
+                    if SETTING_EMOTION_ENABLED not in edited:
+                        latitude = latitude and live_latitude
+                    if SETTING_DESKTOP_EMOTION_ENABLED not in edited:
+                        desktop = desktop and live_desktop
+                # Revoke before commit. Only a confirmed save may add a source.
+                if (live_latitude and not latitude) or (live_desktop and not desktop):
+                    await service.set_enabled(
+                        latitude and live_latitude,
+                        desktop_enabled=desktop and live_desktop,
+                    )
             await session.commit()
-        if service is not None and enabled:
-            await service.set_enabled(True)
+        if service is not None and (latitude or desktop):
+            await service.set_enabled(latitude, desktop_enabled=desktop)
         return state
     except (Exception, asyncio.CancelledError):
         # A failed commit can leave the old opt-in stored. Keep this process

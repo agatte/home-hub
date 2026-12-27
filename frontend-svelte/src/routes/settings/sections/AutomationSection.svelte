@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from 'svelte'
   import { Sliders, Camera, Brain } from 'lucide-svelte'
   import { camera as cameraStore } from '$lib/stores/camera.js'
-  import { apiGet, apiPut, apiPost } from '$lib/api.js'
+  import { apiGet, apiPost } from '$lib/api.js'
   import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
   import SettingGroup from '$lib/components/settings/SettingGroup.svelte'
   import SettingRow from '$lib/components/settings/SettingRow.svelte'
@@ -61,18 +61,24 @@
   }
 
   onMount(async () => {
+    void loadCameraStatus()
     await loadAutoConfig()
     if (!disposed) await loadPreferences()
   })
 
+  /** @param {any} report */
+  function checkedAutoConfig(report) {
+    const { enabled, override_timeout_hours, gaming_effect } = report
+    if (typeof enabled !== 'boolean' || !Number.isInteger(override_timeout_hours)
+      || (gaming_effect !== null && typeof gaming_effect !== 'string')) {
+      throw new Error('Incomplete engine settings')
+    }
+    return { enabled, override_timeout_hours, gaming_effect }
+  }
+
   async function loadAutoConfig() {
     try {
-      const { enabled, override_timeout_hours, gaming_effect } = await apiGet('/api/automation/config')
-      if (typeof enabled !== 'boolean' || !Number.isInteger(override_timeout_hours)
-        || (gaming_effect !== null && typeof gaming_effect !== 'string')) {
-        throw new Error('Incomplete engine settings')
-      }
-      autoConfig = { enabled, override_timeout_hours, gaming_effect }
+      autoConfig = checkedAutoConfig(await apiGet('/api/automation/config?require_live=true', { cache: 'no-store' }))
     } catch {
       autoConfig = null
       autoError = 'Engine settings unavailable. Reload to check them.'
@@ -82,13 +88,17 @@
   /** @param {{enabled: boolean} | {override_timeout_hours: number}} updates */
   async function saveAutoConfig(updates) {
     if (!autoConfig || savingAuto) return
-    const next = { ...autoConfig, ...updates }
     savingAuto = 'enabled' in updates ? 'enabled' : 'timeout'
     autoError = ''
     try {
-      const result = await apiPut('/api/automation/config', next)
+      const result = await apiPost('/api/automation/config', updates)
       if (result?.status !== 'ok') throw new Error('Save unconfirmed')
-      autoConfig = next
+      const saved = checkedAutoConfig(result.config)
+      if ('enabled' in updates ? saved.enabled !== updates.enabled
+        : saved.override_timeout_hours !== updates.override_timeout_hours) {
+        throw new Error('Change not confirmed')
+      }
+      autoConfig = saved
     } catch {
       if (!disposed) {
         await loadAutoConfig()
@@ -99,13 +109,61 @@
     }
   }
 
-  async function toggleCamera() {
-    saving = 'camera'
+  // The shared telemetry can include an earlier startup read. Only a fresh
+  // status report can confirm the preference and whether the service is running.
+  /** @type {{ configured: boolean | null, enabled: boolean } | null} */
+  let cameraReport = null
+  let cameraReading = false
+  let cameraRevision = 0
+  let cameraError = ''
+
+  async function loadCameraStatus() {
+    const revision = ++cameraRevision
+    cameraReading = true
     try {
-      const enabled = !$cameraStore?.enabled
-      await apiPost('/api/camera/enable', { enabled })
-      $cameraStore = await apiGet('/api/camera/status')
-    } catch {}
+      const report = await apiGet('/api/camera/status', { cache: 'no-store' })
+      if (disposed || revision !== cameraRevision) return
+      if (report?.status !== 'ok' || typeof report.enabled !== 'boolean') {
+        throw new Error('Camera status unavailable')
+      }
+      cameraReport = {
+        enabled: report.enabled,
+        configured: typeof report.configured === 'boolean' ? report.configured : null,
+      }
+      $cameraStore = report
+      return cameraReport
+    } catch {
+      if (!disposed && revision === cameraRevision) cameraReport = null
+    } finally {
+      if (revision === cameraRevision) cameraReading = false
+    }
+  }
+
+  function refreshCameraOnReturn() {
+    if (!document.hidden && !saving) void loadCameraStatus()
+  }
+
+  /** @param {boolean} enabled */
+  async function toggleCamera(enabled) {
+    if (saving || cameraReading || !cameraReport) return
+    if (enabled && (cameraReport.configured !== false || cameraReport.enabled)) return
+    saving = 'camera'
+    cameraError = ''
+    let accepted = false
+    try {
+      const result = await apiPost('/api/camera/enable', { enabled })
+      accepted = result?.status === 'ok'
+    } catch {
+      // The change may have reached the camera even if the reply was lost.
+    }
+    if (disposed) return
+    const report = await loadCameraStatus()
+    if (!accepted || !report || report.configured !== enabled || report.enabled !== enabled) {
+      cameraError = 'Could not confirm the camera change.'
+      if (!report || report.configured !== false || report.enabled) {
+        cameraError += ' Sensing may continue or resume after a restart.'
+      }
+    }
     saving = null
   }
 
@@ -132,11 +190,12 @@
   }
 
   async function calibrateLux() {
+    if (saving || cameraReading || !cameraReport?.enabled || $cameraStore?.paused) return
     saving = 'calibrate'
     calibrateResult = null
     try {
       calibrateResult = await apiPost('/api/camera/calibrate', {})
-      $cameraStore = await apiGet('/api/camera/status')
+      if (!disposed) await loadCameraStatus()
     } catch (err) {
       calibrateResult = { status: 'error', detail: err instanceof Error ? err.message : 'failed' }
     }
@@ -177,6 +236,8 @@
   })()
 </script>
 
+<svelte:document on:visibilitychange={refreshCameraOnReturn} />
+
 <SettingsSection
   title="Automation"
   description="Master controls for autonomous behavior — what's allowed to drive the apartment without you."
@@ -209,14 +270,36 @@
       label="Latitude camera"
       hint="Kiosk webcam in the living room — couch presence (zone=couch since 2026-05-27; previously desk/bed when bedroom-mounted) and ambient lux baseline. Off by default."
     >
-      <SettingToggle
-        checked={!!$cameraStore?.enabled}
-        saving={saving === 'camera' ? '…' : undefined}
-        onChange={toggleCamera}
-      />
+      {#if cameraReading && !saving}
+        <SettingButton disabled ariaLabel="Latitude camera">Checking…</SettingButton>
+      {:else if cameraReport?.enabled && cameraReport.configured !== true}
+        <SettingButton disabled={!!saving} on:click={() => toggleCamera(false)}>Stop Latitude camera</SettingButton>
+      {:else if cameraReport && cameraReport.configured !== null}
+        <SettingToggle
+          label="Latitude camera"
+          checked={cameraReport.configured}
+          disabled={!!saving || cameraReading}
+          saving={saving === 'camera' ? '…' : undefined}
+          onChange={toggleCamera}
+        />
+      {:else}
+        <SettingButton disabled ariaLabel="Latitude camera">Unknown</SettingButton>
+      {/if}
     </SettingRow>
+    {#if cameraError}<p role="alert">{cameraError}</p>{/if}
+    {#if !cameraReading}
+      <p class="muted-hint" role="status">
+        {#if !cameraReport}
+          Camera status unavailable. Reload to check it.
+        {:else}
+          Saved preference: {cameraReport.configured === null ? 'unknown' : cameraReport.configured ? 'on' : 'off'}.
+          Camera service: {cameraReport.enabled ? 'enabled' : 'disabled'}.
+          {#if cameraReport.configured && !cameraReport.enabled}The camera may start later.{/if}
+        {/if}
+      </p>
+    {/if}
 
-    {#if $cameraStore?.enabled}
+    {#if cameraReport?.enabled && $cameraStore?.enabled}
       {#if $cameraStore.presence?.sources}
         <SettingRow label="Presence sources" hint="PresenceFusion lane freshness">
           <div class="source-list">
@@ -269,7 +352,7 @@
         <SettingButton
           variant="accent"
           loading={saving === 'calibrate'}
-          disabled={!!$cameraStore.paused}
+          disabled={!!saving || cameraReading || !!$cameraStore.paused}
           on:click={calibrateLux}
         >
           {saving === 'calibrate' ? 'Sampling…' : 'Calibrate'}

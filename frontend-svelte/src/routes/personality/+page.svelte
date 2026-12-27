@@ -54,9 +54,11 @@
 
   async function loadCurrent() {
     try {
-      current = /** @type {any} */ (await apiGet('/api/personality/mood/current'))
+      const report = await apiGet('/api/personality/mood/current')
+      current = typeof report?.enabled !== 'boolean' ? null
+        : report.enabled ? report : { enabled: false, reason: report.reason, vector: null }
     } catch {
-      // surfaced via error toast; keep last-known state
+      current = null
     }
   }
 
@@ -213,12 +215,12 @@
     {:else if current.reason === 'service_unavailable'}
       <p class="empty" role="status">The mood service is unavailable.</p>
     {:else if !current.enabled}
-      <p class="empty">Emotion detection is off. Review your preferences below if you want to enable it.</p>
+      <p class="empty">The mood service reports that estimates are off. Camera capture and desktop presence have separate controls.</p>
     {:else if !current.vector}
       <p class="empty">
         {current.reason === 'no_fresh_face'
-          ? 'Camera is enabled but not detecting a confident face right now.'
-          : 'Service is enabled but no reading is available.'}
+          ? 'The mood service has no fresh face estimate.'
+          : 'The mood service is enabled but no reading is available.'}
       </p>
     {:else}
       <div class="reading">
