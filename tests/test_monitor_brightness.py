@@ -107,7 +107,13 @@ class _FakeSBC:
             self.raw = value
 
 
-def _reset_caches(monkeypatch) -> None:
+@pytest.fixture(autouse=True)
+def isolated_monitors(monkeypatch) -> None:
+    def unexpected_probe():
+        pytest.fail("Monitor access requires a fake monitor")
+
+    monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=unexpected_probe))
+    monkeypatch.setattr(mb, "sbc", None)
     monkeypatch.setattr(mb, "_PRIMARY_MONITOR_INDEX", None)
     monkeypatch.setattr(mb, "_PRIMARY_LUMINANCE_MAX", None)
     monkeypatch.setattr(mb, "_SUPPORTED_COLOR_PRESETS", None)
@@ -123,7 +129,6 @@ def test_brightness_scale_helpers_support_non_100_vcp_range():
 def test_primary_luminance_max_reads_and_caches_monitor_vcp(monkeypatch):
     monitor = _FakeMonitor(vcp=_FakeVCP(current=29, maximum=50))
     fake_mc = SimpleNamespace(get_monitors=lambda: [monitor])
-    _reset_caches(monkeypatch)
     monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", fake_mc)
 
@@ -135,7 +140,6 @@ def test_primary_luminance_max_reads_and_caches_monitor_vcp(monkeypatch):
 def test_selector_skips_non_ddc_projector_and_selects_samsung_handle(monkeypatch):
     projector = _FakeMonitor(vcp=_FakeVCP(supported=False))
     samsung = _FakeMonitor(vcp=_FakeVCP(current=25, maximum=50))
-    _reset_caches(monkeypatch)
     monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(
         mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [projector, samsung])
@@ -148,7 +152,6 @@ def test_selector_skips_non_ddc_projector_and_selects_samsung_handle(monkeypatch
 def test_selector_refuses_ambiguous_multiple_ddc_monitors(monkeypatch):
     first = _FakeMonitor(vcp=_FakeVCP(current=20, maximum=50))
     second = _FakeMonitor(vcp=_FakeVCP(current=25, maximum=50))
-    _reset_caches(monkeypatch)
     monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [first, second]))
 
@@ -169,7 +172,6 @@ def test_transient_luminance_probe_failure_is_not_cached_and_write_is_deferred(m
             raise RuntimeError("transient DDC probe failure")
         return [monitor]
 
-    _reset_caches(monkeypatch)
     monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=get_monitors))
 
@@ -186,7 +188,6 @@ def test_transient_luminance_probe_failure_is_not_cached_and_write_is_deferred(m
 
 def test_get_current_brightness_returns_normalized_percent(monkeypatch):
     monitor = _FakeMonitor(vcp=_FakeVCP(current=29, maximum=50))
-    _reset_caches(monkeypatch)
     monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [monitor]))
 
@@ -195,7 +196,6 @@ def test_get_current_brightness_returns_normalized_percent(monkeypatch):
 
 def test_set_brightness_scales_to_native_range_and_verifies(monkeypatch):
     monitor = _FakeMonitor(vcp=_FakeVCP(current=29, maximum=50, apply_write=True))
-    _reset_caches(monkeypatch)
     monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [monitor]))
 
@@ -206,7 +206,6 @@ def test_set_brightness_scales_to_native_range_and_verifies(monkeypatch):
 
 def test_set_brightness_returns_false_when_monitor_ignores_write(monkeypatch):
     monitor = _FakeMonitor(vcp=_FakeVCP(current=29, maximum=50, apply_write=False))
-    _reset_caches(monkeypatch)
     monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [monitor]))
     monkeypatch.setattr(mb, "BRIGHTNESS_VERIFY_DELAY_S", 0.0)
@@ -219,11 +218,12 @@ def test_failed_brightness_write_is_not_claimed_by_reconciler(monkeypatch):
     reconciler = mb.Reconciler()
     monkeypatch.setattr(mb, "get_current_brightness", lambda: 58)
     monkeypatch.setattr(mb, "set_brightness", lambda _target: False)
-    monkeypatch.setattr(mb, "set_color_preset", lambda _period: False)
+    monkeypatch.setattr(mb, "set_color_temperature", lambda _period: False)
     monkeypatch.setattr(mb.time, "time", lambda: 100.0)
 
-    reconciler.reconcile("watching", "day", None, None)
+    result = reconciler.reconcile("watching", "day", None, None)
 
+    assert result == ("brightness_failed", "color_failed")
     assert reconciler._last_applied_brightness is None
     assert reconciler._manual_override_until == 0.0
 
@@ -253,7 +253,6 @@ def test_supported_color_presets_falls_back_to_raw_vendor_caps(monkeypatch):
         structured_error=ValueError("invalid literal for int() with base 16: 'mswhql'"),
         vcp=_FakeVCP(raw_caps=raw),
     )
-    _reset_caches(monkeypatch)
     monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [monitor]))
 
@@ -289,7 +288,6 @@ def test_set_color_preset_targets_selected_ddc_monitor_only(monkeypatch):
         pytest.skip("monitorcontrol not installed")
     projector = _FakeMonitor(vcp=_FakeVCP(supported=False))
     samsung = _FakeMonitor(vcp=_FakeVCP())
-    _reset_caches(monkeypatch)
     monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(
         mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [projector, samsung])

@@ -1,3 +1,4 @@
+from collections import deque
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -7,6 +8,13 @@ from fastapi.testclient import TestClient
 
 import run
 from backend.api import owner_session as owner
+
+
+@pytest.fixture(autouse=True)
+def isolated_owner_session_store(tmp_path, monkeypatch):
+    monkeypatch.setattr(owner, "SESSION_DB_PATH", tmp_path / "fixture_sessions.sqlite3")
+    monkeypatch.setattr(owner, "_sessions", {})
+    monkeypatch.setattr(owner, "_attempts", deque())
 
 
 @pytest.fixture
@@ -102,7 +110,6 @@ def test_owner_transport_matrix(monkeypatch, scheme, origin, host, extra, allowe
 def test_https_login_sets_secure_cookie(monkeypatch):
     monkeypatch.setattr(owner.settings, "HOME_HUB_OWNER_ALLOWED_ORIGINS", "https://hub.example")
     monkeypatch.setattr(owner, "_verify", lambda *_: True)
-    owner._attempts.clear()
     app = FastAPI()
     app.include_router(owner.router)
     with TestClient(app, base_url="https://hub.example") as client:
@@ -110,6 +117,7 @@ def test_https_login_sets_secure_cookie(monkeypatch):
                                json={"password": "fake"})
     assert response.status_code == 200
     assert "Secure" in response.headers["set-cookie"]
+    assert owner.SESSION_DB_PATH.is_file()
 
 @pytest.mark.parametrize("host,port,env", [
     ("127.0.0.1", 8000, "production"),
@@ -263,8 +271,6 @@ def test_real_dual_listener_lifecycle(tmp_path, monkeypatch):
         verifier = "pbkdf2_sha256$600000$" + base64.b64encode(salt).decode() + "$" + base64.b64encode(digest).decode()
         monkeypatch.setattr(owner.settings, "HOME_HUB_OWNER_PASSWORD_VERIFIER", verifier)
         monkeypatch.setattr(owner.settings, "HOME_HUB_OWNER_ALLOWED_ORIGINS", origin)
-        owner._sessions.clear()
-        owner._attempts.clear()
         config = uvicorn.Config(app, host="127.0.0.1", port=http_port, proxy_headers=False,
                                 log_level="critical", lifespan="on")
         server = run.DualTransportServer(config, tls, "127.0.0.1", tls_port)

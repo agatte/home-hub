@@ -38,6 +38,14 @@ from backend.services.screen_sync import ScreenSyncService
 TZ = ZoneInfo("America/Indiana/Indianapolis")
 
 
+@pytest.fixture(autouse=True)
+def save_override(monkeypatch):
+    # Exercise the engine's persistence logic without writing household settings.
+    save = AsyncMock(return_value=None)
+    monkeypatch.setattr("backend.api.routes.routines.save_setting", save)
+    return save
+
+
 def _prime_gaming_sync(sync: ScreenSyncService, period: str = "day") -> None:
     sync.publish_accepted_gaming_state(resolve_activity_state("gaming", period))
 
@@ -284,12 +292,14 @@ class TestAutomationEngine:
         # a different source, so we test the property reflects the report)
         assert engine.current_mode in ("gaming", "working")
 
-    async def test_manual_override(self, engine):
+    async def test_manual_override(self, engine, save_override):
         await engine.report_activity("working", source="pc_agent")
         await engine.set_manual_override("relax")
         assert engine.current_mode == "relax"
         assert engine.manual_override is True
         assert engine.mode_source == "manual"
+        save_override.assert_awaited_once()
+        assert save_override.await_args.args[1]["override_mode"] == "relax"
 
     async def test_manual_override_held_process_change_has_no_authoritative_event(
         self, engine,
@@ -3812,10 +3822,14 @@ async def _drive_one_tick(engine: AutomationEngine) -> None:
     async def fake_sleep(_seconds):
         raise asyncio.CancelledError
 
-    with patch(
-        "backend.services.automation_engine.asyncio.sleep",
-        side_effect=fake_sleep,
+    # Startup seeds desk attendance from the most recent process event.
+    empty_history = MagicMock()
+    empty_history.fetchone.return_value = None
+    with (
+        patch("backend.database.async_session") as sessions,
+        patch("backend.services.automation_engine.asyncio.sleep", side_effect=fake_sleep),
     ):
+        sessions.return_value.__aenter__.return_value.execute = AsyncMock(return_value=empty_history)
         await engine.run_loop()
 
 
