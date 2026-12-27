@@ -28,9 +28,14 @@ from backend.services.lighting_transition_boundary import LightingTransitionBoun
 class _FakeHue:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict]] = []
+        self.observed = {}
+
+    async def get_light(self, light_id: str) -> dict:
+        return {"id": light_id, "reachable": True, **self.observed[light_id]}
 
     async def set_light(self, light_id: str, state: dict) -> bool:
         self.calls.append((light_id, state))
+        self.observed.setdefault(light_id, {}).update(state)
         return True
 
     def last_for(self, light_id: str) -> dict:
@@ -478,6 +483,7 @@ async def test_partial_champion_switch_retries_only_mismatched_lamp(monkeypatch)
             if light_id == "5" and self.fail_next_l5:
                 self.fail_next_l5 = False
                 return False
+            self.observed.setdefault(light_id, {}).update(state)
             return True
 
     hue = SwitchFailHue()
@@ -566,6 +572,7 @@ async def _champion_on_real_boundary(monkeypatch):
     engine = AutomationEngine(hue=hue, hue_v2=None, ws_manager=None)
     engine._current_mode = "gaming"
     engine._current_game = "league"
+    engine._effect_manager._tracker_known = True
     engine._last_gaming_target = {lid: {"on": True, "bri": 51} for lid in TARGET_LIGHT_IDS}
     engine._last_process_observation_by_device["desktop"] = SimpleNamespace(revision=1)
     svc = LoLChampionService(hue, engine)
@@ -618,6 +625,33 @@ async def test_queued_clear_only_reclaims_a_current_selection_and_latest_plan(mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("clear", [False, True])
+@pytest.mark.parametrize("revoked", [False, True])
+async def test_glass_observation_keeps_activity_generation(monkeypatch, clear, revoked):
+    hue, engine, svc = await _champion_on_real_boundary(monkeypatch)
+    read = hue.get_light
+    disposition = {
+        "semantic_disposition": "accepted", "observed_source": "process:desktop",
+        "observation_revision": 1,
+    }
+
+    async def observe(light_id):
+        if revoked:
+            engine._last_process_observation_by_device["desktop"].revision += 1
+        return await read(light_id)
+
+    monkeypatch.setattr(hue, "get_light", observe)
+    await svc.on_activity_report(_report(champion=None if clear else "Lux"), disposition)
+    glass = [state for lid, state in hue.calls if lid == "5"]
+    if revoked:
+        assert glass == []
+        assert svc.current_champion == "Ahri"
+    else:
+        assert len(glass) == 1
+        assert svc.current_champion == (None if clear else "Lux")
+
+
+@pytest.mark.asyncio
 async def test_cancelled_inflight_reclaim_cannot_deduplicate_next_champion(monkeypatch):
     hue, engine, svc = await _champion_on_real_boundary(monkeypatch)
     started, finish = asyncio.Event(), asyncio.Event()
@@ -652,17 +686,47 @@ async def test_cancelled_inflight_reclaim_cannot_deduplicate_next_champion(monke
 
 
 @pytest.mark.asyncio
-async def test_cancelled_waiting_reclaim_preserves_newer_champion(monkeypatch):
+async def test_cancelled_waiting_glass_read_defers_replacement_until_next_report(monkeypatch):
     hue, engine, svc = await _champion_on_real_boundary(monkeypatch)
     async with engine._transition_boundary.serialized():
         clearing = asyncio.create_task(svc.on_activity_report(_report(champion=None)))
         await asyncio.sleep(0)
         assert not clearing.done()
         await svc.apply("Lux")
-        accepted = svc.owned_light_targets()
+        # Lux can change the shade now. Its glass still needs a verified read.
+        assert [lid for lid, _ in hue.calls] == ["2"]
+        assert svc.owned_light_targets()["5"] is None
         clearing.cancel()
         with pytest.raises(asyncio.CancelledError):
             await clearing
+    await svc.apply("Lux")
+    assert [lid for lid, _ in hue.calls] == ["2", "5"]
+    assert svc.current_champion == "Lux"
+    assert svc.owned_light_targets() == dict(hue.calls)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_waiting_reclaim_preserves_newer_champion(monkeypatch):
+    hue, engine, svc = await _champion_on_real_boundary(monkeypatch)
+    # Suspend the release after its inventory read. Holding the shared
+    # boundary here would prevent Lux from verifying its retained glass.
+    waiting, resume = asyncio.Event(), asyncio.Event()
+    reclaim = engine.reclaim_external_light_release
+
+    async def delayed(*args, **kwargs):
+        waiting.set()
+        await resume.wait()
+        return await reclaim(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "reclaim_external_light_release", delayed)
+    clearing = asyncio.create_task(svc.on_activity_report(_report(champion=None)))
+    await asyncio.wait_for(waiting.wait(), timeout=1)
+    assert not clearing.done()
+    await svc.apply("Lux")
+    accepted = svc.owned_light_targets()
+    clearing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await clearing
     assert svc.current_champion == "Lux"
     assert svc.owned_light_targets() == accepted == dict(hue.calls)
     assert svc.active_lights() == {"2", "5"}

@@ -4130,6 +4130,14 @@ class AutomationEngine:
         else:
             await self._apply_mode(mode, force_resend=True, **options)
 
+        if mode == "gaming" and self.current_mode == mode:
+            for owner in self._active_external_light_owners():
+                if getattr(owner, "owner_name", None) != "league_champion":
+                    continue
+                reconcile = getattr(owner, "reconcile_desk_ceiling", None)
+                if callable(reconcile):
+                    await reconcile()
+
     def _mode_transition_is_current(self, mode: str, revision: int) -> bool:
         """Check a committed owner epoch, including same-mode owner ABA."""
         return bool(
@@ -7798,6 +7806,32 @@ class AutomationEngine:
             return denied("+".join(reasons) or "protected_fixture")
         return self._transition_boundary.authority.valid(lease) or denied("lease_superseded_during_owner_check")
 
+    def _league_lease_current(self, owner, lease, *, takeover: bool) -> bool:
+        """Validate one registered League lamp without blocking its own receipt."""
+        if (
+            not any(registered is owner for registered in self._active_external_light_owners())
+            or getattr(owner, "owner_name", None) != "league_champion"
+            or lease is None or lease.producer != "league_champion"
+            or len(lease.light_generations) != 1
+            or lease.light_generations[0][0] not in {"2", "5"}
+            or self.is_dnd_active()
+        ):
+            return False
+        # Only the normal champion heartbeat can supersede a Gaming frame.
+        # A cap-only adjustment cannot take a lamp from any other writer.
+        if takeover and self._screen_sync is not None:
+            for method in ("rust_owned_light_ids", "held_owned_light_ids"):
+                owned = getattr(self._screen_sync, method, None)
+                if not callable(owned) or lease.light_generations[0][0] in owned():
+                    return False
+        self._suspended_external_owner_ids.add(id(owner))
+        try:
+            return self.validate_lighting_lease(
+                lease, expected_mode="gaming", allow_screen_sync=takeover,
+            )
+        finally:
+            self._suspended_external_owner_ids.discard(id(owner))
+
     def validate_screen_sync_lease(self, lease, light_id, mode, source) -> bool:
         return (
             mode in SCREEN_SYNC_MODES
@@ -7939,17 +7973,44 @@ class AutomationEngine:
         activity_guard: Callable[[], bool] | None = None,
     ) -> LightApplyResult:
         """Synchronously replace one writer with the accepted Gaming plan."""
+        revision = self._mode_transition_revision
+        epoch = (revision, "gaming")
+        inherited = mode_apply_epoch.get()
+        if inherited is not None and inherited != epoch:
+            return LightApplyResult(skipped=set(light_ids))
+        capture = getattr(owner, "capture_release_guard", None)
+        released = capture(light_ids) if callable(capture) else None
+        parent = mode_physical_validator.get()
+
+        def current():
+            return (
+                self._mode_transition_is_current("gaming", revision)
+                and not self._gaming_scene_override and not self.is_dnd_active()
+                and (released is None or released())
+                and (parent is None or parent())
+                and (activity_guard is None or activity_guard())
+            )
+
         async with self._transition_boundary.serialized():
-            if self._external_off_detected or (activity_guard is not None and not activity_guard()):
+            if not current():
                 return LightApplyResult(skipped=set(light_ids))
             plan = self._last_gaming_target
-            if (
-                self.current_mode != "gaming" or self._gaming_scene_override
-                or plan is None or not light_ids.issubset(plan)
-            ):
+            if not plan or not light_ids <= plan.keys():
                 return LightApplyResult(failed=set(light_ids))
-            targets = {light_id: plan[light_id].copy() for light_id in light_ids}
 
+            # A valid Gaming plan can predate the Desk observation. Clamp
+            # the copy at handback without changing the accepted baseline.
+            def bounded(states):
+                return _enforce_fixture_comfort_invariants(
+                    states, "gaming", self._get_time_period(), self._glass_ceiling_zone("gaming"),
+                )
+
+            targets = bounded({lid: plan[lid].copy() for lid in light_ids})
+
+            def can_restore():
+                return current() and plan is self._last_gaming_target and bounded(targets) == targets
+
+            can_restore.acceptance_guard = getattr(parent, "acceptance_guard", None)
             sync = self._screen_sync
             supersede = getattr(sync, "supersede_light", None)
             for light_id in light_ids:
@@ -7957,16 +8018,9 @@ class AutomationEngine:
                     supersede(light_id)
                 self._last_applied_per_light.pop(light_id, None)
 
-            # Scene handoffs inherit their mode's dispatch fence. A desktop
-            # report must carry its own decision through each delegated write.
-            if activity_guard is not None:
-                def current() -> bool:
-                    return activity_guard() and self._last_gaming_target is plan
-
-                epoch_token = mode_apply_epoch.set((self._mode_transition_revision, "gaming"))
-                physical_token = mode_physical_validator.set(current)
-
             self._suspended_external_owner_ids.add(id(owner))
+            apply_token = mode_apply_epoch.set(epoch)
+            physical_token = mode_physical_validator.set(can_restore)
             try:
                 result = await self._apply_per_light(
                     targets, MODE_TRANSITION_TIME.get("gaming"),
@@ -7977,12 +8031,11 @@ class AutomationEngine:
                 owner.forget_ambiguous_targets(light_ids)
                 raise
             finally:
+                mode_physical_validator.reset(physical_token)
+                mode_apply_epoch.reset(apply_token)
                 self._suspended_external_owner_ids.discard(id(owner))
-                if activity_guard is not None:
-                    mode_physical_validator.reset(physical_token)
-                    mode_apply_epoch.reset(epoch_token)
 
-            if activity_guard is not None and not current():
+            if not can_restore():
                 if result.successful:
                     self.forget_ambiguous_light_write(result.successful, preserve_screen_sync=True)
                 return result
