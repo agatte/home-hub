@@ -38,8 +38,6 @@ from backend.services.light_state_calculator import (
     ACTIVITY_LIGHT_STATES,
     ALL_LIGHT_IDS,
     AUTOMATIC_EFFECT_LIGHT_IDS,
-    BED_RECLINED_L1_NIGHT_DEFAULT,
-    DEFAULT_MODE_BRIGHTNESS,
     DESK_L5_COMFORT_CEILING,
     EFFECT_AUTO_MAP,
     GAME_LIGHT_PROFILES,
@@ -71,7 +69,7 @@ from backend.services.light_state_calculator import (
     resolve_gaming_lighting,
     resolve_activity_state,
 )
-from backend.services.automation_engine import DaySchedule, ScheduleConfig
+from backend.services.automation_engine import ScheduleConfig
 from backend.services.effect_manager import WEATHER_SKIP_MODES
 
 
@@ -471,15 +469,6 @@ class TestApplyLuxMultiplier:
         out_state, out_mult, _ = apply_lux_multiplier(state, "relax", None, 1.0)
         assert out_state is state
         assert out_mult == 1.0
-
-    def test_dark_room_lifts_brightness(self):
-        # Lux below baseline → multiplier > 1.0 → brighter.
-        state = {"1": {"on": True, "bri": 100}}
-        out_state, out_mult, _ = apply_lux_multiplier(
-            state, "relax", lux_reading=40.0, last_multiplier=1.0,
-        )
-        assert out_mult > 1.0
-        assert out_state["1"]["bri"] > 100
 
     def test_bright_room_dims(self):
         state = {"1": {"on": True, "bri": 100}}
@@ -988,9 +977,6 @@ class TestWeatherAdjust:
     def test_classify_snow(self):
         assert classify_weather("snow", {}) == "snow"
 
-    def test_classify_clouds(self):
-        assert classify_weather("overcast clouds", {}) == "clouds"
-
     @pytest.mark.parametrize("description", [
         "few clouds", "a few clouds", "minimal cloud cover", "scattered clouds",
         "partly cloudy", "partly cloudy and breezy", "clear sky",
@@ -1029,10 +1015,6 @@ class TestWeatherAdjust:
             assert classify_weather("partly cloudy", weather) is None
             assert classify_weather("few clouds", weather) is None
             assert classify_weather("mostly cloudy", weather) == "clouds"
-
-    def test_classify_clear_outside_golden_hour(self):
-        # No sunset payload → can't be golden hour, returns None.
-        assert classify_weather("clear sky", {}) is None
 
     def test_classify_unknown_returns_none(self):
         assert classify_weather("foggy with sprinkles", {}) is None
@@ -1457,7 +1439,6 @@ class TestGameLightProfiles:
         assert get_mode_state_table("working", "rust") is ACTIVITY_LIGHT_STATES["working"]
 
     def test_rust_state_is_ember_with_paired_moss_kitchen(self):
-        from backend.services.light_state_calculator import resolve_activity_state
         for period in ("day", "evening", "night", "late_night"):
             st = resolve_activity_state("gaming", period, "rust")
             # L2 ember matches the screen_sync RUST_EMBER constants (lock-step).
@@ -1470,7 +1451,6 @@ class TestGameLightProfiles:
             assert st["1"]["bri"] >= 45
 
     def test_rust_dims_toward_late_night(self):
-        from backend.services.light_state_calculator import resolve_activity_state
         day_l2 = resolve_activity_state("gaming", "day", "rust")["2"]["bri"]
         late_l2 = resolve_activity_state("gaming", "late_night", "rust")["2"]["bri"]
         assert late_l2 < day_l2
@@ -1809,8 +1789,7 @@ class TestWeatherMatrix249:
     @pytest.mark.parametrize("condition", ["clear", "clouds", "rain", "thunderstorm", "snow", "golden_hour"])
     def test_weather_matrix_preserves_core_fixture_invariants(self, mode, period, condition):
         state = resolve_activity_state(mode, period)
-        if not state:
-            return
+        assert state
         base = {lid: light.copy() for lid, light in state.items()}
         state = apply_functional_weather_brightness(state, mode, period, condition)
         state = apply_gaming_day_surround_brightness(state, mode, period, condition)
@@ -1819,10 +1798,10 @@ class TestWeatherMatrix249:
         state = enforce_watching_day_l5_comfort(state, mode, period)
         state = enforce_post_sunset_ct_warmth(state, period)
 
-        if "3" in state and "4" in state:
-            assert state["3"].get("on") == state["4"].get("on")
-            if state["3"].get("on", True):
-                assert state["3"].get("bri") == state["4"].get("bri")
+        assert {"3", "4"} <= state.keys()
+        assert state["3"].get("on") == state["4"].get("on")
+        if state["3"].get("on", True):
+            assert state["3"].get("bri") == state["4"].get("bri")
         if mode in ("gaming", "working", "watching"):
             assert state["5"].get("bri") == base["5"].get("bri")
             assert state["6"].get("bri") == base["6"].get("bri")

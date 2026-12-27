@@ -9,13 +9,12 @@ absent countdown, graceful degradation, and automation engine priority.
 import asyncio
 from collections import namedtuple
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
 from backend.services.camera_service import (
     ABSENT_THRESHOLD,
-    POLL_INTERVAL,
     CameraService,
     spawn_camera_service,
 )
@@ -221,58 +220,15 @@ class TestPresenceLogic:
 
 
 class TestAbsentCountdown:
-    """Verify the 3-frame absent countdown triggers idle mode."""
-
-    @pytest.mark.asyncio
-    async def test_absent_triggers_after_threshold(self):
-        """ABSENT_THRESHOLD consecutive absent frames → reports idle."""
-        automation = AsyncMock()
-        service = _make_service(automation=automation)
-        service._enabled = True
-
-        for _ in range(ABSENT_THRESHOLD):
-            service._consecutive_absent += 1
-
-        # Simulate the threshold being reached
-        assert service._consecutive_absent == ABSENT_THRESHOLD
-
-    @pytest.mark.asyncio
-    async def test_present_resets_absent_counter(self):
-        """Present frame after absent frames → resets counter."""
-        service = _make_service()
-        service._enabled = True
-        service._consecutive_absent = 2  # 2 absent frames
-
-        # Simulate present detection
-        service._consecutive_absent = 0
-        assert service._consecutive_absent == 0
-
-    @pytest.mark.asyncio
-    async def test_present_after_absent_reports_idle(self):
-        """Present detection after being absent → reports idle to automation."""
-        automation = AsyncMock()
-        service = _make_service(automation=automation)
-        service._enabled = True
-        service._was_absent = True
-        service._consecutive_absent = 0
-
-        # Simulate what poll_loop does when present after a long absence
-        service._was_absent = False
-        await automation.report_activity(mode="idle", source="camera")
-
-        automation.report_activity.assert_called_once_with(
-            mode="idle", source="camera"
-        )
-
     @pytest.mark.asyncio
     async def test_poll_loop_sustained_absence_reaches_threshold(self, monkeypatch):
-        """Explicit absent frames alone drive the ABSENT_THRESHOLD teardown."""
+        """Report the absence and return edges once each, with camera evidence."""
         from datetime import datetime, timezone
 
         from backend.services import camera_service as cam_module
         from backend.services.camera_service import ZONE_COUCH
 
-        monkeypatch.setattr(cam_module, "POLL_INTERVAL", 0.005)
+        monkeypatch.setattr(cam_module, "POLL_INTERVAL", 0)
         automation = AsyncMock()
         automation._confidence_fusion = None
         automation._presence_fusion = None
@@ -292,27 +248,32 @@ class TestAbsentCountdown:
             "zone": None,
             "posture": None,
         }
-        monkeypatch.setattr(service, "_process_frame", lambda: absent_result)
+        present = {**absent_result, "status": "present", "source": "face", "confidence": 0.9}
+        frames = [absent_result] * (ABSENT_THRESHOLD + 1) + [present, present]
+        capture = Mock(side_effect=[*frames, asyncio.CancelledError()])
+        monkeypatch.setattr(service, "_process_frame", capture)
+        reports = []
 
-        task = asyncio.create_task(service.poll_loop())
-        try:
-            for _ in range(100):
-                if automation.report_activity.await_count:
-                    break
-                await asyncio.sleep(0.01)
-            else:
-                pytest.fail("explicit absence did not reach ABSENT_THRESHOLD")
-        finally:
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+        async def record_report(*, mode, source, factors):
+            presence = next(f for f in factors if f["key"] == "presence")
+            reports.append((capture.call_count, mode, source, presence["value"]))
 
-        assert service._consecutive_absent >= ABSENT_THRESHOLD
+        automation.report_activity.side_effect = record_report
+        await asyncio.wait_for(service.poll_loop(), timeout=2)
+
+        updates = [call.args[1] for call in service._ws_manager.broadcast.await_args_list]
+        assert len(updates) == len(frames)
+        assert updates[ABSENT_THRESHOLD - 1]["zone"] is None
+        assert updates[ABSENT_THRESHOLD - 1]["posture"] is None
+        assert updates[ABSENT_THRESHOLD]["consecutive_absent"] == ABSENT_THRESHOLD + 1
+        assert reports == [
+            (ABSENT_THRESHOLD, "idle", "camera", "absent"),
+            (ABSENT_THRESHOLD + 2, "idle", "camera", "present"),
+        ]
+        assert service._consecutive_absent == 0
+        assert not service._was_absent
         assert service._last_zone is None
         assert service._last_posture is None
-        automation.report_activity.assert_awaited()
 
     def test_clear_committed_zone_posture(self):
         """Clearing helper drops both zone and posture commits (and candidates)."""
@@ -1286,20 +1247,27 @@ class TestCameraSourcePriority:
     """Verify camera source priority rules in automation engine."""
 
     @pytest.mark.asyncio
-    async def test_camera_idle_does_not_override_gaming(self):
-        """Camera 'idle' should not override process-detected 'gaming'."""
-        from backend.services.automation_engine import MODE_PRIORITY
+    @pytest.mark.parametrize("mode", ["gaming", "watching"])
+    async def test_camera_idle_waits_for_process_owner_to_expire(
+        self, mode, mock_hue, mock_hue_v2, mock_ws,
+    ):
+        from datetime import timedelta
+        from backend.services.automation_engine import AutomationEngine, SOURCE_STALE_SECONDS
 
-        # Camera reports idle, but process says gaming.
-        # Same priority check still applies: idle (1) < gaming (5).
-        assert MODE_PRIORITY["gaming"] > MODE_PRIORITY["idle"]
+        engine = AutomationEngine(hue=mock_hue, hue_v2=mock_hue_v2, ws_manager=mock_ws)
+        engine._apply_mode = AsyncMock()
+        await engine.report_activity(
+            mode, source="process", factors=[{"key": "device", "value": "desktop"}],
+        )
+        rejected = await engine.report_activity("idle", source="camera")
+        assert rejected["reason"] == "source_priority"
+        assert engine.current_mode == mode
 
-    @pytest.mark.asyncio
-    async def test_camera_idle_does_not_downgrade_watching(self):
-        """Camera 'idle' (present) should not downgrade 'watching'."""
-        from backend.services.automation_engine import MODE_PRIORITY
-
-        assert MODE_PRIORITY["watching"] > MODE_PRIORITY["idle"]
+        stale = timedelta(seconds=SOURCE_STALE_SECONDS + 1)
+        engine._last_mode_source_report_at["process:desktop"] -= stale
+        accepted = await engine.report_activity("idle", source="camera")
+        assert accepted["semantic_disposition"] == "accepted"
+        assert engine.current_mode == "idle"
 
 
 # ---------------------------------------------------------------------------
@@ -1418,38 +1386,35 @@ class TestCaptureWatchdog:
         )
         service._consecutive_absent = 2
 
-        # _process_frame blocks until cancelled. Run in the executor so it
-        # exercises the same wait_for path the real code uses.
         import threading
+
         block = threading.Event()
 
-        def hang() -> None:
-            block.wait(timeout=2.0)  # bounded so a failed test still terminates
+        def read_frame():
+            if not block.is_set():
+                block.wait(timeout=2)
+                return None
+            return {"status": "absent", "confidence": 0.0, "ambient_lux": 10.0}
 
-        monkeypatch.setattr(service, "_process_frame", hang)
+        async def fake_recover():
+            block.set()
 
-        recover_called = False
-
-        def fake_recover() -> None:
-            nonlocal recover_called
-            recover_called = True
-            block.set()  # release the orphan so the executor thread can finish
-
-        monkeypatch.setattr(service, "_recover_capture", fake_recover)
-
-        # Drive a single iteration of poll_loop, then cancel.
-        task = asyncio.create_task(service.poll_loop())
-        await asyncio.sleep(0.2)
-        task.cancel()
+        service._automation._confidence_fusion = None
+        service._automation._presence_fusion = None
+        service._ws_manager.broadcast.side_effect = asyncio.CancelledError
+        recover = AsyncMock(side_effect=fake_recover)
+        monkeypatch.setattr(service, "_process_frame", read_frame)
+        monkeypatch.setattr(service, "_recover_capture", recover)
         try:
-            await task
-        except asyncio.CancelledError:
-            pass
+            await asyncio.wait_for(service.poll_loop(), timeout=1)
+        finally:
+            block.set()
 
-        assert recover_called, "Watchdog should have invoked _recover_capture"
+        recover.assert_awaited_once_with()
+        service._ws_manager.broadcast.assert_awaited_once()
         assert service._candidate_zone is None
         assert service._candidate_zone_since is None
-        assert service._consecutive_absent == 2
+        assert service._consecutive_absent == 3  # Only the post-recovery frame counted.
 
 
 # ---------------------------------------------------------------------------
@@ -1459,7 +1424,6 @@ class TestCaptureWatchdog:
 
 def _mock_full_pose_landmarks_result(
     visibility: float = 0.95,
-    landmark_count: int = 5,
     x_positions: list[float] | None = None,
 ):
     """Construct a MediaPipe-style pose_landmarker result.
@@ -1468,8 +1432,6 @@ def _mock_full_pose_landmarks_result(
     at high visibility — the exact pattern that fires on the empty office
     chair (2026-05-21 truth-table walk).
     """
-    import numpy as np
-
     def landmark(x: float, y: float, vis: float) -> MagicMock:
         return MagicMock(x=x, y=y, visibility=vis)
     # Indices: nose=0, left_shoulder=11, right_shoulder=12,
@@ -1836,7 +1798,6 @@ class TestYoloAuthorityPromotion:
 
     @staticmethod
     def _service(scores):
-        from types import SimpleNamespace
         import numpy as np
         from backend.services.camera_yolo_authority import YoloPresenceAuthority
 

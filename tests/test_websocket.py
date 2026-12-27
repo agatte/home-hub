@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from fastapi.websockets import WebSocketDisconnect
 
+from backend.api import owner_session
 from backend.main import websocket_endpoint
 
 
@@ -33,7 +34,6 @@ def client():
     fake_app.add_api_websocket_route("/ws", websocket_endpoint)
     with TestClient(fake_app, raise_server_exceptions=False) as c:
         yield c
-
 
 
 @pytest.mark.asyncio
@@ -82,6 +82,7 @@ async def test_initial_websocket_mode_snapshot_is_fresh_and_read_only(
     manager.connect.assert_awaited_once_with(websocket)
     manager.disconnect.assert_called_once_with(websocket)
 
+
 class TestWebSocketConnection:
     """Test WebSocket connect and initial messages."""
 
@@ -109,129 +110,91 @@ class TestWebSocketConnection:
             if msg["data"]["house_state"] in {"away", "sleeping"}:
                 assert msg["data"]["activity"] is None
 
-    def test_ws_malformed_json_does_not_crash(self, client):
-        """The JSON safety guard should keep the connection alive."""
+    @pytest.mark.parametrize("raw,validation_error", [
+        ("this is not json{{{", False), ('{"type":"bogus","data":{}}', True),
+    ])
+    def test_ws_replies_after_bad_input(self, client, raw, validation_error):
         with client.websocket_connect("/ws") as ws:
-            ws.receive_text()  # connection_status
-            ws.receive_text()  # mode_update
-            # Send garbage — should not crash the connection
-            ws.send_text("this is not json{{{")
-            # Connection should still be alive — send a valid command
-            ws.send_text(json.dumps({
-                "type": "light_command",
-                "data": {"light_id": "1", "bri": 200},
-            }))
-            # If we get here without exception, the guard works
-
-    def test_ws_unknown_message_type_does_not_crash(self, client):
-        with client.websocket_connect("/ws") as ws:
-            ws.receive_text()
-            ws.receive_text()
-            ws.send_text(json.dumps({"type": "bogus", "data": {}}))
-            # Should still be connected
-
-    def test_ws_light_command_accepted(self, client):
-        with client.websocket_connect("/ws") as ws:
-            ws.receive_text()
-            ws.receive_text()
-            ws.send_text(json.dumps({
-                "type": "light_command",
-                "data": {"light_id": "1", "bri": 100},
-            }))
-
-    def test_ws_sonos_command_accepted(self, client):
-        with client.websocket_connect("/ws") as ws:
-            ws.receive_text()
-            ws.receive_text()
-            ws.send_text(json.dumps({
-                "type": "sonos_command",
-                "data": {"action": "volume", "volume": 15},
-            }))
+            ws.receive_json()  # connection_status
+            ws.receive_json()  # mode_update
+            ws.send_text(raw)
+            ws.send_json({"type": "light_command", "data": {"light_id": "1", "bri": 200}})
+            if validation_error:
+                assert ws.receive_json()["data"]["reason"] == "validation"
+            assert ws.receive_json() == {"type": "error", "data": {"reason": "unauthorized"}}
 
 
-def _next_of_type(ws, expected_types: set[str], max_frames: int = 10) -> dict:
-    """Receive frames until we hit one of expected_types, skipping the rest."""
-    for _ in range(max_frames):
-        msg = json.loads(ws.receive_text())
-        if msg.get("type") in expected_types:
-            return msg
-    raise AssertionError(f"never received any of {expected_types}")
+INVALID_COMMANDS = [
+    ("light_command", {"light_id": "1", "bri": 9999}, "less_than_equal"),
+    ("sonos_command", {"action": "volume"}, "value_error"),
+    ("sonos_command", {"action": "bogus"}, "literal_error"),
+    ("light_command", {"light_id": "1", "bri": 100, "wat": "x"}, "extra_forbidden"),
+    ("light_command", {"light_id": "1"}, "value_error"),
+]
+
+
+@pytest.fixture
+def owner_socket(client, monkeypatch):
+    """Use a synthetic owner session and record dispatch without any devices."""
+    monkeypatch.setattr(owner_session.settings, "HOME_HUB_OWNER_ALLOWED_ORIGINS", "https://hub.example")
+    monkeypatch.setitem(owner_session._sessions, "synthetic-owner", owner_session.time.monotonic() + 60)
+    headers = {"origin": "https://hub.example", "cookie": f"{owner_session.COOKIE}=synthetic-owner"}
+    light = AsyncMock(return_value="acknowledged")
+    sonos = AsyncMock()
+    monkeypatch.setattr("backend.main._handle_light_command", light)
+    monkeypatch.setattr("backend.main._handle_sonos_command", sonos)
+    with client.websocket_connect("wss://hub.example/ws", headers=headers) as ws:
+        assert ws.receive_json()["data"]["light_command_results"] is True
+        assert ws.receive_json()["type"] == "mode_update"
+        yield ws, light, sonos
 
 
 class TestWebSocketValidation:
-    """Pydantic-schema validation on inbound WS messages."""
-
-    def test_bri_out_of_range_rejected(self, client):
+    @pytest.mark.parametrize("kind,data", [
+        *((kind, data) for kind, data, _ in INVALID_COMMANDS),
+        ("light_command", {"light_id": "1", "bri": 100}),
+        ("light_command", {"light_id": 1, "bri": 100}),
+        ("sonos_command", {"action": "volume", "volume": 15}),
+        ("sonos_command", {"action": "pause"}),
+    ])
+    def test_unauthorized_before_validation(self, client, kind, data):
         with client.websocket_connect("/ws") as ws:
-            ws.receive_text()
-            ws.receive_text()
-            ws.send_text(json.dumps({
-                "type": "light_command",
-                "data": {"light_id": "1", "bri": 9999},
-            }))
-            msg = _next_of_type(ws, {"error"})
-            assert msg["type"] == "error"
-            assert msg["data"]["reason"] == "unauthorized"
+            assert ws.receive_json()["data"]["light_command_results"] is False
+            assert ws.receive_json()["type"] == "mode_update"
+            ws.send_json({"type": kind, "data": data})
+            ws.send_json({"type": "bogus"})
+            assert ws.receive_json() == {"type": "error", "data": {"reason": "unauthorized"}}
 
-    def test_light_id_int_is_coerced_to_str(self, client):
-        """Other backend code paths emit int light ids; accept and normalize."""
-        with client.websocket_connect("/ws") as ws:
-            ws.receive_text()
-            ws.receive_text()
-            # Should NOT trigger a validation error frame — send a follow-up
-            # valid command and assert no error frame precedes silence.
-            ws.send_text(json.dumps({
-                "type": "light_command",
-                "data": {"light_id": 1, "bri": 100},
-            }))
-            # We can't easily assert "no message" without a timeout; rely on
-            # no exception + the connection staying alive via another send.
-            ws.send_text(json.dumps({
-                "type": "sonos_command",
-                "data": {"action": "pause"},
-            }))
+    @pytest.mark.parametrize("kind,data,error", INVALID_COMMANDS)
+    def test_rejects_invalid_owner_command(self, owner_socket, kind, data, error):
+        ws, light, sonos = owner_socket
+        ws.send_json({"type": kind, "data": data})
+        # A silently accepted payload must fail this assertion instead of hanging the test.
+        ws.send_json({"type": "bogus"})
+        response = ws.receive_json()
+        assert response["type"] == "error"
+        assert response["data"]["reason"] == "validation"
+        assert response["data"]["details"][0]["type"] == error
+        light.assert_not_awaited()
+        sonos.assert_not_awaited()
 
-    def test_sonos_volume_action_requires_volume_field(self, client):
-        with client.websocket_connect("/ws") as ws:
-            ws.receive_text()
-            ws.receive_text()
-            ws.send_text(json.dumps({
-                "type": "sonos_command",
-                "data": {"action": "volume"},
-            }))
-            msg = _next_of_type(ws, {"error"})
-            assert msg["data"]["reason"] == "unauthorized"
-
-    def test_sonos_bogus_action_rejected(self, client):
-        with client.websocket_connect("/ws") as ws:
-            ws.receive_text()
-            ws.receive_text()
-            ws.send_text(json.dumps({
-                "type": "sonos_command",
-                "data": {"action": "bogus"},
-            }))
-            msg = _next_of_type(ws, {"error"})
-            assert msg["data"]["reason"] == "unauthorized"
-
-    def test_extra_field_rejected(self, client):
-        """extra='forbid' catches typos and stray fields from a buggy client."""
-        with client.websocket_connect("/ws") as ws:
-            ws.receive_text()
-            ws.receive_text()
-            ws.send_text(json.dumps({
-                "type": "light_command",
-                "data": {"light_id": "1", "bri": 100, "wat": "x"},
-            }))
-            msg = _next_of_type(ws, {"error"})
-            assert msg["data"]["reason"] == "unauthorized"
-
-    def test_light_command_without_state_fields_rejected(self, client):
-        with client.websocket_connect("/ws") as ws:
-            ws.receive_text()
-            ws.receive_text()
-            ws.send_text(json.dumps({
-                "type": "light_command",
-                "data": {"light_id": "1"},
-            }))
-            msg = _next_of_type(ws, {"error"})
-            assert msg["data"]["reason"] == "unauthorized"
+    @pytest.mark.parametrize("light_id", [1, "1"])
+    def test_owner_commands_dispatch_and_normalize_light_id(self, owner_socket, light_id):
+        ws, light, sonos = owner_socket
+        ws.send_json({"type": "light_command", "data": {"light_id": light_id, "bri": 100}})
+        ws.send_json({"type": "sonos_command", "data": {"action": "volume", "volume": 15}})
+        ws.send_json({"type": "sonos_command", "data": {"action": "pause"}})
+        ws.send_json({"type": "light_command", "data": {
+            "light_id": light_id, "bri": 110, "command_id": "fixture1",
+        }})
+        ws.send_json({"type": "bogus"})
+        assert ws.receive_json() == {
+            "type": "light_command_result",
+            "data": {"command_id": "fixture1", "light_id": "1", "status": "acknowledged"},
+        }
+        assert [(c.args[1].light_id, c.args[1].bri) for c in light.await_args_list] == [
+            ("1", 100), ("1", 110),
+        ]
+        assert [(c.args[1].action, c.args[1].volume) for c in sonos.await_args_list] == [
+            ("volume", 15), ("pause", None),
+        ]

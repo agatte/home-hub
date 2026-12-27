@@ -22,17 +22,7 @@ from backend.services.ambient_sound_service import (
     AMBIENT_AUDIO_PURPOSE,
     AmbientSoundService,
 )
-
-
-class MemorySettings:
-    def __init__(self) -> None:
-        self.value: dict = {}
-
-    async def load(self, _key: str) -> dict:
-        return deepcopy(self.value)
-
-    async def save(self, _key: str, value: dict) -> None:
-        self.value = deepcopy(value)
+from tests.support.audio import MemorySettings
 
 
 class FakeSonos:
@@ -1112,6 +1102,36 @@ async def test_queue_change_during_pause_destroys_resumable_claim(
     assert (await authority.snapshot())["leases"] == []
 
 
+def _delay_playback(sonos: FakeSonos, *, first_only: bool = False) -> None:
+    original_play = sonos.play_uri_if_unchanged
+
+    async def delayed_play(*args, **kwargs) -> bool:
+        played = await original_play(*args, **kwargs)
+        if played and (not first_only or len(sonos.play_calls) == 1):
+            sonos.evidence["transport_state"] = "TRANSITIONING"
+        return played
+
+    sonos.play_uri_if_unchanged = delayed_play
+
+
+def _configure_fast_pending_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        ambient_module,
+        "AMBIENT_START_VERIFY_TIMEOUT_SECONDS",
+        0.01,
+    )
+    monkeypatch.setattr(
+        ambient_module,
+        "AMBIENT_START_VERIFY_POLL_SECONDS",
+        0.001,
+    )
+    monkeypatch.setattr(
+        ambient_module,
+        "AMBIENT_PENDING_START_POLL_SECONDS",
+        0.001,
+    )
+
+
 @pytest.mark.asyncio
 async def test_ambient_start_waits_through_transitioning_until_playing(
     monkeypatch: pytest.MonkeyPatch,
@@ -1120,15 +1140,8 @@ async def test_ambient_start_waits_through_transitioning_until_playing(
     authority = await make_authority()
     service, sonos = make_service(monkeypatch, tmp_path, authority)
 
-    original_play = sonos.play_uri_if_unchanged
     original_get = sonos.get_playback_ownership_evidence
     post_reads = 0
-
-    async def delayed_play(*args, **kwargs) -> bool:
-        played = await original_play(*args, **kwargs)
-        if played:
-            sonos.evidence["transport_state"] = "TRANSITIONING"
-        return played
 
     async def staged_get(**_kwargs) -> dict:
         nonlocal post_reads
@@ -1141,7 +1154,7 @@ async def test_ambient_start_waits_through_transitioning_until_playing(
     async def no_wait(_seconds: float) -> None:
         return None
 
-    sonos.play_uri_if_unchanged = delayed_play
+    _delay_playback(sonos)
     sonos.get_playback_ownership_evidence = staged_get
     monkeypatch.setattr(ambient_module.asyncio, "sleep", no_wait)
 
@@ -1168,30 +1181,8 @@ async def test_ambient_start_timeout_retains_lease_until_terminal_evidence(
     authority = await make_authority()
     service, sonos = make_service(monkeypatch, tmp_path, authority)
 
-    original_play = sonos.play_uri_if_unchanged
-
-    async def stuck_transition(*args, **kwargs) -> bool:
-        played = await original_play(*args, **kwargs)
-        if played:
-            sonos.evidence["transport_state"] = "TRANSITIONING"
-        return played
-
-    sonos.play_uri_if_unchanged = stuck_transition
-    monkeypatch.setattr(
-        ambient_module,
-        "AMBIENT_START_VERIFY_TIMEOUT_SECONDS",
-        0.01,
-    )
-    monkeypatch.setattr(
-        ambient_module,
-        "AMBIENT_START_VERIFY_POLL_SECONDS",
-        0.001,
-    )
-    monkeypatch.setattr(
-        ambient_module,
-        "AMBIENT_PENDING_START_POLL_SECONDS",
-        0.001,
-    )
+    _delay_playback(sonos)
+    _configure_fast_pending_start(monkeypatch)
 
     await service._start_sonos_ambient()
 
@@ -1222,15 +1213,8 @@ async def test_rendering_takeover_during_start_yields_only_volume(
     authority = await make_authority()
     service, sonos = make_service(monkeypatch, tmp_path, authority)
 
-    original_play = sonos.play_uri_if_unchanged
     original_get = sonos.get_playback_ownership_evidence
     post_reads = 0
-
-    async def delayed_play(*args, **kwargs) -> bool:
-        played = await original_play(*args, **kwargs)
-        if played:
-            sonos.evidence["transport_state"] = "TRANSITIONING"
-        return played
 
     async def staged_get(**_kwargs) -> dict:
         nonlocal post_reads
@@ -1245,7 +1229,7 @@ async def test_rendering_takeover_during_start_yields_only_volume(
     async def no_wait(_seconds: float) -> None:
         return None
 
-    sonos.play_uri_if_unchanged = delayed_play
+    _delay_playback(sonos)
     sonos.get_playback_ownership_evidence = staged_get
     monkeypatch.setattr(ambient_module.asyncio, "sleep", no_wait)
 
@@ -1272,15 +1256,8 @@ async def test_ambient_start_yields_if_queue_fingerprint_changes_during_settle(
     authority = await make_authority()
     service, sonos = make_service(monkeypatch, tmp_path, authority)
 
-    original_play = sonos.play_uri_if_unchanged
     original_get = sonos.get_playback_ownership_evidence
     post_reads = 0
-
-    async def delayed_play(*args, **kwargs) -> bool:
-        played = await original_play(*args, **kwargs)
-        if played:
-            sonos.evidence["transport_state"] = "TRANSITIONING"
-        return played
 
     async def takeover_get(**_kwargs) -> dict:
         nonlocal post_reads
@@ -1291,7 +1268,7 @@ async def test_ambient_start_yields_if_queue_fingerprint_changes_during_settle(
                 sonos.evidence["queue_size"] = 1
         return await original_get()
 
-    sonos.play_uri_if_unchanged = delayed_play
+    _delay_playback(sonos)
     sonos.get_playback_ownership_evidence = takeover_get
 
     await service._start_sonos_ambient()
@@ -1309,30 +1286,8 @@ async def test_ambient_pending_start_adopts_late_playing_after_timeout(
     authority = await make_authority()
     service, sonos = make_service(monkeypatch, tmp_path, authority)
 
-    original_play = sonos.play_uri_if_unchanged
-
-    async def delayed_play(*args, **kwargs) -> bool:
-        played = await original_play(*args, **kwargs)
-        if played:
-            sonos.evidence["transport_state"] = "TRANSITIONING"
-        return played
-
-    sonos.play_uri_if_unchanged = delayed_play
-    monkeypatch.setattr(
-        ambient_module,
-        "AMBIENT_START_VERIFY_TIMEOUT_SECONDS",
-        0.01,
-    )
-    monkeypatch.setattr(
-        ambient_module,
-        "AMBIENT_START_VERIFY_POLL_SECONDS",
-        0.001,
-    )
-    monkeypatch.setattr(
-        ambient_module,
-        "AMBIENT_PENDING_START_POLL_SECONDS",
-        0.001,
-    )
+    _delay_playback(sonos)
+    _configure_fast_pending_start(monkeypatch)
 
     await service._start_sonos_ambient()
 
@@ -1361,24 +1316,6 @@ async def test_ambient_pending_start_adopts_late_playing_after_timeout(
     )
 
 
-def _configure_fast_pending_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        ambient_module,
-        "AMBIENT_START_VERIFY_TIMEOUT_SECONDS",
-        0.01,
-    )
-    monkeypatch.setattr(
-        ambient_module,
-        "AMBIENT_START_VERIFY_POLL_SECONDS",
-        0.001,
-    )
-    monkeypatch.setattr(
-        ambient_module,
-        "AMBIENT_PENDING_START_POLL_SECONDS",
-        0.001,
-    )
-
-
 @pytest.mark.asyncio
 async def test_pending_start_evidence_outage_keeps_lease_until_playing_observed(
     monkeypatch: pytest.MonkeyPatch,
@@ -1386,22 +1323,15 @@ async def test_pending_start_evidence_outage_keeps_lease_until_playing_observed(
 ) -> None:
     authority = await make_authority()
     service, sonos = make_service(monkeypatch, tmp_path, authority)
-    original_play = sonos.play_uri_if_unchanged
     original_get = sonos.get_playback_ownership_evidence
     observable = False
-
-    async def delayed_play(*args, **kwargs) -> bool:
-        played = await original_play(*args, **kwargs)
-        if played:
-            sonos.evidence["transport_state"] = "TRANSITIONING"
-        return played
 
     async def outage_after_play(**_kwargs):
         if sonos.play_calls and not observable:
             return None
         return await original_get()
 
-    sonos.play_uri_if_unchanged = delayed_play
+    _delay_playback(sonos)
     sonos.get_playback_ownership_evidence = outage_after_play
     _configure_fast_pending_start(monkeypatch)
 
@@ -1483,15 +1413,7 @@ async def test_stop_during_pending_start_pauses_before_releasing_without_resume_
 ) -> None:
     authority = await make_authority()
     service, sonos = make_service(monkeypatch, tmp_path, authority)
-    original_play = sonos.play_uri_if_unchanged
-
-    async def delayed_play(*args, **kwargs) -> bool:
-        played = await original_play(*args, **kwargs)
-        if played:
-            sonos.evidence["transport_state"] = "TRANSITIONING"
-        return played
-
-    sonos.play_uri_if_unchanged = delayed_play
+    _delay_playback(sonos)
     _configure_fast_pending_start(monkeypatch)
 
     await service._start_sonos_ambient()
@@ -1566,15 +1488,7 @@ async def test_shutdown_during_pending_start_releases_without_sonos_mutation(
 ) -> None:
     authority = await make_authority()
     service, sonos = make_service(monkeypatch, tmp_path, authority)
-    original_play = sonos.play_uri_if_unchanged
-
-    async def delayed_play(*args, **kwargs) -> bool:
-        played = await original_play(*args, **kwargs)
-        if played:
-            sonos.evidence["transport_state"] = "TRANSITIONING"
-        return played
-
-    sonos.play_uri_if_unchanged = delayed_play
+    _delay_playback(sonos)
     _configure_fast_pending_start(monkeypatch)
 
     await service._start_sonos_ambient()
@@ -1693,15 +1607,7 @@ async def test_pending_monitor_exception_rearms_reconciler(
 ) -> None:
     authority = await make_authority()
     service, sonos = make_service(monkeypatch, tmp_path, authority)
-    original_play = sonos.play_uri_if_unchanged
-
-    async def delayed_play(*args, **kwargs) -> bool:
-        played = await original_play(*args, **kwargs)
-        if played:
-            sonos.evidence["transport_state"] = "TRANSITIONING"
-        return played
-
-    sonos.play_uri_if_unchanged = delayed_play
+    _delay_playback(sonos)
     _configure_fast_pending_start(monkeypatch)
     monkeypatch.setattr(
         ambient_module,
@@ -1912,15 +1818,7 @@ async def test_new_play_during_pending_stop_cleanup_restarts_fresh(
     (Path(ambient_module.SHORT_AMBIENT_DIR) / "wind.mp3").write_bytes(b"")
     service.scan_sounds()
 
-    original_play = sonos.play_uri_if_unchanged
-
-    async def first_start_delayed(*args, **kwargs) -> bool:
-        played = await original_play(*args, **kwargs)
-        if played and len(sonos.play_calls) == 1:
-            sonos.evidence["transport_state"] = "TRANSITIONING"
-        return played
-
-    sonos.play_uri_if_unchanged = first_start_delayed
+    _delay_playback(sonos, first_only=True)
     _configure_fast_pending_start(monkeypatch)
 
     await service._start_sonos_ambient()
@@ -1979,15 +1877,7 @@ async def test_resume_during_pending_pause_cleanup_replays_same_source_under_lea
 ) -> None:
     authority = await make_authority()
     service, sonos = make_service(monkeypatch, tmp_path, authority)
-    original_play = sonos.play_uri_if_unchanged
-
-    async def first_start_delayed(*args, **kwargs) -> bool:
-        played = await original_play(*args, **kwargs)
-        if played and len(sonos.play_calls) == 1:
-            sonos.evidence["transport_state"] = "TRANSITIONING"
-        return played
-
-    sonos.play_uri_if_unchanged = first_start_delayed
+    _delay_playback(sonos, first_only=True)
     _configure_fast_pending_start(monkeypatch)
 
     await service._start_sonos_ambient()
@@ -2098,15 +1988,7 @@ async def test_resume_during_pending_cleanup_survives_post_pause_evidence_timeou
 ) -> None:
     authority = await make_authority()
     service, sonos = make_service(monkeypatch, tmp_path, authority)
-    original_play = sonos.play_uri_if_unchanged
-
-    async def first_start_delayed(*args, **kwargs) -> bool:
-        played = await original_play(*args, **kwargs)
-        if played and len(sonos.play_calls) == 1:
-            sonos.evidence["transport_state"] = "TRANSITIONING"
-        return played
-
-    sonos.play_uri_if_unchanged = first_start_delayed
+    _delay_playback(sonos, first_only=True)
     _configure_fast_pending_start(monkeypatch)
 
     await service._start_sonos_ambient()

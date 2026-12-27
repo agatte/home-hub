@@ -90,28 +90,12 @@ class _FakeMonitor:
         self.set_presets.append(preset)
 
 
-class _FakeSBC:
-    def __init__(self, raw: int = 29, *, apply_write: bool = True) -> None:
-        self.raw = raw
-        self.apply_write = apply_write
-        self.set_calls: list[tuple[int, int | None]] = []
-        self.get_calls: list[int | None] = []
-
-    def get_brightness(self, display=None):
-        self.get_calls.append(display)
-        return [self.raw]
-
-    def set_brightness(self, value, display=None) -> None:
-        self.set_calls.append((value, display))
-        if self.apply_write:
-            self.raw = value
-
-
 @pytest.fixture(autouse=True)
 def isolated_monitors(monkeypatch) -> None:
     def unexpected_probe():
         pytest.fail("Monitor access requires a fake monitor")
 
+    monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=unexpected_probe))
     monkeypatch.setattr(mb, "sbc", None)
     monkeypatch.setattr(mb, "_PRIMARY_MONITOR_INDEX", None)
@@ -129,7 +113,6 @@ def test_brightness_scale_helpers_support_non_100_vcp_range():
 def test_primary_luminance_max_reads_and_caches_monitor_vcp(monkeypatch):
     monitor = _FakeMonitor(vcp=_FakeVCP(current=29, maximum=50))
     fake_mc = SimpleNamespace(get_monitors=lambda: [monitor])
-    monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", fake_mc)
 
     assert mb._primary_luminance_max() == 50
@@ -140,7 +123,6 @@ def test_primary_luminance_max_reads_and_caches_monitor_vcp(monkeypatch):
 def test_selector_skips_non_ddc_projector_and_selects_samsung_handle(monkeypatch):
     projector = _FakeMonitor(vcp=_FakeVCP(supported=False))
     samsung = _FakeMonitor(vcp=_FakeVCP(current=25, maximum=50))
-    monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(
         mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [projector, samsung])
     )
@@ -152,7 +134,6 @@ def test_selector_skips_non_ddc_projector_and_selects_samsung_handle(monkeypatch
 def test_selector_refuses_ambiguous_multiple_ddc_monitors(monkeypatch):
     first = _FakeMonitor(vcp=_FakeVCP(current=20, maximum=50))
     second = _FakeMonitor(vcp=_FakeVCP(current=25, maximum=50))
-    monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [first, second]))
 
     assert mb._primary_monitor_index() is None
@@ -172,7 +153,6 @@ def test_transient_luminance_probe_failure_is_not_cached_and_write_is_deferred(m
             raise RuntimeError("transient DDC probe failure")
         return [monitor]
 
-    monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=get_monitors))
 
     assert mb.set_brightness(20) is False
@@ -188,7 +168,6 @@ def test_transient_luminance_probe_failure_is_not_cached_and_write_is_deferred(m
 
 def test_get_current_brightness_returns_normalized_percent(monkeypatch):
     monitor = _FakeMonitor(vcp=_FakeVCP(current=29, maximum=50))
-    monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [monitor]))
 
     assert mb.get_current_brightness() == 58
@@ -196,7 +175,6 @@ def test_get_current_brightness_returns_normalized_percent(monkeypatch):
 
 def test_set_brightness_scales_to_native_range_and_verifies(monkeypatch):
     monitor = _FakeMonitor(vcp=_FakeVCP(current=29, maximum=50, apply_write=True))
-    monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [monitor]))
 
     assert mb.set_brightness(80) is True
@@ -206,7 +184,6 @@ def test_set_brightness_scales_to_native_range_and_verifies(monkeypatch):
 
 def test_set_brightness_returns_false_when_monitor_ignores_write(monkeypatch):
     monitor = _FakeMonitor(vcp=_FakeVCP(current=29, maximum=50, apply_write=False))
-    monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [monitor]))
     monkeypatch.setattr(mb, "BRIGHTNESS_VERIFY_DELAY_S", 0.0)
 
@@ -253,7 +230,6 @@ def test_supported_color_presets_falls_back_to_raw_vendor_caps(monkeypatch):
         structured_error=ValueError("invalid literal for int() with base 16: 'mswhql'"),
         vcp=_FakeVCP(raw_caps=raw),
     )
-    monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [monitor]))
 
     assert mb._supported_color_presets() == [
@@ -267,7 +243,6 @@ def test_supported_color_presets_falls_back_to_raw_vendor_caps(monkeypatch):
 def test_5000k_does_not_silently_fall_back_to_6500k(monkeypatch):
     if mb.ColorPreset is None:
         pytest.skip("monitorcontrol not installed")
-    monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(
         mb,
         "_supported_color_presets",
@@ -288,7 +263,6 @@ def test_set_color_preset_targets_selected_ddc_monitor_only(monkeypatch):
         pytest.skip("monitorcontrol not installed")
     projector = _FakeMonitor(vcp=_FakeVCP(supported=False))
     samsung = _FakeMonitor(vcp=_FakeVCP())
-    monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(
         mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [projector, samsung])
     )
@@ -435,7 +409,6 @@ def test_visual_comfort_curve_lux_only_nudges_within_ten_percent():
 def test_rgb_gain_warmth_applies_and_verifies_primary_monitor(monkeypatch):
     vcp = _FakeGainVCP()
     monitor = _FakeMonitor(vcp=vcp)
-    monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [monitor]))
 
     assert mb.set_rgb_gain_warmth("evening") is True
@@ -447,7 +420,6 @@ def test_rgb_gain_warmth_applies_and_verifies_primary_monitor(monkeypatch):
 def test_rgb_gain_partial_failure_rolls_back(monkeypatch):
     vcp = _FakeGainVCP(fail_once_code=0x18)
     monitor = _FakeMonitor(vcp=vcp)
-    monkeypatch.setattr(mb, "_HAS_MC", True)
     monkeypatch.setattr(mb, "monitorcontrol", SimpleNamespace(get_monitors=lambda: [monitor]))
 
     assert mb.set_rgb_gain_warmth("night") is False

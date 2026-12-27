@@ -626,39 +626,30 @@ async def test_desktop_watching_evening_keeps_dynamic_screen_rgb():
         assert "ct" not in state
 
 
+async def _watching_l2_brightness(age_s):
+    hue = _FakeHue()
+    sync = ScreenSyncService(hue_service=hue, target_light_ids=["2", "5"])
+    engine = _fake_engine("watching", period="day")
+    req = _make_request(engine, sync)
+    req.app.state.bedroom_lux = _calibrated_bedroom_lux(40.0, age_s=age_s)
+    for _ in range(30):
+        await receive_screen_color(ScreenColorReport(r=0, g=0, b=0), req)
+    return next(s["bri"] for lid, s in reversed(hue.calls) if lid == "2")
+
+
 @pytest.mark.asyncio
 async def test_watching_lux_lift_holds_through_short_desktop_gap():
     """A late desktop lux sample should not make L2 pulse back to neutral."""
-    async def run(age_s):
-        hue = _FakeHue()
-        sync = ScreenSyncService(hue_service=hue, target_light_ids=["2", "5"])
-        engine = _fake_engine("watching", period="day")
-        req = _make_request(engine, sync)
-        req.app.state.bedroom_lux = _calibrated_bedroom_lux(40.0, age_s=age_s)
-        for _ in range(30):
-            await receive_screen_color(ScreenColorReport(r=0, g=0, b=0), req)
-        return next(s["bri"] for lid, s in reversed(hue.calls) if lid == "2")
-
-    fresh = await run(5.0)
-    held = await run(120.0)
+    fresh = await _watching_l2_brightness(5.0)
+    held = await _watching_l2_brightness(120.0)
     assert held == fresh
 
 
 @pytest.mark.asyncio
 async def test_watching_lux_lift_falls_back_after_stale_reset_window():
     """Past the LuxChannel reset horizon, screen sync uses neutral lux."""
-    async def run(age_s):
-        hue = _FakeHue()
-        sync = ScreenSyncService(hue_service=hue, target_light_ids=["2", "5"])
-        engine = _fake_engine("watching", period="day")
-        req = _make_request(engine, sync)
-        req.app.state.bedroom_lux = _calibrated_bedroom_lux(40.0, age_s=age_s)
-        for _ in range(30):
-            await receive_screen_color(ScreenColorReport(r=0, g=0, b=0), req)
-        return next(s["bri"] for lid, s in reversed(hue.calls) if lid == "2")
-
-    held = await run(120.0)
-    stale = await run(360.0)
+    held = await _watching_l2_brightness(120.0)
+    stale = await _watching_l2_brightness(360.0)
     assert held > stale
 
 
@@ -768,6 +759,23 @@ class _FakeLoopback:
         self.stops += 1
 
 
+def _accept_latitude_idle(engine):
+    engine.current_mode = "idle"
+    engine.result = {
+        "reported_mode": "idle",
+        "semantic_disposition": "accepted",
+        "reason": "accepted",
+        "semantic_mode": "idle",
+        "authoritative_mode": "idle",
+        "included_in_fusion": True,
+    }
+    engine.context = {
+        "current_activity": "idle",
+        "current_activity_source_key": "process:latitude",
+        "current_activity_fresh": True,
+    }
+
+
 @pytest.mark.asyncio
 async def test_latitude_streaming_activity_owns_loopback_without_physical_presence():
     engine = _FakeActivityEngine()
@@ -821,20 +829,7 @@ async def test_latitude_streaming_activity_owns_loopback_without_physical_presen
             {"key": "playback_active", "value": False},
         ],
     )
-    engine.current_mode = "idle"
-    engine.result = {
-        "reported_mode": "idle",
-        "semantic_disposition": "accepted",
-        "reason": "accepted",
-        "semantic_mode": "idle",
-        "authoritative_mode": "idle",
-        "included_in_fusion": True,
-    }
-    engine.context = {
-        "current_activity": "idle",
-        "current_activity_source_key": "process:latitude",
-        "current_activity_fresh": True,
-    }
+    _accept_latitude_idle(engine)
     await report_activity(idle, req)  # type: ignore[arg-type]
 
     assert presence.latest_zone() is None
@@ -984,20 +979,7 @@ async def test_latitude_watching_retraction_cancels_pending_auto_start():
     await asyncio.sleep(0)
     start_task = state.latitude_streaming_loopback_start_task
 
-    engine.current_mode = "idle"
-    engine.result = {
-        "reported_mode": "idle",
-        "semantic_disposition": "accepted",
-        "reason": "accepted",
-        "semantic_mode": "idle",
-        "authoritative_mode": "idle",
-        "included_in_fusion": True,
-    }
-    engine.context = {
-        "current_activity": "idle",
-        "current_activity_source_key": "process:latitude",
-        "current_activity_fresh": True,
-    }
+    _accept_latitude_idle(engine)
     await report_activity(
         ActivityReport(
             mode="idle",
@@ -1554,7 +1536,9 @@ async def test_desk_fill_fail_closed(desk_fill_rig, blocker):
     await receive_screen_color(ScreenColorReport(r=0, g=0, b=0,
         source="laptop" if blocker == "laptop" else "desktop"), req)
     l2 = [state for lid, state in hue.calls if lid == "2"]
-    assert not l2 or l2[-1]["bri"] < 90
+    # Even the first smoothed frame must stay below a qualified night fill.
+    first_fill = int(90 * sync._smoothing_alpha_for("watching", "night"))
+    assert not l2 or l2[-1]["bri"] < first_fill
 
 
 @pytest.mark.asyncio
@@ -2235,7 +2219,6 @@ async def test_evening_ct_claim_revalidates_physical_source_370(desk_fill_rig, i
 @pytest.mark.asyncio
 @pytest.mark.parametrize("rgb", [(0, 0, 0), (255, 255, 255), (20, 255, 40)])
 async def test_real_sunset_neutral_route_progression_370(desk_fill_rig, rgb):
-    from types import SimpleNamespace
     from backend.services.automation_engine import TZ
     req, engine, sync, presence, hue = desk_fill_rig
     sunset = datetime(2026, 12, 1, 17, 37, 26, tzinfo=TZ)

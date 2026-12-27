@@ -32,10 +32,6 @@ def store(tmp_path):
     )
 
 
-def status(store):
-    return store.status()
-
-
 def grant(store, reason="backup", minutes=1):
     return store.change("grant", reason=reason, minutes=minutes)
 
@@ -45,7 +41,7 @@ def another_client(store):
 
 
 def test_empty_status_is_read_only_and_needs_no_clock(store):
-    assert not status(store).blocked
+    assert not store.status().blocked
     assert not store.logs.exists()
     store.clock.assert_not_called()
 
@@ -55,22 +51,22 @@ def test_independent_owners_renew_release_and_expire_across_restart(store):
     first = grant(store)
     second = grant(owner_two)
     assert first.id != second.id
-    assert status(store).holds == (first, second)
+    assert store.status().holds == (first, second)
 
     store.clock.return_value = 150_000
     renewed = owner_two.change("renew", id=second.id, minutes=2)
     assert renewed.id == second.id
     assert renewed.reason == second.reason
     assert renewed.expires_ms == 270_000
-    assert status(another_client(store)).holds == (first, renewed)
+    assert another_client(store).status().holds == (first, renewed)
     store.change("release", id=first.id)
     store.change("release", id=first.id)
 
     store.clock.return_value = 269_999
-    assert status(another_client(store)).remaining_seconds(renewed) == 1
+    assert another_client(store).status().remaining_seconds(renewed) == 1
     store.clock.return_value = 270_000
     restarted = another_client(store)
-    assert not status(restarted).blocked
+    assert not restarted.status().blocked
     with pytest.raises(HoldError, match="expired"):
         restarted.change("renew", id=second.id, minutes=1)
 
@@ -79,8 +75,8 @@ def test_expiry_of_one_owner_keeps_other_owner_active(store):
     grant(store, "backup")
     second = grant(store, "render", minutes=2)
     store.clock.return_value = 160_000
-    assert status(store).holds == (second,)
-    assert status(store).summary() == "render"
+    assert store.status().holds == (second,)
+    assert store.status().summary() == "render"
 
 
 def test_grant_cannot_publish_while_admission_is_held(store):
@@ -89,9 +85,9 @@ def test_grant_cannot_publish_while_admission_is_held(store):
         assert not decision.blocked
         with pytest.raises(HoldError, match="lock busy"):
             grant(writer)
-        assert status(writer).problem == "hold lock busy or unavailable"
+        assert writer.status().problem == "hold lock busy or unavailable"
         assert not store.logs.exists()
-    assert grant(writer) in status(store).holds
+    assert grant(writer) in store.status().holds
 
 
 @pytest.mark.parametrize("failed_sample", [0, -1, True, None, 1 << 64, OSError("unknown")])
@@ -101,7 +97,7 @@ def test_uncertain_clock_blocks_but_exact_release_works(store, failed_sample):
         store.clock.side_effect = failed_sample
     else:
         store.clock.return_value = failed_sample
-    current = status(another_client(store))
+    current = another_client(store).status()
     assert current.blocked
     assert current.problem.startswith("hold clock")
     assert current.holds == (hold,)
@@ -111,7 +107,7 @@ def test_uncertain_clock_blocks_but_exact_release_works(store, failed_sample):
     with pytest.raises(HoldError, match="clock"):
         grant(store, "render")
     store.change("release", id=hold.id)
-    assert not status(store).blocked
+    assert not store.status().blocked
 
 
 def test_wall_clock_changes_have_no_effect_on_uptime_expiry(store, monkeypatch):
@@ -120,10 +116,10 @@ def test_wall_clock_changes_have_no_effect_on_uptime_expiry(store, monkeypatch):
     hold = grant(store)
     with monkeypatch.context() as patch:
         patch.setattr(time, "time", lambda: 1e12)
-        assert status(store).holds == (hold,)
+        assert store.status().holds == (hold,)
         patch.setattr(time, "time", lambda: 0)
         store.clock.return_value = hold.expires_ms
-        assert not status(store).blocked
+        assert not store.status().blocked
 
 
 @pytest.mark.parametrize(
@@ -141,7 +137,7 @@ def test_wall_clock_changes_have_no_effect_on_uptime_expiry(store, monkeypatch):
 def test_malformed_or_oversized_state_fails_closed_without_overwrite(store, data):
     store.directory.mkdir(parents=True)
     store.state.write_bytes(data)
-    current = status(store)
+    current = store.status()
     assert current.blocked and current.problem
     assert "private data" not in current.summary()
     with pytest.raises(HoldError):
@@ -164,7 +160,7 @@ def test_rejects_invalid_hold_fields(store, field, value):
     snapshot = json.loads(store.state.read_bytes())
     snapshot["holds"][0][field] = value
     store.state.write_text(json.dumps(snapshot), encoding="ascii")
-    assert status(store).problem == "malformed hold state"
+    assert store.status().problem == "malformed hold state"
 
 
 def test_hold_capacity_and_duplicate_identity_validation(store):
@@ -178,12 +174,12 @@ def test_hold_capacity_and_duplicate_identity_validation(store):
     snapshot = json.loads(original)
     snapshot["holds"][-1] = snapshot["holds"][0]
     store.state.write_text(json.dumps(snapshot), encoding="ascii")
-    assert status(store).problem == "malformed hold state"
+    assert store.status().problem == "malformed hold state"
 
     store.state.write_bytes(original)
     store.clock.return_value += sleep_holds.MAX_MINUTES * sleep_holds.MS_PER_MINUTE
     current = grant(store, "development")
-    assert status(store).holds == (current,)
+    assert store.status().holds == (current,)
 
 
 @pytest.mark.parametrize(
@@ -212,7 +208,7 @@ def test_path_checks_refuse_aliases_without_following(
     with monkeypatch.context() as patch:
         read = Mock(side_effect=AssertionError("path was followed"))
         patch.setattr(Path, "open", read)
-        assert status(store).blocked
+        assert store.status().blocked
         with pytest.raises(HoldError, match="unexpected hold state"):
             grant(store)
         read.assert_not_called()
@@ -223,10 +219,10 @@ def test_io_fault_blocks_admission_then_recovers(store, monkeypatch):
     current = grant(store)
     with monkeypatch.context() as patch:
         patch.setattr(Path, "open", Mock(side_effect=PermissionError("private path")))
-        assert status(store).problem == "hold state IO unavailable"
+        assert store.status().problem == "hold state IO unavailable"
         with pytest.raises(HoldError, match="hold state IO unavailable"):
             store.change("release", id=current.id)
-    assert status(store).holds == (current,)
+    assert store.status().holds == (current,)
 
 
 def test_failed_publish_preserves_committed_hold_and_can_be_retried(store, monkeypatch):
@@ -235,10 +231,10 @@ def test_failed_publish_preserves_committed_hold_and_can_be_retried(store, monke
         patch.setattr(Path, "replace", Mock(side_effect=PermissionError("sharing violation")))
         with pytest.raises(HoldError, match="hold state IO unavailable"):
             grant(store, "render")
-        assert status(another_client(store)).holds == (original,)
+        assert another_client(store).status().holds == (original,)
         assert store.pending.is_file()
     added = grant(another_client(store), "render")
-    assert status(store).holds == (original, added)
+    assert store.status().holds == (original, added)
     assert not store.pending.exists()
 
 
@@ -247,7 +243,7 @@ def test_partial_staging_is_never_published_or_cleaned_up(store):
     store.pending.write_bytes(b"partial")
     with pytest.raises(HoldError, match="hold staging unavailable"):
         store.change("release", id=original.id)
-    assert status(store).holds == (original,)
+    assert store.status().holds == (original,)
     assert store.pending.read_bytes() == b"partial"
 
 
@@ -269,7 +265,7 @@ def test_cli_uses_ids_and_allowlisted_reasons(store, monkeypatch, capsys):
     assert f"{id} recovery unknown expiry" in output.out
     assert "Indeterminate" in output.err
     assert sleep_holds.main(["release", id]) == 0
-    assert not status(store).blocked
+    assert not store.status().blocked
 
 
 @pytest.mark.parametrize(

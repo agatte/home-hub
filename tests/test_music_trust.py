@@ -4,9 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from backend.database import Base
 from backend.models import MusicApprovalEvent
 from backend.services.music_requests import MusicRequestService
 from backend.services.music_taste import CandidateTasteMatch
@@ -37,12 +36,10 @@ def _candidate(*, playable: bool = True, provider_id: str = "fav-1") -> Verified
     )
 
 
-async def _make_service():
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    return engine, factory, MusicApprovalService(session_factory=factory)
+@pytest.fixture
+def approval_service(db_engine):
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    return factory, MusicApprovalService(session_factory=factory)
 
 
 def test_policy_requires_capability_for_approval_eligibility():
@@ -89,27 +86,24 @@ def test_policy_rejection_and_revocation_demote_safely():
 
 
 @pytest.mark.asyncio
-async def test_approval_ledger_is_idempotent_and_preserves_revocation_history():
-    engine, factory, service = await _make_service()
+async def test_approval_ledger_is_idempotent_and_preserves_revocation_history(approval_service):
+    factory, service = approval_service
     candidate = _candidate()
-    try:
-        first, duplicate = await service.record(
-            client_event_id="approval-1", action="approve",
-            candidate=candidate, source="test",
-        )
-        retry, retry_duplicate = await service.record(
-            client_event_id="approval-1", action="approve",
-            candidate=candidate, source="test",
-        )
-        revoked, revoked_duplicate = await service.record(
-            client_event_id="approval-2", action="revoke",
-            candidate=candidate, source="test",
-        )
-        latest = await service.latest_actions([candidate])
-        async with factory() as session:
-            count = await session.scalar(select(func.count()).select_from(MusicApprovalEvent))
-    finally:
-        await engine.dispose()
+    first, duplicate = await service.record(
+        client_event_id="approval-1", action="approve",
+        candidate=candidate, source="test",
+    )
+    retry, retry_duplicate = await service.record(
+        client_event_id="approval-1", action="approve",
+        candidate=candidate, source="test",
+    )
+    revoked, revoked_duplicate = await service.record(
+        client_event_id="approval-2", action="revoke",
+        candidate=candidate, source="test",
+    )
+    latest = await service.latest_actions([candidate])
+    async with factory() as session:
+        count = await session.scalar(select(func.count()).select_from(MusicApprovalEvent))
 
     assert duplicate is False
     assert retry_duplicate is True
@@ -121,45 +115,39 @@ async def test_approval_ledger_is_idempotent_and_preserves_revocation_history():
 
 
 @pytest.mark.asyncio
-async def test_approval_requires_verified_playback_capability():
-    engine, _, service = await _make_service()
-    try:
-        with pytest.raises(ValueError, match="verified and playback-capable"):
-            await service.record(
-                client_event_id="approval-unsupported",
-                action="approve",
-                candidate=_candidate(playable=False),
-                source="test",
-            )
-        unverified = VerifiedMusicCandidate(
-            provider="sonos_favorite", provider_id="fav-unverified", media_type="favorite",
-            title="Unverified", uri="sonos://unverified", source="test",
-            verified=False, catalog_verified=True, playback_capability="supported",
-            playback_adapter="sonos_favorite_title", playback_reference="Unverified",
+async def test_approval_requires_verified_playback_capability(approval_service):
+    _, service = approval_service
+    with pytest.raises(ValueError, match="verified and playback-capable"):
+        await service.record(
+            client_event_id="approval-unsupported",
+            action="approve",
+            candidate=_candidate(playable=False),
+            source="test",
         )
-        with pytest.raises(ValueError, match="verified and playback-capable"):
-            await service.record(
-                client_event_id="approval-unverified", action="approve",
-                candidate=unverified, source="test",
-            )
-    finally:
-        await engine.dispose()
+    unverified = VerifiedMusicCandidate(
+        provider="sonos_favorite", provider_id="fav-unverified", media_type="favorite",
+        title="Unverified", uri="sonos://unverified", source="test",
+        verified=False, catalog_verified=True, playback_capability="supported",
+        playback_adapter="sonos_favorite_title", playback_reference="Unverified",
+    )
+    with pytest.raises(ValueError, match="verified and playback-capable"):
+        await service.record(
+            client_event_id="approval-unverified", action="approve",
+            candidate=unverified, source="test",
+        )
 
 
 @pytest.mark.asyncio
-async def test_latest_record_retains_exact_candidate_snapshot_for_future_revocation():
-    engine, _, service = await _make_service()
+async def test_latest_record_retains_exact_candidate_snapshot_for_future_revocation(approval_service):
+    _, service = approval_service
     candidate = _candidate(provider_id="fav-history")
-    try:
-        await service.record(
-            client_event_id="approval-history", action="approve",
-            candidate=candidate, source="test",
-        )
-        latest = await service.latest_record(
-            provider=candidate.provider, provider_id=candidate.provider_id,
-        )
-    finally:
-        await engine.dispose()
+    await service.record(
+        client_event_id="approval-history", action="approve",
+        candidate=candidate, source="test",
+    )
+    latest = await service.latest_record(
+        provider=candidate.provider, provider_id=candidate.provider_id,
+    )
 
     assert latest is not None
     assert latest["action"] == "approve"
@@ -205,26 +193,23 @@ def _request_service(*, catalog, approval):
 
 
 @pytest.mark.asyncio
-async def test_request_service_retry_of_old_approval_respects_newer_revocation():
-    engine, _, approval = await _make_service()
+async def test_request_service_retry_of_old_approval_respects_newer_revocation(approval_service):
+    _, approval = approval_service
     candidate = _candidate()
     catalog = _Catalog([candidate])
     service = _request_service(catalog=catalog, approval=approval)
-    try:
-        approved = await service.record_trust_event(
-            client_event_id="event-approve", action="approve",
-            provider=candidate.provider, provider_id=candidate.provider_id, source="test",
-        )
-        revoked = await service.record_trust_event(
-            client_event_id="event-revoke", action="revoke",
-            provider=candidate.provider, provider_id=candidate.provider_id, source="test",
-        )
-        retry = await service.record_trust_event(
-            client_event_id="event-approve", action="approve",
-            provider=candidate.provider, provider_id=candidate.provider_id, source="test",
-        )
-    finally:
-        await engine.dispose()
+    approved = await service.record_trust_event(
+        client_event_id="event-approve", action="approve",
+        provider=candidate.provider, provider_id=candidate.provider_id, source="test",
+    )
+    revoked = await service.record_trust_event(
+        client_event_id="event-revoke", action="revoke",
+        provider=candidate.provider, provider_id=candidate.provider_id, source="test",
+    )
+    retry = await service.record_trust_event(
+        client_event_id="event-approve", action="approve",
+        provider=candidate.provider, provider_id=candidate.provider_id, source="test",
+    )
 
     assert approved["trust"]["state"] == "approved"
     assert revoked["trust"]["state"] == "suggestion_only"
@@ -234,23 +219,20 @@ async def test_request_service_retry_of_old_approval_respects_newer_revocation()
 
 
 @pytest.mark.asyncio
-async def test_request_service_can_revoke_after_candidate_leaves_live_catalog():
-    engine, _, approval = await _make_service()
+async def test_request_service_can_revoke_after_candidate_leaves_live_catalog(approval_service):
+    _, approval = approval_service
     candidate = _candidate(provider_id="fav-gone")
     catalog = _Catalog([candidate])
     service = _request_service(catalog=catalog, approval=approval)
-    try:
-        await service.record_trust_event(
-            client_event_id="gone-approve", action="approve",
-            provider=candidate.provider, provider_id=candidate.provider_id, source="test",
-        )
-        catalog.candidates = []
-        result = await service.record_trust_event(
-            client_event_id="gone-revoke", action="revoke",
-            provider=candidate.provider, provider_id=candidate.provider_id, source="test",
-        )
-    finally:
-        await engine.dispose()
+    await service.record_trust_event(
+        client_event_id="gone-approve", action="approve",
+        provider=candidate.provider, provider_id=candidate.provider_id, source="test",
+    )
+    catalog.candidates = []
+    result = await service.record_trust_event(
+        client_event_id="gone-revoke", action="revoke",
+        provider=candidate.provider, provider_id=candidate.provider_id, source="test",
+    )
 
     assert result["current_approval_action"] == "revoke"
     assert result["trust"]["state"] == "suggestion_only"

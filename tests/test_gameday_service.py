@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,9 +24,6 @@ from backend.services.gameday_service import (
     COLTS_TEAM_ID,
     GAMEDAY_AUTO_SOURCE,
     GAMEDAY_SYNTHETIC_PREGAME_SOURCE,
-    POST_GAME_CLEAR_MINUTES,
-    PRE_GAME_AMBIENT_FLIP_MINUTES,
-    PRE_KICKOFF_FLIP_MINUTES,
     PREGAMEDAY_AUTO_SOURCE,
     SCHEDULE_CACHE_TTL,
     SCHEDULE_RETRY_BACKOFFS,
@@ -704,6 +702,16 @@ class TestPlayParser:
 # Play diffing
 # ---------------------------------------------------------------------------
 
+def _collect_play_events(svc: GameDayService) -> list[PlayEvent]:
+    received: list[PlayEvent] = []
+
+    async def on_play(play):
+        received.append(play)
+
+    svc.register_on_play_event(on_play)
+    return received
+
+
 class TestPlayDiffing:
 
     async def test_only_new_plays_emitted(self):
@@ -729,12 +737,7 @@ class TestPlayDiffing:
 
     async def test_play_callback_receives_event(self):
         svc = _make_service()
-        received: list[PlayEvent] = []
-
-        async def cb(play):
-            received.append(play)
-
-        svc.register_on_play_event(cb)
+        received = _collect_play_events(svc)
         await svc._fire_play_event(
             PlayEvent(
                 timestamp=datetime.now(timezone.utc),
@@ -749,12 +752,7 @@ class TestPlayDiffing:
 
     async def test_synthetic_play_fires_callbacks(self):
         svc = _make_service()
-        received: list[PlayEvent] = []
-
-        async def cb(play):
-            received.append(play)
-
-        svc.register_on_play_event(cb)
+        received = _collect_play_events(svc)
         await svc.trigger_synthetic_play("touchdown")
         assert len(received) == 1
         assert received[0].description.startswith("[TEST]")
@@ -859,12 +857,7 @@ class TestEventAuthorityHardening:
     async def test_restart_midgame_hydrates_history_before_any_callback(self):
         automation = _make_automation_mock(current_mode="gameday")
         svc = _make_service(automation=automation)
-        received: list[PlayEvent] = []
-
-        async def cb(play):
-            received.append(play)
-
-        svc.register_on_play_event(cb)
+        received = _collect_play_events(svc)
         kickoff = (
             datetime.now(timezone.utc) - timedelta(hours=1)
         ).strftime("%Y-%m-%dT%H:%MZ")
@@ -908,12 +901,7 @@ class TestEventAuthorityHardening:
         automation = _make_automation_mock(current_mode="gameday")
         svc = _make_service(automation=automation)
         svc._schedule_post_game_clear = MagicMock()
-        received: list[PlayEvent] = []
-
-        async def cb(play):
-            received.append(play)
-
-        svc.register_on_play_event(cb)
+        received = _collect_play_events(svc)
         kickoff = (
             datetime.now(timezone.utc) - timedelta(hours=3)
         ).strftime("%Y-%m-%dT%H:%MZ")
@@ -1183,12 +1171,7 @@ class TestEventAuthorityHardening:
         svc._now_override = kickoff + timedelta(minutes=1)
         live_summary = _summary_payload(plays=[_td_play("first-live-score")])
         svc._fetch_summary = AsyncMock(return_value=live_summary)
-        received: list[PlayEvent] = []
-
-        async def on_play(play):
-            received.append(play)
-
-        svc.register_on_play_event(on_play)
+        received = _collect_play_events(svc)
         await svc._tick()
 
         assert [play.event_id for play in received] == ["first-live-score"]
@@ -1198,55 +1181,34 @@ class TestEventAuthorityHardening:
 # Mode flips
 # ---------------------------------------------------------------------------
 
+async def _tick_before_kickoff(mode: str, *, minutes: int):
+    automation = _make_automation_mock(current_mode=mode)
+    svc = _make_service(automation=automation)
+    kickoff = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+    event = _schedule_event("401001", kickoff.strftime("%Y-%m-%dT%H:%MZ"))
+    client = _mock_client([{"events": [event]}])
+    with patch("backend.services.gameday_service.httpx.AsyncClient", return_value=client):
+        await svc.connect()
+        await svc._tick()
+    return automation
+
+
 class TestModeFlips:
 
     async def test_t30_flip_when_kickoff_imminent(self):
-        automation = _make_automation_mock(current_mode="working")
-        svc = _make_service(automation=automation)
-
-        # Kickoff in 25 minutes — within the T-30 window.
-        kickoff_in_25 = (
-            datetime.now(timezone.utc) + timedelta(minutes=25)
-        ).strftime("%Y-%m-%dT%H:%MZ")
-        client = _mock_client([
-            {"events": [_schedule_event("401001", kickoff_in_25)]},
-        ])
-        with patch("backend.services.gameday_service.httpx.AsyncClient", return_value=client):
-            await svc.connect()
-            await svc._tick()
+        automation = await _tick_before_kickoff("working", minutes=25)
 
         automation.set_manual_override.assert_awaited_once_with(
             "gameday", source=GAMEDAY_AUTO_SOURCE,
         )
 
     async def test_t30_no_flip_when_kickoff_far_away(self):
-        automation = _make_automation_mock(current_mode="working")
-        svc = _make_service(automation=automation)
-
-        kickoff_in_3h = (
-            datetime.now(timezone.utc) + timedelta(hours=3)
-        ).strftime("%Y-%m-%dT%H:%MZ")
-        client = _mock_client([
-            {"events": [_schedule_event("401001", kickoff_in_3h)]},
-        ])
-        with patch("backend.services.gameday_service.httpx.AsyncClient", return_value=client):
-            await svc.connect()
-            await svc._tick()
+        automation = await _tick_before_kickoff("working", minutes=180)
 
         automation.set_manual_override.assert_not_called()
 
     async def test_t30_flip_idempotent_when_already_gameday(self):
-        automation = _make_automation_mock(current_mode="gameday")
-        svc = _make_service(automation=automation)
-        kickoff_in_25 = (
-            datetime.now(timezone.utc) + timedelta(minutes=25)
-        ).strftime("%Y-%m-%dT%H:%MZ")
-        client = _mock_client([
-            {"events": [_schedule_event("401001", kickoff_in_25)]},
-        ])
-        with patch("backend.services.gameday_service.httpx.AsyncClient", return_value=client):
-            await svc.connect()
-            await svc._tick()
+        automation = await _tick_before_kickoff("gameday", minutes=25)
         # Already gameday — skip the flip.
         automation.set_manual_override.assert_not_called()
 
@@ -1281,80 +1243,28 @@ class TestModeFlips:
     # ----------------------------------------------------------------------
 
     async def test_t60_ambient_flip_when_in_pregame_window(self):
-        automation = _make_automation_mock(current_mode="working")
-        svc = _make_service(automation=automation)
-        # Kickoff in 45 min — within T-60 window, outside T-30.
-        kickoff_in_45 = (
-            datetime.now(timezone.utc) + timedelta(minutes=45)
-        ).strftime("%Y-%m-%dT%H:%MZ")
-        client = _mock_client([
-            {"events": [_schedule_event("401001", kickoff_in_45)]},
-        ])
-        with patch("backend.services.gameday_service.httpx.AsyncClient", return_value=client):
-            await svc.connect()
-            await svc._tick()
+        automation = await _tick_before_kickoff("working", minutes=45)
         automation.set_manual_override.assert_awaited_once_with(
             "pregameday", source=PREGAMEDAY_AUTO_SOURCE,
         )
 
     async def test_t60_no_flip_when_kickoff_far_away(self):
-        automation = _make_automation_mock(current_mode="working")
-        svc = _make_service(automation=automation)
-        # 90 min out — outside even the T-60 window.
-        kickoff_in_90 = (
-            datetime.now(timezone.utc) + timedelta(minutes=90)
-        ).strftime("%Y-%m-%dT%H:%MZ")
-        client = _mock_client([
-            {"events": [_schedule_event("401001", kickoff_in_90)]},
-        ])
-        with patch("backend.services.gameday_service.httpx.AsyncClient", return_value=client):
-            await svc.connect()
-            await svc._tick()
+        automation = await _tick_before_kickoff("working", minutes=90)
         automation.set_manual_override.assert_not_called()
 
     async def test_t60_idempotent_when_already_pregameday(self):
-        automation = _make_automation_mock(current_mode="pregameday")
-        svc = _make_service(automation=automation)
-        kickoff_in_45 = (
-            datetime.now(timezone.utc) + timedelta(minutes=45)
-        ).strftime("%Y-%m-%dT%H:%MZ")
-        client = _mock_client([
-            {"events": [_schedule_event("401001", kickoff_in_45)]},
-        ])
-        with patch("backend.services.gameday_service.httpx.AsyncClient", return_value=client):
-            await svc.connect()
-            await svc._tick()
+        automation = await _tick_before_kickoff("pregameday", minutes=45)
         automation.set_manual_override.assert_not_called()
 
     async def test_t60_does_not_downgrade_gameday(self):
         """If we're somehow already in gameday during a T-60 window (e.g. user
         manually fired it), pregameday must not displace gameday."""
-        automation = _make_automation_mock(current_mode="gameday")
-        svc = _make_service(automation=automation)
-        kickoff_in_45 = (
-            datetime.now(timezone.utc) + timedelta(minutes=45)
-        ).strftime("%Y-%m-%dT%H:%MZ")
-        client = _mock_client([
-            {"events": [_schedule_event("401001", kickoff_in_45)]},
-        ])
-        with patch("backend.services.gameday_service.httpx.AsyncClient", return_value=client):
-            await svc.connect()
-            await svc._tick()
+        automation = await _tick_before_kickoff("gameday", minutes=45)
         automation.set_manual_override.assert_not_called()
 
     async def test_t30_window_takes_gameday_path_not_pregameday(self):
         """Within T-30, the gameday flip wins — pregameday is for T-60..T-30."""
-        automation = _make_automation_mock(current_mode="working")
-        svc = _make_service(automation=automation)
-        kickoff_in_20 = (
-            datetime.now(timezone.utc) + timedelta(minutes=20)
-        ).strftime("%Y-%m-%dT%H:%MZ")
-        client = _mock_client([
-            {"events": [_schedule_event("401001", kickoff_in_20)]},
-        ])
-        with patch("backend.services.gameday_service.httpx.AsyncClient", return_value=client):
-            await svc.connect()
-            await svc._tick()
+        automation = await _tick_before_kickoff("working", minutes=20)
         automation.set_manual_override.assert_awaited_once_with(
             "gameday", source=GAMEDAY_AUTO_SOURCE,
         )
@@ -2609,12 +2519,7 @@ async def test_provider_batch_assigns_shared_visual_anchor_to_each_new_play():
         period=2, clock="5:24", score_colts=12, score_opp=0,
         plays=[first, second],
     ))
-    seen: list[PlayEvent] = []
-
-    async def on_play(play):
-        seen.append(play)
-
-    svc.register_on_play_event(on_play)
+    seen = _collect_play_events(svc)
     viewer = MagicMock()
     viewer.queue_state = MagicMock()
     svc.set_viewer_sync(viewer)
@@ -2656,17 +2561,7 @@ def test_score_changing_viewer_anchor_requires_complete_trusted_score_timing() -
         game_id="game",
         timestamp_trusted=True,
     )
-    scored = GameDayState(
-        status="in-progress",
-        opponent="Kansas City Chiefs",
-        kickoff_utc=None,
-        score_colts=6,
-        score_opp=0,
-        quarter=1,
-        clock="9:51",
-        possession="colts",
-        last_play=touchdown,
-    )
+    scored = replace(previous, score_colts=6, clock="9:51", last_play=touchdown)
 
     assert svc._viewer_state_anchor(
         scored,
@@ -2723,17 +2618,7 @@ async def test_unanchored_score_frame_still_publishes_canonical_truth() -> None:
         last_play=None,
     )
     svc._current_state = previous
-    new_state = GameDayState(
-        status="in-progress",
-        opponent="Kansas City Chiefs",
-        kickoff_utc=None,
-        score_colts=7,
-        score_opp=0,
-        quarter=1,
-        clock="9:51",
-        possession="colts",
-        last_play=None,
-    )
+    new_state = replace(previous, score_colts=7)
     svc.set_viewer_sync(viewer)
     viewer.queue_state.reset_mock()
     ws.broadcast.reset_mock()
@@ -2832,17 +2717,7 @@ def test_quarter_change_without_new_play_uses_observation_time() -> None:
         possession=None,
         last_play=play,
     )
-    current = GameDayState(
-        status="in-progress",
-        opponent="Kansas City Chiefs",
-        kickoff_utc=None,
-        score_colts=7,
-        score_opp=3,
-        quarter=2,
-        clock="15:00",
-        possession=None,
-        last_play=play,
-    )
+    current = replace(previous, quarter=2, clock="15:00")
 
     candidate = svc._viewer_state_anchor(
         current,
@@ -2897,16 +2772,8 @@ def test_quarter_change_with_new_trusted_play_keeps_provider_time() -> None:
         possession=None,
         last_play=old_play,
     )
-    current = GameDayState(
-        status="in-progress",
-        opponent="Kansas City Chiefs",
-        kickoff_utc=None,
-        score_colts=7,
-        score_opp=3,
-        quarter=2,
-        clock="14:54",
-        possession="colts",
-        last_play=new_play,
+    current = replace(
+        previous, quarter=2, clock="14:54", possession="colts", last_play=new_play,
     )
 
     anchor, apply_offset = svc._viewer_frame_timing(
@@ -2933,17 +2800,7 @@ def test_quarter_change_does_not_override_untrusted_score_gate() -> None:
         possession=None,
         last_play=None,
     )
-    current = GameDayState(
-        status="in-progress",
-        opponent="Kansas City Chiefs",
-        kickoff_utc=None,
-        score_colts=10,
-        score_opp=3,
-        quarter=2,
-        clock="15:00",
-        possession=None,
-        last_play=None,
-    )
+    current = replace(previous, quarter=2, clock="15:00", score_colts=10)
 
     anchor, apply_offset = svc._viewer_frame_timing(
         previous,
@@ -3018,17 +2875,7 @@ async def test_tick_queues_quarter_transition_at_provider_observation_time() -> 
         possession=None,
         last_play=play,
     )
-    current = GameDayState(
-        status="in-progress",
-        opponent="Kansas City Chiefs",
-        kickoff_utc=previous.kickoff_utc,
-        score_colts=7,
-        score_opp=3,
-        quarter=2,
-        clock="15:00",
-        possession=None,
-        last_play=play,
-    )
+    current = replace(previous, quarter=2, clock="15:00")
     active = {
         "id": "quarter-game",
         "status": "STATUS_IN_PROGRESS",
