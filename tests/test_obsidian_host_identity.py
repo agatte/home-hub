@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from manage_obsidian_vault import MANAGED
 from obsidian_host_identity import (
-    IdentityEvidence, _windows_current_identity, _windows_path_owner,
+    _windows_current_identity, _windows_path_owner,
     inspect_host_identity_readonly,
 )
 
