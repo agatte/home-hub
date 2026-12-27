@@ -94,6 +94,9 @@ asking the owner to classify tasks. Six helpers is the owner's requested
 ceiling per session. Honor lower runtime limits. Do not create or message
 separate chats without explicit permission.
 
+Before a heavy local job, [check what else is running](docs/KNOWLEDGE_WORKFLOW.md#keeping-an-investigation-within-the-available-compute)
+on the same machine. Stagger work when CPU or memory is tight.
+
 For major visual redesigns, let designers explore three or four genuinely
 different directions within the product and safety constraints. Share rough
 interactive options together before polishing one. Explain the tradeoffs,
