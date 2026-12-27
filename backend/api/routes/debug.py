@@ -160,7 +160,7 @@ async def event_summary(days: int = 7) -> dict[str, Any]:
     # Match SQLAlchemy's SQLite DateTime text so an indexed comparison
     # includes events later on the cutoff day, down to the microsecond.
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    since = cutoff.strftime("%Y-%m-%d %H:%M:%S.%f")
+    since = _event_bound(cutoff)
     result: dict[str, Any] = {
         "days": days,
         "mode_transitions": {},
