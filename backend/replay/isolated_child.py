@@ -127,7 +127,10 @@ async def _run(bundle_dir: Path) -> dict[str, Any]:
     end_mono_ns = bundle.manifest.time.backend_monotonic_origin_ns + _timedelta_ns(
         end_utc - anchor_utc
     )
-    await root.run_until(end_mono_ns)
+    # The scheduler includes its deadline, but the bundle is [start, end).
+    # Keep the reported clock at the cut without dispatching work there.
+    await root.run_until(end_mono_ns - 1)
+    root.clock.advance_to(end_mono_ns)
 
     house_state, activity, effective_mode = root.authority._project_authority()
     return {
