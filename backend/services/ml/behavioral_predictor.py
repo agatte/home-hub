@@ -15,6 +15,8 @@ import asyncio
 import logging
 import math
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Optional
 
@@ -200,9 +202,7 @@ class BehavioralPredictor(HealthTrackable):
         self._model: Any = None
         self._label_encoder: dict[int, str] = {}  # int → mode name
         # Per-class isotonic calibrators fit on the val split after each
-        # retrain. None = calibrators not available (pre-2026-05-11 model
-        # files or load failure); predict() falls back to raw probs and
-        # logs a warning on first use.
+        # retrain. Raw, uncalibrated output can only be used in shadow.
         self._calibrators: Optional[list] = None
         self._status: str = "shadow"  # "shadow", "active", "demoted"
         self._last_trained: Optional[datetime] = None
@@ -248,12 +248,12 @@ class BehavioralPredictor(HealthTrackable):
 
                 self._status = meta.get("status", "shadow")
                 self._last_trained = meta.get("version")
-                self._last_accuracy = meta.get("accuracy_7d")
+                self._last_accuracy = meta.get("validation_accuracy", meta.get("accuracy_7d"))
                 self._training_rows = meta.get("training_rows", 0)
                 # Make a silently-reverted promotion visible — boot logs
                 # reveal whether the predictor came up shadow or active.
                 logger.info(
-                    "Behavioral predictor loaded: status=%s, accuracy_7d=%s, "
+                    "Behavioral predictor loaded: status=%s, validation_accuracy=%s, "
                     "training_rows=%d, last_trained=%s",
                     self._status, self._last_accuracy,
                     self._training_rows, self._last_trained,
@@ -282,14 +282,18 @@ class BehavioralPredictor(HealthTrackable):
                     self._model = None
                     return
 
+                binding = meta.get("calibration")
+                if binding is not None and (
+                    not isinstance(binding, dict)
+                    or binding.get("model_sha256") != sha256(model_path.read_bytes()).hexdigest()
+                    or binding.get("labels") != [label_encoder[i] for i in range(len(label_encoder))]
+                ):
+                    logger.warning("Refusing predictor with conflicting model or label metadata")
+                    self._model = None
+                    return
                 self._label_encoder = label_encoder
-
-                # Calibrators ship as a joblib sidecar next to the
-                # booster. Missing-file path is the expected state right
-                # after a deploy that introduces calibration but before
-                # the next 04:00 retrain has run — predict() falls back
-                # to raw probs and logs a warning on first use.
-                self._calibrators = self._load_calibrators()
+                digest = binding.get("sidecar_sha256") if binding else None
+                self._calibrators = self._load_calibrators(digest)
 
                 logger.info(
                     "Loaded behavioral predictor (status=%s, accuracy=%.1f%%, "
@@ -310,44 +314,38 @@ class BehavioralPredictor(HealthTrackable):
     def _calibrator_path(self) -> Path:
         return self._model_manager.data_dir / "mode_predictor_calib.pkl"
 
-    def _load_calibrators(self) -> Optional[list]:
-        """Load per-class isotonic calibrators from the joblib sidecar.
-
-        Returns None when the file is missing or the loaded list doesn't
-        match the booster's class count. Both are recoverable on the
-        next 04:00 retrain — predict() falls back to raw probs in the
-        meantime.
-        """
-        path = self._calibrator_path()
-        if not path.exists():
+    def _load_calibrators(self, digest: Optional[str]) -> Optional[list]:
+        # Older metadata cannot establish which booster a sidecar came from.
+        if not digest:
             return None
         try:
             import joblib
-            calibrators = joblib.load(path)
-            if not isinstance(calibrators, list):
+            payload = self._calibrator_path().read_bytes()
+            if digest != sha256(payload).hexdigest():
+                logger.warning("Ignoring calibration sidecar from a different fit")
                 return None
-            # The label_encoder was already populated by the caller — a
-            # length mismatch means the calibrators were fit against a
-            # different class set (e.g. cooking removal mid-deploy).
-            if len(calibrators) != len(self._label_encoder):
-                logger.warning(
-                    "Calibrator class count mismatch (loaded=%d, expected=%d) "
-                    "— ignoring sidecar; will refit on next retrain.",
-                    len(calibrators), len(self._label_encoder),
-                )
+            calibrators = joblib.load(BytesIO(payload))
+            if (
+                not isinstance(calibrators, list)
+                or len(calibrators) != len(self._label_encoder)
+                or not all(callable(getattr(cal, "transform", None)) for cal in calibrators)
+            ):
+                logger.warning("Ignoring malformed calibration sidecar")
                 return None
             return calibrators
         except Exception as exc:
             logger.warning("Failed to load calibrators: %s", exc)
             return None
 
-    def _save_calibrators(self, calibrators: list) -> None:
-        """Persist the calibrator list as a joblib sidecar."""
+    def _save_calibrators(self, calibrators: list) -> Optional[str]:
         try:
             import joblib
-            joblib.dump(calibrators, self._calibrator_path())
+            path = self._calibrator_path()
+            joblib.dump(calibrators, path)
+            return sha256(path.read_bytes()).hexdigest()
         except Exception as exc:
             logger.warning("Failed to save calibrators: %s", exc)
+            return None
 
     @staticmethod
     def _apply_calibrators(
@@ -428,23 +426,22 @@ class BehavioralPredictor(HealthTrackable):
         if model is None:
             return
 
-        # Save model to disk
+        self._install_model(model, accuracy, label_encoder, calibrators, len(rows))
+
+    def _install_model(
+        self, model: Any, accuracy: float, label_encoder: dict[int, str],
+        calibrators: Optional[list], training_rows: int,
+    ) -> None:
         model_path = self._model_manager.data_dir / "mode_predictor.lgb"
         model.save_model(str(model_path))
 
-        # Save calibrators alongside the booster. None happens when the
-        # val split was too small to fit even a single class — leave the
-        # old sidecar in place so predict() can keep using whichever
-        # calibrators it had.
-        if calibrators is not None:
-            self._save_calibrators(calibrators)
-            self._calibrators = calibrators
-
-        self._model = model
-        self._label_encoder = label_encoder
-        self._last_trained = datetime.now(timezone.utc)
-        self._last_accuracy = accuracy
-        self._training_rows = len(rows)
+        # Bind the ordered labels even if calibration failed. An old sidecar
+        # may still exist and a partial save can leave the previous metadata.
+        binding = {
+            "model_sha256": sha256(model_path.read_bytes()).hexdigest(),
+            "labels": [label_encoder[i] for i in range(len(label_encoder))],
+            "sidecar_sha256": self._save_calibrators(calibrators) if calibrators else None,
+        }
 
         # Preserve current status (don't auto-promote)
         self._model_manager.save_model(
@@ -452,17 +449,26 @@ class BehavioralPredictor(HealthTrackable):
             model_path,  # pass path, model already saved
             file_name="mode_predictor.lgb",
             metadata={
-                "accuracy_7d": accuracy,
-                "training_rows": len(rows),
+                "validation_accuracy": accuracy,
+                "training_rows": training_rows,
+                "calibration": binding,
                 "status": self._status,
                 "label_encoder": {str(k): v for k, v in label_encoder.items()},
             },
         )
 
+        # Activate the new in-memory state only after metadata persistence.
+        self._model = model
+        self._label_encoder = label_encoder
+        self._calibrators = calibrators if binding["sidecar_sha256"] else None
+        self._last_trained = datetime.now(timezone.utc)
+        self._last_accuracy = accuracy
+        self._training_rows = training_rows
+
         logger.info(
             "Behavioral predictor retrained: accuracy=%.1f%%, rows=%d, status=%s",
             accuracy * 100,
-            len(rows),
+            training_rows,
             self._status,
         )
 
@@ -478,7 +484,7 @@ class BehavioralPredictor(HealthTrackable):
             y = np.array([mode_to_int[t] for t in targets])
             X = np.array([[r.get(col, 0) for col in FEATURE_COLUMNS] for r in rows])
 
-            # Train/validation split: last 7 days as validation
+            # Chronological holdout of the last 15% of rows, regardless of elapsed time.
             split_idx = max(1, int(len(rows) * 0.85))
             X_train, X_val = X[:split_idx], X[split_idx:]
             y_train, y_val = y[:split_idx], y[split_idx:]
@@ -555,10 +561,7 @@ class BehavioralPredictor(HealthTrackable):
                 callbacks=[lgb.log_evaluation(period=0)],  # suppress logging
             )
 
-            # Compute validation accuracy on the raw booster output —
-            # used as the headline 7d accuracy. The calibrators only
-            # rescale confidence scores; argmax stays the same as raw
-            # probs in the typical case.
+            # Score the raw booster before fitting calibration on the holdout.
             val_preds = model.predict(X_val)
             val_pred_classes = np.argmax(val_preds, axis=1)
             accuracy = float(np.mean(val_pred_classes == y_val))
@@ -593,7 +596,7 @@ class BehavioralPredictor(HealthTrackable):
                     calibrators.append(cal)
             except Exception as exc:
                 logger.warning(
-                    "Calibrator fit failed (%s) — leaving sidecar untouched",
+                    "Calibrator fit failed (%s) — using raw booster probabilities",
                     exc,
                 )
                 calibrators = None  # type: ignore[assignment]
@@ -719,11 +722,8 @@ class BehavioralPredictor(HealthTrackable):
             x = np.array([[features.get(col, 0) for col in FEATURE_COLUMNS]])
 
             probs = self._model.predict(x)[0]
-            # Apply isotonic calibration when available. Older models
-            # deployed before the 2026-05-11 calibration work ship
-            # without a sidecar — predict() keeps working on raw probs
-            # until the next 04:00 retrain refits both pieces together.
-            if self._calibrators is not None and len(self._calibrators) == len(probs):
+            calibrated = self._calibrators is not None and len(self._calibrators) == len(probs)
+            if calibrated:
                 probs = self._apply_calibrators(probs, self._calibrators, np)
             top_idx = int(np.argmax(probs))
             confidence = float(probs[top_idx])
@@ -787,9 +787,9 @@ class BehavioralPredictor(HealthTrackable):
             "fusion_factors": self._build_fusion_factors(features),
         }
 
-        # Shadow mode: return prediction for logging but caller should
-        # check status before acting on it
-        if self._status != "active":
+        # An active preference does not authorize raw booster confidence.
+        # Keep the existing shadow logging path until a matching fit is usable.
+        if self._status != "active" or not calibrated:
             result["shadow"] = True
 
         return result
@@ -854,12 +854,15 @@ class BehavioralPredictor(HealthTrackable):
         return {
             "status": self._status,
             "model_loaded": self._model is not None,
+            "calibrated": self._calibrators is not None,
             "last_trained": (
                 self._last_trained.isoformat()
                 if isinstance(self._last_trained, datetime)
                 else self._last_trained
             ),
-            "accuracy_7d": self._last_accuracy,
+            "validation_accuracy": self._last_accuracy,
+            # Retain the legacy key without claiming the holdout spans seven days.
+            "accuracy_7d": None,
             "training_rows": self._training_rows,
             "min_events": MIN_TRAINING_EVENTS,
             "auto_apply_threshold": AUTO_APPLY_THRESHOLD,
