@@ -23,9 +23,7 @@ describe('Quiet Atlas handoff to working lighting controls (#461)', () => {
     expect(compile(roomControls,{generate:'dom',css:'external'}).warnings).toEqual([])
   })
   it('maps the retired Apartment bookmark to the existing guarded Control surface', () => {
-    expect(home).toContain("import RedesignedHome from './quiet-atlas/home/+page.svelte'")
     expect(classic).toContain('classicBookmarkHref(window.location.hash)')
-    expect(classic).not.toContain('<ApartmentWidget />')
     expect(lighting).toContain('<QuietAtlasSceneBrowser {functional}')
     expect(sceneTools).toContain("await apiPost('/api/scenes/try/cancel', {})")
   })

@@ -6,7 +6,6 @@
   import { initGamedayFeed } from '$lib/stores/gameday.js'
   import { connectionLost } from '$lib/stores/connection.js'
   import { userIdle, initActivityTracking } from '$lib/stores/activity.js'
-  import { initAmbientAudio } from '$lib/ambientAudio.js'
   import ModeBackground from '$lib/components/ModeBackground.svelte'
   import ModeOverlay from '$lib/components/ModeOverlay.svelte'
   import NowPlayingIdle from '$lib/components/NowPlayingIdle.svelte'
@@ -88,19 +87,16 @@
   onMount(() => {
     let cleanupStores = null
     let cleanupActivity = null
-    let cleanupAmbient = null
     let cleanupGameday = null
 
     const stopGeneral = () => {
       cleanupStores?.(); cleanupStores = null
       cleanupActivity?.(); cleanupActivity = null
-      cleanupAmbient?.(); cleanupAmbient = null
     }
     const startGeneral = () => {
       if (cleanupStores) return
       cleanupStores = initStores()
       cleanupActivity = initActivityTracking()
-      cleanupAmbient = initAmbientAudio()
     }
     const stopGameday = () => { cleanupGameday?.(); cleanupGameday = null }
 
@@ -169,6 +165,3 @@
 {#if shouldShowGlobalErrorToast($page.url.pathname, $page.url.searchParams)}
   <ErrorToast />
 {/if}
-
-<style>
-</style>

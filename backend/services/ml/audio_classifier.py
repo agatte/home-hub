@@ -6,8 +6,8 @@ a collapsing layer that maps to 9 Home Hub scene classes:
   game_audio, doorbell, cooking, mechanical_noise
 
 The model accepts 0.975s of 16kHz mono audio as raw waveform input.
-Only classification labels and confidence scores persist — raw audio is
-overwritten each inference cycle. No audio is ever saved to disk.
+The interpreter input is overwritten after inference. Only derived values
+persist. No audio is saved to disk.
 
 Usage:
     classifier = AudioSceneClassifier()
@@ -291,15 +291,21 @@ class AudioSceneClassifier(HealthTrackable):
                 audio = audio.reshape(1, -1)
             # else: some YAMNet builds expect (15600,) flat
 
-            self._interpreter.set_tensor(
-                self._input_details[0]["index"], audio
-            )
-            self._interpreter.invoke()
-
-            # YAMNet outputs: [0] = scores (num_frames, 521)
-            scores = self._interpreter.get_tensor(
-                self._output_details[0]["index"]
-            )
+            index = self._input_details[0]["index"]
+            try:
+                self._interpreter.set_tensor(index, audio)
+                self._interpreter.invoke()
+                scores = self._interpreter.get_tensor(self._output_details[0]["index"])
+            finally:
+                # set_tensor copies the input. Do not retain it inside a model
+                # that could sit idle during HTTP waits or microphone recovery.
+                audio.fill(0)
+                try:
+                    self._interpreter.set_tensor(index, audio)
+                except Exception:
+                    self._interpreter = None
+                    self._loaded = False
+                    raise
 
             # Average across frames if multiple
             if scores.ndim == 2:

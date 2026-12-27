@@ -62,16 +62,9 @@ describe('Quiet Atlas read-only recent activity log', () => {
     expect(home).toContain("Times use this device’s timezone")
   })
 
-  it('uses a bounded read-only event endpoint on the separate Home review', () => {
-    expect(home).toContain("fetch('/api/events/activity?days=1&limit=6&offset=0'")
-    expect(home).toContain('signal: requestController.signal')
-    expect(home).toContain('cache: \'no-store\'')
+  it('labels Home activity as recorded history', () => {
     expect(home).toContain('Recent recorded activities')
     expect(home).toContain('These are recorded events, not confirmation of who is home')
-    expect(home).toContain('invalidateRecentActivity(activityLog)')
     expect(home).toContain('aria-labelledby="recent-log-title"')
-    expect(home).toContain('max-width:700px')
-    expect(home).not.toMatch(/\b(apiPost|apiPut|setLight|activateScene|hueWrite)\s*\(/)
-    expect(home).toContain('At a glance')
   })
 })

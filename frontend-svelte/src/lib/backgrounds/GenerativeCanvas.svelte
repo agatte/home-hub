@@ -1,6 +1,7 @@
 <script>
   import { onMount, onDestroy } from 'svelte'
   import { createNoise3D } from 'simplex-noise'
+  import { hexToRGB } from './scene-utils.js'
   import { lights } from '$lib/stores/lights.js'
   import { sonos } from '$lib/stores/sonos.js'
   import { automation } from '$lib/stores/automation.js'
@@ -17,8 +18,6 @@
 
   const noise3D = createNoise3D()
   const GRID_SIZE = 32
-  let cols = 0
-  let rows = 0
   let cellSize = 0
 
   // Current and target state (lerped during transitions)
@@ -121,12 +120,6 @@
     return /** @type {import('$lib/theme.js').GenerativeParams} */ (r)
   }
 
-  /** Parse hex color to {r,g,b} 0-255 */
-  function hexToRGB(hex) {
-    const n = parseInt(hex.slice(1), 16)
-    return { r: (n >> 16) & 0xff, g: (n >> 8) & 0xff, b: n & 0xff }
-  }
-
   function initCanvas() {
     if (!canvas) return
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
@@ -136,9 +129,7 @@
     if (!ctx2d) return
     ctx = ctx2d
     ctx.scale(dpr, dpr)
-    cols = GRID_SIZE
-    rows = Math.round((canvas.clientHeight / canvas.clientWidth) * GRID_SIZE)
-    cellSize = canvas.clientWidth / cols
+    cellSize = canvas.clientWidth / GRID_SIZE
     particles = []
     for (let i = 0; i < (currentParams.particleCount || 60); i++) {
       particles.push(createParticle())
@@ -379,6 +370,10 @@
     if (elapsed < FRAME_INTERVAL) return
     lastFrameTime = timestamp - (elapsed % FRAME_INTERVAL)
 
+    drawFrame()
+  }
+
+  function drawFrame() {
     if (!ctx || !canvas) return
 
     const w = canvas.clientWidth
@@ -417,8 +412,6 @@
     drawGeoOverlay(w, h)
   }
 
-  function handleResize() { initCanvas() }
-
   function startLoop() {
     if (running) return
     running = true
@@ -427,41 +420,40 @@
   }
 
   function stopLoop() {
+    if (!running) return
     running = false
     cancelAnimationFrame(animationId)
   }
 
-  function handleVisibility() {
-    if (document.hidden) stopLoop()
-    else startLoop()
-  }
-
   onMount(() => {
-    initCanvas()
-    window.addEventListener('resize', handleResize)
-    document.addEventListener('visibilitychange', handleVisibility)
+    const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)')
 
-    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
-    if (motionQuery.matches) {
-      // Render a single static frame so the canvas isn't a black rectangle,
-      // then stay stopped. Cancel the rAF that `animate` queued on its way
-      // through — otherwise we leave an orphan handle that the visibility
-      // listener might try to resume.
-      running = true
-      animate(performance.now())
-      running = false
-      cancelAnimationFrame(animationId)
-      animationId = 0
-      return
+    function syncMotion() {
+      if (document.hidden || motion?.matches) {
+        stopLoop()
+        if (!document.hidden) drawFrame()
+      } else startLoop()
     }
 
-    startLoop()
+    function resize() {
+      initCanvas()
+      syncMotion()
+    }
+
+    resize()
+    window.addEventListener('resize', resize)
+    document.addEventListener('visibilitychange', syncMotion)
+    motion?.addEventListener('change', syncMotion)
+
+    return () => {
+      stopLoop()
+      window.removeEventListener('resize', resize)
+      document.removeEventListener('visibilitychange', syncMotion)
+      motion?.removeEventListener('change', syncMotion)
+    }
   })
 
   onDestroy(() => {
-    stopLoop()
-    window.removeEventListener('resize', handleResize)
-    document.removeEventListener('visibilitychange', handleVisibility)
     unsubMode()
     unsubLights()
     unsubSonos()

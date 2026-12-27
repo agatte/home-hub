@@ -165,15 +165,6 @@ export const SCENE_CATEGORIES = {
   custom:        { label: 'Custom',        color: '#a855f7' },
 }
 
-/** @type {Record<string, string>} */
-export const VIBE_COLORS = {
-  energetic:  '#f472b6',
-  focus:      '#3b82f6',
-  mellow:     '#8b5cf6',
-  background: '#6b7280',
-  hype:       '#f87171',
-}
-
 export function modeColor(mode) {
   return MODE_CONFIG[mode]?.color ?? MODE_CONFIG.idle.color
 }
@@ -193,10 +184,6 @@ export function modeColorSoft(mode, alpha = 0.2) {
 
 export function modeLabel(mode) {
   return MODE_CONFIG[mode]?.label ?? mode
-}
-
-export function modeLucide(mode) {
-  return MODE_CONFIG[mode]?.lucide ?? 'sparkles'
 }
 
 export function modeGenerative(mode) {

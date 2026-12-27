@@ -124,6 +124,8 @@ The [audit and rollout sequence](https://github.com/agatte/home-hub/blob/5135f32
 
 Use direct tools for mechanical work. Where selectable, default to Sol Medium for engineering, Sol High for complex lifecycle or data work and Astra Medium or High for difficult architecture or consequential review. Use the capable available session. Never install or change defaults to obtain a model label. Report actual settings or usage only when useful and evidenced. Do not infer past execution from a later configuration.
 
+For a registry usage comparison, run [the usage report](../scripts/report_codex_usage.py) with `--compare-with prior.json` using a saved UTF-8 report from the same registry and the same `--days`. `aggregate_changed` reports changes in observed counters, including movement of the rolling window. Missing or partial usage makes `comparison` inconclusive even when a change is visible. Matching totals cannot prove identical source records, registry identity or billing.
+
 Keep the [guarded Sandbox launcher and blocked review](https://github.com/agatte/home-hub/issues/504#issuecomment-7645156352) unchanged. [Historical routing, telemetry and activation evidence](https://github.com/agatte/home-hub/blob/5135f323c41416b7edbc137c6674bf8c29089951/docs/PROJECT_ADMIN_HUB.md#codex-delegation-and-usage-check-504).
 
 ## Workstreams: one primary owner, linked dependencies

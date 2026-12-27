@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  controlGroupHref, lightingDetailHref, lightingDetailOrigin,
+  lightingDetailHref, lightingDetailOrigin,
   isKnownLightingGroup, CONTROL_SCENES_HREF, parseControlIntent,
   activeQuietAtlasSection, isQuietAtlasReadOnlyPreview,
 } from '../../src/lib/quietAtlas/navigation.js'
@@ -16,7 +16,7 @@ describe('Quiet Atlas non-modal Home and Control lighting links (#461)', () => {
   it('routes only known fixture groups, preserving a whitelisted origin', () => {
     expect(LIGHTING_GROUPS.map(({ id }) => id)).toEqual(['living', 'bedroom', 'kitchen', 'plant'])
     for (const { id } of LIGHTING_GROUPS) {
-      expect(controlGroupHref(id)).toBe('/quiet-atlas/lighting/' + id + '?from=control')
+      expect(lightingDetailHref(id)).toBe('/quiet-atlas/lighting/' + id + '?from=control')
       expect(lightingDetailHref(id, 'home')).toBe('/quiet-atlas/lighting/' + id + '?from=home')
       expect(parse('group=' + id)).toBe('group:' + id) // old bookmarked links
       expect(isKnownLightingGroup(id)).toBe(true)
@@ -33,7 +33,7 @@ describe('Quiet Atlas non-modal Home and Control lighting links (#461)', () => {
     expect(lightingDetailHref('other', 'control')).toBe('/quiet-atlas/lighting/other?from=control')
     expect(isQuietAtlasReadOnlyPreview('/quiet-atlas/lighting/other')).toBe(true)
     for (const value of ['__proto__', '../settings', '']) {
-      expect(controlGroupHref(value)).toBe('/quiet-atlas/control')
+      expect(lightingDetailHref(value)).toBe('/quiet-atlas/control')
       expect(lightingDetailHref(value, 'home')).toBe('/quiet-atlas/home')
       expect(isKnownLightingGroup(value)).toBe(false)
     }
@@ -94,7 +94,6 @@ describe('Quiet Atlas non-modal Home and Control lighting links (#461)', () => {
     expect(detail).toContain('class="return-link" href={returnHref}')
     expect(detail).toContain('lightingDetailOrigin($page.url.searchParams)')
     expect(detail).toContain('<QuietAtlasRoomControls room={roomId} id="detail-live" compact={true} />')
-    expect(detail).toContain('<QuietAtlasGroupSheet inline={true} group={room}')
     const refreshCode = detail.slice(detail.indexOf('async function refresh()'), detail.indexOf('function onConnectionChanged('))
     expect(refreshCode).toContain('beginLightRead(snapshot)')
     expect(refreshCode).toContain('nextPollAt = 0') // do not double-gate the 15s timer

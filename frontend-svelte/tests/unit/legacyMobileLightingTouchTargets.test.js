@@ -6,11 +6,9 @@ import sceneBrowser from '../../src/lib/components/SceneBrowser.svelte?raw'
 describe('legacy Apartment mobile lighting touch targets (#461)', () => {
   it('keeps the independent light command and drag surfaces without nested buttons', () => {
     expect(lightCard).toContain('on:pointerdown|stopPropagation')
-    expect(lightCard).toContain('on:click|stopPropagation={togglePower}')
     expect(lightCard).toContain("on:click|stopPropagation={() => { if (light.on) showPresets = !showPresets }}")
     expect(lightCard).toContain('class="chip-drag-surface"')
     expect(lightCard).toContain('linkedIds = []')
-    expect(lightCard).toContain('function fanout(id, state)')
     expect(lightCard).not.toContain('.chip-power { width: 28px; height: 28px; }')
   })
 

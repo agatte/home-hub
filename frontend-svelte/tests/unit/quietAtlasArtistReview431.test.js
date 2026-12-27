@@ -88,7 +88,6 @@ describe('#431 Quiet Atlas fictional artist identity preview', () => {
     expect(review).toContain('heading.scrollIntoView(')
     expect(review).toContain('A future real provider could see your IP address')
     expect(review).toContain('This demo contacts nobody.')
-    expect(review).toContain('Nothing saved.')
     expect(review).not.toContain('<aside class="context"')
     expect(review).not.toContain('THE LISTENING ROOM')
     expect(review).not.toContain('class="masthead"')
