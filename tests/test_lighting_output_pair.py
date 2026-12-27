@@ -278,12 +278,12 @@ def test_cli_offline_only_and_sanitized(tmp_path, capsys):
         "fused_bed",
         "latitude_couch",
         "latitude_bed",
-        "couch_second_frame",
     ],
 )
-def test_desk_findings_require_consistent_named_physical_evidence(mutate):
+@pytest.mark.parametrize("frame", [0, 1])
+def test_desk_findings_require_consistent_named_physical_evidence(mutate, frame):
     frames = pair()
-    sample = frames[1]["snapshot"]["camera_status"]["presence"]
+    sample = frames[frame]["snapshot"]["camera_status"]["presence"]
     if mutate == "no_desk":
         sample["at_desk_fresh"] = False
     elif mutate == "desktop_stale":
@@ -300,13 +300,15 @@ def test_desk_findings_require_consistent_named_physical_evidence(mutate):
         sample["sources"]["latitude"].update({"fresh": True, "zone": "couch", "face_present": True})
     elif mutate == "latitude_bed":
         sample["sources"]["latitude"].update({"fresh": True, "zone": "bed", "face_present": True})
-    else:
-        sample["zone"] = "couch"
     result = compare_frames(frames)
     assert "source_qualified_desk_not_confirmed_in_both_frames" in result["comparison_blockers"]
     assert result["technical_findings"] == []
     assert light(result, "2")["reported_provenance"] == "unverified_no_final_write_proven"
-    assert result["context"]["physical_desk"]["both_frames_qualified"] is False
+    desk = result["context"]["physical_desk"]
+    assert desk["both_frames_qualified"] is False
+    reasons = (desk["before_reason"], desk["after_reason"])
+    assert reasons[1 - frame] == "source_qualified_physical_desk"
+    assert reasons[frame] != "source_qualified_physical_desk"
 
 
 def test_stale_opposing_latitude_is_not_automatically_a_current_room_veto():

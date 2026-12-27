@@ -43,13 +43,7 @@ afterEach(() => {
   globalThis.sessionStorage.clear()
 })
 
-async function checkAccess() {
-  const access = screen.queryByRole('button', { name: 'Check playback access' })
-  if (access) await fireEvent.click(access)
-}
-
 async function revealPlayback() {
-  await checkAccess()
   return screen.findByRole('button', { name: 'Play approved track' })
 }
 
@@ -57,7 +51,7 @@ describe('AssistedPlayAction', () => {
   it('never actuates on mount and only exposes an explicit first step', async () => {
     render(AssistedPlayAction, { candidate, trust })
     expect(await revealPlayback()).toBeInTheDocument()
-    expect(apiGet).toHaveBeenCalledWith('/api/host/status')
+    expect(apiGet).toHaveBeenCalledExactlyOnceWith('/api/host/status')
     expect(apiPost).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: 'Start approved track' })).not.toBeInTheDocument()
   })
@@ -66,8 +60,9 @@ describe('AssistedPlayAction', () => {
     vi.mocked(apiGet).mockImplementation((url) =>
       Promise.resolve(url === '/api/host/status' ? { mode: 'HOME', can_control: false } : fixtures[url])
     )
+    vi.mocked(apiGet).mockReturnValueOnce(new Promise(() => {}))
     render(AssistedPlayAction, { candidate, trust })
-    await fireEvent.click(await screen.findByRole('button', { name: 'Check playback access' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Check playback access' }))
     expect(await screen.findByText(/only on the Latitude kiosk/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Play approved track' })).not.toBeInTheDocument()
     expect(apiPost).not.toHaveBeenCalled()
@@ -218,6 +213,7 @@ describe('exact Apple Music kiosk entry and one-attempt fencing', () => {
 
   it('makes the exact-track launcher usable even without a familiar suggestion', async () => {
     render(ApprovedAppleMusicEntry)
+    expect(apiGet).toHaveBeenCalledExactlyOnceWith('/api/host/status')
     expect(apiPost).not.toHaveBeenCalled()
     await fireEvent.input(screen.getByLabelText('Apple Music song link or track ID'), {
       target: { value: 'https://music.apple.com/us/album/bang/1713833575?i=1713833576' },
@@ -244,7 +240,6 @@ describe('exact Apple Music kiosk entry and one-attempt fencing', () => {
     first.unmount()
 
     render(AssistedPlayAction, { candidate, trust })
-    await checkAccess()
     expect(await screen.findByText(/Playback outcome unknown/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Play approved track' })).not.toBeInTheDocument()
     expect(apiPost).toHaveBeenCalledTimes(1)
@@ -259,7 +254,6 @@ describe('exact Apple Music kiosk entry and one-attempt fencing', () => {
     first.unmount()
 
     render(AssistedPlayAction, { candidate, trust })
-    await checkAccess()
     expect(await screen.findByText(/Verified playing/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Check before another attempt' })).toBeInTheDocument()
     expect(apiPost).toHaveBeenCalledTimes(1)
@@ -287,6 +281,7 @@ describe('exact-identity approval action', () => {
         ? { trust: { state: 'approved', playback_eligible: true } }
         : { status: 'played' }
     ))
+    vi.mocked(apiGet).mockReturnValueOnce(new Promise(() => {}))
     render(ApprovedAppleMusicEntry)
     await fireEvent.input(screen.getByLabelText('Apple Music song link or track ID'), {
       target: { value: '1713833576' },

@@ -152,17 +152,17 @@ async def test_repeat_uncertainty_never_retries_or_clears(cause):
 
 
 @pytest.mark.asyncio
-async def test_repeat_capacity_and_invalid_candidate_abstain():
+@pytest.mark.parametrize("cause", ["capacity", "choice_id"])
+async def test_repeat_capacity_and_invalid_candidate_abstain(cause):
     sonos = StoppedSonos([0.0])
-    sonos.ids = [str(i) for i in range(100, 195)]
-    origin = origin_for(sonos)
-    result, _ = await run_repeat(sonos, origin)
+    plan = selected()
+    if cause == "capacity":
+        sonos.ids = [str(i) for i in range(100, 195)]
+    else:
+        plan = replace(plan, choice_id="artist_mix:wrong")
+    result, started = await run_repeat(sonos, origin_for(sonos), plan=plan)
     assert result.status == "suppressed"
-    assert not sonos.writes
-    plan = replace(selected(), choice_id="artist_mix:wrong")
-    result, _ = await run_repeat(sonos, origin, plan=plan)
-    assert result.status == "suppressed"
-    assert not sonos.writes
+    assert not started and not sonos.writes and not sonos.play_calls
 
 
 @pytest.mark.asyncio

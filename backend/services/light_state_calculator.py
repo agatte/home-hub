@@ -1529,15 +1529,15 @@ def resolve_gaming_lighting(
         )
     else:
         generic_variant = _variant_for(generic_profile, context)
+        prefix = (
+            "no_game" if not requested
+            else "unknown_game" if requested_profile is None
+            else "malformed_game_profile" if game_is_malformed
+            else "missing_game_variant"
+        )
         if generic_variant is not None:
             selected_profile = generic_profile
             selected_variant = generic_variant
-            prefix = (
-                "no_game" if not requested
-                else "unknown_game" if requested_profile is None
-                else "malformed_game_profile" if game_is_malformed
-                else "missing_game_variant"
-            )
             fallback_reason = (
                 f"{prefix}_generic_schedule_period"
                 if generic_variant[0] is not None
@@ -1546,12 +1546,6 @@ def resolve_gaming_lighting(
         else:
             selected_profile, selected_variant, selected, defensive_reason = (
                 _defensive_canonical_fallback(context)
-            )
-            prefix = (
-                "no_game" if not requested
-                else "unknown_game" if requested_profile is None
-                else "malformed_game_profile" if game_is_malformed
-                else "missing_game_variant"
             )
             fallback_reason = f"{prefix}_{defensive_reason}"
 
@@ -1741,21 +1735,7 @@ def apply_lux_multiplier(
     else:
         multiplier = raw_mult
 
-    if multiplier == 1.0:
-        return state, multiplier, weather_class
-
-    if _is_per_light_dict(state):
-        result: dict[str, Any] = {}
-        for lid, ls in state.items():
-            ls_copy = ls.copy()
-            if ls_copy.get("on", True) and "bri" in ls_copy:
-                ls_copy["bri"] = max(1, min(254, int(ls_copy["bri"] * multiplier)))
-            result[lid] = ls_copy
-        return result, multiplier, weather_class
-
-    result = state.copy()
-    if result.get("on", True) and "bri" in result:
-        result["bri"] = max(1, min(254, int(result["bri"] * multiplier)))
+    result = apply_brightness_multiplier(state, mode, {mode: multiplier})
     return result, multiplier, weather_class
 
 
@@ -1819,19 +1799,12 @@ def apply_zone_overlay(
         if target_bri is None:
             return state
         new_state = {lid: dict(ls) for lid, ls in state.items()}
-        changed = False
-        for light_id in ("2",):
-            if light_id not in new_state:
-                continue
-            if new_state[light_id].get("on") is False:
-                continue  # Explicit darkness is not a diffuse-fill request.
-            current = int(new_state[light_id].get("bri", 0))
-            if current >= target_bri:
-                continue
-            new_state[light_id]["bri"] = target_bri
-            changed = True
-        if not changed:
+        l2 = new_state["2"]
+        if l2.get("on") is False:
+            return state  # Explicit darkness is not a diffuse-fill request.
+        if int(l2.get("bri", 0)) >= target_bri:
             return state
+        l2["bri"] = target_bri
         return new_state
 
     # Branch 2 — reclined in bed: lower L1 and L2. Mode-agnostic
@@ -1850,21 +1823,6 @@ def apply_zone_overlay(
         if ratio is None or l2_target is None:
             return state
         l1_target = max(1, min(254, int(bed_reclined_l1_night * ratio)))
-        targets = {"1": l1_target, "2": l2_target}
-        new_state = {lid: dict(ls) for lid, ls in state.items()}
-        changed = False
-        for light_id, target in targets.items():
-            if light_id not in new_state:
-                continue
-            current = int(new_state[light_id].get("bri", 0))
-            if current <= target:
-                continue  # Already at or below target — don't raise.
-            new_state[light_id]["bri"] = target
-            changed = True
-        if not changed:
-            return state
-        return new_state
-
     # Branch 3 — bed zone, posture not committed as "reclined". Triggers
     # when posture is None (face-only detection — laptop blocks hip /
     # shoulder landmarks) or "upright" (sitting up in bed). Scoped to
@@ -1872,7 +1830,7 @@ def apply_zone_overlay(
     # in active modes (gaming/watching/social/cooking) keep their
     # baselines. Targets are bedside-reading levels — between the
     # working baseline and the full reclined dim.
-    if (
+    elif (
         zone == "bed"
         and posture in (None, "upright")
         and mode in ("working", "idle")
@@ -1882,22 +1840,21 @@ def apply_zone_overlay(
         l2_target = BED_ZONE_ONLY_L2_BRI.get(period)
         if l1_target is None or l2_target is None:
             return state
-        targets = {"1": l1_target, "2": l2_target}
-        new_state = {lid: dict(ls) for lid, ls in state.items()}
-        changed = False
-        for light_id, target in targets.items():
-            if light_id not in new_state:
-                continue
-            current = int(new_state[light_id].get("bri", 0))
-            if current <= target:
-                continue
-            new_state[light_id]["bri"] = target
-            changed = True
-        if not changed:
-            return state
-        return new_state
+    else:
+        return state
 
-    return state
+    targets = {"1": l1_target, "2": l2_target}
+    new_state = {lid: dict(ls) for lid, ls in state.items()}
+    changed = False
+    for light_id, target in targets.items():
+        if light_id not in new_state:
+            continue
+        current = int(new_state[light_id].get("bri", 0))
+        if current <= target:
+            continue  # Already at or below target — don't raise.
+        new_state[light_id]["bri"] = target
+        changed = True
+    return new_state if changed else state
 
 
 # Cross-Activity desk comfort ceiling for L5 (clear seeded-glass housing).
@@ -2067,7 +2024,7 @@ def adjust_single_light(
         if uses_ct:
             adj["ct"] = max(153, adj["ct"] - 50)
         else:
-            adj["hue"] = max(0, adj.get("hue", 8000) + 4000)
+            adj["hue"] = min(65535, max(0, adj.get("hue", 8000) + 4000))
             adj["sat"] = min(254, adj.get("sat", 100) + 30)
 
     elif condition == "snow":

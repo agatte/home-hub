@@ -156,8 +156,10 @@ async def log_audio_decision(body: AudioDecisionReport, request: Request) -> dic
     """Log a YAMNet audio classification decision from the ambient monitor.
 
     Called by the standalone ambient_monitor.py process to record
-    shadow-mode (or active-mode) classification results for accuracy
-    comparison against the RMS-based detector.
+    shadow or active classification results. This endpoint feeds trust
+    and telemetry only. The activity route submits observations to fusion.
+    Applied means normal mode admission, not a physical lamp receipt or a
+    later assessment of prediction accuracy.
     """
     # Feed the audio_ml SourceTrust lane so the ML quarantine gate + Check O
     # sweep can catch a stuck classifier (flat top_score — the abandoned YAMNet

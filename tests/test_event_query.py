@@ -129,10 +129,7 @@ class TestSummary:
     async def test_avg_duration(self, seeded_db, service):
         result = await service.get_summary(days=7)
         avg = result["activity"]["avg_mode_duration_minutes"]
-        assert isinstance(avg, dict)
-        # Events with duration_seconds=3600 → 60.0 minutes
-        for mode, minutes in avg.items():
-            assert minutes == 60.0
+        assert avg == {"working": 60.0, "gaming": 60.0, "idle": 60.0}
 
     async def test_light_stats(self, seeded_db, service):
         result = await service.get_summary(days=7)
@@ -201,10 +198,14 @@ class TestActivity:
 
     async def test_filter_by_mode(self, seeded_db, service):
         result = await service.get_activity(days=7, mode="gaming")
+        assert result["total"] == 3
+        assert [e["id"] for e in result["events"]] == [8, 2, 5]
         assert all(e["mode"] == "gaming" for e in result["events"])
 
     async def test_filter_by_source(self, seeded_db, service):
         result = await service.get_activity(days=7, source="manual")
+        assert result["total"] == 5
+        assert [e["id"] for e in result["events"]] == [8, 2, 10, 4, 6]
         assert all(e["source"] == "manual" for e in result["events"])
 
     async def test_pagination(self, seeded_db, service):
@@ -274,6 +275,8 @@ class TestLightEvents:
 
     async def test_filter_by_light_id(self, seeded_db, service):
         result = await service.get_light_events(days=7, light_id="2")
+        assert result["total"] == 2
+        assert [e["id"] for e in result["events"]] == [4, 5]
         assert all(e["light_id"] == "2" for e in result["events"])
 
     async def test_filtered_pages_match_orm_filters_binds_and_order_without_entity_loads(

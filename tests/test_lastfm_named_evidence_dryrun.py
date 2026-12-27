@@ -200,11 +200,12 @@ def test_revocation_drop_and_redaction(capsys):
 def test_context_drop_on_error_and_owned_input_copy():
     rows = [row()]
     grant = consent()
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="fictional failure"):
         with boundary.NamedEvidenceRehearsal(
                 synthetic_baseline(), rows, consent=grant,
                 qualifications=[qual()]) as trial:
-            rows[0]["name"] = "Tampered Input"
+            rows[0]["artist"]["#text"] = ""
+            assert run(rows)["eligible_assertions"] == 0
             assert trial.preview(now_utc_second=NOW)["eligible_assertions"] == 1
             raise RuntimeError("fictional failure")
     with pytest.raises(boundary.RehearsalDenied):

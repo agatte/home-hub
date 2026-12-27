@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import base64
+from contextlib import nullcontext
 from hashlib import sha1
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
 import sys
 from pathlib import Path
@@ -158,22 +161,24 @@ class FakeClientTests(unittest.TestCase):
         with self.assertRaisesRegex(SourceUnavailable, "disallowed_api_path"):
             github_json("https://example.invalid/private", opener=FailOpen())
 
+    def _assert_response_refused(self, body, reason):
+        read = Mock(side_effect=body)
+        opener = Mock()
+        opener.open.return_value = nullcontext(SimpleNamespace(status=200, read=read))
+        path = REPO_PATH + "/git/ref/heads/master"
+        with self.assertRaisesRegex(SourceUnavailable, reason):
+            github_json(path, opener=opener)
+        opener.open.assert_called_once()
+        request, = opener.open.call_args.args
+        self.assertEqual(opener.open.call_args.kwargs, {"timeout": 12})
+        self.assertEqual(request.get_method(), "GET")
+        self.assertEqual(
+            request.full_url, "https://api.github.com/repos/agatte/home-hub/git/ref/heads/master"
+        )
+        read.assert_called_once_with(5 * 1024 * 1024 + 1)
+
     def test_overlarge_response_refused(self):
-        class FakeResponse:
-            status = 200
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_args):
-                return None
-
-            def read(self, n):
-                return b" " * n
-        class FakeOpener:
-            def open(self, *_a, **_kw):
-                return FakeResponse()
-        with self.assertRaisesRegex(SourceUnavailable, "github_response_too_large"):
-            github_json(REPO_PATH + "/git/ref/heads/master", opener=FakeOpener())
+        self._assert_response_refused(lambda n: b" " * n, "github_response_too_large")
 
     def test_invalid_commit_abstains_pre_fetch(self):
         def no_fetch(_):
@@ -243,44 +248,10 @@ class FakeClientTests(unittest.TestCase):
             github_json(REPO_PATH + "/git/ref/heads/master", opener=FakeOpener())
 
     def test_https_transport_refuses_invalid_json(self):
-        class FakeResponse:
-            status = 200
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_args):
-                return None
-
-            def read(self, _size):
-                return b"not-json"
-
-        class FakeOpener:
-            def open(self, *_args, **_kwargs):
-                return FakeResponse()
-
-        with self.assertRaisesRegex(SourceUnavailable, "invalid_github_json"):
-            github_json(REPO_PATH + "/git/ref/heads/master", opener=FakeOpener())
+        self._assert_response_refused(lambda _: b"not-json", "invalid_github_json")
 
     def test_https_transport_refuses_json_array(self):
-        class FakeResponse:
-            status = 200
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_args):
-                return None
-
-            def read(self, _size):
-                return b"[]"
-
-        class FakeOpener:
-            def open(self, *_args, **_kwargs):
-                return FakeResponse()
-
-        with self.assertRaisesRegex(SourceUnavailable, "invalid_github_payload"):
-            github_json(REPO_PATH + "/git/ref/heads/master", opener=FakeOpener())
+        self._assert_response_refused(lambda _: b"[]", "invalid_github_payload")
 
     def test_https_redirect_handler_refuses_redirect(self):
         from obsidian_github_docs_source import NoRedirect

@@ -105,12 +105,20 @@ class TestWeightNormalization:
 
     def test_stale_weight_redistributed_to_active(self):
         fusion = ConfidenceFusion()
-        # Two signals vote the same mode at conf 1.0. Unreported lanes'
-        # weights get redistributed → fused_confidence must reach 1.0.
         fusion.report_signal("process", "working", 1.0)
-        fusion.report_signal("camera", "working", 1.0)
+        fusion.report_signal("camera", "working", 0.6)
+        fusion.report_signal("audio_ml", "gaming", 1.0)
+        before = fusion.compute_fusion()
+        _age_signal(fusion, "audio_ml", STALE_SIGNAL_SECONDS + 1)
         result = fusion.compute_fusion()
-        assert result["fused_confidence"] == pytest.approx(1.0, abs=1e-4)
+
+        process, camera = DEFAULT_WEIGHTS["process"], DEFAULT_WEIGHTS["camera"]
+        assert result["fused_mode"] == "working"
+        assert result["available_weight_capacity"] == pytest.approx(process + camera)
+        assert result["fused_confidence"] == pytest.approx(
+            (process + 0.6 * camera) / (process + camera), abs=1e-4,
+        )
+        assert result["fused_confidence"] > before["fused_confidence"]
 
     def test_unreported_lanes_contribute_nothing(self):
         fusion = ConfidenceFusion()

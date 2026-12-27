@@ -6,7 +6,9 @@ import { ambient } from '../../src/lib/stores/ambient.js'
 import SettingsRail from '../../src/lib/components/settings/SettingsRail.svelte'
 import OverviewSection from '../../src/routes/settings/sections/OverviewSection.svelte'
 import { connected, deviceStatus } from '../../src/lib/stores/connection.js'
-import { apiPost } from '../../src/lib/api.js'
+import { apiGet, apiPost } from '../../src/lib/api.js'
+import ScheduleSection from '../../src/routes/settings/sections/ScheduleSection.svelte'
+import RoutineCard from '../../src/lib/components/RoutineCard.svelte'
 
 vi.mock('../../src/lib/api.js', () => ({ apiGet: vi.fn(), apiPost: vi.fn() }))
 const sections = [
@@ -263,7 +265,7 @@ it('suspends hidden index checks, then refreshes on Overview, Back and resize wi
   await vi.advanceTimersByTimeAsync(0)
   expect(connectionRow('Server').getByText('Reachable')).toBeInTheDocument()
   expect(test).toBeDisabled()
-  action.resolve({})
+  action.resolve({ status: 'ok' })
   await vi.advanceTimersByTimeAsync(0)
   expect(screen.getByText('TTS sent to Sonos')).toBeInTheDocument()
   expect(apiPost).toHaveBeenCalledTimes(1)
@@ -301,4 +303,217 @@ it('aborts a pending health read when the section is unmounted', async () => {
   expect(signal.aborted).toBe(false)
   unmount()
   expect(signal.aborted).toBe(true)
+})
+
+it.each([{ status: 'error' }, {}])('requires a positive TTS result from Sonos (%j)', async result => {
+  vi.mocked(apiPost).mockResolvedValueOnce(result)
+  render(OverviewSection)
+  await fireEvent.click(screen.getByText('Diagnostics'))
+  await fireEvent.click(screen.getByRole('button', { name: 'Test TTS' }))
+  expect(await screen.findByText('Sonos speech was not confirmed.')).toBeInTheDocument()
+  expect(screen.queryByText('TTS sent to Sonos')).not.toBeInTheDocument()
+  expect(apiPost).toHaveBeenCalledTimes(1)
+})
+
+function morningSettings(rampMinutes = 60) {
+  const weekday = {
+    wake_hour: 5, wake_brightness: 40, ramp_start_hour: 6, ramp_duration_minutes: rampMinutes,
+    evening_start_hour: 18, winddown_start_hour: 21, late_night_start_hour: 23,
+  }
+  const schedule = { weekday, weekend: { ...weekday, wake_hour: 8, ramp_start_hour: 8 } }
+  const morning = { name: 'morning_routine', time: '06:40', enabled: false, weekdays: [0,1,2,3,4], volume: 0 }
+  vi.mocked(apiGet).mockImplementation(async path => {
+    if (path === '/api/routines') return { routines: [morning] }
+    if (path === '/api/automation/schedule') return schedule
+    throw new Error('Unexpected request')
+  })
+  return schedule
+}
+
+it('keeps zero volume and rejects an empty wake time before saving a complete midnight time', async () => {
+  morningSettings()
+  render(ScheduleSection)
+  const input = await screen.findByLabelText('Morning routine time')
+  await fireEvent.change(input, { target: { value: '' } })
+  expect(input).toHaveValue('06:40')
+  expect(apiPost).not.toHaveBeenCalled()
+  expect(screen.getByText('Choose a complete morning routine time.')).toBeVisible()
+  expect(screen.getByRole('slider')).toHaveValue('0')
+  const pending = Promise.withResolvers()
+  vi.mocked(apiPost).mockReturnValueOnce(pending.promise)
+  await fireEvent.change(input, { target: { value: '00:15' } })
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/routines/morning/config', { hour: 0, minute: 15 })
+  expect(input).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Morning routine enabled' })).toBeDisabled()
+  expect(screen.getByRole('slider')).toBeDisabled()
+  pending.resolve({ status: 'ok', config: { hour: 0, minute: 15, volume: 0, enabled: false } })
+  await waitFor(() => expect(input).toHaveValue('00:15'))
+  expect(input).toBeEnabled()
+  vi.mocked(apiPost).mockResolvedValueOnce({ status: 'error' })
+  await fireEvent.change(input, { target: { value: '08:15' } })
+  expect(await screen.findByText(/Morning routine save unconfirmed/)).toBeVisible()
+  expect(input).toHaveValue('00:15')
+})
+
+it('keeps lighting hours ordered and excludes rejected weekday edits from a weekend save', async () => {
+  const schedule = morningSettings()
+  render(ScheduleSection)
+  const wake = await screen.findByLabelText('weekday wake-up time')
+  await fireEvent.change(wake, { target: { value: '07:30' } })
+  expect(screen.getByText(/Choose a whole hour/)).toBeVisible()
+  await fireEvent.change(wake, { target: { value: '07:00' } })
+  expect(screen.getByText(/Ramp start must/)).toBeVisible()
+  expect(wake).toHaveValue('05:00')
+  await fireEvent.change(screen.getByLabelText('weekday ramp start time'), { target: { value: '18:00' } })
+  expect(screen.getByText(/Ramp start must be before evening/)).toBeVisible()
+  await fireEvent.change(screen.getByLabelText('weekday wind-down start time'), { target: { value: '18:00' } })
+  expect(screen.getByText(/Wind-down must follow/)).toBeVisible()
+  await fireEvent.click(screen.getByRole('tab', { name: 'Weekends' }))
+  expect(screen.queryByText(/Wind-down must follow/)).not.toBeInTheDocument()
+  await fireEvent.click(screen.getByRole('tab', { name: 'Weekdays' }))
+  expect(apiPost).not.toHaveBeenCalled()
+
+  const ramp = screen.getByLabelText('weekday ramp start time')
+  const changed = { ...schedule, weekday: { ...schedule.weekday, ramp_start_hour: 7 } }
+  vi.mocked(apiPost).mockResolvedValueOnce({ status: 'ok', config: changed })
+  await fireEvent.change(ramp, { target: { value: '07:00' } })
+  await waitFor(() => expect(ramp).toHaveValue('07:00'))
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/automation/schedule/weekday', { ramp_start_hour: 7 })
+  vi.mocked(apiPost).mockRejectedValueOnce(new Error('Rejected'))
+  await fireEvent.change(wake, { target: { value: '07:00' } })
+  expect(await screen.findByText(/Light schedule save unconfirmed/)).toBeVisible()
+  expect(wake).toHaveValue('05:00')
+  await fireEvent.click(screen.getByRole('tab', { name: 'Weekends' }))
+  expect(screen.queryByText(/Light schedule save unconfirmed/)).not.toBeInTheDocument()
+  vi.mocked(apiPost).mockResolvedValueOnce({
+    status: 'ok', config: {
+      weekday: { ...changed.weekday, wake_hour: 7 },
+      weekend: { ...changed.weekend, evening_start_hour: 17 },
+    },
+  })
+  await fireEvent.change(screen.getByLabelText('weekend evening start time'), { target: { value: '17:00' } })
+  expect(apiPost).toHaveBeenLastCalledWith('/api/automation/schedule/weekend', { evening_start_hour: 17 })
+  await fireEvent.click(screen.getByRole('tab', { name: 'Weekdays' }))
+  expect(screen.getByLabelText('weekday wake-up time')).toHaveValue('07:00')
+})
+
+it('steps a custom ramp in either direction and keeps a pending save on its own day', async () => {
+  const schedule = morningSettings(45)
+  const pending = Promise.withResolvers()
+  vi.mocked(apiPost).mockReturnValueOnce(pending.promise)
+  render(ScheduleSection)
+  const shorter = await screen.findByTitle('Shorten morning ramp')
+  const longer = screen.getByTitle('Lengthen morning ramp')
+  const weekends = screen.getByRole('tab', { name: 'Weekends' })
+  expect(screen.getByText('45m')).toBeVisible()
+  expect(apiPost).not.toHaveBeenCalled()
+  await fireEvent.click(longer)
+  expect(longer).toBeDisabled()
+  expect(shorter).toBeDisabled()
+  expect(weekends).toBeDisabled()
+  await fireEvent.click(shorter)
+  await fireEvent.click(weekends)
+  expect(weekends).toHaveAttribute('aria-selected', 'false')
+  expect(screen.getByText('45m')).toBeVisible()
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/automation/schedule/weekday', { ramp_duration_minutes: 60 })
+
+  const changed = { ...schedule, weekday: { ...schedule.weekday, ramp_duration_minutes: 60 } }
+  pending.resolve({ status: 'ok', config: changed })
+  expect(await screen.findByText('60m')).toBeVisible()
+  expect(screen.getByText('Light schedule saved.')).toBeVisible()
+  await fireEvent.click(weekends)
+  expect(screen.queryByText('Light schedule saved.')).not.toBeInTheDocument()
+  expect(screen.getByText('45m')).toBeVisible()
+  vi.mocked(apiPost).mockResolvedValueOnce({
+    status: 'ok', config: { ...changed, weekend: { ...changed.weekend, ramp_duration_minutes: 30 } },
+  })
+  await fireEvent.click(shorter)
+  expect(apiPost).toHaveBeenLastCalledWith('/api/automation/schedule/weekend', { ramp_duration_minutes: 30 })
+  expect(await screen.findByText('30m')).toBeVisible()
+  expect(shorter).toBeDisabled()
+  await fireEvent.click(screen.getByRole('tab', { name: 'Weekdays' }))
+  expect(screen.getByText('60m')).toBeVisible()
+  expect(shorter).toBeEnabled()
+  expect(apiPost).toHaveBeenCalledTimes(2)
+})
+
+it.each([[10, 30], [30, 60], [120, 90], [240, 120]])(
+  'offers only the inward step from %i to %i minutes at the preset and API limits',
+  async (from, to) => {
+    morningSettings(from)
+    render(ScheduleSection)
+    const shorter = await screen.findByTitle('Shorten morning ramp')
+    const longer = screen.getByTitle('Lengthen morning ramp')
+    const inward = from < to ? longer : shorter
+    expect(from < to ? shorter : longer).toBeDisabled()
+    vi.mocked(apiPost).mockRejectedValueOnce(new Error('Rejected'))
+    await fireEvent.click(inward)
+    expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/automation/schedule/weekday', { ramp_duration_minutes: to })
+    expect(await screen.findByText(/Light schedule save unconfirmed/)).toBeVisible()
+    expect(screen.getByText(`${from}m`)).toBeVisible()
+    expect(inward).toBeEnabled()
+  },
+)
+
+it('displays a partial routine result without retrying either effect and accepts only confirmed toggles', async () => {
+  morningSettings()
+  render(RoutineCard)
+  const test = await screen.findByRole('button', { name: 'Test' })
+  const toggle = screen.getByRole('button', { name: 'OFF' })
+  const pending = Promise.withResolvers()
+  vi.mocked(apiPost).mockReturnValueOnce(pending.promise)
+  await fireEvent.click(test)
+  expect(test).toBeDisabled()
+  expect(toggle).toBeDisabled()
+  pending.resolve({ status: 'partial_failure' })
+  expect(await screen.findByText(/routine did not fully complete/)).toBeVisible()
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/routines/morning/test')
+  vi.mocked(apiPost).mockResolvedValueOnce({ status: 'error', enabled: true })
+  await fireEvent.click(toggle)
+  expect(await screen.findByText(/Change unconfirmed/)).toBeVisible()
+  expect(toggle).toHaveTextContent('OFF')
+  vi.mocked(apiPost).mockResolvedValueOnce({ status: 'ok', config: { enabled: true }, routine: {
+    name: 'morning_routine', time: '00:15', weekdays: [0,1,2,3,4],
+    enabled: true, next_run: '2026-12-01T00:15:00-05:00',
+  } })
+  await fireEvent.click(toggle)
+  expect(await screen.findByText(/Reported next run: Dec 1, 2026/)).toBeVisible()
+  expect(apiPost).toHaveBeenLastCalledWith('/api/routines/morning/config', { enabled: true })
+  expect(screen.getByText(/00:15 Indianapolis time/)).toBeVisible()
+  expect(toggle).toHaveTextContent('ON')
+  expect(apiPost).toHaveBeenCalledTimes(3)
+})
+
+it('preserves a newer time on another tab when only the volume changes', async () => {
+  morningSettings()
+  render(ScheduleSection)
+  const slider = await screen.findByRole('slider')
+  vi.mocked(apiPost).mockResolvedValueOnce({
+    status: 'ok', config: { hour: 0, minute: 15, volume: 25, enabled: true },
+  })
+  await fireEvent.input(slider, { target: { value: '25' } })
+  expect(apiPost).not.toHaveBeenCalled()
+  await fireEvent.change(slider, { target: { value: '25' } })
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/routines/morning/config', { volume: 25 })
+  await waitFor(() => expect(screen.getByLabelText('Morning routine time')).toHaveValue('00:15'))
+  expect(screen.getByRole('button', { name: 'Morning routine enabled' })).toHaveAttribute('aria-pressed', 'true')
+})
+
+it('rereads an ambiguous toggle and hides controls if the saved state becomes unknown', async () => {
+  morningSettings()
+  render(RoutineCard)
+  const toggle = await screen.findByRole('button', { name: 'OFF' })
+  vi.mocked(apiPost).mockRejectedValueOnce(new Error('lost response'))
+  vi.mocked(apiGet).mockResolvedValueOnce({ routines: [
+    { name: 'morning_routine', enabled: true, time: '07:27', weekdays: [0] },
+  ] })
+  await fireEvent.click(toggle)
+  expect(await screen.findByRole('button', { name: 'ON' })).toBeEnabled()
+  expect(screen.getByText(/07:27 Indianapolis time/)).toBeVisible()
+  vi.mocked(apiPost).mockRejectedValueOnce(new Error('lost response'))
+  vi.mocked(apiGet).mockRejectedValueOnce(new Error('offline'))
+  await fireEvent.click(toggle)
+  expect(await screen.findByText('Routine report unavailable.')).toBeVisible()
+  expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  expect(apiPost).toHaveBeenLastCalledWith('/api/routines/morning/config', { enabled: false })
 })

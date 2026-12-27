@@ -13,10 +13,6 @@
   onMount(async () => {
     try {
       const res = await fetch('/api/guest/bar')
-      if (res.status === 503 || res.status === 502) {
-        unavailable = true
-        return
-      }
       if (!res.ok) {
         unavailable = true
         return
