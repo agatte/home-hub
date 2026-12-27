@@ -638,7 +638,8 @@ class MusicCurator:
         now = datetime.now(timezone.utc)
         if cached is not None:
             cached_signature, cached_at, cached_result = cached
-            if cached_signature == signature and now - cached_at <= CURATOR_CACHE_TTL:
+            if cached_signature == signature and timedelta(0) <= now - cached_at <= CURATOR_CACHE_TTL:
+                self._require_fresh_context(context, now)
                 return CuratorResult(
                     status=cached_result.status,
                     context=context,
@@ -653,24 +654,32 @@ class MusicCurator:
 
     @staticmethod
     def _context_signature(context: MusicCuratorContext, limit: int) -> str:
+        facts = {key: fact.to_dict() for key, fact in context.facts.items()}
+        # Only changes in local day, hour or period should invalidate the clock facts.
+        for fact in facts.values():
+            if fact["source"] == "home_clock":
+                fact.pop("observed_at")
         payload = {
             "mode": context.mode,
             "suppression_reason": context.suppression_reason,
             "limit": limit,
-            "facts": {key: fact.to_dict() for key, fact in context.facts.items()},
+            "facts": facts,
         }
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
         return hashlib.sha256(encoded.encode()).hexdigest()
 
-    async def curate(self, context: MusicCuratorContext, *, limit: int = 6) -> CuratorResult:
-        if not self.supports_mode(context.mode):
-            raise ValueError(f"unsupported curator mode: {context.mode}")
-        now = datetime.now(timezone.utc)
+    @staticmethod
+    def _require_fresh_context(context: MusicCuratorContext, now: datetime) -> None:
         generated = context.generated_at
         if generated.tzinfo is None:
             generated = generated.replace(tzinfo=timezone.utc)
         if now - generated.astimezone(timezone.utc) > MAX_CONTEXT_AGE:
             raise MusicCuratorError("curator context is stale")
+
+    async def curate(self, context: MusicCuratorContext, *, limit: int = 6) -> CuratorResult:
+        if not self.supports_mode(context.mode):
+            raise ValueError(f"unsupported curator mode: {context.mode}")
+        self._require_fresh_context(context, datetime.now(timezone.utc))
         if context.suppression_reason:
             return CuratorResult(
                 status="suppressed", context=context, intent=None, suggestions=(),
