@@ -1,4 +1,6 @@
 import { parseEventTimestamp } from './eventTimestamp.js'
+import { validTicket } from './readTicket.js'
+export { beginRead as beginRecentActivityRead } from './readTicket.js'
 
 // #270 read-only Home history: log entries are not proof of presence or room.
 export const HISTORY_RECEIPT_AGE_MS = 90000
@@ -45,20 +47,6 @@ export function recentActivityConnectionChanged(state, connected) {
 export function invalidateRecentActivity(state) {
   return { ...state, generation: state.generation + 1,
     pending: false, receivedAt: null, items: [], total: 0, failed: false }
-}
-
-/** @param {ReturnType<typeof newRecentActivityLog>} state */
-export function beginRecentActivityRead(state) {
-  if (!state.connected || state.pending) return { state, ticket: null }
-  const requestId = state.requestId + 1
-  return { state: { ...state, requestId, pending: true, failed: false },
-    ticket: { generation: state.generation, requestId } }
-}
-
-/** @param {ReturnType<typeof newRecentActivityLog>} state @param {{generation:number,requestId:number}|null} ticket */
-function validTicket(state, ticket) {
-  return !!(ticket && state.connected && state.pending &&
-    ticket.generation === state.generation && ticket.requestId === state.requestId)
 }
 
 /** @param {ReturnType<typeof newRecentActivityLog>} state

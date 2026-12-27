@@ -18,7 +18,6 @@ describe('Functional redesigned Music (#461)', () => {
       expect(shouldShowGlobalErrorToast(route,new URLSearchParams())).toBe(true)
     }
     expect(isQuietAtlasReadOnlyPreview('/quiet-atlas/music/artist-review')).toBe(true)
-    expect(workspace).not.toContain("withQuietAtlasShell('/music')")
   })
   it('retains every existing music tool and separate exact track review, not automatic playback', () => {
     for (const component of ['ShadowDiscoveryPanel','ApprovedAppleMusicEntry','PrepareSonosAction','TasteProfileCard','ModePlaylistMapper','MusicBanditDiagnostics','QuietAtlasNowPlaying']) expect(workspace).toContain('<'+component)

@@ -1,6 +1,7 @@
 """Read-only API consistency and health behavior for the living-room gate."""
 
 import gzip
+from unittest.mock import AsyncMock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -37,7 +38,7 @@ RECOVERED_ENVELOPE = {
 
 class FakeGate:
     def __init__(self) -> None:
-        self.evaluate_calls = 0
+        self.evaluate = AsyncMock()
         self.history_limits: list[int] = []
         self.malfunction = False
         self.recovered = False
@@ -137,7 +138,7 @@ def test_current_and_pipeline_return_same_stored_envelope_without_recompute() ->
     assert current_envelope["decision"]["actuation_attempted"] is False
     assert current_envelope["decision"]["actuation_outcome"] == "not_attempted"
     assert current_envelope["atmosphere"]["selected_atmosphere"] == "moss_ember"
-    assert gate.evaluate_calls == 0
+    gate.evaluate.assert_not_called()
 
 
 def test_current_includes_evaluator_age_and_persistence_health() -> None:
