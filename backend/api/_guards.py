@@ -24,7 +24,9 @@ Half-open breaker state intentionally does NOT raise: the next call
 through is a probe and may succeed, so denying it would deny clients
 the natural recovery path.
 """
+import asyncio
 import logging
+from collections.abc import Coroutine
 from datetime import date, datetime, timezone
 from typing import Optional
 
@@ -108,3 +110,18 @@ def _check_sonos_available(sonos) -> None:
         raise HTTPException(status_code=503, detail="Sonos not connected")
     if sonos.breaker_open:
         raise HTTPException(status_code=503, detail="Sonos temporarily unavailable")
+
+
+async def finish_opt_out(operation: Coroutine) -> dict:
+    """Complete the opt-out once even if a client disconnects repeatedly."""
+    saving = asyncio.create_task(operation)
+    interrupted = False
+    while not saving.done():
+        try:
+            await asyncio.shield(saving)
+        except asyncio.CancelledError:
+            interrupted = True
+    result = saving.result()
+    if interrupted:
+        raise asyncio.CancelledError
+    return result

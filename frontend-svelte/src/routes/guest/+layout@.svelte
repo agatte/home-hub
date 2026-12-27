@@ -44,4 +44,43 @@
   .guest-edition {color:var(--guest-gold);font-size:10px;letter-spacing:.15em;text-transform:uppercase;font-weight:750;}
   .guest-shell :global(a:focus-visible),.guest-shell :global(button:focus-visible) {outline:3px solid var(--guest-gold);outline-offset:3px;}
   :global(body) {margin:0;}
+
+  .guest-frame > :global(.guest-page) {
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .guest-frame :global(.guest-header) { text-align: left; margin-bottom: 4px; padding: 4px 2px 8px; }
+  .guest-frame :global(.guest-subtitle) {
+    font-size: 14px;
+    color: var(--guest-muted);
+    margin: 0;
+  }
+  .guest-frame :global(.guest-card) {
+    border: 1px solid var(--guest-line);
+    border-radius: 20px;
+    padding: clamp(17px, 4vw, 26px);
+    backdrop-filter: blur(12px);
+  }
+  .guest-frame :global(:where(.guest-card) > .card-head) {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 14px;
+    color: var(--guest-ink);
+  }
+  .guest-frame :global(:where(.guest-card) > .card-head > h2) {
+    font-family: var(--font-display);
+    font-size: 22px;
+    margin: 0;
+    letter-spacing: 0.04em;
+    color: var(--guest-ink);
+    flex: 1;
+  }
+  .guest-frame :global(:where(.guest-card) > .muted) {
+    font-size: 14px;
+    color: var(--guest-muted);
+    margin: 0;
+  }
 </style>

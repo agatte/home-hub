@@ -13,37 +13,42 @@ MODEL_URL = (
     "blaze_face_short_range.tflite"
 )
 
-# Download model if needed
-if not MODEL_FILE.exists():
-    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+cached = MODEL_FILE.exists()
+if cached:
+    model = MODEL_FILE.read_bytes()
+else:
     print("Downloading face detection model...")
     resp = httpx.get(MODEL_URL, follow_redirects=True)
-    MODEL_FILE.write_bytes(resp.content)
-    print(f"Saved ({len(resp.content)} bytes)")
+    resp.raise_for_status()
+    model = resp.content
 
-cap = cv2.VideoCapture(0)
-print("Camera opened:", cap.isOpened())
-if not cap.isOpened():
-    print("Camera not available")
-    raise SystemExit(1)
+# Let MediaPipe validate the response before caching it or opening the camera.
+options = mp.tasks.vision.FaceDetectorOptions(
+    base_options=mp.tasks.BaseOptions(model_asset_buffer=model),
+    min_detection_confidence=0.5,
+)
+with mp.tasks.vision.FaceDetector.create_from_options(options) as detector:
+    if not cached:
+        MODEL_DIR.mkdir(parents=True, exist_ok=True)
+        with MODEL_FILE.open("xb") as output:
+            output.write(model)
+        print(f"Saved ({len(model)} bytes)")
 
-ret, frame = cap.read()
-print("Frame:", ret, frame.shape if ret else "N/A")
+    cap = cv2.VideoCapture(0)
+    try:
+        if not cap.isOpened():
+            raise SystemExit("Camera not available")
+        ret, frame = cap.read()
+        if not ret or frame is None:
+            raise SystemExit("No camera frame")
+    finally:
+        cap.release()
 
-if ret:
-    # Compute ambient light
+    print("Frame:", frame.shape)
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     print(f"Ambient lux: {gray.mean():.0f} / 255")
-
-    # Run face detection (Tasks API)
     rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
     mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-
-    options = mp.tasks.vision.FaceDetectorOptions(
-        base_options=mp.tasks.BaseOptions(model_asset_path=str(MODEL_FILE)),
-        min_detection_confidence=0.5,
-    )
-    detector = mp.tasks.vision.FaceDetector.create_from_options(options)
     results = detector.detect(mp_image)
 
     if results.detections:
@@ -53,7 +58,4 @@ if ret:
     else:
         print("No face detected")
 
-    detector.close()
-
-cap.release()
 print("Done")

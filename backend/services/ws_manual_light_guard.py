@@ -60,6 +60,7 @@ async def dispatch_manual_light(
     entry_lease: LightingLease | None = None,
     direct_power: bool = False,
     power_queue: ManualQueueCheckpoint | None = None,
+    expected_brightness: int | None = None,
 ) -> ManualLightDispatch:
     """Issue a scoped authority lease before queuing, then revalidate at Hue dispatch.
 
@@ -290,6 +291,12 @@ async def dispatch_manual_light(
                 logger.info("Manual light unavailable: fixture=%s reason=fixture_not_ready", light_id)
                 return ManualLightDispatch("unavailable")
             preflight_on = before.get("on") is True
+            # A change since the inventory read can reverse a relative step.
+            if expected_brightness is not None and (
+                not preflight_on or type(before.get("bri")) is not int
+                or before["bri"] != expected_brightness
+            ):
+                return ManualLightDispatch("denied")
             if ordered_power is True and not await engine.recheck_manual_relight_power():
                 logger.info("Manual light guard denied: fixture=%s reason=power_recheck_failed", light_id)
                 return ManualLightDispatch("denied")

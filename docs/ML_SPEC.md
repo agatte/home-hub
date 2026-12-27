@@ -112,7 +112,7 @@ a few more with minimal overhead.
 ```
 backend/services/ml/
     __init__.py
-    audio_classifier.py      # Phase 2: YAMNet audio scene classification (shadow mode, runs on desktop)
+    audio_classifier.py      # Phase 2: YAMNet audio scene classification (desktop, shadow or active)
     behavioral_predictor.py  # Phase 1: LightGBM mode prediction (shadow mode)
     confidence_fusion.py     # Phase 3: Weighted ensemble of all signal sources
     lighting_learner.py      # Phase 1: Adaptive per-light preferences
@@ -183,14 +183,12 @@ PC Agent ─────────┐
 Camera Service ───┤        │
   (YOLO + MediaPipe, ~2s) │        ├──> AutomationEngine
                   │        │       │
-Ambient Monitor ──┤        │       ├──> MLService.predict_mode()
-  (PyAudio, 1s)   │        │       │       │ features from FeatureBuilder
-  [classifier     │        │       │       │ model from data/models/
-   only — no      │        │       │       └──> prediction + confidence
-   /activity POST]│        │
-                  │        ├──> RuleEngine.check_rules()
-Audio Classifier ─┘──> /api/learning/audio-decision
-  (YAMNet, 2-3s)               (audio_ml fusion lane only)
+Ambient Monitor ──┘        │       ├──> MLService.predict_mode()
+  (active YAMNet           │       │       │ features from FeatureBuilder
+   mode signals)           │       │       │ model from data/models/
+                           │       │       └──> prediction + confidence
+                           │       │
+                           ├──> RuleEngine.check_rules()
                                    │       └──> frequency-based fallback
                                    │
                                    ├──> time_rules (hardcoded fallback)
@@ -205,6 +203,9 @@ Audio Classifier ─┘──> /api/learning/audio-decision
                                    ├──> MusicMapper.on_mode_change()
                                    ├──> MLLogger.log_decision()
                                    └──> WebSocket.broadcast()
+
+YAMNet (shadow or active) ──> /api/learning/audio-decision
+                               (source trust and telemetry only)
 
 Training Loop (nightly at 4 AM)
 ================================
@@ -249,7 +250,7 @@ that identifies what kind of sound is occurring.
 | **Expected accuracy** | 85%+ on silence/speech/music distinction (pretrained). Social detection improves from "sustained RMS >800 for 2 min" to "multiple voices for 30s". |
 | **CPU cost** | 15-30ms per inference |
 | **RAM** | 50-200MB (model dependent) |
-| **Privacy** | Audio processed as mel-spectrograms in memory. Raw PCM overwritten each read cycle. Only classification labels and confidence scores persist in the database. No audio is ever recorded, stored, or transmitted. |
+| **Privacy** | See [Microphone](#microphone) for the implemented buffer and the data HomeHub can retain. |
 
 **Historical proposed mode mapping from audio classes:**
 
@@ -743,6 +744,18 @@ class FeatureBuilder:
 
 ### Model Versioning
 
+`validation_accuracy` measures raw booster accuracy on the last 15% of rows in
+chronological order. Older metadata calls the same score `accuracy_7d`. The
+predictor status retains that legacy key as null. The separate
+`/api/learning/accuracy?days=7` endpoint measures labeled, applied decisions
+across sources.
+
+The predictor rejects a model whose saved binding conflicts with its file or
+ordered labels. Missing or unverified calibration limits predictions to shadow
+logging, even when the stored preference is active. Only a matching fit can
+supply actionable confidence. Filtering new quarantined audio labels cannot
+recover the source trust of older labels already copied into activity history.
+
 Models are stored in `data/models/` with a metadata file:
 
 ```json
@@ -750,7 +763,7 @@ Models are stored in `data/models/` with a metadata file:
 {
     "mode_predictor": {
         "version": "2026-04-20T04:00:00",
-        "accuracy_7d": 0.82,
+        "validation_accuracy": 0.82,
         "training_rows": 1847,
         "training_window_days": 60,
         "status": "active"  // or "shadow", "demoted"
@@ -811,20 +824,24 @@ via the existing activity report interface:
 ```python
 # Camera uses this pattern
 await automation.report_activity(mode="idle", source="camera")  # away mode retired 2026-04-28
-
-# Audio classifier does NOT use this pattern — see note below.
 ```
 
 The existing `MODE_PRIORITY` dict arbitrates between sources. Camera "absent"
 produces a faster `idle` report; it does not report `away`. Activity reports also feed into
 `ConfidenceFusion` as signal inputs (Pattern 5).
 
-**Note (2026-05-16):** `audio_ml` was removed from this pattern in `cd8e078`.
-The ambient monitor's `mode=idle, source=ambient` POSTs to `/api/automation/activity`
-were retiring the late_night_rescue relax override (idle p=1 silently displaced
-rescue-set relax p=0). The audio classifier now feeds the fusion lane
-exclusively via `POST /api/learning/audio-decision`; it no longer publishes
-to `/activity` at all.
+With `--classifier` alone, YAMNet runs in shadow mode. Both shadow and
+active modes send decision reports to `POST /api/learning/audio-decision`.
+This endpoint updates source trust and logs decisions. It submits no signal to fusion.
+
+With `--classifier --active`, qualifying YAMNet signals also request a mode
+through `POST /api/automation/activity` with `source=audio_ml`. Sustained
+silence requests `idle` and game audio requests `watching`. The engine can
+submit a signal to fusion even if it declines the mode change. The RMS
+quiet signal alone makes no mode request.
+
+The repository launcher `scripts/start-supervisor.ps1` passes both flags.
+Setup copies the launcher, so an installed copy can have different flags.
 
 **Pattern 2: Prediction Replacement**
 The behavioral predictor replaces the rule engine's `check_rules()` with a
@@ -1016,12 +1033,30 @@ class MLDecision(Base):
 
 ### Microphone
 
-| Guarantee | Implementation |
-|-----------|---------------|
-| No audio recording | Raw PCM chunks overwritten each 1s read cycle (existing behavior) |
-| Mel-spectrograms are one-way | Spectrograms cannot be inverted to intelligible audio |
-| Only labels persist | `"speech_multiple"`, `"silence"`, etc. with confidence scores in DB |
-| Same guarantees as current RMS | Current system already processes mic data in memory; ML adds spectrogram step but same lifecycle |
+| Data | How the monitor handles it |
+|------|----------------------------|
+| Raw audio | The monitor and classifier process samples in memory. They do not write the waveform to disk or include it in logs or network reports. |
+| Classifier input | YAMNet takes 15,600 mono samples at 16 kHz. That is 0.975 seconds of audio. Sample age depends on the capture schedule and when the buffer is cleared. |
+| Derived data | HomeHub can log or store average volume (RMS), scene labels, confidence scores, mode signals and inference times. |
+
+When classification is enabled and the model is loaded, the monitor
+drains the reported backlog and reads 16 consecutive blocks of 1,024
+samples. Only the last 15,600 samples enter inference. The next poll
+starts a new window. With classification off the monitor reads a single
+block for RMS.
+
+The five-second limit is a freshness check. A slow read or inference
+can hold samples in memory for longer. The monitor rejects stale input
+and late results once control returns. The monitor records submission to
+fusion separately from acceptance of the requested mode. Only a matching
+mode acceptance receipt marks an audio decision as applied.
+
+The [earlier rolling buffer in #756](https://github.com/agatte/home-hub/blob/4c44ffb85b65c8404ab8cc651949a6b97280df72/backend/services/pc_agent/ambient_monitor.py)
+receives 1,024 samples per successful poll while the classifier is loaded.
+Filling the window takes 16 reads. With a one-second wait between polls,
+the oldest samples can be at least 15 seconds old. The five-second check
+before inference applies to the **newest** successful read. It does not
+expire older samples in the window.
 
 ### Model Data
 
@@ -1493,13 +1528,13 @@ down 30% from baseline.
 **Implemented (April 14, 2026):**
 - ✓ **Smart Screen Sync** — K-means color clustering (`MiniBatchKMeans(n_clusters=5)`) replaces naive pixel averaging in `screen_sync_agent.py` and `screen_sync.py`. Scores clusters by saturation (0.7 weight) and luminance balance (0.3 weight) to pick the most visually dominant color. ~50x30 pixel grid, ~80ms per capture at 2.5s intervals. Falls back to averaging if scikit-learn not installed. Screen sync agent added to Windows Task Scheduler for auto-start.
 - ✓ **Music Bandit** — Thompson sampling playlist selection (`backend/services/ml/music_bandit.py`). Each (mode, time_period, weather_class, favorite_title) arm has Beta(α, β) parameters. 10% forced uniform exploration. Cold start: Beta(3,1) for preferred vibes, Beta(1,1) for others; weather-specific arms warm-start from the matching `any` arm's priors. Rewards from play/skip behavior in `sonos_playback_events` (with `weather_class` column captured at log time). Nightly retrain at 4 AM. API: `GET /api/learning/bandit`, `DELETE /api/learning/bandit/reset`, `GET /api/music/bandit-status` (Phase B, top arms grouped by mode × weather). Integrated into `MusicMapper.pick_playlist()` — falls back to time-of-day heuristic when bandit has no data or only one candidate. Phase B (2026-05-12): weather_class added; legacy 3-tuple arms auto-migrate.
-- ✓ **Audio Scene Classification (YAMNet)** — TFLite-based YAMNet classifier (`backend/services/ml/audio_classifier.py`) maps 521 AudioSet classes to 9 Home Hub scene classes (silence, speech_single, speech_multiple, music, tv_dialog, game_audio, doorbell, cooking, mechanical_noise). Runs in shadow mode on the Windows desktop alongside the existing RMS detector, using the Blue Yeti mic via `ambient_monitor.py --classifier --shadow`. Auto-downloads model (~16MB) from Google's audioset GCS bucket. 521→9 class mapping built dynamically from `yamnet_class_map.csv` at load time. Temporal smoothing (10-frame EMA). Sustained-detection gating: `silence` ≥70% for 60s → exit social/quiet, `game_audio` ≥75% → watching. The `speech_multiple` ≥80% for 30s → social gate was abandoned 2026-05-09 (structurally unreachable in production; the score is still emitted into `all_scores` for analytics — see §3.1). Shadow logs throttled to class changes or every 30s. API: `POST /api/learning/audio-decision`. Registered as Task Scheduler job on desktop (`pythonw.exe`, auto-start on logon).
+- ✓ **Audio Scene Classification (YAMNet)** — TFLite-based YAMNet classifier (`backend/services/ml/audio_classifier.py`) maps 521 AudioSet classes to 9 Home Hub scene classes (silence, speech_single, speech_multiple, music, tv_dialog, game_audio, doorbell, cooking, mechanical_noise). The documented shadow configuration runs alongside the desktop RMS detector using the Blue Yeti mic via `ambient_monitor.py --classifier --shadow`. Auto-downloads model (~16MB) from Google's audioset GCS bucket. 521→9 class mapping built dynamically from `yamnet_class_map.csv` at load time. Temporal smoothing (10-frame EMA). Sustained-detection gating: `silence` ≥70% for 60s → exit social/quiet, `game_audio` ≥75% → watching. The `speech_multiple` ≥80% for 30s → social gate was abandoned 2026-05-09 (structurally unreachable in production; the score is still emitted into `all_scores` for analytics — see §3.1). Shadow logs throttled to class changes or every 30s. API: `POST /api/learning/audio-decision`. Registered as Task Scheduler job on desktop (`pythonw.exe`, auto-start on logon).
 - ✓ **Camera person authority + supporting localization** — `CameraService` captures the Latitude frame approximately every 2 seconds. As of `b49c687`, YOLO26n-pose/OpenVINO gates real-person authority; MediaPipe may add conservative Couch localization only after YOLO confirms a person. Authority can be `unknown/blinded`; furniture-only MediaPipe detections cannot create presence. The camera remains opt-in, pauses during Sleeping, and exposes `/api/camera/status` plus `camera_update` diagnostics.
 - ✓ **Adaptive Lux Brightness (shipped April 18, 2026)** — Same camera frames feed a per-poll grayscale mean (`ambient_lux`), EMA-smoothed (α=0.3, 2s poll → ~20s to 95% response), that drives a piecewise-linear standard camera-lux multiplier for `relax` only. `POST /api/camera/calibrate` picks a fixed exposure in `[-12, 0]` and records steady-state `baseline_lux` (typical value 80–150). The multiplier curve is anchored at the calibrated baseline: `(baseline−50 → 1.15×, baseline → 1.00×, baseline+90 → 0.85×)`, clamped outside. The separate bedroom-lux screen-sync envelope handles gaming/watching where supported; working has no standard camera-lux multiplier. Kitchen-pair and post-sunset CT rules remain distinct.
 
 **Remaining (Phase 2b, deferred):**
 ```
-Audio classifier promotion from shadow to active
+Historical audio classifier promotion plan (see Pattern 1 for launcher flags)
   - After 7+ days of shadow data, compare ML vs RMS accuracy
   - If ML > RMS + 10pp, switch ambient_monitor to --active
   - Deferred pending more label balance — silence/working dominate the
@@ -1704,7 +1739,7 @@ which ML feature addresses it.
 |-----------|--------------|------|------------|
 | RMS noise threshold | 800 | 61 | Audio classifier (RMS scoped to quiet path only) |
 | Sustained noise for social | n/a | n/a | Social-mode is manual-only — YAMNet `speech_multiple` gate abandoned 2026-05-09 |
-| Quiet exit from social | n/a | n/a | Manual-only; `silence` gate no longer POSTs to `/activity` (retired 2026-05-16 in `cd8e078`) — audio decisions route to `/api/learning/audio-decision` only |
+| Quiet signal | 60 seconds, confidence ≥0.70 | `MODE_THRESHOLDS` | Active YAMNet can request `idle` through `/api/automation/activity`. Shadow mode sends no mode request. |
 | Calibration formula | floor x 2 | ~214 | Audio classifier (pretrained, no calibration needed) |
 | RMS averaging window | 5 seconds | 42 | Audio classifier (2-3s inference window) |
 

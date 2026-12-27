@@ -825,40 +825,19 @@ async def lifespan(app: FastAPI):
         google_maps_key=settings.GOOGLE_MAPS_API_KEY,
         home_address=settings.HOME_ADDRESS,
         work_address=settings.WORK_ADDRESS,
-        morning_volume=saved_config.get("volume", settings.MORNING_VOLUME),
     )
     app.state.morning_routine = morning
 
     # Scheduler
     scheduler = AsyncScheduler()
 
-    morning_hour = saved_config.get("hour", settings.MORNING_ROUTINE_HOUR)
-    morning_minute = saved_config.get("minute", settings.MORNING_ROUTINE_MINUTE)
-    morning_enabled = saved_config.get("enabled", True)
-
-    # Sunrise ramp — 30 minutes before morning routine
-    ramp_total = morning_hour * 60 + morning_minute - 30
-    if ramp_total < 0:
-        ramp_total += 1440  # Wrap past midnight
-    ramp_hour, ramp_minute = divmod(ramp_total, 60)
-
-    scheduler.add_task(ScheduledTask(
-        name="sunrise_ramp",
-        hour=ramp_hour,
-        minute=ramp_minute,
-        weekdays=[0, 1, 2, 3, 4],
-        callback=morning.sunrise_ramp,
-        enabled=morning_enabled,
-    ))
-
-    scheduler.add_task(ScheduledTask(
-        name="morning_routine",
-        hour=morning_hour,
-        minute=morning_minute,
-        weekdays=[0, 1, 2, 3, 4],  # Monday-Friday
-        callback=morning.execute,
-        enabled=morning_enabled,
-    ))
+    morning.configure_schedule(
+        scheduler,
+        hour=saved_config.get("hour", settings.MORNING_ROUTINE_HOUR),
+        minute=saved_config.get("minute", settings.MORNING_ROUTINE_MINUTE),
+        enabled=saved_config.get("enabled", True),
+        volume=saved_config.get("volume", settings.MORNING_VOLUME),
+    )
 
     # Nightly ML retrain at 4:00 AM
     scheduler.add_task(ScheduledTask(
@@ -1475,12 +1454,9 @@ async def lifespan(app: FastAPI):
     app_logger.info("Desk-exit kitchen service started")
 
     # AI Personality Layer (Phase A — shadow-log only).
-    # EmotionService consumes face blendshapes from camera_service when
-    # emotion_enabled and persists the derived mood vector to mood_samples.
-    # No actuation in Phase A; gated by personality_enabled + emotion_enabled
-    # settings (both default false). Mood-ring light + vibe intent + toast
-    # suggestions layer on in later phases.
+    # Desktop emotion and Latitude emotion have separate opt-ins under the master.
     try:
+        from backend.api.routes.personality import emotion_sources, get_settings as personality_settings
         from backend.database import async_session as personality_session_factory
         from backend.services.personality.emotion_service import EmotionService
         emotion_service = EmotionService(
@@ -1489,20 +1465,10 @@ async def lifespan(app: FastAPI):
             camera_service=getattr(app.state, "camera_service", None),
             session_factory=personality_session_factory,
         )
-        # Compose the two opt-in toggles: personality_enabled is the master
-        # kill switch; emotion_enabled is the sub-toggle for the camera-
-        # driven half. Both must be true for EmotionService to actually run.
-        personality_setting = await load_setting("personality_enabled")
-        emotion_setting = await load_setting("emotion_enabled")
-        emotion_on = (
-            (personality_setting or {}).get("enabled", False)
-            and (emotion_setting or {}).get("enabled", False)
-        )
-        await emotion_service.start(emotion_enabled=emotion_on)
+        latitude, desktop = emotion_sources(await personality_settings())
+        await emotion_service.start(emotion_enabled=latitude, desktop_enabled=desktop)
         app.state.emotion_service = emotion_service
-        app_logger.info(
-            "EmotionService initialized (enabled=%s)", emotion_on,
-        )
+        app_logger.info("EmotionService initialized (enabled=%s)", emotion_service.enabled)
     except Exception:
         app_logger.exception("EmotionService failed to initialize — personality disabled")
 

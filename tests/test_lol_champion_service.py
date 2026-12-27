@@ -8,8 +8,9 @@ post-deploy verification, not the unit suite.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any, Optional
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -60,7 +61,7 @@ class _FakeEngine:
         return self._zone, None
 
     async def reclaim_external_light_release(
-        self, owner, light_ids: set[str],
+        self, owner, light_ids: set[str], *, activity_guard=None,
     ) -> LightApplyResult:
         self.released.append(set(light_ids))
         return self.reclaim_result or LightApplyResult(successful=set(light_ids))
@@ -208,6 +209,73 @@ async def test_inflight_champion_lookup_cannot_write_after_gaming_exit(monkeypat
 
     assert hue.calls == []
     assert svc.active_lights() == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", ["dnd", "disabled", "owner", "clear", "selection", "observation"])
+async def test_suspended_lookup_honors_the_latest_selection_and_authority(monkeypatch, newer):
+    hue, engine = _FakeHue(), _FakeEngine()
+    engine._transition_boundary = LightingTransitionBoundary(hue)
+    observation = SimpleNamespace(revision=1)
+    engine._last_process_observation_by_device = {"desktop": observation}
+    svc = LoLChampionService(hue, engine)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def colors(_key):
+        if not started.is_set():
+            started.set()
+            await release.wait()
+        return {"Ahri": {"r": 255, "g": 0, "b": 0}, "Lux": {"r": 0, "g": 255, "b": 0}}
+
+    monkeypatch.setattr("backend.api.routes.routines.load_setting", colors)
+    disposition = {
+        "semantic_disposition": "accepted", "observed_source": "process:desktop", "observation_revision": 1,
+    }
+    old = asyncio.create_task(svc.on_activity_report(_report(), disposition))
+    await asyncio.wait_for(started.wait(), timeout=1)
+    if newer == "dnd":
+        engine.is_dnd_active = lambda: True
+    elif newer == "disabled":
+        engine._enabled = False
+    elif newer == "owner":
+        engine._mode_transition_revision = 2
+    elif newer == "clear":
+        await svc.clear()
+    elif newer == "selection":
+        await svc.apply("Lux")
+    else:
+        observation.revision += 1
+    release.set()
+    await old
+    if newer == "selection":
+        assert svc.current_champion == "Lux" and svc.current_rgb == (0, 255, 0)
+        assert len(hue.calls) == 2
+        observation.revision += 1
+        await svc.on_activity_report(_report(champion=None), disposition)
+        assert svc.current_champion == "Lux"
+    else:
+        assert hue.calls == [] and svc.current_champion is None
+
+
+@pytest.mark.asyncio
+async def test_inflight_champion_does_not_send_second_lamp_or_retain_stale_ack(monkeypatch):
+    hue, engine = _FakeHue(), _FakeEngine()
+    engine._transition_boundary = LightingTransitionBoundary(hue)
+    engine.forget_ambiguous_light_write = Mock()
+    svc = LoLChampionService(hue, engine)
+    _patch_setting(monkeypatch, {"Ahri": {"r": 255, "g": 105, "b": 180}})
+    first_write = hue.set_light
+
+    async def activate_dnd(light_id, target):
+        engine.is_dnd_active = lambda: True
+        return await first_write(light_id, target)
+
+    hue.set_light = activate_dnd
+    await svc.apply("Ahri")
+    assert [lid for lid, _ in hue.calls] == ["2"]
+    engine.forget_ambiguous_light_write.assert_called_once_with({"2"}, preserve_screen_sync=True)
+    assert svc.active_lights() == set()
+    assert svc.current_champion is None
 
 
 @pytest.mark.asyncio
@@ -489,6 +557,145 @@ async def test_rejected_missing_champion_does_not_release_accepted_does(monkeypa
         },
     )
     assert svc.active_lights() == set()
+
+
+async def _champion_on_real_boundary(monkeypatch):
+    from backend.services.automation_engine import AutomationEngine
+
+    hue = _FakeHue()
+    engine = AutomationEngine(hue=hue, hue_v2=None, ws_manager=None)
+    engine._current_mode = "gaming"
+    engine._current_game = "league"
+    engine._last_gaming_target = {lid: {"on": True, "bri": 51} for lid in TARGET_LIGHT_IDS}
+    engine._last_process_observation_by_device["desktop"] = SimpleNamespace(revision=1)
+    svc = LoLChampionService(hue, engine)
+    engine.register_external_light_owner(svc)
+    _patch_setting(monkeypatch, {"Ahri": {"r": 255, "g": 105, "b": 180}})
+    await svc.apply("Ahri")
+    assert svc.active_lights() == {"2", "5"}
+    hue.calls.clear()
+    return hue, engine, svc
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", [
+    "sleep", "dnd", "disabled", "game", "owner", "observation", "selection", "plan",
+])
+async def test_queued_clear_only_reclaims_a_current_selection_and_latest_plan(monkeypatch, newer):
+    hue, engine, svc = await _champion_on_real_boundary(monkeypatch)
+    disposition = {
+        "semantic_disposition": "accepted", "observed_source": "process:desktop", "observation_revision": 1,
+    }
+    async with engine._transition_boundary.serialized():
+        queued = asyncio.create_task(svc.on_activity_report(_report(champion=None), disposition))
+        await asyncio.sleep(0)
+        assert not queued.done()
+        if newer == "sleep":
+            engine._current_mode = "sleeping"
+        elif newer == "dnd":
+            engine.is_dnd_active = lambda: True
+        elif newer == "disabled":
+            engine._enabled = False
+        elif newer == "game":
+            engine._current_game = "valheim"
+        elif newer == "owner":
+            engine._current_mode = "sleeping"
+            engine._current_mode = "gaming"
+        elif newer == "observation":
+            engine._last_process_observation_by_device["desktop"].revision += 1
+        elif newer == "selection":
+            await svc.apply("Ahri")
+        else:
+            engine._last_gaming_target = {lid: {"on": True, "bri": 29} for lid in TARGET_LIGHT_IDS}
+    await queued
+    if newer == "plan":
+        assert {lid: state["bri"] for lid, state in hue.calls} == {"2": 29, "5": 29}
+        assert svc.active_lights() == set()
+    else:
+        assert hue.calls == []
+        assert svc.current_champion == "Ahri"
+        assert svc.active_lights() == {"2", "5"}
+
+
+@pytest.mark.asyncio
+async def test_cancelled_inflight_reclaim_cannot_deduplicate_next_champion(monkeypatch):
+    hue, engine, svc = await _champion_on_real_boundary(monkeypatch)
+    started, finish = asyncio.Event(), asyncio.Event()
+    write = hue.set_light
+    dispatched = set()
+    original = svc.owned_light_targets()
+
+    async def delayed(lid, state):
+        dispatched.add(lid)
+        if dispatched == {"2", "5"}:
+            started.set()
+        await finish.wait()
+        return await write(lid, state)
+
+    hue.set_light = delayed
+    clearing = asyncio.create_task(svc.on_activity_report(_report(champion=None)))
+    await asyncio.wait_for(started.wait(), timeout=1)
+    clearing.cancel()
+    await asyncio.sleep(0)
+    assert not clearing.done()
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await clearing
+    assert {lid: state["bri"] for lid, state in hue.calls} == {"2": 51, "5": 51}
+    assert not svc.active_lights() and not svc.owned_light_targets()
+    assert not engine._suspended_external_owner_ids
+    assert not engine._last_applied_per_light
+    hue.calls.clear()
+    await svc.apply("Ahri")
+    assert dict(hue.calls) == original
+    assert svc.active_lights() == {"2", "5"}
+
+
+@pytest.mark.asyncio
+async def test_cancelled_waiting_reclaim_preserves_newer_champion(monkeypatch):
+    hue, engine, svc = await _champion_on_real_boundary(monkeypatch)
+    async with engine._transition_boundary.serialized():
+        clearing = asyncio.create_task(svc.on_activity_report(_report(champion=None)))
+        await asyncio.sleep(0)
+        assert not clearing.done()
+        await svc.apply("Lux")
+        accepted = svc.owned_light_targets()
+        clearing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await clearing
+    assert svc.current_champion == "Lux"
+    assert svc.owned_light_targets() == accepted == dict(hue.calls)
+    assert svc.active_lights() == {"2", "5"}
+
+
+@pytest.mark.asyncio
+async def test_clear_rechecks_dnd_at_each_dispatch_and_retries_changed_lamp(monkeypatch):
+    hue, engine, svc = await _champion_on_real_boundary(monkeypatch)
+    write = hue.set_light
+
+    async def activate_dnd(light_id, target):
+        engine.is_dnd_active = lambda: True
+        return await write(light_id, target)
+
+    hue.set_light = activate_dnd
+    await svc.on_activity_report(_report(champion=None))
+    assert len(hue.calls) == 1
+    changed = hue.calls[0][0]
+    assert svc.active_lights() == {"2", "5"} - {changed}
+    assert changed not in engine._last_applied_per_light
+    engine.is_dnd_active = lambda: False
+    hue.set_light = write
+    await svc.apply("Ahri")
+    assert [lid for lid, _ in hue.calls] == [changed, changed]
+
+
+@pytest.mark.asyncio
+async def test_scene_release_can_reclaim_while_activity_writes_are_blocked(monkeypatch):
+    hue, engine, svc = await _champion_on_real_boundary(monkeypatch)
+    engine._gaming_scene_transition_pending = True
+    assert await svc.release_for_scene() is True
+    assert {lid: state["bri"] for lid, state in hue.calls} == {"2": 51, "5": 51}
+    assert svc.current_champion is None
 
 
 @pytest.mark.asyncio

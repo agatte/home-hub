@@ -16,10 +16,12 @@ from fastapi.websockets import WebSocketDisconnect
 from backend.api import owner_session as owner
 from backend.main import websocket_endpoint
 from backend.services.websocket_manager import WebSocketManager
+from tests.support.socket_automation import socket_automation
 
 
 @pytest.fixture(autouse=True)
-def secure_origin(monkeypatch):
+def secure_origin(monkeypatch, tmp_path):
+    monkeypatch.setattr(owner, "SESSION_DB_PATH", tmp_path / "fixture_sessions.sqlite3")
     monkeypatch.setattr(owner.settings, "HOME_HUB_OWNER_ALLOWED_ORIGINS", "https://hub.example")
     owner._sessions.clear()
     yield
@@ -57,10 +59,8 @@ def test_original_plain_ws_read_cohort_stays_available_without_login():
     app.state.hue = SimpleNamespace(connected=True)
     app.state.sonos = SimpleNamespace(connected=False)
     app.state.build_id = "offline"
-    app.state.automation = SimpleNamespace(
-        current_mode="Home", mode_source="offline",
-        manual_override=None, house_state="Home", activity="General",
-        get_time_period=lambda: "day",
+    app.state.automation = socket_automation(
+        current_mode="Home", mode_source="offline", house_state="Home", activity="General",
     )
     app.add_api_websocket_route("/ws", websocket_endpoint)
     with TestClient(app, base_url="http://localhost:8000",
@@ -185,10 +185,8 @@ async def test_wss_logout_during_handshake_prevents_initial_state_snapshot():
         hue=SimpleNamespace(connected=True),
         sonos=SimpleNamespace(connected=True),
         build_id="offline",
-        automation=SimpleNamespace(
-            current_mode="Home", mode_source="offline",
-            manual_override=None, house_state="Home",
-            activity="General", get_time_period=lambda: "day",
+        automation=socket_automation(
+            current_mode="Home", mode_source="offline", house_state="Home", activity="General",
         ),
     )
     ws = SimpleNamespace(

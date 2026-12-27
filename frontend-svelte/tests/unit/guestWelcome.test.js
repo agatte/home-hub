@@ -106,8 +106,7 @@ it('closes an optional film when the next state check fails', async () => {
   expect(screen.getByText(/Guest access unavailable/)).toBeInTheDocument()
 })
 
-it('keeps the established guest routes, owner return and guarded controls', () => {
-  expect(layout).toContain('<GuestOwnerReturn />')
+it('keeps the established guest routes and guarded controls', () => {
   expect(layout).toContain('<GuestBottomNav />')
   for (const href of ['/guest', '/guest/wifi', '/guest/bar', '/guest/plants', '/guest/vibe']) expect(navigation).toContain("href: '" + href + "'")
   expect(navigation).toContain('aria-current=')
@@ -144,4 +143,15 @@ it('renders only valid guest bar counts and boolean party status', async () => {
   expect(await screen.findByText('0')).toBeInTheDocument()
   expect(screen.getByText('—')).toBeInTheDocument()
   expect(screen.queryByText('Party mode')).toBeNull()
+})
+
+it('keeps the cooldown and reports the lights separately from a refused hold', async () => {
+  localStorage.setItem(key, '1')
+  render(GuestWelcome)
+  const button = await screen.findByRole('button', { name: 'Sunset Strip' })
+  api.mockResolvedValueOnce(reply({ status: 'partial', hold_applied: false }))
+  await fireEvent.click(button)
+  await screen.findByText(/Lights set to Sunset Strip.*hold was declined/)
+  expect(button).toBeDisabled()
+  expect(api.mock.calls.filter(([, o]) => o.method === 'POST')).toHaveLength(1)
 })

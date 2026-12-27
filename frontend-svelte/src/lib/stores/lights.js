@@ -25,14 +25,16 @@ export function applyLightUpdate(light) {
 }
 
 /**
- * Replace the full lights map (from initial /api/lights fetch).
+ * Load the REST snapshot, optionally preserving newer socket reports.
  * @param {Light[]} list
+ * @param {{keepCurrent?: boolean}} [options]
  */
-export function setLightsFromList(list) {
+export function setLightsFromList(list, { keepCurrent = false } = {}) {
   /** @type {Record<string, Light>} */
   const map = {}
   for (const light of list) map[light.light_id] = light
-  lights.set(map)
+  if (keepCurrent) lights.update(current => ({ ...map, ...current }))
+  else lights.set(map)
 }
 
 /**

@@ -37,10 +37,11 @@ def test_setup_installs_stable_localappdata_launcher_and_all_six_agents():
         assert agent in text
 
 
-def test_vbs_waits_so_task_multiple_instance_guard_remains_effective():
-    text = _text("start-supervisor-hidden.vbs")
-    assert '", 0, True' in text
-    assert '", 0, False' not in text
+def test_task_waits_hidden_and_receives_supervisor_exit_status():
+    assert _text("start-supervisor.ps1").rstrip().endswith("exit $LASTEXITCODE")
+    launcher = _text("start-supervisor-hidden.vbs").rstrip().splitlines()[-1]
+    assert launcher.startswith('WScript.Quit objShell.Run("powershell.exe ')
+    assert launcher.endswith('", 0, True)')
 
 
 def test_obsolete_per_agent_scripts_fail_closed():

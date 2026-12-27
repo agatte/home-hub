@@ -28,6 +28,15 @@ describe('remediation status', () => {
     expect(screen.getByText('Recent history unavailable.')).toBeInTheDocument()
   })
 
+  it('counts a reserved slot without reporting a completed action', async () => {
+    vi.mocked(apiGet).mockResolvedValue({ mode: 'autonomous', auto_executed_last_24h: 0,
+      auto_attempted_last_24h: 1, max_auto_per_day: 6,
+      recent: [{ id: 1, action: 'recover_camera', result: 'pending', timestamp: null }] })
+    render(RemediationStatusCard)
+    expect(await screen.findByText(/1\/6 used in the last 24h/)).toBeInTheDocument()
+    expect(screen.getByText('pending')).toBeInTheDocument()
+  })
+
   it('shows zero counts and handles invalid times', async () => {
     vi.mocked(apiGet).mockResolvedValue({ mode: 'propose_only', auto_executed_last_24h: 0, max_auto_per_day: 0,
       recent: [{ id: 1, action: 'recover_camera', result: 'proposed', timestamp: null },

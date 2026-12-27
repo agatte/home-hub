@@ -50,6 +50,7 @@ class PiholeService:
         self._summary_cache_time: float = 0
 
         self._top_blocked_cache: Optional[list[dict[str, Any]]] = None
+        self._top_blocked_count = 0
         self._top_blocked_cache_time: float = 0
 
         # Suppresses repeat ERROR-level logs while Pi-hole stays down.
@@ -273,17 +274,18 @@ class PiholeService:
         when there's no cache to serve.
         """
         now = time.time()
-        if (
-            self._top_blocked_cache
-            and (now - self._top_blocked_cache_time) < TOP_BLOCKED_CACHE_TTL
-        ):
-            return self._top_blocked_cache
+        # Keep one bounded entry. Only a sufficiently large query can serve a smaller one.
+        cached = self._top_blocked_cache
+        if cached is not None and count != self._top_blocked_count:
+            cached = cached[:count] if 0 < count < self._top_blocked_count else None
+        if cached is not None and now - self._top_blocked_cache_time < TOP_BLOCKED_CACHE_TTL:
+            return cached
 
         try:
             data = await self._get("/api/stats/top_blocked", params={"count": count})
         except PiholeUnreachableError:
-            if self._top_blocked_cache:
-                return self._top_blocked_cache
+            if cached is not None:
+                return cached
             raise
 
         # Pi-hole v6 returns {"top_blocked": [{"domain": "...", "count": N}, ...]}
@@ -297,6 +299,7 @@ class PiholeService:
             top = []
 
         self._top_blocked_cache = top
+        self._top_blocked_count = count
         self._top_blocked_cache_time = now
         return top
 

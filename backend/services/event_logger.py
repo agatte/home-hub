@@ -14,14 +14,17 @@ acceptable for this single-user system.
 import asyncio
 import logging
 from collections import deque
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Optional
 
-from sqlalchemy import select, text, update
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError as SATimeoutError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import async_session
 from backend.models import ActivityEvent, LightAdjustment, SceneActivation, SonosPlaybackEvent
+from backend.services.ml.feature_builder import latest_audio_class
 
 logger = logging.getLogger("home_hub.events")
 
@@ -36,8 +39,8 @@ WARN_THRESHOLDS = (5, 10, 25, 100)
 # Retryable exception types — transient, worth a second look.
 RETRYABLE_EXCEPTIONS = (OperationalError, SATimeoutError, OSError, asyncio.TimeoutError)
 
-# Type alias — a builder that receives a fresh session and performs the insert.
-_WriteFn = Callable[["async_session"], Awaitable[None]]
+# Only a staged mode insert returns its capture sequence.
+_WriteFn = Callable[[AsyncSession], Awaitable[Optional[int]]]
 
 
 class EventLogger:
@@ -54,6 +57,9 @@ class EventLogger:
         # via set_weather_service for the same boot-order reason.
         self._weather_service = weather_service
         self._presence_fusion = None
+        self._mode_write_lock = asyncio.Lock()
+        self._mode_sequence = 0
+        self._committed_mode_sequence = 0
         # Cumulative events dropped by family — both DB-error drops and
         # queue-overflow drops accumulate here so /health shows total loss.
         self._drop_count: dict[str, int] = {
@@ -186,10 +192,14 @@ class EventLogger:
         """
         # Owner validation may finish after a forecast was already made.
         captured_now = occurred_at or datetime.now(timezone.utc)
+        # History loses ties to current captures, even if it arrives during
+        # their audio lookup. Rank current events before any wait or retry.
+        self._mode_sequence += 1
+        sequence = self._mode_sequence if occurred_at is None else 0
         zone, posture, lux = self._snapshot_camera_state() if enrich else (None, None, None)
-        audio_class = await self._lookup_recent_audio_class() if enrich else None
+        audio_class = await self._lookup_recent_audio_class(captured_now) if enrich else None
 
-        async def _write(session) -> None:
+        async def _write(session) -> Optional[int]:
             # Backfill duration on the most recent prior undurated event.
             # Invariant: when a new event lands, the previous event's
             # duration is simply (captured_now - its timestamp).
@@ -209,9 +219,15 @@ class EventLogger:
                     prev_ts = datetime.fromisoformat(str(prev_ts))
                 if prev_ts.tzinfo is None:
                     prev_ts = prev_ts.replace(tzinfo=timezone.utc)
-                if occurred_at is not None and prev_ts >= captured_now:
-                    # An older delayed observation cannot close a newer row.
-                    return
+                if prev_ts > captured_now or (
+                    prev_ts == captured_now and sequence <= self._committed_mode_sequence
+                ):
+                    # A delayed retry cannot close a newer row or become a second
+                    # open interval. Count lost normal events like other drops.
+                    if occurred_at is None:
+                        self._drop_count["mode"] += 1
+                        self._maybe_warn("mode")
+                    return None
                 elapsed = int((captured_now - prev_ts).total_seconds())
                 await session.execute(
                     update(ActivityEvent)
@@ -229,6 +245,7 @@ class EventLogger:
                 audio_class=audio_class,
                 lux=lux,
             ))
+            return sequence
 
         await self._write("mode", _write)
 
@@ -262,25 +279,8 @@ class EventLogger:
         except Exception:  # pragma: no cover — defensive
             return None, None, None
 
-    async def _lookup_recent_audio_class(self) -> Optional[str]:
-        """Return the top_class from the most recent audio_ml ml_decisions
-        row within the last 60 seconds, or None if no such row exists or the
-        query fails. Best-effort — never raises.
-        """
-        try:
-            async with async_session() as session:
-                result = await session.execute(text("""
-                    SELECT json_extract(factors, '$.top_class')
-                    FROM ml_decisions
-                    WHERE decision_source = 'audio_ml'
-                      AND timestamp >= datetime('now', '-60 seconds')
-                    ORDER BY timestamp DESC
-                    LIMIT 1
-                """))
-                row = result.fetchone()
-                return row[0] if row else None
-        except Exception:
-            return None
+    async def _lookup_recent_audio_class(self, captured_at: datetime) -> Optional[str]:
+        return await latest_audio_class(as_of=captured_at, session_factory=async_session)
 
     async def log_light_adjustment(
         self,
@@ -414,15 +414,25 @@ class EventLogger:
 
     # ------------------------------------------------------------------ internal
 
+    async def _commit(self, family: str, write_fn: _WriteFn) -> None:
+        # A SQLite SELECT can see the same open interval in two sessions.
+        # Serialize mode reads through commit, including queued attempts.
+        lock = self._mode_write_lock if family == "mode" else nullcontext()
+        async with lock, async_session() as session:
+            sequence = await write_fn(session)
+            if family == "mode" and sequence is None:
+                return
+            await session.commit()
+            if sequence is not None:
+                self._committed_mode_sequence = sequence
+
     async def _write(self, family: str, write_fn: _WriteFn) -> None:
         """
         Execute a write. On transient failure, enqueue for retry; on
         deterministic failure, drop. Never raises.
         """
         try:
-            async with async_session() as session:
-                await write_fn(session)
-                await session.commit()
+            await self._commit(family, write_fn)
         except RETRYABLE_EXCEPTIONS as e:
             self._enqueue(family, write_fn, attempts=1, reason=e)
         except IntegrityError as e:
@@ -493,9 +503,7 @@ class EventLogger:
         self._retry_queue.clear()
         for family, attempts, write_fn in pending:
             try:
-                async with async_session() as session:
-                    await write_fn(session)
-                    await session.commit()
+                await self._commit(family, write_fn)
             except RETRYABLE_EXCEPTIONS as e:
                 if attempts >= MAX_RETRY_ATTEMPTS:
                     self._drop_count[family] += 1

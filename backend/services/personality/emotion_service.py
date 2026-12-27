@@ -1,7 +1,6 @@
 """EmotionService — face blendshapes → continuous mood vector.
 
-Reads MediaPipe FaceLandmarker blendshapes published by camera_service
-(opt-in: emotion_enabled setting, separate from camera_enabled), maps
+Reads independently opted-in Latitude and desktop blendshapes, maps
 the 52 ARKit-style values to a (valence, arousal, focus) triple via a
 hand-tuned linear coefficient table, EMA-smooths the result, and
 persists one row per ``PERSIST_INTERVAL_S`` to ``mood_samples``.
@@ -18,11 +17,10 @@ features. Phase A is face-only; ``factors`` JSON includes an explicit
 ``audio_arousal: null`` marker so the calibration UI can show which
 inputs were live.
 
-Privacy: blendshape values are tiny floats already derived from the face
-crop inside camera_service's executor — by the time they reach this
-service the raw frame has been dereferenced. We persist only the derived
-V/A/F floats and the top-3 contributing blendshapes (for debuggability),
-never coordinates.
+The camera and desktop agent send derived values to this service.
+Mood history stores the estimate, confidence, timestamp, source and
+up to three contributing blendshapes. It contains no images or face
+coordinates.
 """
 from __future__ import annotations
 
@@ -182,16 +180,13 @@ class EmotionService(HealthTrackable):
         self._camera = camera_service
         self._session_factory = session_factory
 
-        self._enabled = False  # gated by emotion_enabled setting
+        self._latitude_enabled = False
+        self._desktop_enabled = False
         self._lock = asyncio.Lock()
         self._last_vector: Optional[dict[str, Any]] = None
         self._poll_task: Optional[asyncio.Task] = None
         self._closed = False
-        # Per-source last-seen timestamps for the dual-source preference
-        # logic (Latitude camera_service callback vs. desktop pc_agent
-        # POST). Desktop wins within DESKTOP_FRESHNESS_S; Latitude
-        # short-circuits when desktop is fresh. Phase A GH#64.
-        self._last_source_seen: dict[str, datetime] = {}
+        self._last_desktop: Optional[datetime] = None
 
         # Per-user calibration bias (added to live readings at output time).
         # Loaded from app_settings["mood_calibration_bias"] when present.
@@ -204,7 +199,7 @@ class EmotionService(HealthTrackable):
 
     @property
     def enabled(self) -> bool:
-        return self._enabled
+        return self._desktop_enabled or (self._latitude_enabled and self._camera is not None)
 
     @property
     def last_vector(self) -> Optional[dict[str, Any]]:
@@ -215,57 +210,77 @@ class EmotionService(HealthTrackable):
     # Lifecycle
     # ------------------------------------------------------------------
 
-    async def start(self, emotion_enabled: bool) -> None:
-        """Subscribe to camera blendshapes and start the persist loop."""
+    async def start(self, emotion_enabled: bool, *, desktop_enabled: bool = False) -> None:
         await self._load_bias()
-        self._enabled = bool(emotion_enabled)
-        if self._camera is not None:
-            try:
-                self._camera.register_blendshape_callback(self.on_blendshape)
-                self._camera.set_emotion_enabled(self._enabled)
-            except AttributeError:
-                # Older camera_service without the hooks — degrade gracefully.
-                logger.warning(
-                    "camera_service has no emotion hooks; EmotionService idle"
-                )
-                self._enabled = False
-        else:
-            logger.info(
-                "EmotionService: camera_service unavailable; mood will stay null"
-            )
+        self._bind_camera(self._camera)
+        await self.set_enabled(emotion_enabled, desktop_enabled=desktop_enabled)
 
-        if self._enabled and self._poll_task is None:
-            self._poll_task = asyncio.create_task(self.poll_loop())
+    def _bind_camera(self, camera) -> None:
+        if camera is not None and not (
+            hasattr(camera, "register_blendshape_callback") and hasattr(camera, "set_emotion_enabled")
+        ):
+            logger.warning("Camera has no emotion hooks. Latitude inference unavailable.")
+            camera = None
+        self._camera = camera
+        if camera is None:
+            return
+
+        async def receive(blendshapes, confidence, timestamp):
+            if self._camera is camera:
+                await self.on_blendshape(blendshapes, confidence, timestamp)
+
+        camera.register_blendshape_callback(receive)
+
+    async def selected_sources(self) -> tuple[bool, bool]:
+        """Wait for an in-progress camera replacement to finish restoring its gates."""
+        async with self._lock:
+            return self._latitude_enabled, self._desktop_enabled
+
+    async def replace_camera(self, camera) -> None:
+        """Keep the opt-in across camera restarts, never the old camera's readings."""
+        async with self._lock:
+            if camera is self._camera or self._closed:
+                return
+            latitude, desktop = self._latitude_enabled, self._desktop_enabled
+            if self._camera is not None:
+                await self._apply_sources(False, desktop)
+            self._bind_camera(camera)
+            await self._apply_sources(latitude, desktop)
 
     async def close(self) -> None:
         self._closed = True
-        if self._poll_task is not None:
-            self._poll_task.cancel()
-            try:
-                await self._poll_task
-            except (asyncio.CancelledError, Exception):
-                pass
-            self._poll_task = None
+        await self.set_enabled(False)
 
-    async def set_enabled(self, enabled: bool) -> None:
-        """Flip the opt-in toggle at runtime (called by routes/personality)."""
-        self._enabled = bool(enabled)
+    async def set_enabled(self, enabled: bool, *, desktop_enabled: bool = False) -> None:
+        """Apply the two master-gated preferences. Presence remains independent."""
+        async with self._lock:
+            await self._apply_sources(enabled, desktop_enabled)
+
+    async def _apply_sources(self, latitude: bool, desktop: bool) -> None:
+        if self._closed and (latitude or desktop):
+            raise RuntimeError("Emotion service is closed")
+        revoked = (self._latitude_enabled and not latitude) or (self._desktop_enabled and not desktop)
+        if revoked or not (latitude or desktop):
+            # The smoothed vector may include both sources. Stop its writer
+            # before publishing a revocation, even when one source remains.
+            self._latitude_enabled = self._desktop_enabled = False
+            self._last_vector = self._last_desktop = None
+            task, self._poll_task = self._poll_task, None
+            try:
+                if self._camera is not None:
+                    self._camera.set_emotion_enabled(False)
+            finally:
+                if task is not None:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+            if not (latitude or desktop) or self._closed:
+                return
+
         if self._camera is not None:
-            try:
-                self._camera.set_emotion_enabled(self._enabled)
-            except AttributeError:
-                pass
-
-        if self._enabled and self._poll_task is None:
+            self._camera.set_emotion_enabled(latitude)
+        self._latitude_enabled, self._desktop_enabled = latitude, desktop
+        if self.enabled and self._poll_task is None:
             self._poll_task = asyncio.create_task(self.poll_loop())
-        elif not self._enabled and self._poll_task is not None:
-            self._poll_task.cancel()
-            try:
-                await self._poll_task
-            except (asyncio.CancelledError, Exception):
-                pass
-            self._poll_task = None
-            self._last_vector = None  # don't strand a stale reading
 
     # ------------------------------------------------------------------
     # Inputs
@@ -277,7 +292,7 @@ class EmotionService(HealthTrackable):
         face_confidence: float,
         timestamp: datetime,
         source: str = "latitude",
-    ) -> None:
+    ) -> bool:
         """Callback fired per detection cycle when emotion is enabled.
 
         Two sources feed this: the Latitude `camera_service` callback
@@ -287,20 +302,25 @@ class EmotionService(HealthTrackable):
         better for the ARKit blendshape projection. The Latitude path
         keeps the bed scenario covered.
         """
-        if not self._enabled or self._closed:
-            return
+        if self._closed:
+            return False
+        if source == "desktop":
+            if not self._desktop_enabled:
+                return False
+        elif source != "latitude" or not self._latitude_enabled or self._camera is None:
+            return False
         if face_confidence < MIN_FACE_CONFIDENCE_FOR_UPDATE:
-            return
+            return False
 
         # Dual-source preference: when the desktop is fresh, drop incoming
         # Latitude callbacks rather than EMA-blending them. The two
         # capture geometries are too different to average cleanly.
         if source == "latitude":
-            desktop_last = self._last_source_seen.get("desktop")
+            desktop_last = self._last_desktop
             if desktop_last is not None:
                 age = (datetime.now(timezone.utc) - desktop_last).total_seconds()
                 if age < DESKTOP_FRESHNESS_S:
-                    return
+                    return False
 
         # Don't track emotion during sleeping mode — the camera is paused
         # anyway, but this is defense-in-depth if the pause races.
@@ -309,14 +329,14 @@ class EmotionService(HealthTrackable):
         except Exception:
             mode = None
         if mode == "sleeping":
-            return
+            return False
 
         try:
             v, a, f, top = _blendshapes_to_vaf(blendshapes)
         except Exception as exc:
             self._track_predict(False, exc)
             logger.exception("blendshape→VAF projection failed")
-            return
+            return False
 
         # Apply per-user bias correction (defaults to zero pre-calibration).
         v = _clamp(v + self._bias_valence, -1.0, 1.0)
@@ -324,32 +344,33 @@ class EmotionService(HealthTrackable):
         f = _clamp(f + self._bias_focus, 0.0, 1.0)
 
         # EMA-smooth against the previous reading.
-        async with self._lock:
-            prev = self._last_vector
-            if prev is not None and (
-                datetime.now(timezone.utc) - prev["ts"]
-            ).total_seconds() < STALE_AFTER_S:
-                v = EMA_ALPHA * v + (1 - EMA_ALPHA) * prev["valence"]
-                a = EMA_ALPHA * a + (1 - EMA_ALPHA) * prev["arousal"]
-                f = EMA_ALPHA * f + (1 - EMA_ALPHA) * prev["focus"]
+        prev = self._last_vector
+        if prev is not None and (
+            datetime.now(timezone.utc) - prev["ts"]
+        ).total_seconds() < STALE_AFTER_S:
+            v = EMA_ALPHA * v + (1 - EMA_ALPHA) * prev["valence"]
+            a = EMA_ALPHA * a + (1 - EMA_ALPHA) * prev["arousal"]
+            f = EMA_ALPHA * f + (1 - EMA_ALPHA) * prev["focus"]
 
-            self._last_vector = {
-                "valence": v,
-                "arousal": a,
-                "focus": f,
-                "confidence": face_confidence,
-                "ts": timestamp,
-                "factors": {
-                    "face_confidence": face_confidence,
-                    "audio_arousal": None,  # phase A: face-only
-                    "source": source,
-                    "top_blendshapes": [
-                        {"name": n, "value": float(val)} for n, val in top
-                    ],
-                },
-            }
-            self._last_source_seen[source] = timestamp
+        self._last_vector = {
+            "valence": v,
+            "arousal": a,
+            "focus": f,
+            "confidence": face_confidence,
+            "ts": timestamp,
+            "factors": {
+                "face_confidence": face_confidence,
+                "audio_arousal": None,  # phase A: face-only
+                "source": source,
+                "top_blendshapes": [
+                    {"name": n, "value": float(val)} for n, val in top
+                ],
+            },
+        }
+        if source == "desktop":
+            self._last_desktop = timestamp
         self._track_predict(True)
+        return True
 
     # ------------------------------------------------------------------
     # Outputs
@@ -426,7 +447,7 @@ class EmotionService(HealthTrackable):
         """Public health() with personality-layer-specific extras."""
         snap = self._last_vector
         extras: dict[str, Any] = {
-            "enabled": self._enabled,
+            "enabled": self.enabled,
             "last_vector_age_seconds": (
                 (datetime.now(timezone.utc) - snap["ts"]).total_seconds()
                 if snap is not None

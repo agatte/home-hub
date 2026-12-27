@@ -1,11 +1,13 @@
 """
 Scheduled routine endpoints — morning routine and future automations.
 """
+import asyncio
 import logging
 from datetime import datetime, timezone
+from typing import Callable, Coroutine
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 
 from backend.api.auth import require_owner_or_explicit_key
@@ -60,12 +62,34 @@ async def load_morning_config() -> dict:
 
 
 class RoutineConfig(BaseModel):
-    """Configuration for the morning routine."""
+    """Update just the edited fields. A new time requires both components."""
 
     hour: int = Field(default=6, ge=0, le=23)
     minute: int = Field(default=40, ge=0, le=59)
     enabled: bool = Field(default=True)
     volume: int = Field(default=40, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def check_time(self):
+        fields = self.model_fields_set
+        if not fields or ("hour" in fields) != ("minute" in fields):
+            raise ValueError("Supply hour and minute together, a volume or an enabled state")
+        return self
+
+
+async def save_and_publish(save: Coroutine, publish: Callable[[], None]) -> None:
+    """Finish a started save and publish under the caller's lock, even on disconnect."""
+    pending = asyncio.create_task(save)
+    cancelled = False
+    while not pending.done():
+        try:
+            await asyncio.shield(pending)
+        except asyncio.CancelledError:
+            cancelled = True
+    pending.result()
+    publish()
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 @router.get("")
@@ -102,65 +126,44 @@ async def test_morning_routine(request: Request) -> dict:
     }
 
 
+async def _save_morning(request: Request, config: RoutineConfig | None) -> dict:
+    """Serialize toggles and settings edits, publishing only committed changes."""
+    scheduler = getattr(request.app.state, "scheduler", None)
+    morning = getattr(request.app.state, "morning_routine", None)
+    if not scheduler or not morning:
+        raise HTTPException(status_code=503, detail="Scheduler or morning routine not initialized")
+
+    async with morning.schedule_lock:
+        wake = morning.wake_job
+        values = {
+            "hour": wake.hour, "minute": wake.minute,
+            "enabled": wake.enabled, "volume": morning._morning_volume,
+        }
+        if config is None:
+            values["enabled"] = not wake.enabled
+        else:
+            values.update(config.model_dump(exclude_unset=True))
+        await save_and_publish(
+            save_setting(MORNING_CONFIG_KEY, values),
+            lambda: morning.configure_schedule(scheduler, **values),
+        )
+        return values
+
+
+# A partial edit from a newer dashboard must fail closed against older
+# servers whose PUT fills omitted fields with defaults.
+@router.post("/morning/config", dependencies=[Depends(require_owner_or_explicit_key)])
 @router.put("/morning/config", dependencies=[Depends(require_owner_or_explicit_key)])
 async def update_morning_config(config: RoutineConfig, request: Request) -> dict:
     """Update morning routine schedule and settings."""
-    scheduler = getattr(request.app.state, "scheduler", None)
-    morning = getattr(request.app.state, "morning_routine", None)
-
-    if not scheduler or not morning:
-        raise HTTPException(
-            status_code=503,
-            detail="Scheduler or morning routine not initialized",
-        )
-
-    # Update the scheduled task
-    from backend.services.scheduler import ScheduledTask
-
-    task = ScheduledTask(
-        name="morning_routine",
-        hour=config.hour,
-        minute=config.minute,
-        weekdays=[0, 1, 2, 3, 4],  # Monday-Friday
-        callback=morning.execute,
-        enabled=config.enabled,
-    )
-    scheduler.add_task(task)
-
-    # Update volume in-memory
-    morning._morning_volume = config.volume
-
-    # Persist to database
-    await save_setting(MORNING_CONFIG_KEY, config.model_dump())
-
-    logger.info(
-        f"Morning routine updated: {config.hour:02d}:{config.minute:02d}, "
-        f"enabled={config.enabled}, volume={config.volume}"
-    )
-
-    return {"status": "ok", "config": config.model_dump()}
+    saved = await _save_morning(request, config)
+    jobs = request.app.state.scheduler.get_tasks()
+    wake = next(task for task in jobs if task["name"] == "morning_routine")
+    return {"status": "ok", "config": saved, "routine": wake}
 
 
 @router.post("/morning/toggle", dependencies=[Depends(require_owner_or_explicit_key)])
 async def toggle_morning_routine(request: Request) -> dict:
-    """Toggle the morning routine on/off."""
-    scheduler = getattr(request.app.state, "scheduler", None)
-    if not scheduler:
-        raise HTTPException(status_code=503, detail="Scheduler not initialized")
-
-    tasks = scheduler.get_tasks()
-    morning_task = next(
-        (t for t in tasks if t["name"] == "morning_routine"), None
-    )
-
-    if not morning_task:
-        raise HTTPException(status_code=404, detail="Morning routine not found")
-
-    if morning_task["enabled"]:
-        scheduler.disable_task("morning_routine")
-        return {"status": "ok", "enabled": False}
-    else:
-        scheduler.enable_task("morning_routine")
-        return {"status": "ok", "enabled": True}
-
-
+    """Keep the existing toggle for clients that do not send a desired value."""
+    config = await _save_morning(request, None)
+    return {"status": "ok", "enabled": config["enabled"]}

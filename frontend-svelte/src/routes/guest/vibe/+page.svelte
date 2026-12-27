@@ -1,18 +1,14 @@
 <script>
   import { onDestroy, onMount } from 'svelte'
-  import { browser } from '$app/environment'
   import {
     Sparkles, Gamepad2, Monitor, Tv, PartyPopper, Flame, ChefHat, Moon, Bot,
     Music2, Pause, Play, SkipForward, Volume2, VolumeX, Home as HomeIcon,
     Sliders, Mic,
   } from 'lucide-svelte'
-  import { guestState, initGuestState, refreshGuestState } from '$lib/stores/guest.js'
+  import { guestState, initGuestState, refreshGuestState, noteGuestOverride, guestActionMessage } from '$lib/stores/guest.js'
   import { modeLabel, modeColor } from '$lib/theme.js'
   import { lightStateToCSS } from '$lib/utils/lightColor.js'
 
-  // Map automation modes to Lucide components. modeLucide() returns icon
-  // names as strings, but lucide-svelte needs the actual component, so we
-  // do the mapping here. Falls back to Sparkles for any unknown mode.
   const MODE_ICONS = {
     gaming: Gamepad2, working: Monitor, watching: Tv, social: PartyPopper,
     relax: Flame, cooking: ChefHat, sleeping: Moon, idle: Sparkles, auto: Bot,
@@ -101,25 +97,29 @@
 
   $: isPlaying = $guestState.sonos?.state === 'PLAYING'
 
-  // Drop tuning state when the override goes away (hand-back, host kiosk
-  // override-clear, or 4h timeout). Survives reload otherwise.
-  $: if (browser && !$guestState.manual_override && activeScene !== null) {
+  // Keep saved tuning through an unknown poll, but never lend an old
+  // palette to a later music-only hold after the host takes over.
+  $: guestOwnsHold = $guestState.manual_override === true && $guestState.source === 'guest'
+  $: if (activeScene && ($guestState.manual_override === false || $guestState.source === 'host')) clearTuning()
+
+  function clearTuning() {
     activeScene = null
     activeEffectOverlay = null
     kitchenDropped = false
     brightnessLevel = 0
-    sessionStorage.removeItem(TUNE_STATE_KEY)
+    persistTuningState()
   }
 
   function persistTuningState() {
-    if (!browser) return
-    sessionStorage.setItem(TUNE_STATE_KEY, JSON.stringify({
-      activeScene, activeEffectOverlay, kitchenDropped, brightnessLevel,
-    }))
+    try {
+      if (!activeScene) sessionStorage.removeItem(TUNE_STATE_KEY)
+      else sessionStorage.setItem(TUNE_STATE_KEY, JSON.stringify({
+        activeScene, activeEffectOverlay, kitchenDropped, brightnessLevel,
+      }))
+    } catch { /* Session storage is optional. */ }
   }
 
   function loadTuningState() {
-    if (!browser) return
     try {
       const raw = sessionStorage.getItem(TUNE_STATE_KEY)
       if (!raw) return
@@ -170,7 +170,12 @@
       const body = await res.json()
       startSceneCooldown(body.cooldown_seconds ?? 15)
       const sceneLabel = body.scene || name
-      showToast(`Lights set to ${sceneLabel}`)
+      showToast(guestActionMessage(`Lights set to ${sceneLabel}`, body))
+      noteGuestOverride(null)
+      if (body.hold_applied === false) {
+        clearTuning()
+        return
+      }
       // Activating a fresh scene resets all tuning — guest's previous
       // tweaks shouldn't carry over to a different palette.
       activeScene = name
@@ -212,7 +217,7 @@
       }
       const body = await res.json()
       startVibeCooldown(body.cooldown_seconds ?? 15)
-      showToast(`Now playing: ${body.playlist || body.vibe || name}`)
+      showToast(guestActionMessage(`Now playing: ${body.playlist || body.vibe || name}`, body))
     } catch {
       showToast(`Couldn't reach the server`)
     } finally {
@@ -237,13 +242,17 @@
   const togglePlayPause = () => postSonos(isPlaying ? 'pause' : 'play')
   const skipNext = () => postSonos('next')
 
+  function canStepVolume(current, delta) {
+    if (!Number.isInteger(current)) return false
+    return delta > 0
+      ? current < VOL_CEILING && current + delta >= VOL_FLOOR
+      : current > VOL_FLOOR && current + delta <= VOL_CEILING
+  }
+
   async function bumpVolume(delta) {
     const now = Date.now()
-    if (now - lastVolAt < VOL_THROTTLE_MS) return
+    if (volBusy || now - lastVolAt < VOL_THROTTLE_MS || !canStepVolume($guestState.sonos?.volume, delta)) return
     lastVolAt = now
-    const current = $guestState.sonos?.volume ?? 10
-    const next = Math.max(VOL_FLOOR, Math.min(VOL_CEILING, current + delta))
-    if (next === current) return
     volBusy = true
     try {
       const direction = delta > 0 ? 'up' : 'down'
@@ -277,6 +286,13 @@
   let dragLevel = null
   let brightnessDragStartX = 0
   let brightnessDidDrag = false
+
+  $: if (!guestOwnsHold || !activeScene) {
+    brightnessDragging = false
+    brightnessDragPointerId = null
+    brightnessDidDrag = false
+    dragLevel = null
+  }
 
   $: displayBrightnessLevel = dragLevel ?? brightnessLevel
   $: brightnessFillPct = ((displayBrightnessLevel + BRIGHTNESS_LEVEL_CAP) / (BRIGHTNESS_LEVEL_CAP * 2)) * 100
@@ -320,7 +336,7 @@
     brightnessDragging = false
     brightnessDragPointerId = null
     brightnessDidDrag = false
-    if (!wasDrag || target == null || target === brightnessLevel) {
+    if (e.type === 'pointercancel' || !wasDrag || target == null || target === brightnessLevel) {
       dragLevel = null
       return
     }
@@ -364,6 +380,10 @@
         return
       }
       const body = await res.json().catch(() => ({}))
+      if (body.status === 'partial' || body.failed?.length) {
+        showToast('Brightness could not be updated on all lights.')
+        return
+      }
       if (Array.isArray(body.updated) && body.updated.length === 0) {
         showToast(delta > 0 ? 'Already at max' : 'Already at min')
         return
@@ -504,6 +524,7 @@
         showToast(`Couldn't hand back (${res.status})`)
         return
       }
+      noteGuestOverride(false)
       showToast('Returned to host autopilot')
     } catch {
       showToast(`Couldn't reach the server`)
@@ -542,7 +563,7 @@
 </svelte:head>
 
 <main class="guest-page">
-  {#if $guestState.manual_override && $guestState.source === 'guest'}
+  {#if guestOwnsHold}
     <button
       type="button"
       class="handback-btn"
@@ -635,7 +656,7 @@
           type="button"
           class="vol-btn"
           on:click={() => bumpVolume(-VOL_STEP)}
-          disabled={volBusy || ($guestState.sonos?.volume ?? 0) <= VOL_FLOOR}
+          disabled={volBusy || !canStepVolume($guestState.sonos?.volume, -VOL_STEP)}
           aria-label="Volume down"
         >
           <VolumeX size={18} strokeWidth={1.6} />
@@ -645,7 +666,7 @@
           type="button"
           class="vol-btn"
           on:click={() => bumpVolume(VOL_STEP)}
-          disabled={volBusy || ($guestState.sonos?.volume ?? 0) >= VOL_CEILING}
+          disabled={volBusy || !canStepVolume($guestState.sonos?.volume, VOL_STEP)}
           aria-label="Volume up"
         >
           <Volume2 size={18} strokeWidth={1.6} />
@@ -654,7 +675,7 @@
     </div>
   </section>
 
-  {#if activeScene}
+  {#if activeScene && guestOwnsHold}
     <section class="guest-card tuning-card">
       <div class="card-head">
         <Sliders size={20} strokeWidth={1.5} />
@@ -854,15 +875,7 @@
 {/if}
 
 <style>
-  .guest-page {
-    max-width: 760px;
-    margin: 0 auto;
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
-  }
-
-  .guest-header { text-align: left; margin-bottom: 4px; padding: 4px 2px 8px; }
+  .guest-page { max-width: 760px; }
   .guest-header h1 {
     font-family: var(--font-display);
     font-size: clamp(38px, 7vw, 60px);
@@ -871,35 +884,8 @@
     letter-spacing: -0.035em;
     color: var(--guest-ink);
   }
-  .guest-subtitle {
-    font-size: 14px;
-    color: var(--guest-muted);
-    margin: 0;
-  }
 
-  .guest-card {
-    background: var(--guest-surface);
-    border: 1px solid var(--guest-line);
-    border-radius: 20px;
-    padding: clamp(17px, 4vw, 26px);
-    backdrop-filter: blur(12px);
-  }
-
-  .card-head {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 14px;
-    color: var(--guest-ink);
-  }
-  .card-head h2 {
-    font-family: var(--font-display);
-    font-size: 22px;
-    margin: 0;
-    letter-spacing: 0.04em;
-    color: var(--guest-ink);
-    flex: 1;
-  }
+  .guest-card { background: var(--guest-surface); }
 
   .mode-line {
     margin-bottom: 18px;
@@ -1108,12 +1094,6 @@
   .toast-send:disabled {
     opacity: 0.5;
     cursor: not-allowed;
-  }
-
-  .muted {
-    font-size: 14px;
-    color: var(--guest-muted);
-    margin: 0;
   }
 
   .toast {

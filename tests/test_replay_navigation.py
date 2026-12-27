@@ -79,7 +79,15 @@ print(root.trace.to_jsonl(), end="")
 
 @pytest.mark.asyncio
 async def test_isolated_child_result_exports_deterministic_trace(tmp_path, monkeypatch):
-    bundle_dir = _write_bundle(tmp_path)
+    end_ns = 600_000_000_000  # Ten-minute fixture window.
+
+    def boundary_ticks(parts):
+        parts["initial"]["pending_evaluations"]["value"].extend(
+            {"kind": "engine_tick", "received_mono_ns": end_ns + offset}
+            for offset in (-1, 0, 1)
+        )
+
+    bundle_dir = _write_bundle(tmp_path, boundary_ticks)
     monkeypatch.setattr(
         isolated_child,
         "_run_isolation_self_test",
@@ -89,10 +97,12 @@ async def test_isolated_child_result_exports_deterministic_trace(tmp_path, monke
     payload = await isolated_child._run(bundle_dir)
 
     assert payload["status"] == "ok"
+    assert payload["clock"]["monotonic_ns"] == end_ns
     trace_lines = payload["trace_jsonl"].splitlines()
     assert payload["trace_record_count"] == len(trace_lines)
     assert trace_lines
     decoded = [json.loads(line) for line in trace_lines]
+    assert max(record["mono_ns"] for record in decoded) == end_ns - 1
     assert decoded[0]["decision"]["input_kind"] == "initial_checkpoint"
     assert {record["certainty"] for record in decoded} == {"synthetic_contract"}
 

@@ -66,9 +66,10 @@
     void refreshStatus()
   })
 
-  async function preview() {
+  /** @param {'manual' | 'live' | 'request'} kind */
+  function startPreview(kind) {
     loading = true
-    runKind = 'manual'
+    runKind = kind
     error = null
     result = null
     liveContext = null
@@ -78,6 +79,10 @@
     familiarSuggestions = []
     evaluations = {}
     trustUpdates = {}
+  }
+
+  async function preview() {
+    startPreview('manual')
     feedbackMode = activeMode
     feedbackPolicy = policy
     feedbackIntent = intent.trim() || null
@@ -103,17 +108,7 @@
   }
 
   async function previewLive() {
-    loading = true
-    runKind = 'live'
-    error = null
-    result = null
-    liveContext = null
-    liveStatus = null
-    requestResolution = null
-    requestStatus = null
-    familiarSuggestions = []
-    evaluations = {}
-    trustUpdates = {}
+    startPreview('live')
     try {
       const query = new URLSearchParams({ policy, count: '6', tracks_per_artist: '3' })
       const payload = await apiPost(`/api/music/live-context/preview?${query}`, undefined, { timeout: 30000 })
@@ -133,17 +128,7 @@
 
   /** @param {string} requestText */
   async function previewRequest(requestText) {
-    loading = true
-    runKind = 'request'
-    error = null
-    result = null
-    liveContext = null
-    liveStatus = null
-    requestResolution = null
-    requestStatus = null
-    familiarSuggestions = []
-    evaluations = {}
-    trustUpdates = {}
+    startPreview('request')
     try {
       const payload = await apiPost('/api/music/request/preview', {
         request: requestText,
@@ -166,9 +151,10 @@
     }
   }
 
-  function feedbackEventId() {
+  /** @param {'feedback' | 'trust'} kind */
+  function clientEventIdFor(kind) {
     if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
-    return `music-feedback-${Date.now()}-${Math.random().toString(16).slice(2)}`
+    return `music-${kind}-${Date.now()}-${Math.random().toString(16).slice(2)}`
   }
 
   /** @param {any} cluster @param {string} action */
@@ -180,7 +166,7 @@
     if (current?.action === action && current?.state === 'saved') return
     const clientEventId = current?.action === action && current?.clientEventId
       ? current.clientEventId
-      : feedbackEventId()
+      : clientEventIdFor('feedback')
 
     evaluations = { ...evaluations, [artist]: { action, state: 'saving', clientEventId } }
     try {
@@ -201,11 +187,6 @@
     }
   }
 
-  function trustEventId() {
-    if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
-    return `music-trust-${Date.now()}-${Math.random().toString(16).slice(2)}`
-  }
-
   /** @param {any} suggestion */
   function trustKey(suggestion) {
     const candidate = suggestion?.candidate
@@ -223,7 +204,7 @@
     if (current?.action === action && current?.state === 'saved') return
     const clientEventId = current?.action === action && current?.clientEventId
       ? current.clientEventId
-      : trustEventId()
+      : clientEventIdFor('trust')
 
     trustUpdates = { ...trustUpdates, [key]: { action, state: 'saving', clientEventId } }
     try {

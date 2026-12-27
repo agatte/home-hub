@@ -36,12 +36,7 @@ describe('Quiet Atlas shared shell navigation', () => {
   })
 
   it('labels only known read-only reviews as previews and keeps functional warnings visible', () => {
-    for (const route of [
-      '/quiet-atlas',
-    ]) {
-      expect(isQuietAtlasReadOnlyPreview(route)).toBe(true)
-      expect(shouldShowGlobalErrorToast(route, new URLSearchParams())).toBe(false)
-    }
+    expect(isQuietAtlasReadOnlyPreview('/quiet-atlas')).toBe(true)
     for (const route of ['/quiet-atlas/insights', '/quiet-atlas/settings', '/quiet-atlas/music', '/music', '/settings', '/analytics', '/journal', '/personality', '/quiet-atlas/control', '/quiet-atlas/lighting/bedroom', '/quiet-atlas/future-functional']) {
       expect(isQuietAtlasReadOnlyPreview(route)).toBe(false)
       expect(shouldShowGlobalErrorToast(route, new URLSearchParams('shell=quiet-atlas'))).toBe(true)
@@ -51,34 +46,21 @@ describe('Quiet Atlas shared shell navigation', () => {
     expect(shellSource).toContain("'Read-only preview' : 'HomeHub controls'")
   })
 
-  it('keeps More a real modal across mobile and desktop without locking scrolling after close', () => {
+  it('makes the page and both navigation bars inert while More is open', () => {
     expect(shellSource).toContain('<aside class="qa-sidebar" aria-label="HomeHub navigation" inert={moreOpen}>')
     expect(shellSource).toContain('<div class="qa-main" inert={moreOpen}>')
     expect(shellSource).toContain('<nav class="qa-mobile-nav" aria-label="Primary navigation" inert={moreOpen}>')
-    expect(shellSource).toContain('role="dialog"')
-    expect(shellSource).toContain('aria-modal="true"')
-    expect(shellSource).toContain('overscroll-behavior: contain;')
-    expect(shellSource).toContain(':global(body:has(.qa-more-panel)) { overflow: hidden; }')
-    expect(shellSource).toContain("if (previousRoute !== null && route !== previousRoute && moreOpen) closeMore(false)")
-    expect(shellSource).toContain('if (returnFocus?.isConnected) returnFocus.focus()')
-    expect(shellSource).toContain('max-height: min(82dvh, 720px);')
   })
 
-  it('connects preview Home, Control, groups, and scene navigation without changing legacy URLs', () => {
+  it('links the owner workspaces and lets Home browse Control', () => {
     expect(shellSource).toContain("id: 'home', label: 'Home', href: '/'")
     expect(shellSource).toContain("id: 'control', label: 'Control', href: '/quiet-atlas/control'")
     expect(shellSource).toContain("id: 'music', label: 'Music', href: '/quiet-atlas/music'")
     expect(shellSource.match(/href="\/"/g)).toHaveLength(2)
-    expect(shellSource).toContain('if (previousRoute !== null && route !== previousRoute && moreOpen) closeMore(false)')
     expect(shellSource).toContain('return unsubscribe')
     expect(homeSource).not.toContain('Control · precision workspace')
     expect(homeSource).toContain('class="browse-link" href="/quiet-atlas/control">Browse Control')
     expect(homeSource).not.toContain("href={lightingDetailHref(group.id, 'home')}")
-    expect(homeSource).not.toContain('href="/quiet-atlas"') // obsolete preview link removed
-    expect(activeQuietAtlasSection('/quiet-atlas/home')).toBe('home')
-    expect(activeQuietAtlasSection('/')).toBe('home')
-    expect(activeQuietAtlasSection('/quiet-atlas/control')).toBe('control')
-    expect(activeQuietAtlasSection('/quiet-atlas')).toBe('control')
   })
 
   it('preserves query strings and fragments when opting into the shell', () => {

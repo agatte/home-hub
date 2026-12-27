@@ -14,8 +14,6 @@
   /** @type {number} */
   export let cy
   /** @type {number} */
-  export let R_input
-  /** @type {number} */
   export let R_sub
   /** @type {{x: number, y: number}} */
   export let position
@@ -43,7 +41,7 @@
   }
 
   // Position each light bubble within the sector wedge.
-  $: lightPositions = subBubblePositions(index, cx, cy, R_input, R_sub, lights.length)
+  $: lightPositions = subBubblePositions(index, cx, cy, R_sub, lights.length)
 </script>
 
 <g class="wedge light-wedge">

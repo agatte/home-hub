@@ -90,7 +90,6 @@
     feedback = 'Requesting playback…'
     try {
       await playFavorite(title)
-      if ($musicSuggestion === intended) dismissMusicSuggestion()
       feedback = 'Playback requested. Check Now Playing for the reported result.'
     } catch { feedback = 'Playback unconfirmed. Check your speaker before another action.' }
     finally { if ($musicSuggestion === intended) dismissMusicSuggestion(); pending = false }

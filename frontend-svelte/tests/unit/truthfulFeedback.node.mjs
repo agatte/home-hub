@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
+import { initialAutomationState, mergeAutomationUpdate } from '../../src/lib/stores/automation.js'
 import { validBrightnessSuggestion, validModeSuggestion } from '../../src/lib/quietAtlas/suggestionValidation.js'
 
 const source = readFileSync(new URL('../../src/lib/stores/init.js', import.meta.url), 'utf8')
@@ -9,7 +10,7 @@ const source = readFileSync(new URL('../../src/lib/stores/init.js', import.meta.
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b }); return { promise, resolve, reject } }
 const store = value => ({ value, set(v) { this.value = v }, update(f) { this.value = f(this.value) } })
 function setup() {
-  const automation = store({ mode: 'home', manual_override: false }), sonos = store({ volume: 20 })
+  const automation = store({ ...initialAutomationState, mode: 'home', manual_override: false }), sonos = store({ volume: 20 })
   const initial = deferred(), initialSonos = deferred(), posts = [], gets = [], sends = [], pendingReads = []
   const sonosLiveReport = store(null)
   const modeSuggestion = store(null), brightnessSuggestion = store(null)
@@ -21,8 +22,7 @@ function setup() {
   const ctx = { validBrightnessSuggestion, validModeSuggestion, HubSocket, automation, sonos, sonosLiveReport, console: { error: noop, warn: noop },
     apiGet: path => { if (path === '/api/rules/suggestions?status=pending&limit=20') { const d=deferred(); pendingReads.push(d); return d.promise } if (path === '/api/sonos/status') return initialSonos.promise; if (path === '/api/automation/status') { const d = gets.length ? deferred() : initial; gets.push(d); return d.promise } return Promise.resolve({}) },
     apiPost: () => { const d = deferred(); posts.push(d); return d.promise }, apiDelete: noop,
-    automationStateFromStatus: x => ({ mode: x.current_mode, manual_override: x.manual_override }),
-    mergeAutomationUpdate: (prev, data) => ({ ...prev, ...data }),
+    initialAutomationState, mergeAutomationUpdate,
     lightCommandTracker: { reset: noop, disconnect: noop, setCapability: noop, receive: noop },
     deviceStatus: dummy, connected: dummy, ambient: dummy, camera: dummy, pipeline: dummy,
     receiveAmbientContext: noop, resetAmbientContext: noop,
@@ -224,4 +224,52 @@ test('context cycle skips invalidated IDs and restores later eligible pending ro
   assert.equal(h.modeSuggestion.value.suggestion_id,61)
   assert.equal(h.brightnessSuggestion.value.id,62)
   assert.equal(h.posts.length,0)
+})
+
+test('an older dismissal during reconnect only filters the matching pending ID', async () => {
+  const h = setup()
+  h.ws.onConnection(true)
+  live(h)
+  h.ws.onConnection(false)
+  h.ws.onConnection(true)
+  live(h)
+  h.ws.onMessage({ type: 'mode_suggestion_dismissed', data: { id: 70 } })
+  h.ws.onMessage({ type: 'brightness_suggestion_dismissed', data: { id: 69 } })
+  const rows = pendingRows()
+  rows.suggestions.unshift({ ...rows.suggestions[0], id: 70 }, { ...rows.suggestions[1], id: 69 })
+  h.pendingReads[1].resolve(rows)
+  await tick()
+  assert.equal(h.modeSuggestion.value?.suggestion_id, 71)
+  assert.equal(h.brightnessSuggestion.value?.id, 72)
+  assert.equal(h.brightnessSuggestionResolution.value.id, 69)
+  assert.equal(h.posts.length, 0)
+  h.destroy()
+})
+
+test('a newer live offer supersedes a pending read even after its own dismissal', async () => {
+  const h = setup()
+  h.ws.onConnection(true)
+  live(h)
+  h.ws.onMessage({ type: 'mode_suggestion', data: modeEvent(90) })
+  h.ws.onMessage({ type: 'brightness_suggestion', data: brightnessEvent(91) })
+  h.ws.onMessage({ type: 'mode_suggestion_dismissed', data: { id: 90 } })
+  h.ws.onMessage({ type: 'brightness_suggestion_dismissed', data: { id: 91 } })
+  h.pendingReads[0].resolve(pendingRows())
+  await tick()
+  assert.equal(h.modeSuggestion.value, null)
+  assert.equal(h.brightnessSuggestion.value, null)
+  h.destroy()
+})
+
+test('an unscoped dismissal still invalidates a pending read for that kind', async () => {
+  const h = setup()
+  h.ws.onConnection(true)
+  live(h)
+  h.ws.onMessage({ type: 'mode_suggestion_dismissed', data: {} })
+  h.ws.onMessage({ type: 'brightness_suggestion_dismissed', data: {} })
+  h.pendingReads[0].resolve(pendingRows())
+  await tick()
+  assert.equal(h.modeSuggestion.value, null)
+  assert.equal(h.brightnessSuggestion.value, null)
+  h.destroy()
 })

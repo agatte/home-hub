@@ -1,10 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 
+const socket = vi.hoisted(() => ({
+  connection: (connected) => { throw new Error('Socket not initialized') },
+}))
+vi.mock('$lib/ws.js', () => ({
+  HubSocket: class {
+    constructor(message, connection) { socket.connection = connection }
+    connect() { socket.connection(false) }
+    close() {}
+  },
+}))
 vi.mock('$lib/api.js', () => ({ apiGet: vi.fn() }))
 
 import { apiGet } from '$lib/api.js'
-import { dispatchGamedayMessage, fetchGamedayInitial, gameday } from '$lib/stores/gameday.js'
+import { dispatchGamedayMessage, fetchGamedayInitial, initGamedayFeed, gameday } from '$lib/stores/gameday.js'
 
 beforeEach(() => {
   vi.mocked(apiGet).mockReset()
@@ -35,6 +45,68 @@ describe('Game Day viewer sync store', () => {
     await fetchGamedayInitial()
     expect(get(gameday)).toMatchObject({ schedule: [], scheduleLoaded: true, scheduleFailed: false })
   })
+  it('cannot show a previous game on re-entry when the current read fails', async () => {
+    dispatchGamedayMessage('gameday_state', { status: 'final', score_colts: 31, score_opp: 17 })
+    dispatchGamedayMessage('gameday_play', { description: 'Final play' })
+    vi.mocked(apiGet).mockResolvedValueOnce({ enabled: false }).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([])
+    const stop = initGamedayFeed()
+    try {
+      expect(get(gameday).state).toBeNull()
+      socket.connection(true)
+      await vi.waitFor(() => expect(get(gameday).scheduleLoaded).toBe(true))
+      expect(get(gameday)).toMatchObject({ state: null, lastPlay: null, viewerSyncLoaded: true })
+      dispatchGamedayMessage('gameday_state', { status: 'in-progress', clock: '9:00' })
+      expect(get(gameday).state.clock).toBe('9:00')
+    } finally {
+      stop()
+    }
+    expect(get(gameday).state).toBeNull()
+  })
+
+  it('rechecks missed expiry once on reconnect and rejects late reads from prior connections', async () => {
+    const oldRead = Promise.withResolvers()
+    const reconnect = Promise.withResolvers()
+    const getState = vi.mocked(apiGet)
+    getState.mockResolvedValueOnce({ enabled: false }).mockReturnValueOnce(oldRead.promise)
+      .mockResolvedValueOnce({ enabled: false }).mockResolvedValueOnce({ status: 'no-game' }).mockResolvedValueOnce([])
+      .mockReturnValueOnce(reconnect.promise).mockResolvedValueOnce({ status: 'final' }).mockResolvedValueOnce([])
+    const stop = initGamedayFeed()
+    try {
+      socket.connection(true)
+      await vi.waitFor(() => expect(getState).toHaveBeenCalledTimes(2))
+      dispatchGamedayMessage('gameday_state', { status: 'final', score_colts: 31 })
+      socket.connection(false)
+      socket.connection(false)
+      expect(get(gameday).state).toBeNull()
+      socket.connection(true)
+      await vi.waitFor(() => expect(get(gameday).scheduleLoaded).toBe(true))
+      oldRead.resolve({ status: 'final', score_colts: 31 })
+      await Promise.resolve()
+      expect(getState).toHaveBeenCalledTimes(5)
+      expect(get(gameday).state).toBeNull()
+
+      socket.connection(false)
+      socket.connection(true)
+      dispatchGamedayMessage('gameday_state', { status: 'in-progress', clock: '7:01' })
+      reconnect.resolve({ enabled: false })
+      await vi.waitFor(() => expect(get(gameday).scheduleLoaded).toBe(true))
+      expect(get(gameday).state.clock).toBe('7:01')
+    } finally {
+      stop()
+    }
+    socket.connection(false)
+    socket.connection(true)
+    expect(getState).toHaveBeenCalledTimes(8)
+  })
+
+  it('expires a canonical game without interrupting delayed viewing', () => {
+    dispatchGamedayMessage('gameday_state', { status: 'final' })
+    dispatchGamedayMessage('gameday_viewer_sync', { enabled: true, presentation_active: true })
+    dispatchGamedayMessage('gameday_viewer_state', { status: 'in-progress', clock: '2:04' })
+    dispatchGamedayMessage('gameday_state', { status: 'no-game' })
+    expect(get(gameday)).toMatchObject({ state: null, viewerState: { clock: '2:04' }, viewerSyncLoaded: true })
+  })
+
   it('keeps canonical and viewer-aligned state separate', () => {
     dispatchGamedayMessage('gameday_state', { status: 'in-progress', clock: '8:00' })
     dispatchGamedayMessage('gameday_viewer_state', { status: 'in-progress', clock: '8:30' })

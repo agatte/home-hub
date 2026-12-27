@@ -10,11 +10,6 @@
   /** @type {{ light_id: string, name: string, on: boolean, bri: number, hue: number, sat: number, ct?: number, colormode?: string, reachable: boolean }} */
   export let light
 
-  // Legacy callers still pass this compatibility prop; guarded receipts
-  // always render server-reported state, regardless of its value.
-  export let optimisticStore = false
-  void optimisticStore
-
   $: commandIds = [light.light_id, ...linkedIds]
   $: commandPending = commandIds.some(id => $lightCommandResults[id]?.status === 'pending')
   $: controlUnavailable = $deviceStatus.light_command_results !== true
@@ -63,58 +58,6 @@
   let presetTab = 'color' // 'color' | 'temp'
   let showPresets = false
 
-  // Leading + trailing throttle: cap mid-drag updates to one per THROTTLE_MS.
-  // Flush on drag end so the final value always lands even if it arrived
-  // mid-throttle-window. Mid-drag commands ride a short transitiontime
-  // (~100ms) so the bridge follows the slider tightly without a long fade —
-  // without that, each new command interrupts the previous 0.4s transition
-  // mid-flight and the bulb visibly bounces between targets. The flush call
-  // deliberately omits transitiontime so the final landing gets phue2's
-  // default 0.4s smooth fade.
-  const THROTTLE_MS = 250
-  const MID_DRAG_TRANSITION = 1  // 100ms — snappy mid-drag follow
-  /** @type {ReturnType<typeof setTimeout> | null} */
-  let throttleTimer = null
-  /** @type {Record<string, unknown> | null} */
-  let pendingState = null
-  let lastSentAt = 0
-
-  /** @param {Record<string, unknown>} state */
-  function throttledUpdate(state) {
-    const now = Date.now()
-    const elapsed = now - lastSentAt
-    const payload = { ...state, transitiontime: MID_DRAG_TRANSITION }
-    if (elapsed >= THROTTLE_MS) {
-      lastSentAt = now
-      pendingState = null
-      if (throttleTimer) { clearTimeout(throttleTimer); throttleTimer = null }
-      fanout(light.light_id, payload)
-    } else {
-      pendingState = payload
-      if (!throttleTimer) {
-        throttleTimer = setTimeout(() => {
-          throttleTimer = null
-          if (pendingState) {
-            lastSentAt = Date.now()
-            const s = pendingState
-            pendingState = null
-            fanout(light.light_id, s)
-          }
-        }, THROTTLE_MS - elapsed)
-      }
-    }
-  }
-
-  /** Flush any pending update on drag end so the bulb lands on the
-   *  finger-up value. No transitiontime here — phue2's 0.4s default
-   *  gives a smooth landing. */
-  function flushBrightness(bri) {
-    if (throttleTimer) { clearTimeout(throttleTimer); throttleTimer = null }
-    pendingState = null
-    lastSentAt = Date.now()
-    fanout(light.light_id, light.on ? { bri } : { on: true, bri })
-  }
-
   function togglePower() { fanout(light.light_id, { on: !light.on }) }
   function setColor(hue, sat) {
     fanout(light.light_id, { hue, sat })
@@ -129,7 +72,7 @@
   //
   // The card body IS the slider. pointerdown captures the pointer, every
   // move past a 4px threshold maps clientX onto bri (1..254), and release
-  // flushes the final value. Power pill + color swatch stop propagation so
+  // sends the final value. Power pill + color swatch stop propagation so
   // they never seed a drag. While dragging, `displayBri` overrides
   // `light.bri` so the fill follows the finger before the WS echo lands.
 
@@ -195,7 +138,6 @@
     pendingBri = bri
     optimisticBri = bri
     // Preview only; pointer release sends the guarded request.
-
   }
 
   /** @param {PointerEvent} e */
@@ -210,7 +152,7 @@
     didDrag = false
     pendingBri = null
     if (wasDrag && finalBri != null) {
-      flushBrightness(finalBri)
+      setBri(finalBri)
     }
     // Clear optimistic after a tick so the store update has time to land.
     setTimeout(() => { optimisticBri = null }, 50)
@@ -222,10 +164,6 @@
     try { cardEl?.releasePointerCapture(e.pointerId) } catch { /* ignore */ }
     // A cancelled pointer gesture is never a finger-up commit. The new Home
     // previews until release, so cancellation must not issue any light write.
-    // Legacy Classic may already have sent intermediate drag writes; don't
-    // invent a compensating write or accidentally flush a queued one here.
-    if (throttleTimer) { clearTimeout(throttleTimer); throttleTimer = null }
-    pendingState = null
     dragging = false
     activePointerId = null
     didDrag = false
@@ -251,11 +189,7 @@
 
   /** @param {number} bri */
   function setBri(bri) {
-    if (!light.on) {
-      fanout(light.light_id, { on: true, bri })
-    } else {
-      fanout(light.light_id, { bri })
-    }
+    fanout(light.light_id, light.on ? { bri } : { on: true, bri })
   }
 
   // ---- Derived display values ------------------------------------------

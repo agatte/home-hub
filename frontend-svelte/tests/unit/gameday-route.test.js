@@ -24,16 +24,14 @@ beforeEach(() => {
   gameday.set({ ...EMPTY_STATE })
 })
 
-describe('Game Day route promotion', () => {
-  it('renders the accepted stadium/fascia view on the canonical route', () => {
-    render(GameDayPage)
-    expect(screen.getByRole('img', { name: 'Futuristic Indianapolis Colts stadium scoreboard' }))
-      .toHaveAttribute('src', '/gameday/futuristic-colts-clean-fascia.webp')
-    expect(screen.getByRole('main', { name: 'Game Day stadium view' })).toBeInTheDocument()
-  })
+const routes = [
+  { path: '/gameday', Page: GameDayPage },
+  { path: '/gameday/prototype', Page: GameDayPrototypePage },
+]
 
-  it('keeps the old prototype URL as an alias to the same stadium view', () => {
-    render(GameDayPrototypePage)
+describe('Game Day route promotion', () => {
+  it.each(routes)('renders the stadium and fascia on $path', ({ Page }) => {
+    render(Page)
     expect(screen.getByRole('img', { name: 'Futuristic Indianapolis Colts stadium scoreboard' }))
       .toHaveAttribute('src', '/gameday/futuristic-colts-clean-fascia.webp')
     expect(screen.getByRole('main', { name: 'Game Day stadium view' })).toBeInTheDocument()
@@ -48,12 +46,12 @@ describe('Game Day presentation and navigation polish', () => {
       ['Insights', '/quiet-atlas/insights'], ['Settings', '/quiet-atlas/settings'], ['Game Day', '/gameday'],
     ]) expect(screen.getByRole('link', { name })).toHaveAttribute('href', href)
     expect(screen.getByRole('link', { name: 'Game Day' })).toHaveAttribute('aria-current', 'page')
-    expect(layout).toContain('{#if isGamedayRoute}\n    <GameDayNavigation />')
+    expect(layout.replaceAll('\r\n', '\n')).toContain('{#if isGamedayRoute}\n    <GameDayNavigation />')
     expect(layout).toContain('<NowPlayingChip />')
     expect(layout).toContain('<VitalStrip />')
   })
 
-  it.each([GameDayPage, GameDayPrototypePage])('does not expose canonical future scores while viewer sync is pending (%s)', (Page) => {
+  it.each(routes)('does not expose future scores while viewer sync is pending on $path', ({ Page }) => {
     gameday.set({
       ...EMPTY_STATE,
       state: { status: 'in-progress', opponent: 'Ravens', score_colts: 31, score_opp: 17, clock: '1:11', quarter: 4 },

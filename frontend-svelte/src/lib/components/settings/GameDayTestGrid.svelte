@@ -36,10 +36,8 @@
     firing = event
     lastError = null
     try {
-      const path = event === 'pregame'
-        ? '/api/gameday/test/pregame'
-        : `/api/gameday/test/${event}`
-      const body = event === 'pregame' ? { matchup: 'TEST vs IND', kickoff_in_seconds: 60 } : {}
+      const path = `/api/gameday/test/${event}`
+      const body = event === 'pregame' ? { opponent: 'Test opponent' } : {}
       const resp = /** @type {any} */ (await apiPost(path, body))
       lastFired = {
         ...lastFired,
@@ -65,15 +63,17 @@
 </script>
 
 <div class="gameday-grid">
-  {#if !gamedayActive}
-    <div class="mode-warning">
-      <span class="mode-warning-icon">⚠</span>
-      <div class="mode-warning-text">
-        Current mode is <strong>{currentMode || 'unknown'}</strong> — test fires log to the journal but the
-        celebration orchestrator only runs full lighting + TTS sequences in <strong>gameday</strong> mode.
-      </div>
+  <div class="mode-warning">
+    <span class="mode-warning-icon">⚠</span>
+    <div class="mode-warning-text">
+      Pregame can switch the apartment to <strong>pregameday</strong> for 30 seconds,
+      change the lights and play announcements or music.
+      {#if !gamedayActive}
+        Current mode is <strong>{currentMode || 'unknown'}</strong>.
+        Full celebration sequences require <strong>gameday</strong> mode.
+      {/if}
     </div>
-  {/if}
+  </div>
 
   <div class="grid">
     {#each EVENTS as ev (ev.event)}

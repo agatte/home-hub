@@ -69,20 +69,14 @@ QUIET_SECONDS = 60  # 1 minute of quiet → report idle
 POLL_INTERVAL = 1  # Read mic every second
 DEFAULT_THRESHOLD = 800  # RMS threshold (calibrated per environment)
 
-# YAMNet buffer size (0.975s at 16kHz)
+# Sixteen consecutive reads take 1.024s. Keep the newest 0.975s as PCM.
 YAMNET_SAMPLES = 15600
+WINDOW_READS = (YAMNET_SAMPLES + CHUNK_SIZE - 1) // CHUNK_SIZE
+MAX_CAPTURE_SECONDS = 5
 
 # Shadow logging throttle — log on class change or every N seconds
 SHADOW_LOG_INTERVAL = 30
 CLASSIFIER_RETRY_SECONDS = 60.0
-
-# HEARTBEAT_INTERVAL retired 2026-05-16. Was the cadence for re-posting
-# `mode=idle, source=ambient` to /activity to keep the audio_ml fusion
-# lane "fresh." That contract was wrong — the activity POST publishes to
-# the mode-priority guard, where `idle (p=1)` was displacing rescue-set
-# overrides (`relax`, p=0) every minute (see git log around this date).
-# The audio_ml fusion lane is fed via /api/learning/audio-decision, not
-# /activity, so removing this path has no fusion-freshness side effect.
 
 
 def _build_audio_factors(
@@ -145,11 +139,10 @@ class AmbientMonitor:
     """
     Monitors ambient audio levels from the Blue Yeti microphone.
 
-    Only measures RMS (root mean square) volume — no audio is recorded,
-    stored, or transmitted. Data stays in memory for <5 seconds.
-
-    When classifier_enabled=True, also runs YAMNet audio scene classification
-    on the same audio stream.
+    The optional classifier uses only a contiguous, in-memory PCM window.
+    Reject captures aged five seconds or more, and release samples before
+    network waits. A stalled native read or inference cannot be interrupted
+    by this deadline. Only derived measurements and labels leave the monitor.
     """
 
     def __init__(
@@ -182,15 +175,14 @@ class AmbientMonitor:
         self._scene_state = None
         self._audio_buffer = array("h")  # Native signed 16-bit microphone samples
         self._classifier_retry_after = 0.0
-        self._audio_sample_sequence = 0
-        self._classified_sample_sequence = 0
+        self._window_started: float | None = None
 
         if classifier_enabled:
             self._reconcile_classifier_gate(force=True)
 
     @property
     def threshold(self) -> int:
-        """Current noise threshold for social detection."""
+        """Current noise threshold for quiet detection."""
         return self._threshold
 
     @threshold.setter
@@ -234,14 +226,17 @@ class AmbientMonitor:
             self._classifier_gate.set_actual(False, "load_failed")
         return False
 
+    def _discard_pcm(self) -> None:
+        self._audio_buffer = array("h")
+        self._window_started = None
+
     def _disable_classifier(self, detail: str = "disabled_by_authority") -> None:
         """Release YAMNet once without disturbing the microphone/RMS lane."""
         had_classifier = self._classifier is not None or self._scene_state is not None
         # Dropping the classifier and scene also drops their historical state.
         self._classifier = None
         self._scene_state = None
-        self._audio_buffer = array("h")
-        self._audio_sample_sequence = self._classified_sample_sequence = 0
+        self._discard_pcm()
         self._classifier_retry_after = 0.0
         if had_classifier:
             logger.info("YAMNet classifier disabled (%s)", detail)
@@ -315,28 +310,50 @@ class AmbientMonitor:
             self._audio_failed(exc)
             return False
 
-    def _read_rms(self) -> Optional[tuple[float, bytes]]:
-        """
-        Read a chunk of audio and compute the RMS level.
-
-        Returns:
-            Tuple of (RMS value, raw audio bytes), or None if the read failed.
-        """
+    def _read_rms(self, *, capture_window: bool = False) -> Optional[float]:
+        """Read one RMS chunk per poll, optionally keeping a contiguous YAMNet window."""
+        self._discard_pcm()
         if self._stream is None:
             if time.monotonic() < self._audio_retry_after or not self._init_audio():
                 return None
 
+        now = time.monotonic()
+        if self._last_audio_monotonic is not None and now - self._last_audio_monotonic >= MAX_CAPTURE_SECONDS:
+            self._reset_observations()
         try:
-            data = self._stream.read(CHUNK_SIZE, exception_on_overflow=False)
-            if len(data) != CHUNK_SIZE * FORMAT_WIDTH:
-                raise ValueError("incomplete microphone sample")
+            if capture_window:
+                # HTTP, calibration or a suspended process may leave old frames
+                # queued. Drain only the reported backlog, never chase new input.
+                queued = self._stream.get_read_available()
+                if not 0 <= queued <= SAMPLE_RATE * MAX_CAPTURE_SECONDS:
+                    raise ValueError("stale microphone backlog")
+                if queued and len(self._stream.read(queued, exception_on_overflow=False)) != queued * FORMAT_WIDTH:
+                    raise ValueError("incomplete microphone drain")
+                # Fresh frames can begin arriving while a slow drain is blocked.
+                self._window_started = now
+
+            for _ in range(WINDOW_READS if capture_window else 1):
+                data = self._stream.read(CHUNK_SIZE, exception_on_overflow=capture_window)
+                if len(data) != CHUNK_SIZE * FORMAT_WIDTH:
+                    raise ValueError("incomplete microphone sample")
+                if capture_window:
+                    if time.monotonic() - self._window_started >= MAX_CAPTURE_SECONDS:
+                        self._reset_observations()
+                        return None
+                    if self._classifier_gate is not None and not self._classifier_gate.desired_enabled():
+                        self._disable_classifier()
+                        break
+                    self._audio_buffer.frombytes(data)
+                    del self._audio_buffer[:-YAMNET_SAMPLES]
+
+            # Preserve the original threshold calibration and averaging cadence.
             samples = np.frombuffer(data, dtype=np.int16).astype(np.float64)
             rms = float(np.sqrt(np.mean(samples ** 2)))
             self._last_audio_success = time.time()
             self._last_audio_monotonic = time.monotonic()
             self._audio_retry_delay = 1.0
             self._publish_audio_health("healthy")
-            return rms, data
+            return rms
         except Exception as exc:
             self._audio_failed(exc)
             return None
@@ -359,8 +376,7 @@ class AmbientMonitor:
         self._quiet_start = None
         self._was_quiet = False
         self._last_avg_rms = None
-        self._audio_buffer = array("h")
-        self._audio_sample_sequence = self._classified_sample_sequence = 0
+        self._discard_pcm()
         self._last_audio_monotonic = None
         if self._classifier is not None:
             self._classifier.reset_history()
@@ -372,27 +388,14 @@ class AmbientMonitor:
         Read audio level and return a "quiet" edge when the room stays
         below threshold for ``QUIET_SECONDS``.
 
-        Social detection is delegated to the YAMNet classifier via
-        ``classify_scene()``. RMS alone can't distinguish social chatter
-        from ambient background noise and previously caused false-social
-        latching.
-
         Returns:
             "quiet" if sustained low-noise detected (edge-triggered once
             per quiet session), None otherwise.
         """
         self._reconcile_classifier_gate()
-        read_result = self._read_rms()
-        if read_result is None:
+        rms = self._read_rms(capture_window=self._classifier is not None)
+        if rms is None:
             return None
-
-        rms, raw_bytes = read_result
-
-        # Feed raw audio into YAMNet buffer
-        if self._classifier is not None:
-            self._audio_buffer.frombytes(raw_bytes)
-            del self._audio_buffer[:-YAMNET_SAMPLES]
-            self._audio_sample_sequence += 1
 
         self._rms_history.append(rms)
 
@@ -403,7 +406,7 @@ class AmbientMonitor:
 
         if avg_rms > self._threshold:
             # Above threshold — reset the quiet timer, but don't report
-            # anything.
+            # anything. Social requires a manual selection.
             self._quiet_start = None
             self._was_quiet = False
             return None
@@ -428,28 +431,31 @@ class AmbientMonitor:
             if the buffer isn't full or classification failed.
         """
         self._reconcile_classifier_gate()
-        if (self._stream_state != "healthy"
-            or self._last_audio_monotonic is None
-            or time.monotonic() - self._last_audio_monotonic > 5.0):
+        started = self._window_started
+        if started is None or self._classifier is None or self._scene_state is None:
+            return None
+        if (
+            self._stream_state != "healthy" or len(self._audio_buffer) != YAMNET_SAMPLES
+            or time.monotonic() - started >= MAX_CAPTURE_SECONDS
+        ):
             self._reset_observations()
             return None
-        if self._classifier is None or self._scene_state is None:
-            return None
 
-        if len(self._audio_buffer) < YAMNET_SAMPLES:
-            return None
-
-        if self._audio_sample_sequence == self._classified_sample_sequence:
-            return None
-
-        # Give the classifier its own normalized waveform, independent of later reads.
+        # Consume the generation before inference, including failed calls.
         audio = np.frombuffer(self._audio_buffer, dtype=np.int16).astype(np.float32)
+        self._discard_pcm()
         audio /= 32768.0
-
-        # Consume this sample generation even when inference fails. Keep the
-        # rolling window for the next successful capture, not another warmup.
-        self._classified_sample_sequence = self._audio_sample_sequence
         result = self._classifier.classify(audio)
+        if getattr(self._classifier, "is_loaded", True) is False:
+            self._disable_classifier("load_failed")
+            self._classifier_retry_after = time.monotonic() + CLASSIFIER_RETRY_SECONDS
+            return None
+        self._reconcile_classifier_gate()
+        if self._classifier is None:
+            return None
+        if time.monotonic() - started >= MAX_CAPTURE_SECONDS:
+            self._reset_observations()
+            return None
         if result is None:
             return None
 
@@ -486,7 +492,7 @@ class AmbientMonitor:
         for _ in range(duration):
             read_result = self._read_rms()
             if read_result is not None:
-                readings.append(read_result[0])
+                readings.append(read_result)
             time.sleep(1)
 
         if readings:
@@ -505,6 +511,7 @@ class AmbientMonitor:
         """Clean up audio resources."""
         stream, audio = self._stream, self._audio
         self._stream = self._audio = None
+        self._reset_observations()
         if stream is not None:
             try:
                 stream.stop_stream()
@@ -519,7 +526,6 @@ class AmbientMonitor:
                 audio.terminate()
             except Exception:
                 pass
-        self._reset_observations()
         self._publish_audio_health("unavailable")
 
 
@@ -556,6 +562,35 @@ class _ReportLog:
             self.summary_at = now + 60
 
 
+def _activity_outcome(response: httpx.Response, requested: str) -> dict:
+    """Distinguish mode admission from HTTP delivery and fusion observation."""
+    outcome = {"activity_outcome": "unknown_receipt"}
+    try:
+        receipt = response.json()
+    except ValueError:
+        return outcome
+    if (
+        not isinstance(receipt, dict) or receipt.get("status") != "ok"
+        or receipt.get("source") != "audio_ml" or receipt.get("reported_mode") != requested
+    ):
+        return outcome
+    for field in ("fusion_submitted", "included_in_fusion", "fusion_eligible_at_submission"):
+        if isinstance(receipt.get(field), bool):
+            outcome[field] = receipt[field]
+    disposition = receipt.get("semantic_disposition")
+    if disposition in ("abstaining", "rejected"):
+        outcome["activity_outcome"] = disposition
+    elif disposition == "accepted" and receipt.get("reason") not in (None, "legacy_engine"):
+        accepted = (
+            receipt.get("reason") == "accepted"
+            and receipt.get("accepted_mode") == requested
+            and receipt.get("semantic_mode") == requested
+            and receipt.get("authoritative_mode") == requested
+        )
+        outcome["activity_outcome"] = "accepted" if accepted else "not_applied"
+    return outcome
+
+
 def run_monitor(
     server_url: str,
     classifier_enabled: bool = False,
@@ -565,7 +600,7 @@ def run_monitor(
     heartbeat: Optional[Callable[[], None]] = None,
 ) -> None:
     """
-    Main loop — monitor ambient noise, report classifier decisions to server.
+    Monitor ambient noise and report classifier evidence to the server.
 
     Args:
         server_url: Base URL of the Home Hub backend.
@@ -617,24 +652,12 @@ def run_monitor(
         while not _stop.is_set():
             if heartbeat is not None:
                 heartbeat()
-            monitor._reconcile_classifier_gate()
-            # ── RMS-based detection (always runs) ──────────────
-            # Historical: RMS quiet edges (and a heartbeat fallback) used to
-            # POST `mode=idle, source=ambient` to /api/automation/activity to
-            # keep the audio_ml fusion lane fresh. That contract was wrong:
-            # mode reports go through report_activity → priority guard, where
-            # ambient `idle` (p=1) silently displaced rescue-set overrides
-            # (`relax`, p=0) — observed bug night of 2026-05-15 (47-minute
-            # rescue→idle churn). The audio_ml fusion lane is already fed
-            # separately via /api/learning/audio-decision (ml_endpoint
-            # below), so dropping the activity POST has no side effect on
-            # fusion freshness. Per the 2026-05-09 abandonment of the
-            # social-gate path, this service is now classifier-only:
-            # observe + log + optionally POST YAMNet decisions for ML lane
-            # consumption, but no longer publishes mode opinions to the
-            # engine's priority system.
+            # RMS quiet edges are telemetry only. Active YAMNet mode signals
+            # use /activity, where the engine can observe them before arbitration.
             stage("audio")
+            started = time.monotonic()
             rms_result = monitor.check()
+            remaining = max(0.0, POLL_INTERVAL - (time.monotonic() - started))
 
             # ── YAMNet classification ──────────────────────────
             if classifier_enabled:
@@ -655,7 +678,7 @@ def run_monitor(
                     if rms_result == "quiet":
                         rms_would_say = "idle"
 
-                    # In active mode, use ML result for mode changes
+                    outcome = {"activity_outcome": "shadow" if shadow_mode else "no_signal"}
                     if not shadow_mode and ml_mode is not None:
                         try:
                             stage("http")
@@ -671,8 +694,10 @@ def run_monitor(
                             resp.raise_for_status()
                         except httpx.HTTPError:
                             activity_log.record(False)
+                            outcome = {"activity_outcome": "delivery_failed"}
                         else:
                             activity_log.record(True)
+                            outcome = _activity_outcome(resp, ml_mode)
 
                     # Log ML decision — throttled in shadow mode
                     # (log on class change, mode signal, or every 30s)
@@ -701,8 +726,9 @@ def run_monitor(
                                 json={
                                     "predicted_mode": ml_mode or ml_result["top_class"],
                                     "confidence": ml_result["confidence"],
-                                    "applied": not shadow_mode and ml_mode is not None,
+                                    "applied": outcome["activity_outcome"] == "accepted",
                                     "factors": {
+                                        **outcome,
                                         "top_class": ml_result["top_class"],
                                         "all_scores": ml_result["all_scores"],
                                         "raw_yamnet_top5": ml_result["raw_yamnet_top5"],
@@ -724,7 +750,7 @@ def run_monitor(
                         else:
                             decision_log.record(True)
 
-            _stop.wait(POLL_INTERVAL)
+            _stop.wait(remaining)
 
     except KeyboardInterrupt:
         logger.info("Ambient monitor stopped")

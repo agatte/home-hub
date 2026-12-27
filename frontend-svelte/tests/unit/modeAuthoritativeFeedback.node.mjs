@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createContext, runInContext } from 'node:vm'
+import { initialAutomationState, mergeAutomationUpdate } from '../../src/lib/stores/automation.js'
 
 const source = readFileSync(new URL('../../src/lib/stores/init.js', import.meta.url), 'utf8')
 const extract = (startMarker, endMarker) => {
@@ -10,7 +11,7 @@ const extract = (startMarker, endMarker) => {
   assert.ok(start >= 0 && end > start, 'source function is present')
   return source.slice(start, end).replace(/^export /, '')
 }
-const modeCode = extract('export async function setManualMode(', '/** @param {string} title */')
+const modeCode = source.replace(/^import .*$/gm, '').replace(/export /g, '')
 const sonosCode = extract('export function sonosCommand(', '/** @param {string} sceneId */')
 
 function modeHarness({ post, get } = {}) {
@@ -19,12 +20,15 @@ function modeHarness({ post, get } = {}) {
   const ctx = {
     apiPost: async (...args) => { calls.push(args); return post ? post(...args) : { status: 'ok' } },
     apiGet: get || (async () => ({ current_mode: 'gaming', manual_override: true })),
-    automationStateFromStatus: x => x,
-    automation: { set(x) { updates.push(x) }, update() { throw Error('mode must not be optimistic') } },
+    initialAutomationState, mergeAutomationUpdate,
+    automation: {
+      set(x) { updates.push(x) },
+      update(fn) { updates.push(fn(updates.at(-1) ?? initialAutomationState)) },
+    },
     console: { error() {} },
   }
   createContext(ctx)
-  runInContext('let modeRequestPending = false; let modeUpdateEpoch = 0;\n' + modeCode + '\nthis.issueMode = setManualMode', ctx)
+  runInContext(modeCode + '\nthis.issueMode = setManualMode', ctx)
   return { ctx, updates, calls, issueMode: ctx.issueMode }
 }
 
@@ -46,7 +50,10 @@ test('successful Mode request displays only an authoritative REST snapshot', asy
   assert.equal(h.updates.length, 0)
   resolvePost({ status: 'ok' })
   assert.equal(await pending, 'acknowledged')
-  assert.deepEqual(JSON.parse(JSON.stringify(h.updates)), [{ current_mode: 'working', manual_override: true }])
+  assert.equal(h.updates.length, 1)
+  assert.equal(h.updates[0].mode, 'working')
+  assert.equal(h.updates[0].manual_override, true)
+  assert.equal(h.updates[0].override_user_owned, null)
 })
 
 test('late REST status cannot overwrite a newer WebSocket mode update', async () => {
@@ -56,10 +63,12 @@ test('late REST status cannot overwrite a newer WebSocket mode update', async ()
   const h = modeHarness({ get: async () => { markGetStarted(); return pendingGet } })
   const action = h.issueMode('gaming')
   await getStarted
-  runInContext('modeUpdateEpoch += 1', h.ctx)
-  resolveGet({ current_mode: 'gaming', manual_override: true })
+  runInContext("receiveAutomation({ mode: 'watching', manual_override: false })", h.ctx)
+  resolveGet({ current_mode: 'gaming', manual_override: true, dnd_enabled: true })
   assert.equal(await action, 'acknowledged')
-  assert.equal(h.updates.length, 0)
+  assert.deepEqual(h.updates.map(state => state.mode), ['watching', 'watching'])
+  assert.equal(h.updates.at(-1).manual_override, false)
+  assert.equal(h.updates.at(-1).dnd.enabled, true)
 })
 
 test('overlapping Mode clicks never dispatch a second authority change', async () => {

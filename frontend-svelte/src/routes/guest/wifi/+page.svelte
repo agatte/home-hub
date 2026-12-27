@@ -18,17 +18,7 @@
 </main>
 
 <style>
-  .guest-page {
-    max-width: 680px;
-    margin: 0 auto;
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
-  }
-
-  .guest-header {
-    text-align: left; margin-bottom: 4px; padding: 4px 2px 8px;
-  }
+  .guest-page { max-width: 680px; }
 
   .guest-header h1 {
     font-family: var(--font-display);
@@ -39,19 +29,7 @@
     color: var(--guest-ink);
   }
 
-  .guest-subtitle {
-    font-size: 14px;
-    color: var(--guest-muted);
-    margin: 0;
-  }
-
-  .guest-card {
-    background: var(--guest-surface);
-    border: 1px solid var(--guest-line);
-    border-radius: 20px;
-    padding: clamp(17px, 4vw, 26px);
-    backdrop-filter: blur(12px);
-  }
+  .guest-card { background: var(--guest-surface); }
 
   @media (max-width: 480px) {
     .guest-header h1 {

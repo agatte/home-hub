@@ -176,85 +176,16 @@ def _device_role() -> str:
 # ---------------------------------------------------------------------------
 
 
-def _is_detector_process(proc: psutil.Process) -> bool:
-    """Check if a process is an activity_detector instance."""
-    try:
-        cmdline = " ".join(proc.cmdline()).lower()
-        return "activity_detector" in cmdline
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
-        return False
-
-
-def _kill_process_tree(pid: int) -> None:
-    """Kill a process and all its children."""
-    try:
-        parent = psutil.Process(pid)
-        children = parent.children(recursive=True)
-        for child in children:
-            logger.info(f"Killing child process {child.pid} ({child.name()})")
-            child.kill()
-        parent.kill()
-        logger.info(f"Killed process {pid}")
-        # Wait for processes to actually terminate
-        gone, alive = psutil.wait_procs([parent, *children], timeout=5)
-        for p in alive:
-            logger.warning(f"Process {p.pid} did not terminate, forcing")
-            p.kill()
-    except psutil.NoSuchProcess:
-        pass
-    except Exception as e:
-        logger.error(f"Error killing process tree {pid}: {e}")
-
-
 def acquire_pid_lock() -> None:
-    """Ensure only one detector instance runs. Kill any existing instance."""
-    if PID_FILE.exists():
-        try:
-            old_pid = int(PID_FILE.read_text().strip())
-            old_proc = psutil.Process(old_pid)
-            if _is_detector_process(old_proc):
-                logger.info(
-                    f"Found existing detector (PID {old_pid}) — killing it"
-                )
-                _kill_process_tree(old_pid)
-                time.sleep(1)
-            else:
-                logger.info(
-                    f"PID file points to {old_pid} ({old_proc.name()}) "
-                    f"— not a detector, ignoring"
-                )
-        except (psutil.NoSuchProcess, ValueError):
-            logger.info("Stale PID file found — removing")
-        except Exception as e:
-            logger.warning(f"Error checking existing PID: {e}")
-
-    # Also scan for any orphaned detector processes not tracked by PID file
-    my_pid = os.getpid()
-    # Build set of PIDs in our own process ancestry (don't kill our parents)
-    my_ancestors: set[int] = {my_pid}
+    """Claim the standalone lock without taking over another process."""
     try:
-        p = psutil.Process(my_pid)
-        while p.ppid() and p.ppid() != p.pid:
-            my_ancestors.add(p.ppid())
-            p = psutil.Process(p.ppid())
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
-        pass
-
-    for proc in psutil.process_iter(["pid", "name"]):
-        pid = proc.info["pid"]
-        if pid in my_ancestors:
-            continue
-        try:
-            if _is_detector_process(proc):
-                logger.info(
-                    f"Found orphaned detector (PID {pid}) — killing"
-                )
-                _kill_process_tree(pid)
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-
-    PID_FILE.write_text(str(os.getpid()))
-    logger.info(f"PID lock acquired (PID {os.getpid()}, file: {PID_FILE})")
+        with PID_FILE.open("x", encoding="ascii") as lock:
+            lock.write(str(os.getpid()))
+    except FileExistsError:
+        raise SystemExit(
+            f"Detector lock already exists at {PID_FILE}. "
+            "Check the existing owner before starting a standalone detector."
+        ) from None
 
 
 def release_pid_lock() -> None:
