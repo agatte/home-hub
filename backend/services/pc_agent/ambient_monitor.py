@@ -33,6 +33,7 @@ import gc
 import logging
 import threading
 import time
+from array import array
 from collections import deque
 from datetime import datetime
 from typing import Callable, Optional
@@ -179,7 +180,7 @@ class AmbientMonitor:
         self._classifier_gate = classifier_gate
         self._classifier = None
         self._scene_state = None
-        self._audio_buffer: deque = deque(maxlen=YAMNET_SAMPLES)
+        self._audio_buffer = array("h")  # Native signed 16-bit microphone samples
         self._classifier_retry_after = 0.0
         self._audio_sample_sequence = 0
         self._classified_sample_sequence = 0
@@ -239,7 +240,7 @@ class AmbientMonitor:
         # Dropping the classifier and scene also drops their historical state.
         self._classifier = None
         self._scene_state = None
-        self._audio_buffer.clear()
+        self._audio_buffer = array("h")
         self._audio_sample_sequence = self._classified_sample_sequence = 0
         self._classifier_retry_after = 0.0
         if had_classifier:
@@ -358,7 +359,7 @@ class AmbientMonitor:
         self._quiet_start = None
         self._was_quiet = False
         self._last_avg_rms = None
-        self._audio_buffer.clear()
+        self._audio_buffer = array("h")
         self._audio_sample_sequence = self._classified_sample_sequence = 0
         self._last_audio_monotonic = None
         if self._classifier is not None:
@@ -389,8 +390,8 @@ class AmbientMonitor:
 
         # Feed raw audio into YAMNet buffer
         if self._classifier is not None:
-            samples = np.frombuffer(raw_bytes, dtype=np.int16)
-            self._audio_buffer.extend(samples.tolist())
+            self._audio_buffer.frombytes(raw_bytes)
+            del self._audio_buffer[:-YAMNET_SAMPLES]
             self._audio_sample_sequence += 1
 
         self._rms_history.append(rms)
@@ -438,12 +439,13 @@ class AmbientMonitor:
         if len(self._audio_buffer) < YAMNET_SAMPLES:
             return None
 
-        # Convert buffer to float32 waveform in [-1.0, 1.0]
-        audio = np.array(list(self._audio_buffer), dtype=np.float32)
-        audio = audio / 32768.0
-
         if self._audio_sample_sequence == self._classified_sample_sequence:
             return None
+
+        # Give the classifier its own normalized waveform, independent of later reads.
+        audio = np.frombuffer(self._audio_buffer, dtype=np.int16).astype(np.float32)
+        audio /= 32768.0
+
         # Consume this sample generation even when inference fails. Keep the
         # rolling window for the next successful capture, not another warmup.
         self._classified_sample_sequence = self._audio_sample_sequence
