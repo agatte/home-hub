@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from backend.services.color_utils import (
     DEFAULT_LUMA_COMP,
@@ -111,6 +111,7 @@ class LoLChampionService:
         self._owned: set[str] = set()
         self._owned_targets: dict[str, dict] = {}
         self._authority_notifier = None
+        self._selection_revision = 0
 
     def set_lighting_authority_notifier(self, notifier) -> None:
         """Optional generic publication contract for registered Hue owners."""
@@ -177,21 +178,24 @@ class LoLChampionService:
             self.invalidate_ownership("external_off")
             return
 
+        observed_source = (disposition or {}).get("observed_source")
+        revision = (disposition or {}).get("observation_revision")
+        observation = None
+        if revision is not None:
+            device = (observed_source or "").removeprefix("process:")
+            observation = (device, revision)
+            if not self._observation_current(observation):
+                return
+        if not self._gaming_authority_allows(getattr(self._engine, "current_game", None)):
+            return
         self._release_stronger_owner_lights()
-
         champion = _extract_champion(report)
         if not champion:
-            observed_source = (
-                disposition.get("observed_source")
-                if disposition is not None
-                else None
-            )
-            if observed_source not in {None, "process:desktop"}:
-                return
-            await self.clear()
+            if observed_source in {None, "process:desktop"}:
+                await self.clear(activity_guard=self._begin_selection(observation))
             return
 
-        await self.apply(champion)
+        await self.apply(champion, observation=observation)
 
     async def on_mode_change(self, mode: str) -> None:
         """Clear champion state when the engine leaves gaming."""
@@ -210,13 +214,33 @@ class LoLChampionService:
     # Mutation
     # ------------------------------------------------------------------
 
-    async def apply(self, champion_name: str) -> None:
-        """Look up champion color and write it only while Gaming still owns it."""
+    def _begin_selection(self, observation: tuple[str, int] | None) -> Callable[[], bool]:
+        self._selection_revision += 1
+        selection = self._selection_revision
+        owner = getattr(self._engine, "_mode_transition_revision", None)
         expected_game = getattr(self._engine, "current_game", None)
-        if not self._gaming_authority_allows(expected_game):
+
+        def current() -> bool:
+            return (
+                self._selection_revision == selection
+                and getattr(self._engine, "_mode_transition_revision", None) == owner
+                and self._gaming_authority_allows(expected_game)
+                and self._observation_current(observation)
+            )
+
+        return current
+
+    async def apply(
+        self, champion_name: str, *, observation: tuple[str, int] | None = None,
+    ) -> None:
+        """Look up champion color and write it only while Gaming still owns it."""
+        if not self._gaming_authority_allows(getattr(self._engine, "current_game", None)):
             return
+        current = self._begin_selection(observation)
         self._release_stronger_owner_lights()
         rgb, seeded = await self._resolve_color(champion_name)
+        if not current():
+            return
         period = self._resolve_period()
         max_bri = LOL_BRIGHTNESS_CAPS.get(period, LOL_BRIGHTNESS_CAPS["night"])
         try:
@@ -258,46 +282,48 @@ class LoLChampionService:
 
         self._desired_champion = champion_name
         self._desired_rgb = rgb
-        pending = {
-            light_id: target
-            for light_id, target in targets.items()
-            if self._owned_targets.get(light_id) != target
-        }
-
         boundary = getattr(self._engine, "_transition_boundary", None)
 
+        def allowed(light_id: str) -> bool:
+            return current() and light_id not in self._stronger_owner_light_ids()
+
         async def write_targets() -> None:
-            # Color lookup and boundary acquisition are both await points.  Re-check
-            # authority here so an older League heartbeat cannot write after Gaming
-            # exited, the game changed, Away armed, or an explicit scene takeover
-            # started while this coroutine was suspended.
-            if not self._gaming_authority_allows(expected_game):
+            if not current():
                 return
             self._release_stronger_owner_lights()
             stronger = self._stronger_owner_light_ids()
             write_pending = {
-                light_id: target
-                for light_id, target in pending.items()
-                if light_id not in stronger
+                light_id: target for light_id, target in targets.items()
+                if light_id not in stronger and self._owned_targets.get(light_id) != target
             }
-            writes = [
-                lambda lid=light_id, payload=target: self._hue.set_light(lid, payload)
-                for light_id, target in write_pending.items()
-            ]
             if boundary is not None:
+                writes = [
+                    lambda lid=light_id, payload=target: self._hue.set_light(lid, payload)
+                    for light_id, target in write_pending.items()
+                ]
                 try:
-                    results = await boundary.write_many(writes, light_ids=write_pending)
+                    results = await boundary.write_many(
+                        writes, light_ids=write_pending,
+                        validators=[lambda lid=lid: allowed(lid) for lid in write_pending],
+                    )
                 except asyncio.CancelledError:
                     self._engine.forget_ambiguous_light_write(write_pending)
                     self.invalidate_ownership("cancelled_write")
                     raise
             else:
-                results = await asyncio.gather(*(write() for write in writes), return_exceptions=True)
-            # Engine/game/scene state can change while the bridge request itself
-            # is awaiting.  A successful physical write does not grant ownership
-            # if the authority that authorized it has since expired; the stronger
-            # transition waiting on this boundary will reconcile the bridge next.
-            if not self._gaming_authority_allows(expected_game):
+                async def write(light_id: str) -> bool:
+                    return allowed(light_id) and await self._hue.set_light(light_id, write_pending[light_id])
+
+                results = await asyncio.gather(
+                    *(write(light_id) for light_id in write_pending), return_exceptions=True,
+                )
+            if not current():
+                # A stale acknowledgement cannot support dedup of a previous
+                # target on the next accepted heartbeat.
+                if boundary is not None:
+                    changed = {lid for lid, result in zip(write_pending, results) if result is True}
+                    if changed:
+                        self.forget_ambiguous_targets(changed)
                 return
             stronger_after_write = self._stronger_owner_light_ids()
             supersede = getattr(
@@ -320,6 +346,8 @@ class LoLChampionService:
             async with boundary.serialized():
                 await write_targets()
 
+        if not current():
+            return
         fully_established = bool(targets) and (
             set(self._owned_targets) == set(targets)
             and all(self._owned_targets[light_id] == target for light_id, target in targets.items())
@@ -332,14 +360,20 @@ class LoLChampionService:
             self._current_rgb = rgb
         logger.info(
             "Champion target: %s rgb=%s period=%s owned=%s pending=%s accepted=%s",
-            champion_name, rgb, period, sorted(self._owned), sorted(pending),
+            champion_name, rgb, period, sorted(self._owned), sorted(lid for lid in targets if self._owned_targets.get(lid) != targets[lid]),
             fully_established,
         )
         if accepted_changed:
             await self._broadcast_champion(champion_name, rgb, seeded)
 
-    async def clear(self, *, reapply: bool = True) -> bool:
+    async def clear(
+        self, *, reapply: bool = True, activity_guard: Callable[[], bool] | None = None,
+    ) -> bool:
         """Release ownership and immediately restore the current composed plan."""
+        if activity_guard is None:
+            # An explicit scene handoff has its own authority and may already
+            # have blocked activity-driven writes.
+            self._selection_revision += 1
         if not self._owned and self._current_champion is None and self._desired_champion is None:
             return True
         if getattr(self._engine, "_external_off_detected", False):
@@ -349,11 +383,15 @@ class LoLChampionService:
         self._release_stronger_owner_lights()
         released = set(self._owned)
         if reapply and released and self._engine.current_mode == "gaming":
-            result = await self._engine.reclaim_external_light_release(self, released)
+            result = await self._engine.reclaim_external_light_release(
+                self, released, activity_guard=activity_guard,
+            )
             for light_id in result.successful:
                 self._notify_authority([light_id])
                 self._owned.discard(light_id)
                 self._owned_targets.pop(light_id, None)
+            if activity_guard is not None and not activity_guard():
+                return False
         elif not reapply or self._engine.current_mode != "gaming":
             self.invalidate_ownership("context_release")
 
@@ -372,8 +410,20 @@ class LoLChampionService:
         """Restore the accepted static plan before native scene activation."""
         return await self.clear()
 
+    def forget_ambiguous_targets(self, light_ids: set[str]) -> None:
+        """Drop uncertain bridge stamps without cancelling a newer queued selection."""
+        self._engine.forget_ambiguous_light_write(light_ids, preserve_screen_sync=True)
+        self._notify_authority(light_ids)
+        self._owned -= light_ids
+        for light_id in light_ids:
+            self._owned_targets.pop(light_id, None)
+        if not self._owned:
+            self._current_champion = None
+            self._current_rgb = None
+
     def invalidate_ownership(self, reason: str) -> None:
         """Drop stamps without writes after a stronger physical lifecycle event."""
+        self._selection_revision += 1
         self._notify_authority(self._owned)
         sync = getattr(self._engine, "_screen_sync", None)
         supersede = getattr(sync, "supersede_light", None)
@@ -393,9 +443,22 @@ class LoLChampionService:
     # Internals
     # ------------------------------------------------------------------
 
+    def _observation_current(self, observation: tuple[str, int] | None) -> bool:
+        if observation is None:
+            return True
+        device, revision = observation
+        latest = getattr(self._engine, "_last_process_observation_by_device", {}).get(device)
+        return latest is not None and latest.revision == revision
+
     def _gaming_authority_allows(self, expected_game: Optional[str]) -> bool:
         """Whether this in-flight League write still has Gaming authority."""
         if self._engine is None or self._engine.current_mode != "gaming":
+            return False
+        if not getattr(self._engine, "_enabled", True):
+            return False
+        if getattr(self._engine, "_away_hold", False) or getattr(self._engine, "_host_return_hold", False):
+            return False
+        if getattr(self._engine, "is_dnd_active", lambda: False)():
             return False
         if getattr(self._engine, "current_game", None) != expected_game:
             return False

@@ -581,14 +581,9 @@ class LightOverrideManager:
             self._transit_owners[light_id] = trigger
             state = states[light_id]
             self._st.transit_light_overrides[light_id] = deadline
-            self._st.transit_light_targets[light_id] = {
-                key: value for key, value in state.items()
-                if key != "transitiontime"
-            }
-            self._st.last_applied_per_light[light_id] = {
-                key: value for key, value in state.items()
-                if key != "transitiontime"
-            }
+            steady_state = {key: value for key, value in state.items() if key != "transitiontime"}
+            self._st.transit_light_targets[light_id] = steady_state
+            self._st.last_applied_per_light[light_id] = steady_state.copy()
         logger.info(
             "%s override writes: success=%s failed=%s (expires %s)",
             trigger, successful, failed,

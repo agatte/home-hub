@@ -12,11 +12,13 @@ import re
 import time
 from datetime import datetime, timezone
 from functools import partial
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from pydantic import StrictFloat, StrictInt, TypeAdapter, ValidationError
 
 from backend.api.auth import (
     TUNNEL_ORIGIN_HEADER, require_api_key, require_owner_or_explicit_key, source_from_request,
@@ -25,16 +27,20 @@ from backend.api.routes import host
 from backend.config import settings
 from backend.rate_limit import limiter
 
-from backend.api.routes.routines import load_setting, save_setting
+from backend.api.routes.routines import load_setting, save_and_publish, save_setting
 from backend.api.schemas.automation import (
     ActivityReport,
     AutomationConfig,
+    AutomationEnableEdit,
     AutomationStatus,
+    AutomationTimeoutEdit,
+    BrightnessMultiplier,
     DNDRequest,
     LaptopLoopbackToggle,
     ManualOverride,
     MicCalibrationResult,
     ModeBrightnessConfig,
+    ModeVolumeCurve,
     ModeVolumeCurvesConfig,
     RustEventReport,
     ScreenColorReport,
@@ -61,6 +67,10 @@ from backend.services.presence_fusion import DEFAULT_FRESHNESS_S, PresenceFusion
 from backend.services.agent_health_monitor import SUPERVISOR_SILENT_SECONDS
 
 SCHEDULE_CONFIG_KEY = "time_schedule_config"
+_schedule_lock = asyncio.Lock()
+_brightness_lock = asyncio.Lock()
+_brightness_values = TypeAdapter(dict[str, BrightnessMultiplier])
+_volume_lock = asyncio.Lock()
 BRIGHTNESS_CONFIG_KEY = "mode_brightness_config"
 SCREEN_SYNC_LAPTOP_KEY = "screen_sync_laptop_enabled"
 WATCHING_POSTURE_KEY = "watching_posture_config"
@@ -1646,10 +1656,17 @@ async def calibrate_mic(request: Request) -> MicCalibrationResult:
     return MicCalibrationResult(threshold=800, avg_floor=400.0)
 
 
-@router.get("/config")
-async def get_config(request: Request) -> AutomationConfig:
-    """Get current automation configuration."""
+def _settings_engine(request: Request, *, require_live: bool = True):
     engine = getattr(request.app.state, "automation", None)
+    if require_live and not engine:
+        raise HTTPException(status_code=503, detail="Automation engine not initialized")
+    return engine
+
+
+@router.get("/config")
+async def get_config(request: Request, require_live: bool = False) -> AutomationConfig:
+    """Read automation settings. Use require_live to exclude startup defaults."""
+    engine = _settings_engine(request, require_live=require_live)
     if not engine:
         return AutomationConfig()
 
@@ -1663,16 +1680,26 @@ async def get_config(request: Request) -> AutomationConfig:
 @router.put("/config", dependencies=[Depends(require_api_key)])
 async def update_config(config: AutomationConfig, request: Request) -> dict:
     """Update automation configuration."""
-    engine = getattr(request.app.state, "automation", None)
-    if not engine:
-        raise HTTPException(status_code=503, detail="Automation engine not initialized")
-
+    engine = _settings_engine(request)
     engine.enabled = config.enabled
     engine.override_timeout_hours = config.override_timeout_hours
     engine.gaming_effect = config.gaming_effect
 
     logger.info(f"Automation config updated: enabled={config.enabled}")
     return {"status": "ok"}
+
+
+@router.post("/config", dependencies=[Depends(require_api_key)])
+async def edit_config(
+    change: AutomationEnableEdit | AutomationTimeoutEdit, request: Request,
+) -> dict:
+    """Change one runtime setting without replaying the rest of a tab's snapshot."""
+    engine = _settings_engine(request)
+    if isinstance(change, AutomationEnableEdit):
+        engine.enabled = change.enabled
+    else:
+        engine.override_timeout_hours = change.override_timeout_hours
+    return {"status": "ok", "config": (await get_config(request, require_live=True)).model_dump()}
 
 
 # ---------------------------------------------------------------------------
@@ -1724,25 +1751,42 @@ async def get_schedule(request: Request) -> dict:
     }
 
 
-@router.put("/schedule", dependencies=[Depends(require_api_key)])
-async def update_schedule(config: TimeScheduleConfig, request: Request) -> dict:
-    """Update the time-based lighting schedule."""
+async def _save_schedule(request: Request, config: TimeScheduleConfig) -> dict:
     engine = getattr(request.app.state, "automation", None)
     if not engine:
         raise HTTPException(status_code=503, detail="Automation engine not initialized")
-
-    # Convert to engine dataclass
-    schedule = ScheduleConfig(
-        weekday=DaySchedule(**config.weekday.model_dump()),
-        weekend=DaySchedule(**config.weekend.model_dump()),
+    values = config.model_dump()
+    schedule = _dict_to_schedule_config(values)
+    await save_and_publish(
+        save_setting(SCHEDULE_CONFIG_KEY, values),
+        lambda: engine.update_schedule_config(schedule),
     )
-    engine.update_schedule_config(schedule)
-
-    # Persist to database
-    await save_setting(SCHEDULE_CONFIG_KEY, config.model_dump())
-
     logger.info("Time schedule updated")
-    return {"status": "ok"}
+    return {"status": "ok", "config": values}
+
+
+@router.put("/schedule", dependencies=[Depends(require_api_key)])
+async def update_schedule(config: TimeScheduleConfig, request: Request) -> dict:
+    """Replace the time-based lighting schedule."""
+    async with _schedule_lock:
+        return await _save_schedule(request, config)
+
+
+@router.post("/schedule/{day}", dependencies=[Depends(require_api_key)])
+async def edit_schedule(
+    day: Literal["weekday", "weekend"], updates: dict[str, int], request: Request,
+) -> dict:
+    """Merge a dashboard edit with the latest committed schedule."""
+    async with _schedule_lock:
+        values = await get_schedule(request)
+        if not updates or updates.keys() - values[day].keys():
+            raise HTTPException(status_code=422, detail="Expected lighting schedule fields")
+        values[day].update(updates)
+        try:
+            config = TimeScheduleConfig.model_validate(values)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail="Invalid lighting schedule") from exc
+        return await _save_schedule(request, config)
 
 
 # ---------------------------------------------------------------------------
@@ -1750,32 +1794,48 @@ async def update_schedule(config: TimeScheduleConfig, request: Request) -> dict:
 # ---------------------------------------------------------------------------
 
 @router.get("/mode-brightness")
-async def get_mode_brightness(request: Request) -> dict:
-    """Get per-mode brightness multipliers."""
-    engine = getattr(request.app.state, "automation", None)
-    if not engine:
-        return ModeBrightnessConfig().model_dump()
+async def get_mode_brightness(request: Request, require_live: bool = False) -> dict:
+    """Read brightness multipliers. Use require_live to exclude startup defaults."""
+    async with _brightness_lock:
+        engine = _settings_engine(request, require_live=require_live)
+        if not engine:
+            return ModeBrightnessConfig().model_dump()
+        return engine.mode_brightness
 
-    return engine.mode_brightness
+
+async def _save_brightness(request: Request, changes: dict[str, float]) -> dict:
+    async with _brightness_lock:
+        engine = _settings_engine(request)
+        # Game Day and Pregame have runtime multipliers outside the dashboard schema.
+        try:
+            brightness = _brightness_values.validate_python(
+                {**engine.mode_brightness, **changes}, strict=True,
+            )
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail="Invalid mode brightness") from exc
+        await save_and_publish(
+            save_setting(BRIGHTNESS_CONFIG_KEY, brightness),
+            lambda: engine.update_mode_brightness(brightness),
+        )
+        logger.info("Mode brightness updated: %s", brightness)
+        return brightness
 
 
 @router.put("/mode-brightness", dependencies=[Depends(require_api_key)])
 async def update_mode_brightness(
     config: ModeBrightnessConfig, request: Request
 ) -> dict:
-    """Update per-mode brightness multipliers."""
-    engine = getattr(request.app.state, "automation", None)
-    if not engine:
-        raise HTTPException(status_code=503, detail="Automation engine not initialized")
-
-    brightness = config.model_dump()
-    engine.update_mode_brightness(brightness)
-
-    # Persist to database
-    await save_setting(BRIGHTNESS_CONFIG_KEY, brightness)
-
-    logger.info(f"Mode brightness updated: {brightness}")
+    """Replace the dashboard brightness multipliers."""
+    await _save_brightness(request, config.model_dump())
     return {"status": "ok"}
+
+
+@router.post("/mode-brightness", dependencies=[Depends(require_api_key)])
+async def edit_mode_brightness(changes: dict[str, StrictFloat], request: Request) -> dict:
+    """Change one multiplier on the latest confirmed settings."""
+    if len(changes) != 1 or changes.keys() - ModeBrightnessConfig.model_fields.keys():
+        raise HTTPException(status_code=422, detail="Expected one brightness mode")
+    return {"status": "ok", "config": await _save_brightness(request, changes)}
 
 
 # ---------------------------------------------------------------------------
@@ -1785,8 +1845,17 @@ async def update_mode_brightness(
 @router.get("/mode-volume")
 async def get_mode_volume() -> dict:
     """Return the merged per-mode volume curves (defaults + persisted overrides)."""
-    persisted = await load_setting(MODE_VOLUME_CURVES_KEY)
-    return ModeVolumeService.merged_config(persisted)
+    async with _volume_lock:
+        persisted = await load_setting(MODE_VOLUME_CURVES_KEY)
+        return ModeVolumeService.merged_config(persisted)
+
+
+async def _save_volume(request: Request, overrides: dict, modes: list[str]) -> None:
+    src = source_from_request(request, fallback="api:automation")
+    await save_and_publish(
+        save_setting(MODE_VOLUME_CURVES_KEY, overrides),
+        lambda: logger.info("Mode volume curves updated by %s: %s", src, modes),
+    )
 
 
 @router.put("/mode-volume", dependencies=[Depends(require_api_key)])
@@ -1798,14 +1867,33 @@ async def update_mode_volume(
     Partial updates supported — any mode set to None is left at its
     previous persisted value (or the default if no persisted value exists).
     """
-    src = source_from_request(request, fallback="api:automation")
     incoming = config.model_dump(exclude_none=True)
-    existing = await load_setting(MODE_VOLUME_CURVES_KEY) or {}
-    # Merge: incoming overrides existing per-mode, but preserves other modes.
-    merged: dict[str, dict[str, int]] = {**existing, **incoming}
-    await save_setting(MODE_VOLUME_CURVES_KEY, merged)
-    logger.info("Mode volume curves updated by %s: %s", src, list(incoming.keys()))
+    async with _volume_lock:
+        existing = await load_setting(MODE_VOLUME_CURVES_KEY) or {}
+        merged = {**existing, **incoming}
+        await _save_volume(request, merged, list(incoming))
     return {"status": "ok", "config": merged}
+
+
+@router.post("/mode-volume", dependencies=[Depends(require_api_key)])
+async def edit_mode_volume(changes: dict[str, dict[str, StrictInt]], request: Request) -> dict:
+    """Persist one curve field. Resolve unedited defaults only for the response."""
+    if len(changes) != 1 or changes.keys() - ModeVolumeCurvesConfig.model_fields.keys():
+        raise HTTPException(status_code=422, detail="Expected one volume mode")
+    mode, change = next(iter(changes.items()))
+    if len(change) != 1 or change.keys() - ModeVolumeCurve.model_fields.keys():
+        raise HTTPException(status_code=422, detail="Expected one volume curve field")
+    async with _volume_lock:
+        existing = await load_setting(MODE_VOLUME_CURVES_KEY) or {}
+        overrides = {**existing, mode: {**existing.get(mode, {}), **change}}
+        curves = ModeVolumeService.merged_config(overrides)
+        try:
+            for curve in curves.values():
+                ModeVolumeCurve.model_validate(curve, strict=True)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail="Invalid mode volume curve") from exc
+        await _save_volume(request, overrides, [mode])
+        return {"status": "ok", "config": curves}
 
 
 # ---------------------------------------------------------------------------
