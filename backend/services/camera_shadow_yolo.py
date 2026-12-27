@@ -144,7 +144,9 @@ class Yolo26OpenVinoPoseAdapter:
         scale = min(MODEL_INPUT_SIZE / width, MODEL_INPUT_SIZE / height)
         resized_width = max(1, round(width * scale))
         resized_height = max(1, round(height * scale))
-        resized = cv2.resize(frame, (resized_width, resized_height), interpolation=cv2.INTER_LINEAR)
+        resized = frame
+        if (resized_width, resized_height) != (width, height):
+            resized = cv2.resize(frame, (resized_width, resized_height), interpolation=cv2.INTER_LINEAR)
 
         pad_width = MODEL_INPUT_SIZE - resized_width
         pad_height = MODEL_INPUT_SIZE - resized_height
@@ -158,7 +160,9 @@ class Yolo26OpenVinoPoseAdapter:
         )
 
         rgb = letterboxed[..., ::-1].transpose(2, 0, 1)
-        tensor = np.ascontiguousarray(rgb, dtype=np.float32) / 255.0
+        # Packing the reversed channels already creates a private float buffer.
+        tensor = np.ascontiguousarray(rgb, dtype=np.float32)
+        tensor /= 255.0
         tensor = tensor[None, ...]
         return tensor, (scale, float(left), float(top), width, height)
 
