@@ -38,8 +38,6 @@
   let allScenes = []
   /** @type {string | null} */
   let saving = null
-  /** @type {string} */
-  let expandedMode = 'gaming'
 
   onMount(async () => {
     try { modeBrightness = await apiGet('/api/automation/mode-brightness') } catch {}
@@ -119,11 +117,6 @@
     } catch {}
     saving = null
   }
-
-  /** @param {string} mode */
-  function expand(mode) {
-    expandedMode = expandedMode === mode ? '' : mode
-  }
 </script>
 
 <SettingsSection
@@ -139,8 +132,7 @@
         icon={mode.icon}
         accent={mode.accent}
         summary={summaryFor(mode.key)}
-        expanded={expandedMode === mode.key}
-        on:click={() => expand(mode.key)}
+        expanded={mode.key === 'gaming'}
       >
         {#if mode.hasBrightness && modeBrightness}
           <SettingGroup title="Brightness multiplier" hint="Range 30–150% of the per-light baseline. >100% boosts the curve.">
@@ -160,14 +152,7 @@
           <SettingGroup title="Sonos volume by period" hint="Smooth fade on mode change. Sleeping is forced to 0; DND suppresses fade.">
             <PeriodSliders
               periods={PERIODS}
-              values={{
-                day: modeVolume[mode.key].day,
-                evening: modeVolume[mode.key].evening,
-                night: modeVolume[mode.key].night,
-              }}
-              min={0}
-              max={60}
-              liveUpdate={false}
+              values={modeVolume[mode.key]}
               onChange={(key, v) => saveModeVolume(mode.key, key, v)}
             />
             <div class="fade-row">

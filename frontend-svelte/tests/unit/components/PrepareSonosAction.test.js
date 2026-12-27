@@ -22,8 +22,6 @@ beforeEach(() => {
 afterEach(() => vi.clearAllMocks())
 
 async function revealPreview() {
-  const check = screen.queryByRole('button', { name: 'Check preparation access' })
-  if (check) await fireEvent.click(check)
   return screen.findByRole('button', { name: 'Preview / manually recheck' })
 }
 
@@ -31,7 +29,7 @@ describe('PrepareSonosAction', () => {
   it('does not preview or actuate on mount and requires two explicit clicks', async () => {
     render(PrepareSonosAction)
     const preview = await revealPreview()
-    expect(apiGet).toHaveBeenCalledWith('/api/host/status')
+    expect(apiGet).toHaveBeenCalledExactlyOnceWith('/api/host/status')
     expect(apiGet).not.toHaveBeenCalledWith('/api/music/prepare/preview')
     expect(apiPost).not.toHaveBeenCalled()
 
@@ -91,11 +89,12 @@ describe('PrepareSonosAction', () => {
   })
 
   it('never exposes preparation in a browser without kiosk authority', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ mode: 'HOME', can_control: false })
+    vi.mocked(apiGet).mockReturnValueOnce(new Promise(() => {}))
+      .mockResolvedValue({ mode: 'HOME', can_control: false })
     render(PrepareSonosAction)
-    const access = screen.queryByRole('button', { name: 'Check preparation access' })
-    if (access) await fireEvent.click(access)
-    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/host/status'))
+    await fireEvent.click(screen.getByRole('button', { name: 'Check preparation access' }))
+    await waitFor(() => expect(screen.queryByText('Check preparation access')).toBeNull())
+    expect(apiGet).toHaveBeenCalledTimes(2)
     expect(screen.queryByRole('button', { name: 'Preview / manually recheck' })).not.toBeInTheDocument()
     expect(apiPost).not.toHaveBeenCalled()
   })

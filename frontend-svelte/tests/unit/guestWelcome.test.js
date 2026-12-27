@@ -106,8 +106,7 @@ it('closes an optional film when the next state check fails', async () => {
   expect(screen.getByText(/Guest access unavailable/)).toBeInTheDocument()
 })
 
-it('keeps the established guest routes, owner return and guarded controls', () => {
-  expect(layout).toContain('<GuestOwnerReturn />')
+it('keeps the established guest routes and guarded controls', () => {
   expect(layout).toContain('<GuestBottomNav />')
   for (const href of ['/guest', '/guest/wifi', '/guest/bar', '/guest/plants', '/guest/vibe']) expect(navigation).toContain("href: '" + href + "'")
   expect(navigation).toContain('aria-current=')

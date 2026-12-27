@@ -34,7 +34,6 @@
   let blocklists = null
   /** @type {any[] | null} */
   let allowDomains = null
-  let piholeAvailable = false
   /** @type {any | null} */
   let guestAccess = null
   let newDnsHostname = ''
@@ -49,7 +48,6 @@
     try {
       const resp = /** @type {any} */ (await apiGet('/api/pihole/dns'))
       dnsHosts = resp.dns_hosts || []
-      piholeAvailable = true
     } catch { dnsHosts = null }
     try {
       const resp = /** @type {any} */ (await apiGet('/api/pihole/lists'))
@@ -206,7 +204,7 @@
     {/if}
   </SettingGroup>
 
-  {#if !piholeAvailable && dnsHosts === null && blocklists === null}
+  {#if dnsHosts === null && blocklists === null}
     <p class="muted">Pi-hole not detected. Set <code>PIHOLE_API_URL</code> + <code>PIHOLE_API_KEY</code> in <code>.env</code> to enable.</p>
   {:else}
     <SettingGroup title="Pi-hole local DNS" hint="Advanced: aliases here resolve only for clients using Pi-hole directly. Default Google Wifi clients do not resolve the historical .lan aliases through Pi-hole; HomeHub itself is available via mDNS at homehub-dashboard.local.">

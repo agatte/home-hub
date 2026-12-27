@@ -40,12 +40,8 @@ function ringToWorld(ring) {
   return ring.map(pointToWorld)
 }
 
-function numberToken(token) {
-  return parseRational(token)
-}
-
 function rectangleToWorld(rectangle) {
-  return Object.fromEntries(Object.entries(rectangle).map(([key, value]) => [key, numberToken(value)]))
+  return Object.fromEntries(Object.entries(rectangle).map(([key, value]) => [key, parseRational(value)]))
 }
 
 function faceIndex(volumes) {
@@ -348,8 +344,8 @@ export function adaptGeometryScene(scene) {
     const oppositeFace = pairedFace(parentWall, hostFace.id)
     const footprint = openingFootprint(opening, hostFace, oppositeFace)
     const vertical = {
-      min: numberToken(opening.vertical.z_min_gu),
-      max: numberToken(opening.vertical.z_max_gu),
+      min: parseRational(opening.vertical.z_min_gu),
+      max: parseRational(opening.vertical.z_max_gu),
     }
     return {
       id: opening.id,
@@ -381,7 +377,7 @@ export function adaptGeometryScene(scene) {
     }
   })
 
-  const wallTop = numberToken(scene.z_policy.wall_body.z_max_gu)
+  const wallTop = parseRational(scene.z_policy.wall_body.z_max_gu)
   for (const opening of openings) {
     opening.solidRanges = opening.solidRanges
       .map((range) => ({ ...range, max: range.max ?? wallTop }))
@@ -400,15 +396,15 @@ export function adaptGeometryScene(scene) {
       id: slab.id,
       kind: slab.kind,
       ring: ringToWorld(slab.footprint_ring_gu),
-      zMin: numberToken(slab.z_min_gu),
-      zMax: numberToken(slab.z_max_gu),
+      zMin: parseRational(slab.z_min_gu),
+      zMax: parseRational(slab.z_max_gu),
     })),
     walls: scene.wall_extrusions.map((wall) => ({
       id: wall.id,
       outer: ringToWorld(wall.footprint_gu.outer),
       holes: wall.footprint_gu.holes.map(ringToWorld),
-      zMin: numberToken(wall.z_min_gu),
-      zMax: numberToken(wall.z_max_gu),
+      zMin: parseRational(wall.z_min_gu),
+      zMax: parseRational(wall.z_max_gu),
       inspection: {
         renderObjectType: 'wall extrusion',
         geometrySceneObjectId: wall.id,
