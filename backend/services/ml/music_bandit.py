@@ -373,7 +373,7 @@ class MusicBandit(HealthTrackable):
         for event in events:
             event_type = str(event.event_type or "").casefold()
 
-            if event_type == "auto_play":
+            if event_type == "auto_play" or (event_type == "play" and event.triggered_by == "manual"):
                 title = str(event.favorite_title or "").strip()
                 mode = str(event.mode_at_time or "").strip()
                 if not title or not mode:
@@ -385,6 +385,8 @@ class MusicBandit(HealthTrackable):
                     weather_class=getattr(event, "weather_class", None),
                 )
                 _ensure(key)
+                if event_type == "play":
+                    new_arms[key][0] += REWARD_MANUAL_PLAY
                 continue
 
             if event_type == OWNED_RETENTION_EVENT:
@@ -416,20 +418,6 @@ class MusicBandit(HealthTrackable):
                 new_arms[key][1] += PENALTY_SKIP
                 penalized_sessions.add(origin.session_id)
                 continue
-
-            if event_type == "play" and event.triggered_by == "manual":
-                title = str(event.favorite_title or "").strip()
-                mode = str(event.mode_at_time or "").strip()
-                if not title or not mode:
-                    continue
-                key = _key_for(
-                    title=title,
-                    mode=mode,
-                    timestamp=event.timestamp,
-                    weather_class=getattr(event, "weather_class", None),
-                )
-                _ensure(key)
-                new_arms[key][0] += REWARD_MANUAL_PLAY
 
         self._arms = new_arms
         self._save()

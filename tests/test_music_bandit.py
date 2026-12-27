@@ -142,34 +142,26 @@ class TestRetrain:
         assert bandit._arms == {}
 
     async def test_rebuilds_from_events(self, bandit, ml_db):
-        now = datetime.now(timezone.utc)
+        # Yesterday at 17:00 UTC is daytime in Indianapolis year-round.
+        stamp = (datetime.now(timezone.utc) - timedelta(days=1)).replace(hour=17)
         async with ml_db() as session:
-            # auto_play kept playing → reward.
-            session.add(SonosPlaybackEvent(
-                timestamp=now - timedelta(hours=2),
-                event_type="auto_play",
-                favorite_title="Lo-Fi",
-                mode_at_time="working",
-                triggered_by="auto",
-            ))
-            # Manual play in same mode → another reward (different arm here).
-            session.add(SonosPlaybackEvent(
-                timestamp=now - timedelta(hours=1),
-                event_type="play",
-                favorite_title="Synthwave",
-                mode_at_time="working",
-                triggered_by="manual",
-            ))
+            for kind, title, source in [
+                ("auto_play", "Lo-Fi", "auto"),
+                ("play", "Synthwave", "manual"),
+                ("play", "Jazz", "auto"),
+                ("play", "Classical", "Manual"),
+            ]:
+                session.add(SonosPlaybackEvent(
+                    timestamp=stamp, event_type=kind, favorite_title=title,
+                    mode_at_time="working", triggered_by=source,
+                ))
             await session.commit()
 
         await bandit.retrain()
-        # Both events produced arms keyed by mode|period|title.
-        keys = list(bandit._arms.keys())
-        assert any("Lo-Fi" in k for k in keys)
-        assert any("Synthwave" in k for k in keys)
-        # Manual-play arm got REWARD_MANUAL_PLAY on top of PRIOR_DEFAULT.
-        synth_key = next(k for k in keys if "Synthwave" in k)
-        assert bandit._arms[synth_key][0] == PRIOR_DEFAULT[0] + REWARD_MANUAL_PLAY
+        assert bandit._arms == {
+            "working|day|any|Lo-Fi": list(PRIOR_DEFAULT),
+            "working|day|any|Synthwave": [PRIOR_DEFAULT[0] + REWARD_MANUAL_PLAY, PRIOR_DEFAULT[1]],
+        }
 
 
 @pytest.mark.asyncio
