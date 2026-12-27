@@ -233,6 +233,12 @@ class TestPatterns:
         assert "overrides" in result
 
     async def test_overrides_counted(self, seeded_db, service):
+        async with AsyncSession(seeded_db) as session:
+            session.add(ActivityEvent(
+                timestamp=datetime.now(timezone.utc) + timedelta(days=1),
+                mode="watching", source="manual",
+            ))
+            await session.commit()
         result = await service.get_patterns(days=30)
         overrides = result["overrides"]
         assert overrides["total"] == 5  # 5 events with source="manual"
