@@ -48,6 +48,14 @@ async def _settle() -> None:
     await asyncio.sleep(0)
 
 
+async def _apply_default_curve(sonos, mode: str, *, dnd: bool = False) -> None:
+    automation = _make_automation(dnd=dnd)
+    service = ModeVolumeService(sonos, automation, tts_service=_make_tts())
+    with patch("backend.services.mode_volume_service.load_setting", AsyncMock(return_value=None)):
+        await service.on_mode_change(mode)
+        await _settle()
+
+
 # ---------------------------------------------------------------------------
 # Happy path
 # ---------------------------------------------------------------------------
@@ -56,12 +64,7 @@ async def _settle() -> None:
 async def test_mode_change_ramps_to_default_target() -> None:
     """Gaming default day=25; from current=20 should ramp."""
     sonos = _make_sonos(volume=20, state="PLAYING")
-    automation = _make_automation(time_period="day")
-    service = ModeVolumeService(sonos, automation, tts_service=_make_tts())
-
-    with patch("backend.services.mode_volume_service.load_setting", AsyncMock(return_value=None)):
-        await service.on_mode_change("gaming")
-        await _settle()
+    await _apply_default_curve(sonos, "gaming")
 
     sonos.ramp_volume.assert_called_once()
     kwargs = sonos.ramp_volume.call_args.kwargs
@@ -95,12 +98,7 @@ async def test_persisted_config_overrides_default() -> None:
 @pytest.mark.asyncio
 async def test_dnd_skips_ramp() -> None:
     sonos = _make_sonos(volume=20, state="PLAYING")
-    automation = _make_automation(dnd=True)
-    service = ModeVolumeService(sonos, automation, tts_service=_make_tts())
-
-    with patch("backend.services.mode_volume_service.load_setting", AsyncMock(return_value=None)):
-        await service.on_mode_change("gaming")
-        await _settle()
+    await _apply_default_curve(sonos, "gaming", dnd=True)
 
     sonos.ramp_volume.assert_not_called()
 
@@ -108,12 +106,7 @@ async def test_dnd_skips_ramp() -> None:
 @pytest.mark.asyncio
 async def test_idle_has_no_curve_skips() -> None:
     sonos = _make_sonos(volume=20, state="PLAYING")
-    automation = _make_automation()
-    service = ModeVolumeService(sonos, automation, tts_service=_make_tts())
-
-    with patch("backend.services.mode_volume_service.load_setting", AsyncMock(return_value=None)):
-        await service.on_mode_change("idle")
-        await _settle()
+    await _apply_default_curve(sonos, "idle")
 
     sonos.ramp_volume.assert_not_called()
 
@@ -122,12 +115,7 @@ async def test_idle_has_no_curve_skips() -> None:
 async def test_already_at_target_skips() -> None:
     """Working day target is 12; if Sonos is already at 12, skip."""
     sonos = _make_sonos(volume=12, state="PLAYING")
-    automation = _make_automation(time_period="day")
-    service = ModeVolumeService(sonos, automation, tts_service=_make_tts())
-
-    with patch("backend.services.mode_volume_service.load_setting", AsyncMock(return_value=None)):
-        await service.on_mode_change("working")
-        await _settle()
+    await _apply_default_curve(sonos, "working")
 
     sonos.ramp_volume.assert_not_called()
 
@@ -135,12 +123,7 @@ async def test_already_at_target_skips() -> None:
 @pytest.mark.asyncio
 async def test_stopped_transport_skips_except_sleeping() -> None:
     sonos = _make_sonos(volume=22, state="STOPPED")
-    automation = _make_automation()
-    service = ModeVolumeService(sonos, automation, tts_service=_make_tts())
-
-    with patch("backend.services.mode_volume_service.load_setting", AsyncMock(return_value=None)):
-        await service.on_mode_change("gaming")
-        await _settle()
+    await _apply_default_curve(sonos, "gaming")
 
     sonos.ramp_volume.assert_not_called()
 
@@ -149,12 +132,7 @@ async def test_stopped_transport_skips_except_sleeping() -> None:
 async def test_stopped_transport_still_silences_for_sleeping() -> None:
     """Sleeping is the defensive case — always fade to 0 even if STOPPED."""
     sonos = _make_sonos(volume=15, state="STOPPED")
-    automation = _make_automation()
-    service = ModeVolumeService(sonos, automation, tts_service=_make_tts())
-
-    with patch("backend.services.mode_volume_service.load_setting", AsyncMock(return_value=None)):
-        await service.on_mode_change("sleeping")
-        await _settle()
+    await _apply_default_curve(sonos, "sleeping")
 
     sonos.ramp_volume.assert_called_once()
     assert sonos.ramp_volume.call_args.args[0] == 0
@@ -163,12 +141,7 @@ async def test_stopped_transport_still_silences_for_sleeping() -> None:
 @pytest.mark.asyncio
 async def test_sonos_disconnected_skips() -> None:
     sonos = _make_sonos(connected=False)
-    automation = _make_automation()
-    service = ModeVolumeService(sonos, automation, tts_service=_make_tts())
-
-    with patch("backend.services.mode_volume_service.load_setting", AsyncMock(return_value=None)):
-        await service.on_mode_change("gaming")
-        await _settle()
+    await _apply_default_curve(sonos, "gaming")
 
     sonos.ramp_volume.assert_not_called()
 

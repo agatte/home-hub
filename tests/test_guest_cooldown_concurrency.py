@@ -1,12 +1,5 @@
-"""Race-condition pin for the guest endpoint cooldowns.
-
-Two simultaneous requests against the same guest action must produce
-exactly one acceptance + one 429. Without the asyncio.Lock around each
-check-and-set, the cooldown timestamp is racy and both requests can
-slip through.
-"""
+"""Concurrent requests for the same guest action must yield one acceptance and one 429."""
 import asyncio
-import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call, patch
 
@@ -31,25 +24,17 @@ def _reset_cooldown_state() -> None:
 async def test_concurrent_scene_requests_serialize_via_lock() -> None:
     """Two simultaneous /scene/aurora requests: only one succeeds."""
     _reset_cooldown_state()
-    # Pre-burn the cooldown to None — both requests will see elapsed > cooldown
-    # on entry, but the lock should ensure only the first claims it.
-    guest._last_guest_scene_at = 0.0
 
-    # Stub the request + downstream services. We only care about the
-    # cooldown check; bail before any Hue/Sonos calls happen.
     request_a = _stub_request()
     request_b = _stub_request()
 
-    # Patch SCENE_PRESETS / hue / app.state so the handler doesn't crash
-    # past the cooldown gate. Inject an asyncio.sleep right after the gate
-    # to ensure both requests arrive at the lock concurrently.
+    # Keep the first activation in flight after it claims the cooldown.
     async def slow_activate(*args, **kwargs):
         await asyncio.sleep(0.05)
         return True
 
     with patch.object(guest, "_activate_scene_safely", slow_activate), \
             patch.object(guest, "_log_scene_activation", AsyncMock()):
-        # Run two requests truly concurrently.
         results = await asyncio.gather(
             guest.activate_guest_scene("aurora", request_a),
             guest.activate_guest_scene("aurora", request_b),
@@ -62,8 +47,6 @@ async def test_concurrent_scene_requests_serialize_via_lock() -> None:
         if isinstance(r, HTTPException) and r.status_code == 429
     ]
 
-    # Without the lock, both can succeed. With the lock, exactly one wins
-    # and the other gets 429.
     assert len(successes) == 1, f"expected 1 success, got {len(results)}: {results}"
     assert len(rate_limited) == 1, f"expected 1 429, got: {results}"
 
@@ -72,7 +55,6 @@ async def test_concurrent_scene_requests_serialize_via_lock() -> None:
 async def test_concurrent_brightness_requests_serialize() -> None:
     """The brightness cooldown is the tightest (0.8s) — easiest to race."""
     _reset_cooldown_state()
-    guest._last_guest_brightness_at = 0.0
 
     request_a = _stub_request()
     request_b = _stub_request()

@@ -104,7 +104,6 @@ from backend.services.lighting_transition_boundary import LightingTransitionBoun
 class WorkerPhysicalOwner(unittest.IsolatedAsyncioTestCase):
     def test_expiry_while_waiting_for_source_gate(self):
         from backend.services.lighting_authority import DeskAcceptanceGuard, LightingAuthority
-        from time import monotonic
         lock, waiting = RLock(), Event()
         class ObservedGate:
             def __enter__(self):

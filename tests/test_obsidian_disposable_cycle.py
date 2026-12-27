@@ -417,7 +417,6 @@ class DisposableCycleIntegrationTests(unittest.TestCase):
         self.check_private()
 
     def test_failed_lease_fstat_closes_fd_and_preserves_evidence(self):
-        from unittest.mock import patch
         with patch("obsidian_cycle_lease.os.close", wraps=os.close) as close:
             with patch(
                 "obsidian_cycle_lease.os.fstat",

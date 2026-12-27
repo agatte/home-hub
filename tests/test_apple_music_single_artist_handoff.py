@@ -312,7 +312,6 @@ class ExistingReviewerAdapterTests(unittest.TestCase):
             bridge.confirm(p, confirmed=True)
 
     def test_fake_preview_does_not_authorize_mismatched_display(self):
-        from backend.services.apple_music_single_artist_handoff import ArtistPreview
         bridge = LocalReviewerAdapter(FakeReviewer())
         actual = bridge.preview_selected(("0",))
         spoofed = ArtistPreview("Someone Else", actual.date_band, actual.recipient, actual.challenge)
@@ -339,9 +338,6 @@ class ExistingReviewerAdapterTests(unittest.TestCase):
         with self.assertRaises(HandoffRefused):
             bridge.confirm(p, confirmed=True)
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 class ConsentRevocationReviewTests(unittest.TestCase):
     """Regression probes for explicit refusal and stale pending challenges."""
@@ -378,3 +374,7 @@ class ConsentRevocationReviewTests(unittest.TestCase):
             adapter.confirm(forged, confirmed=True)
         with self.assertRaises(HandoffRefused):
             adapter.confirm(preview, confirmed=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

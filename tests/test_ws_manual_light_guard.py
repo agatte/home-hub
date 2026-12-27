@@ -363,7 +363,6 @@ class OwnerTakeoverTests(unittest.IsolatedAsyncioTestCase):
 
 class RealHueWorkerSessionTests(unittest.IsolatedAsyncioTestCase):
     async def test_revocation_between_worker_preflight_and_acceptance(self):
-        from unittest.mock import AsyncMock
         from backend.services.hue_service import HueService
         engine = Engine()
         engine._external_off_detected = True
@@ -397,8 +396,6 @@ class RealHueWorkerSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(engine._screen_sync.owned, {"2", "5"})
 
     async def test_committed_before_revocation_can_finish_but_not_claim_hold(self):
-        from threading import Event
-        from unittest.mock import AsyncMock
         from backend.services.hue_service import HueService
         engine = Engine()
         engine._external_off_detected = True
@@ -1163,7 +1160,6 @@ class GuardTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_hue_dispatch_rendezvous_accepts_only_fenced_ack(self):
         # Real HueService thread/circuit-breaker/lease machinery, fake bridge IO.
         # No Hue discovery, network connection, or physical device calls.
-        from unittest.mock import AsyncMock
         from backend.services.hue_service import HueService
 
         class FakeBridge:

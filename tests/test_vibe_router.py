@@ -62,10 +62,6 @@ class FakeAutomation:
         return LightApplyResult(successful=successful)
 
 
-async def _session_factory(db_engine):
-    return async_sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
-
-
 def _router(app_state, settings, db_engine, *, anthropic_api_key=None):
     return VibeRouter(
         app_state=app_state,

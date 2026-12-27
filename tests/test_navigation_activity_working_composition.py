@@ -10,7 +10,6 @@ import pytest
 
 from backend.services.automation_constants import SOURCE_STALE_SECONDS
 from backend.services.automation_engine import AutomationEngine
-from backend.services.effect_manager import WEATHER_SKIP_MODES
 from backend.services.light_state_calculator import resolve_activity_state
 from backend.services.navigation_activity_policy import (
     evaluate_override_expiry,
@@ -260,7 +259,8 @@ def test_working_fixture_comfort_applies_after_other_transforms() -> None:
         functional_weather_condition="rain",
         comfort_zone="desk",
     )
-    assert comfortable.state["5"]["bri"] <= ordinary.state["5"]["bri"]
+    assert ordinary.state["5"]["bri"] == 254
+    assert comfortable.state["5"]["bri"] == 90
 
 
 def test_working_current_game_is_non_relevant() -> None:

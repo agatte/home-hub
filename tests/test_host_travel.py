@@ -15,6 +15,7 @@ from starlette.requests import Request
 from backend.api import auth
 from backend.api.routes import host
 from backend.main import app
+from tests.support.disposable_git import bash_path
 
 
 EXPECTED_DNS_WARNING = (
@@ -34,13 +35,6 @@ def _bash_executable() -> str:
     if bash is None:
         pytest.skip("bash is required for the hostctl transaction harness")
     return bash
-
-
-def _bash_path(path: Path) -> str:
-    resolved = path.resolve().as_posix()
-    if os.name == "nt" and len(resolved) >= 3 and resolved[1:3] == ":/":
-        return f"/{resolved[0].lower()}{resolved[2:]}"
-    return resolved
 
 
 def _run_hostctl(tmp_path: Path, scenario: str) -> tuple[subprocess.CompletedProcess, Path, str]:
@@ -98,7 +92,7 @@ if [[ "$url" == "http://localhost:8000/health" ]]; then
 fi
 if [[ "$method" == "POST" ]]; then
   case "$HOSTCTL_SCENARIO" in
-    success|success_guest_active) printf '200' ; exit 0 ;;
+    success|success_guest_active|activation_fail) printf '200' ; exit 0 ;;
     reject) printf '409' ; exit 0 ;;
     timeout_then_committed) exit 28 ;;
     ambiguous) printf '503' ; exit 0 ;;
@@ -133,13 +127,13 @@ fi
         executable.chmod(0o755)
 
     env = os.environ.copy()
-    script = _bash_path(host.PROJECT_ROOT / "scripts/homehub-hostctl.sh")
+    script = bash_path(host.PROJECT_ROOT / "scripts/homehub-hostctl.sh")
     shell_command = (
-        f'export PATH="{_bash_path(fake_bin)}:/usr/bin:/bin"; '
-        f'export HOME="{_bash_path(home)}"; '
-        f'export HOME_HUB_ROOT="{_bash_path(fake_repo)}"; '
-        f'export EVENT_LOG="{_bash_path(event_log)}"; '
-        f'export TMPDIR="{_bash_path(tmp_path)}"; '
+        f'export PATH="{bash_path(fake_bin)}:/usr/bin:/bin"; '
+        f'export HOME="{bash_path(home)}"; '
+        f'export HOME_HUB_ROOT="{bash_path(fake_repo)}"; '
+        f'export EVENT_LOG="{bash_path(event_log)}"; '
+        f'export TMPDIR="{bash_path(tmp_path)}"; '
         f'export HOSTCTL_SCENARIO="{scenario}"; '
         'export DISPLAY=":0"; export WAYLAND_DISPLAY=""; '
         f'"{script}" home --force'
@@ -427,6 +421,21 @@ def test_ambiguous_reconciliation_preserves_returning_home(tmp_path: Path):
     assert "enable --now home-hub-tunnel.service" not in events
     assert "kiosk" not in events
     assert "mode remains RETURNING_HOME" in result.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Git Bash teardown is nondeterministic on Windows; run on Linux runtime/CI")
+def test_failed_activation_keeps_the_committed_return_pending(tmp_path: Path):
+    result, state_dir, events = _run_hostctl(tmp_path, "activation_fail")
+
+    assert result.returncode == 2, result.stderr
+    assert events.splitlines().count("curl POST http://localhost:8000/api/presence/reconcile-home") == 1
+    assert events.splitlines().count("activate while-returning") == 3
+    assert "reconciliation_id=return-" in (state_dir / "returning-home").read_text()
+    assert not (state_dir / "travel-mode").exists()
+    assert "disable --now home-hub.service" not in events
+    assert "enable --now home-hub-tunnel.service" not in events
+    assert "kiosk" not in events
+    assert "activation is indeterminate" in result.stderr
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Git Bash teardown is nondeterministic on Windows; run on Linux runtime/CI")

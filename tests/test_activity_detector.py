@@ -32,6 +32,8 @@ from backend.services.pc_agent.game_list import (
 )
 from backend.services.pc_agent.trusted_input import TrustedInputSnapshot
 
+DETECTOR_DATETIME = "backend.services.pc_agent.activity_detector.datetime"
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -270,10 +272,6 @@ class TestBrowserPlaybackIntent:
 class TestForegroundWorkIntent:
     """Background developer tools cannot assert active work intent."""
 
-    @staticmethod
-    def _at_hour(hour: int):
-        return patch("backend.services.pc_agent.activity_detector.datetime")
-
     @pytest.mark.parametrize(
         ("processes", "fg_proc"),
         [
@@ -287,7 +285,7 @@ class TestForegroundWorkIntent:
     ):
         d = _make_detector(processes=processes, fg_proc=fg_proc)
 
-        with self._at_hour(15) as mock_dt:
+        with patch(DETECTOR_DATETIME) as mock_dt:
             mock_dt.now.return_value = datetime(2026, 8, 10, 15, 0)
             assert d._classify() == "idle"
 
@@ -330,7 +328,7 @@ class TestForegroundWorkIntent:
             fg_title=title,
         )
 
-        with self._at_hour(15) as mock_dt:
+        with patch(DETECTOR_DATETIME) as mock_dt:
             mock_dt.now.return_value = datetime(2026, 9, 21, 15, 0)
             assert d._classify() == "working"
 
@@ -344,7 +342,7 @@ class TestForegroundWorkIntent:
             fg_title="Reddit - Mozilla Firefox",
         )
 
-        with self._at_hour(15) as mock_dt:
+        with patch(DETECTOR_DATETIME) as mock_dt:
             mock_dt.now.return_value = datetime(2026, 9, 21, 15, 0)
             assert d._classify() == "idle"
 
@@ -381,7 +379,7 @@ class TestForegroundWorkIntent:
             browser_playback_status="paused",
         )
 
-        with self._at_hour(15) as mock_dt:
+        with patch(DETECTOR_DATETIME) as mock_dt:
             mock_dt.now.return_value = datetime(2026, 9, 4, 15, 0)
             assert d._classify() == "idle"
 
@@ -397,7 +395,7 @@ class TestForegroundWorkIntent:
             browser_playback_status="playing",
         )
 
-        with self._at_hour(15) as mock_dt:
+        with patch(DETECTOR_DATETIME) as mock_dt:
             mock_dt.now.return_value = datetime(2026, 9, 4, 15, 0)
             assert d._classify() == "idle"
 
@@ -407,7 +405,7 @@ class TestForegroundWorkIntent:
             fg_proc="explorer.exe",
         )
 
-        with self._at_hour(15) as mock_dt:
+        with patch(DETECTOR_DATETIME) as mock_dt:
             mock_dt.now.return_value = datetime(2026, 9, 4, 15, 0)
             assert d._classify() == "idle"
 
@@ -417,7 +415,7 @@ class TestForegroundWorkIntent:
     def test_late_night_browser_remains_working(self):
         d = _make_detector(processes={"firefox.exe"}, fg_proc="firefox.exe")
 
-        with self._at_hour(22) as mock_dt:
+        with patch(DETECTOR_DATETIME) as mock_dt:
             mock_dt.now.return_value = datetime(2026, 8, 10, 22, 0)
             assert d._classify() == "working"
 
@@ -748,19 +746,13 @@ class TestDwellThreshold:
         d._foreground_is_media = lambda: False  # type: ignore[method-assign]
         return d
 
-    def _at_hour(self, hour: int):
-        """Patch datetime.now() inside the activity_detector module."""
-        return patch(
-            "backend.services.pc_agent.activity_detector.datetime"
-        )
-
     def test_default_transition_uses_default_dwell(self, detector):
-        with self._at_hour(15) as mock_dt:
+        with patch(DETECTOR_DATETIME) as mock_dt:
             mock_dt.now.return_value = datetime(2026, 4, 26, 15, 0)
             assert detector._dwell_threshold("idle", "working") == DWELL_DEFAULT
 
     def test_leave_watching_day_is_conservative(self, detector):
-        with self._at_hour(15) as mock_dt:
+        with patch(DETECTOR_DATETIME) as mock_dt:
             mock_dt.now.return_value = datetime(2026, 4, 26, 15, 0)
             assert (
                 detector._dwell_threshold("watching", "working")
@@ -768,7 +760,7 @@ class TestDwellThreshold:
             )
 
     def test_leave_watching_night_sticky(self, detector):
-        with self._at_hour(22) as mock_dt:
+        with patch(DETECTOR_DATETIME) as mock_dt:
             mock_dt.now.return_value = datetime(2026, 4, 26, 22, 0)
             assert (
                 detector._dwell_threshold("watching", "working")
@@ -778,7 +770,7 @@ class TestDwellThreshold:
     def test_leave_working_to_watching_night_sticky(self, detector):
         # The new case: previously 30s, now 300s. Prevents alt-tab to
         # Stremio from flipping mode while genuinely coding at night.
-        with self._at_hour(22) as mock_dt:
+        with patch(DETECTOR_DATETIME) as mock_dt:
             mock_dt.now.return_value = datetime(2026, 4, 26, 22, 0)
             assert (
                 detector._dwell_threshold("working", "watching")
@@ -787,7 +779,7 @@ class TestDwellThreshold:
 
     def test_leave_working_to_watching_day_responsive(self, detector):
         # Daytime stays snappy in both directions.
-        with self._at_hour(15) as mock_dt:
+        with patch(DETECTOR_DATETIME) as mock_dt:
             mock_dt.now.return_value = datetime(2026, 4, 26, 15, 0)
             assert (
                 detector._dwell_threshold("working", "watching")
@@ -797,7 +789,7 @@ class TestDwellThreshold:
     def test_leave_working_to_idle_night_uses_default(self, detector):
         # Only the working→watching pairing gets the night sticky bump.
         # Other transitions out of working stay on the default dwell.
-        with self._at_hour(22) as mock_dt:
+        with patch(DETECTOR_DATETIME) as mock_dt:
             mock_dt.now.return_value = datetime(2026, 4, 26, 22, 0)
             assert (
                 detector._dwell_threshold("working", "idle") == DWELL_DEFAULT
@@ -954,7 +946,7 @@ class TestDetectHysteresis:
                 return detector.detect()
 
         video = ("firefox.exe", "Video - YouTube - Mozilla Firefox")
-        with patch("backend.services.pc_agent.activity_detector.datetime") as wall:
+        with patch(DETECTOR_DATETIME) as wall:
             wall.now.return_value = datetime(2026, 12, 19, 21, 30)
             assert poll(0) == start
             idle = 52
@@ -1061,7 +1053,7 @@ def test_classifier_factors_capture_candidate_and_pending_dwell():
         fg_proc="code.exe",
         idle_seconds=12,
     )
-    with patch("backend.services.pc_agent.activity_detector.datetime") as mock_dt:
+    with patch(DETECTOR_DATETIME) as mock_dt:
         mock_dt.now.return_value = datetime(2026, 8, 10, 15, 0)
         with patch(
             "backend.services.pc_agent.activity_detector.time.monotonic", return_value=0.0,
@@ -1432,7 +1424,7 @@ def test_alternating_media_and_work_releases_departed_session_370(monkeypatch):
                               browser_playback_status="playing")
     detector._get_foreground_process_identity = lambda: (*foreground, None)
     detector._get_foreground_window = lambda: tuple(foreground)
-    with patch("backend.services.pc_agent.activity_detector.datetime") as dt:
+    with patch(DETECTOR_DATETIME) as dt:
         dt.now.return_value = datetime(2026, 12, 1, 15)
         assert detector.detect() == "gaming"
         for tick in range(5, 1201, 5):
@@ -1454,7 +1446,7 @@ def test_session_continuity_real_classifier_and_finite_neutral_release(monkeypat
     d = _make_detector(processes={"rustclient.exe", "firefox.exe", "code.exe"}, fg_proc=None, browser_playback_status="playing")
     d._get_foreground_process_identity = lambda: (*foreground, None)
     d._get_foreground_window = lambda: tuple(foreground)
-    with patch("backend.services.pc_agent.activity_detector.datetime") as dt:
+    with patch(DETECTOR_DATETIME) as dt:
         dt.now.return_value = datetime(2026, 12, 1, 15)
         assert d.detect() == "gaming"
         for t in range(5, 181, 5):
@@ -1485,7 +1477,7 @@ def test_watching_return_night_release_and_pause_do_not_renew(monkeypatch):
     d._get_foreground_process_identity = lambda: (*foreground, None)
     d._get_foreground_window = lambda: tuple(foreground)
     d._browser_playback_status = lambda *_: playback[0]
-    with patch("backend.services.pc_agent.activity_detector.datetime") as dt:
+    with patch(DETECTOR_DATETIME) as dt:
         dt.now.return_value = datetime(2026, 12, 1, 22)
         assert d.detect() == "watching"
         for t in range(5, 371, 5):
@@ -1537,7 +1529,7 @@ def test_mixed_neutral_release_does_not_inherit_working_dwell(monkeypatch):
     d = _make_detector(processes={"rustclient.exe", "firefox.exe", "code.exe"}, fg_proc=None)
     d._get_foreground_process_identity = lambda: (*foreground, None)
     d._get_foreground_window = lambda: tuple(foreground)
-    with patch("backend.services.pc_agent.activity_detector.datetime") as dt:
+    with patch(DETECTOR_DATETIME) as dt:
         dt.now.return_value = datetime(2026, 12, 1, 15)
         assert d.detect() == "gaming"
         for t in range(5, 181, 5):
@@ -1559,7 +1551,7 @@ def test_pause_grace_cannot_renew_watching_forever(monkeypatch, hour, grace):
     d._get_foreground_process_identity = lambda: ("firefox.exe", "Video - YouTube - Mozilla Firefox", None)
     d._get_foreground_window = lambda: ("firefox.exe", "Video - YouTube - Mozilla Firefox")
     d._browser_playback_status = lambda *_: playback[0]
-    with patch("backend.services.pc_agent.activity_detector.datetime") as dt:
+    with patch(DETECTOR_DATETIME) as dt:
         dt.now.return_value = datetime(2026, 12, 1, hour)
         assert d.detect() == "watching"
         playback[0] = "pause_grace"
@@ -1600,7 +1592,7 @@ def test_watching_entry_uses_only_the_classified_poll(monkeypatch, hour):
         processes={"firefox.exe"}, fg_proc="code.exe", browser_playback_status="playing",
     )
     with (
-        patch("backend.services.pc_agent.activity_detector.datetime") as dt,
+        patch(DETECTOR_DATETIME) as dt,
         patch("backend.services.pc_agent.activity_detector.time.monotonic") as clock,
         patch.object(d, "_get_foreground_window", return_value=("code.exe", "Editor")) as second,
     ):

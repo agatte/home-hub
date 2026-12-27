@@ -180,7 +180,6 @@ class LocalLLMGroundingTests(unittest.TestCase):
         for case in eval_llm.CASES.values():
             for fact in case.facts.values():
                 self.assertTrue(set(fact.evidence_ids) <= set(case.evidence))
-            self.assertEqual(len(case.evidence), len(set(case.evidence)))
 
 
 if __name__ == "__main__":

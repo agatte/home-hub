@@ -27,12 +27,14 @@ class MemorySettings:
         self.value = deepcopy(value)
 
 
+def _new_authority() -> AudioOwnershipService:
+    settings = MemorySettings()
+    return AudioOwnershipService(setting_loader=settings.load, setting_saver=settings.save)
+
+
 @pytest.mark.asyncio
 async def test_conflicting_dimensions_cannot_be_double_owned() -> None:
-    settings = MemorySettings()
-    authority = AudioOwnershipService(
-        setting_loader=settings.load, setting_saver=settings.save,
-    )
+    authority = _new_authority()
 
     first = await authority.acquire(
         owner="music_mapper",
@@ -58,10 +60,7 @@ async def test_conflicting_dimensions_cannot_be_double_owned() -> None:
 
 @pytest.mark.asyncio
 async def test_manual_volume_only_invalidates_volume_and_interruption() -> None:
-    settings = MemorySettings()
-    authority = AudioOwnershipService(
-        setting_loader=settings.load, setting_saver=settings.save,
-    )
+    authority = _new_authority()
     queue = await authority.acquire(
         owner="music_mapper",
         purpose="mode_auto_play",
@@ -87,10 +86,7 @@ async def test_manual_volume_only_invalidates_volume_and_interruption() -> None:
 
 @pytest.mark.asyncio
 async def test_manual_transport_retires_queue_transport_but_not_volume() -> None:
-    settings = MemorySettings()
-    authority = AudioOwnershipService(
-        setting_loader=settings.load, setting_saver=settings.save,
-    )
+    authority = _new_authority()
 
     queue = await authority.acquire(
         owner="music_mapper",
@@ -171,10 +167,7 @@ async def test_unsupported_persisted_version_fails_neutral() -> None:
 async def test_autonomous_write_and_manual_invalidation_serialize() -> None:
     import asyncio
 
-    settings = MemorySettings()
-    authority = AudioOwnershipService(
-        setting_loader=settings.load, setting_saver=settings.save,
-    )
+    authority = _new_authority()
     lease = await authority.acquire(
         owner="music_mapper",
         purpose="mode_auto_play",
@@ -274,10 +267,7 @@ async def test_manual_write_stays_serialized_after_invalidation() -> None:
 
 @pytest.mark.asyncio
 async def test_interruption_overlays_owned_lease_without_destroying_provenance() -> None:
-    settings = MemorySettings()
-    authority = AudioOwnershipService(
-        setting_loader=settings.load, setting_saver=settings.save,
-    )
+    authority = _new_authority()
     base = await authority.acquire(
         owner="music_mapper",
         purpose="mode_auto_play",
@@ -331,10 +321,7 @@ async def test_interruption_overlays_owned_lease_without_destroying_provenance()
 
 @pytest.mark.asyncio
 async def test_manual_volume_partially_invalidates_interruption_restore() -> None:
-    settings = MemorySettings()
-    authority = AudioOwnershipService(
-        setting_loader=settings.load, setting_saver=settings.save,
-    )
+    authority = _new_authority()
     interruption = await authority.acquire_interruption(
         owner="tts",
         purpose="announcement",
@@ -357,10 +344,7 @@ async def test_manual_volume_partially_invalidates_interruption_restore() -> Non
 
 @pytest.mark.asyncio
 async def test_interruption_refuses_reserved_owner_and_other_interruption() -> None:
-    settings = MemorySettings()
-    authority = AudioOwnershipService(
-        setting_loader=settings.load, setting_saver=settings.save,
-    )
+    authority = _new_authority()
     reserved = await authority.acquire(
         owner="ambient",
         purpose="ambient_playback",
@@ -393,10 +377,7 @@ async def test_interruption_refuses_reserved_owner_and_other_interruption() -> N
 
 @pytest.mark.asyncio
 async def test_manual_interruption_preempts_reserved_but_preserves_owned_session() -> None:
-    settings = MemorySettings()
-    authority = AudioOwnershipService(
-        setting_loader=settings.load, setting_saver=settings.save,
-    )
+    authority = _new_authority()
     owned = await authority.acquire(
         owner="music_mapper",
         purpose="mode_auto_play",
@@ -436,10 +417,7 @@ async def test_manual_interruption_preempts_reserved_but_preserves_owned_session
 
 @pytest.mark.asyncio
 async def test_abandon_interruption_retires_only_exact_overlaid_owners() -> None:
-    settings = MemorySettings()
-    authority = AudioOwnershipService(
-        setting_loader=settings.load, setting_saver=settings.save,
-    )
+    authority = _new_authority()
     owned = await authority.acquire(
         owner="music_mapper",
         purpose="mode_auto_play",
@@ -481,10 +459,7 @@ async def test_abandon_interruption_retires_only_exact_overlaid_owners() -> None
 
 @pytest.mark.asyncio
 async def test_opportunistic_volume_token_is_dimension_scoped() -> None:
-    settings = MemorySettings()
-    authority = AudioOwnershipService(
-        setting_loader=settings.load, setting_saver=settings.save,
-    )
+    authority = _new_authority()
     token = await authority.capture_opportunistic((VOLUME,))
     assert token is not None
 
@@ -502,10 +477,7 @@ async def test_opportunistic_volume_token_is_dimension_scoped() -> None:
 
 @pytest.mark.asyncio
 async def test_manual_volume_invalidates_opportunistic_volume_token() -> None:
-    settings = MemorySettings()
-    authority = AudioOwnershipService(
-        setting_loader=settings.load, setting_saver=settings.save,
-    )
+    authority = _new_authority()
     token = await authority.capture_opportunistic((VOLUME,))
     assert token is not None
 
@@ -523,10 +495,7 @@ async def test_manual_volume_invalidates_opportunistic_volume_token() -> None:
 
 @pytest.mark.asyncio
 async def test_stronger_volume_owner_preempts_opportunistic_token() -> None:
-    settings = MemorySettings()
-    authority = AudioOwnershipService(
-        setting_loader=settings.load, setting_saver=settings.save,
-    )
+    authority = _new_authority()
     token = await authority.capture_opportunistic((VOLUME,))
     assert token is not None
 

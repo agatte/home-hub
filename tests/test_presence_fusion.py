@@ -16,8 +16,6 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-import pytest
-
 from backend.services.presence_fusion import (
     DEFAULT_FRESHNESS_S,
     STRONG_PRESENCE_FRESHNESS_S,
@@ -650,10 +648,7 @@ def test_latest_posture_desktop_slouched_wins_over_silent_latitude() -> None:
     assert fusion.latest_posture() == "slouched"
 
 
-def test_latest_posture_desktop_upright_wins_over_latitude_upright() -> None:
-    """Phase 2 — when both report upright, prefer desktop (frontal close-range
-    view is more reliable than the Latitude's three-quarter corner view).
-    This holds even when the Latitude reading is more recent."""
+def test_latest_posture_desktop_wins_over_newer_latitude() -> None:
     fusion = PresenceFusion()
     fusion.on_observation(PresenceReading(
         source="desktop", captured_at=_ago(30),
@@ -661,9 +656,8 @@ def test_latest_posture_desktop_upright_wins_over_latitude_upright() -> None:
     ))
     fusion.on_observation(PresenceReading(
         source="latitude", captured_at=_ago(5),
-        zone="desk", posture="upright",
+        zone="bed", posture="reclined",
     ))
-    # Latitude is newer but desktop wins by source-preference rule.
     assert fusion.latest_posture() == "upright"
 
 

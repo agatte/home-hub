@@ -14,7 +14,6 @@ from backend.services.source_trust import (
     AUDIO_MIN_SAMPLES,
     AUDIO_WINDOW_SECONDS,
     CAMERA_MAX_SAMPLES,
-    CAMERA_MIN_SAMPLES,
     CAMERA_WINDOW_SECONDS,
     LUX_COLLAPSE_MIN_SAMPLES,
     SourceTrust,

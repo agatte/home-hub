@@ -281,17 +281,7 @@ else:
             for hold in ('manual', 'transit', 'sync', 'unbound_sync', 'external', 'legacy_external'):
                 with self.subTest(hold=hold):
                     e, fusion, v2, manager, physical, calls = self.fixture(lights=('1',))
-                    if hold in ('manual', 'transit'):
-                        getattr(e._state, hold+'_light_overrides')['1'] = 1
-                    elif 'sync' in hold:
-                        e._screen_sync = SimpleNamespace(
-                            _transition_boundary=manager.transition_boundary if hold=='sync' else None,
-                            fresh_owned_light_ids=lambda: {'1'})
-                    else:
-                        owner = SimpleNamespace(owned_light_targets=lambda: {'1': {'bri': 40}})
-                        if hold == 'external':
-                            owner.set_lighting_authority_notifier = lambda _: None
-                        e._external_light_owners.append(owner)
+                    self.hold(hold, e, manager)
                     self.assertTrue(await self.run_manager(physical, manager.reconcile_light,
                         '1', None, self.safety))
                     self.assertEqual(len(calls), 1)
