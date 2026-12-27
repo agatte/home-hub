@@ -906,8 +906,9 @@ async def set_override(override: ManualOverride, request: Request) -> dict:
                 )
         return {"status": "ok", "message": "Override cleared — returning to auto"}
 
-
-    await engine.set_manual_override(override.mode, source=caller)
+    admitted = await engine.set_manual_override(override.mode, source=caller)
+    if admitted is not True:
+        raise HTTPException(status_code=409, detail="Mode override not confirmed")
     return {"status": "ok", "mode": override.mode, "source": "manual"}
 
 

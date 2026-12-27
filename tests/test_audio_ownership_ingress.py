@@ -4,6 +4,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
 import backend.api.routes.guest as guest
 import backend.api.routes.sonos as sonos_routes
@@ -295,3 +296,63 @@ async def test_websocket_next_captures_session_before_manual_invalidation() -> N
     assert log["favorite_title"] == "Owned Favorite"
     assert log["session_id"] == "lease-ingress"
     assert log["ownership_lease_id"] == "lease-ingress"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("direction", ["up", "down"])
+@pytest.mark.parametrize("status,lost", [
+    ({"state": "error", "error": "timeout"}, None),
+    ({"state": "error", "volume": 25}, None),
+    ({"state": "disconnected", "volume": 25}, None),
+    ({"state": "PLAYING", "volume": 25, "error": "timeout"}, None),
+    ({"state": "PLAYING", "volume": 25}, "connection"),
+    ({"state": "PLAYING", "volume": 25}, "breaker"),
+    ({"state": "PLAYING"}, None),
+    ({"volume": 20}, None),
+    (None, None),
+    *[({"state": "PLAYING", "volume": v}, None) for v in (None, False, "0", 10.5, -1, 101)],
+])
+async def test_relative_volume_requires_a_valid_in_lock_read(direction, status, lost):
+    events = []
+    req = request(events)
+    req.app.state.event_logger = RecorderEventLogger(events)
+    sonos = req.app.state.sonos
+
+    async def read():
+        events.append(("read",))
+        sonos.connected = lost != "connection"
+        sonos.breaker_open = lost == "breaker"
+        return status
+
+    sonos.get_status = read
+    with pytest.raises(HTTPException) as exc:
+        await sonos_routes.adjust_sonos_volume(direction, req)
+    assert exc.value.status_code == 503
+    assert events == [
+        ("invalidate", MANUAL_VOLUME_DIMENSIONS, "manual", "manual_volume_step"),
+        ("read",),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state,current,direction,target", [
+    ("STOPPED", 0, "up", 5),
+    ("NO_MEDIA_PRESENT", 0, "down", 0),
+    ("PLAYING", 100, "up", 100),
+    ("PAUSED_PLAYBACK", 100, "down", 95),
+    ("TRANSITIONING", 97, "up", 100),
+    ("ZPSTR_BUFFERING", 2, "down", 0),
+])
+async def test_relative_volume_keeps_bounds_and_receipt(state, current, direction, target):
+    events = []
+    req = request(events)
+    req.app.state.event_logger = RecorderEventLogger(events)
+
+    async def read():
+        return {"state": state, "volume": current}
+
+    req.app.state.sonos.get_status = read
+    result = await sonos_routes.adjust_sonos_volume(direction, req)
+    assert result == {"status": "ok", "volume": target, "direction": direction}
+    assert events[1:-1] == ([("volume", target)] if current != target else [])
+    assert events[-1][0] == "log" and events[-1][1]["volume"] == target
