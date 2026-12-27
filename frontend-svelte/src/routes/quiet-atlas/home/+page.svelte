@@ -295,7 +295,7 @@
   <header class="foreword">
     <div>
       <p class="eyebrow">YOUR HOME</p>
-      <h1><span class="desktop-home-heading">Home</span><span class="mobile-home-heading">Home</span></h1>
+      <h1>Home</h1>
       <p class="subhead">Lights, modes, and what’s happening at home.</p>
     </div>
     <div class="foreword-actions">
@@ -568,7 +568,7 @@
     --bg:#eeeee6; --stage:#e0e5d8; --deep:#d5dfd3; --line:rgba(45,77,55,.18);
     --ink:#263a2d; --muted:#5b6d5f; --gold:#805f37; --glow:rgba(177,152,112,.14);
   }
-  .mobile-home-heading,.phone-status,.phone-actions,.phone-apartment-entry {display:none;}
+  .phone-status,.phone-actions,.phone-apartment-entry {display:none;}
   button,select { font:inherit; }
   button, a, select { -webkit-tap-highlight-color:transparent; }
   a { color:inherit;text-decoration:none; }
@@ -677,8 +677,6 @@
     .mobile-context .review-toggle {margin-top:0;font-size:14px;flex:0 0 auto;}
     .review-footer {font-size:14px;margin-top:14px;}
     /* Phone has its own information hierarchy, not a scaled desktop stage. */
-    .desktop-home-heading {display:none;}
-    .mobile-home-heading {display:inline;}
     .phone-status,.phone-actions,.phone-apartment-entry {display:block;min-width:0;}
     .apartment-stage,.lighting-dock {display:none;}
     .foreword {margin:18px 0 16px;}

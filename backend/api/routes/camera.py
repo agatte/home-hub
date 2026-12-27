@@ -9,7 +9,7 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
-from backend.api._guards import clamp_client_timestamp
+from backend.api._guards import clamp_client_timestamp, finish_opt_out
 from backend.api.auth import require_api_key, require_api_key_strict
 from backend.config import DATA_DIR
 from backend.services.bedroom_gradient import pin_gradient_enrollment, release_gradient_enrollment
@@ -118,17 +118,20 @@ async def get_status(request: Request) -> dict:
     service = getattr(request.app.state, "camera_service", None)
     presence = getattr(request.app.state, "presence", None)
     presence_block = presence.get_status() if presence is not None else None
+    configured = getattr(request.app.state, "latitude_camera_configured", None)
 
     if service is None:
         return {
             "status": "ok",
             "enabled": False,
+            "configured": configured,
             "available": False,
             "presence": presence_block,
         }
     return {
         "status": "ok",
         **service.get_status(),
+        "configured": configured,
         "current_multiplier": _current_multiplier(service),
         "presence": presence_block,
     }
@@ -268,37 +271,16 @@ async def toggle_camera(body: CameraToggle, request: Request) -> dict:
     When enabling: initializes the camera service if not already running.
     When disabling: stops the camera and releases resources.
     """
-    from backend.api.routes.routines import save_setting
+    try:
+        from backend.services.camera_service import set_camera_preference
+    except ImportError as exc:
+        logger.warning("Cannot change camera — missing dependency: %s", exc)
+        return {"status": "error", "detail": f"Missing dependency: {exc}"}
 
-    await save_setting("camera_enabled", {"enabled": body.enabled})
-    request.app.state.latitude_camera_configured = body.enabled
-
+    operation = set_camera_preference(request.app, body.enabled)
     if body.enabled:
-        try:
-            from backend.services.camera_service import spawn_camera_service
-            result = await spawn_camera_service(request.app, reason="api_toggle")
-        except ImportError as exc:
-            logger.warning("Cannot enable camera — missing dependency: %s", exc)
-            return {
-                "status": "error",
-                "detail": f"Missing dependency: {exc}",
-            }
-        return result
-
-    # Disable path. Tear down any existing service; tolerate a half-dead
-    # one (close() is idempotent and releases V4L2 even when _enabled is
-    # already False from a crashed poll_loop).
-    service = getattr(request.app.state, "camera_service", None)
-    if service is not None:
-        try:
-            await service.close()
-        except Exception:
-            logger.exception("Camera close() raised during disable — continuing")
-        request.app.state.camera_service = None
-        automation = request.app.state.automation
-        automation.set_camera_service(None)
-        logger.info("Camera service stopped via API toggle")
-    return {"status": "ok", "detail": "Camera disabled"}
+        return await operation
+    return await finish_opt_out(operation)
 
 
 # spawn_camera_service lives in backend.services.camera_service so the
@@ -589,10 +571,11 @@ async def post_desktop_lux_calibration(
     """Persist a bedroom-lux calibration result + apply it to the live channel.
 
     Saves ``desktop_lux_calibration_config`` (the agent reloads ``exposure``
-    to pin every future sample), sets the live channel's baseline so the
-    multiplier is centered immediately, and clears the calibrate-request flag.
+    to pin every future sample) and clears the calibrate-request flag. Only
+    readings from the new exposure can contribute to the live multiplier.
     """
-    from backend.api.routes.routines import save_setting
+    from backend.database import async_session
+    from backend.models import AppSetting
 
     config = {
         "exposure": payload.exposure,
@@ -600,12 +583,14 @@ async def post_desktop_lux_calibration(
         "target_lux": payload.target_lux,
         "calibrated_at": datetime.now(timezone.utc).isoformat(),
     }
-    await save_setting("desktop_lux_calibration_config", config)
-    # Clear the request flag (Part B sets it; harmless no-op until then).
-    await save_setting("desktop_lux_calibrate_requested", {"requested": False})
+    async with async_session.begin() as session:
+        await session.merge(AppSetting(key="desktop_lux_calibration_config", value=config))
+        await session.merge(AppSetting(
+            key="desktop_lux_calibrate_requested", value={"requested": False},
+        ))
     channel = getattr(request.app.state, "bedroom_lux", None)
     if channel is not None:
-        channel.set_baseline(float(payload.baseline_lux))
+        channel.set_baseline(float(payload.baseline_lux), reset_readings=True)
     logger.info(
         "bedroom lux calibrated: exposure=%.2f baseline_lux=%.1f",
         payload.exposure, payload.baseline_lux,

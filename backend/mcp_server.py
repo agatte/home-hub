@@ -504,7 +504,9 @@ def _is_read_only_sql(sql: str) -> bool:
 
 
 @mcp.tool()
-async def query_db(sql: str) -> list[dict]:
+async def query_db(
+    sql: str, start_utc: Optional[str] = None, stop_utc: Optional[str] = None,
+) -> list[dict]:
     """
     Run a read-only SQL query against the Home Hub SQLite database.
     Only SELECT (or WITH ... SELECT) statements are permitted.
@@ -523,10 +525,11 @@ async def query_db(sql: str) -> list[dict]:
       light_adjustments     id, timestamp, light_id, light_name,
                             bri_before, bri_after, hue_before, hue_after,
                             sat_before, sat_after, ct_before, ct_after,
-                            mode_at_time, trigger
+                            mode_at_time, zone_at_time, posture_at_time, trigger, weather_class
                             (NO on/off column — on/off lives implicit in bri)
       sonos_playback_events id, timestamp, event_type, favorite_title,
-                            mode_at_time, volume, triggered_by, weather_class
+                            mode_at_time, volume, triggered_by, weather_class,
+                            session_id, ownership_lease_id
       scene_activations     id, timestamp, scene_id, scene_name, source,
                             mode_at_time
       ml_decisions          id, timestamp, predicted_mode, actual_mode,
@@ -540,17 +543,21 @@ async def query_db(sql: str) -> list[dict]:
       learned_rules         id, day_of_week, hour, predicted_mode, confidence,
                             sample_count, enabled, created_at, updated_at
 
-    Timestamps are stored as SPACE-separated UTC -- ``'YYYY-MM-DD HH:MM:SS'``,
-    NOT ISO-with-``T``. Comparing a column against a ``'...T...'`` literal
-    silently mis-sorts (space 0x20 < 'T' 0x54) and returns wrong/empty rows --
-    filter with space-format literals (``timestamp >= '2026-05-29 23:30:00'``)
-    or ``datetime(timestamp,'localtime')`` for local-time windows. (None of this
-    applies to ml_metrics.date, which is a bare Date.) ``light_adjustments.trigger``
+    For an event window supply both UTC instants. Use
+    ``WHERE timestamp >= :start_db AND timestamp < :stop_db`` with unquoted
+    bindings. The backend converts UTC to SQLite's space-separated format,
+    preserving microseconds. Comparing ISO strings containing T directly
+    against these event columns can silently drop rows. Convert local
+    boundaries to UTC individually. ml_metrics.date is a date only.
+
+    ``light_adjustments.trigger``
     values: "ws" / "rest" / "scene" / "automation" / "all_lights" /
     "transit" / "celebration:<key>". Full schemas in backend/models.py.
 
     Args:
         sql: A SELECT query, e.g. "SELECT * FROM mode_playlists"
+        start_utc: Inclusive UTC start, e.g. 2026-05-29T23:30:00.012345Z.
+        stop_utc: Exclusive UTC stop, e.g. 2026-05-30T00:00:00+00:00.
 
     Returns:
         List of rows as dicts.
@@ -563,8 +570,13 @@ async def query_db(sql: str) -> list[dict]:
             "Only SELECT (or WITH ... SELECT) queries are permitted via this tool."
         )
 
+    params = {"sql": sql}
+    if start_utc is not None:
+        params["start_utc"] = start_utc
+    if stop_utc is not None:
+        params["stop_utc"] = stop_utc
     async with _client() as c:
-        r = await c.get("/api/debug/query", params={"sql": sql})
+        r = await c.get("/api/debug/query", params=params)
         r.raise_for_status()
         return r.json()["result"]
 
