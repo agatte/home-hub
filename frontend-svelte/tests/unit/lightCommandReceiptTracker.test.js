@@ -81,8 +81,6 @@ describe('correlated guarded light WebSocket receipts (#461)', () => {
   })
 
   it('keeps redesigned light values source-qualified with explicit status text', () => {
-    expect(card).toContain('export let optimisticStore = false')
-    expect(card).toContain('void optimisticStore')
     expect(init).not.toContain('optimisticLightPatch(')
     expect(card).toContain("lightCommandResults")
     expect(card).toContain("commandPending")

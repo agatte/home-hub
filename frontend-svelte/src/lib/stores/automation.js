@@ -2,9 +2,9 @@ import { writable } from 'svelte/store'
 
 /**
  * @typedef {Object} DNDState
- * @property {boolean} enabled
+ * @property {boolean | null} enabled
  * @property {string | null} expiry_utc
- * @property {number} minutes_remaining
+ * @property {number | null} minutes_remaining
  */
 
 /**
@@ -14,9 +14,9 @@ import { writable } from 'svelte/store'
  * @property {string | null} house_state User-facing lifecycle state.
  * @property {string | null} activity User-facing semantic activity.
  * @property {string | null} time_period
- * @property {boolean} manual_override Internal override latch, including autonomous owners.
+ * @property {boolean | null} manual_override Internal override latch, including autonomous owners.
  * @property {string | null} override_source Source that owns the override latch, if any.
- * @property {boolean} override_user_owned True only for explicit user-owned override intent.
+ * @property {boolean | null} override_user_owned True only for explicit user-owned override intent.
  * @property {DNDState} dnd
  */
 
@@ -97,6 +97,7 @@ export function activityLabel(value) {
  * @returns {string}
  */
 export function automationSourceLabel(state) {
+  if (state.override_user_owned == null) return 'Mode owner unknown'
   if (state.override_user_owned) return 'Manual override'
   if (state.manual_override && state.override_source) {
     const label = AUTO_OVERRIDE_SOURCE_LABELS[state.override_source] || 'Automation'
@@ -111,25 +112,26 @@ export function automationSourceLabel(state) {
  * @returns {AutomationState}
  */
 export function automationStateFromStatus(data) {
-  const houseState = data.house_state ?? null
+  return mergeAutomationUpdate(initialAutomationState, data)
+}
 
-  const manualOverride = !!data.manual_override
+/** @param {unknown} value */
+function reportedFlag(value) {
+  return typeof value === 'boolean' ? value : null
+}
+
+/** @param {DNDState} prev @param {Record<string, any>} data @returns {DNDState} */
+function mergeDnd(prev, data) {
+  if (data.dnd_enabled === false) {
+    return { enabled: false, expiry_utc: null, minutes_remaining: 0 }
+  }
+  const timing = data.dnd_enabled === true && prev.enabled === false ? initialAutomationState.dnd : prev
   return {
-    mode: data.current_mode ?? 'idle',
-    source: data.mode_source ?? 'time',
-    house_state: houseState,
-    activity: normalizeActivity(data.activity, houseState),
-    time_period: data.time_period ?? null,
-    manual_override: manualOverride,
-    override_source: data.override_source ?? null,
-    override_user_owned: typeof data.override_user_owned === 'boolean'
-      ? data.override_user_owned
-      : manualOverride,
-    dnd: {
-      enabled: !!data.dnd_enabled,
-      expiry_utc: data.dnd_expiry_utc ?? null,
-      minutes_remaining: data.dnd_minutes_remaining ?? 0,
-    },
+    enabled: Object.hasOwn(data, 'dnd_enabled') ? reportedFlag(data.dnd_enabled) : prev.enabled,
+    expiry_utc: Object.hasOwn(data, 'dnd_expiry_utc') ? data.dnd_expiry_utc ?? null : timing.expiry_utc,
+    minutes_remaining: Object.hasOwn(data, 'dnd_minutes_remaining')
+      ? data.dnd_minutes_remaining ?? null
+      : timing.minutes_remaining,
   }
 }
 
@@ -149,9 +151,16 @@ export function mergeAutomationUpdate(prev, data) {
     ? normalizeActivity(data.activity, houseState)
     : (houseState === 'away' || houseState === 'sleeping' ? null : prev.activity)
 
-  const manualOverride = typeof data.manual_override === 'boolean'
-    ? data.manual_override
-    : prev.manual_override
+  const manualOverride = Object.hasOwn(data, 'manual_override')
+    ? reportedFlag(data.manual_override) : prev.manual_override
+  const released = data.manual_override === false
+  const ownerSource = Object.hasOwn(data, 'override_source')
+    ? data.override_source ?? null : prev.override_source
+  const ownerChanged = (prev.override_source != null && ownerSource !== prev.override_source)
+    || (prev.manual_override != null && manualOverride !== prev.manual_override)
+  const userOwned = Object.hasOwn(data, 'override_user_owned')
+    ? reportedFlag(data.override_user_owned)
+    : ownerChanged ? null : prev.override_user_owned
   return {
     ...prev,
     mode: data.mode ?? data.current_mode ?? prev.mode,
@@ -162,12 +171,9 @@ export function mergeAutomationUpdate(prev, data) {
       ? data.time_period ?? null
       : prev.time_period,
     manual_override: manualOverride,
-    override_source: Object.prototype.hasOwnProperty.call(data, 'override_source')
-      ? data.override_source ?? null
-      : prev.override_source,
-    override_user_owned: typeof data.override_user_owned === 'boolean'
-      ? data.override_user_owned
-      : prev.override_user_owned,
+    override_source: released ? null : ownerSource,
+    override_user_owned: released ? false : userOwned,
+    dnd: mergeDnd(prev.dnd, data),
   }
 }
 
@@ -178,13 +184,13 @@ export const initialAutomationState = {
   house_state: null,
   activity: null,
   time_period: null,
-  manual_override: false,
+  manual_override: null,
   override_source: null,
-  override_user_owned: false,
+  override_user_owned: null,
   dnd: {
-    enabled: false,
+    enabled: null,
     expiry_utc: null,
-    minutes_remaining: 0,
+    minutes_remaining: null,
   },
 }
 

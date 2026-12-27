@@ -33,7 +33,7 @@ describe('default redesigned Home and existing working lighting cutover (#461)',
     for (const mapping of ["living: ['1']", "bedroom: ['2', '5']", "kitchen: ['3', '4']", "plant: ['6']"]) {
       expect(controls).toContain(mapping)
     }
-    expect(controls).toContain('<LightCard light={$lights[lightId]} optimisticStore={false} individualFixture />')
+    expect(controls).toContain('<LightCard light={$lights[lightId]} individualFixture />')
     expect(controls.match(/linkedIds=/g)).toHaveLength(1)
     expect(controls).toContain("light={$lights['3']} linkedIds={['4']}")
     expect(controls).toContain('writeAllowed={linkedCanWrite}')
@@ -47,8 +47,6 @@ describe('default redesigned Home and existing working lighting cutover (#461)',
     expect(controls).toContain('$deviceStatus.light_command_results !== true')
     expect(controls).toContain('Lighting controls are unavailable until HomeHub is updated.')
     // No global optimistic patch in the new Home: a WS send is not an ACK.
-    expect(cardSource).toContain('export let optimisticStore = false')
-    expect(cardSource).toContain('void optimisticStore')
     expect(cardSource).toContain('function fanout(id, state)')
     expect(initSource).not.toContain('optimisticLightPatch(')
     expect(initSource).toContain('lightCommandTracker.submit(lightId, state')

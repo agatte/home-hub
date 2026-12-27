@@ -23,7 +23,7 @@
       const result = await apiGet('/api/scenes')
       if (!active || !connected || document.visibilityState !== 'visible' || scene !== intended) return
       const current = reviewSceneDraft(intended.id, result?.scenes, { connected, loading: false, error: '' })
-      if (!current || JSON.stringify(current) !== JSON.stringify(intended)) {
+      if (!current || current.activationKey !== intended.activationKey) {
         feedback = 'Scene changed or is unavailable. Refresh the library before applying.'
         return
       }

@@ -50,7 +50,9 @@
 
   function linkedCanWrite() {
     const current = get(lights)
-    return pairCanWrite() && current['3']?.on === current['4']?.on
+    // Reject a release before Svelte has rendered a new matching pair.
+    return pairCanWrite() && current['3']?.on === current['4']?.on &&
+      current['3'].on === (kitchenOnCount === 2)
   }
 
   /** @param {string | undefined} status */
@@ -96,7 +98,9 @@
       </div>
       {#if kitchenReady && kitchenOnCount !== 1}
         <p class="light-hint">Both lights receive each adjustment. Displayed brightness and color reference Kitchen front (L3); Kitchen back (L4) may differ.</p>
-        <LightCard light={$lights['3']} linkedIds={['4']} nameOverride="Kitchen · front reference" writeAllowed={linkedCanWrite} />
+        {#key kitchenOnCount}
+          <LightCard light={$lights['3']} linkedIds={['4']} nameOverride="Kitchen · front reference" writeAllowed={linkedCanWrite} />
+        {/key}
       {:else}
         <p class="light-hint">{kitchenReady ? 'Power differs. Turn both on or off before linked brightness and color adjustments.' : 'Both fixtures must be reachable for linked adjustments. Use Individually to control an available light.'}</p>
         {#each KITCHEN_IDS as lid}
@@ -112,7 +116,7 @@
         <div class="fixture" class:identified={$lights[lightId]?.reachable === true} aria-label={`Light L${lightId}`}>
           <div class="fixture-heading"><span class="fixture-id">L{lightId}</span></div>
           {#if $lights[lightId] && $lights[lightId].reachable === true}
-            <LightCard light={$lights[lightId]} optimisticStore={false} individualFixture />
+            <LightCard light={$lights[lightId]} individualFixture />
           {:else}
             <p role="status" class="warning">{ $lights[lightId] ? 'Light unavailable' : 'Waiting for light status' }</p>
           {/if}

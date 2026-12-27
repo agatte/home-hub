@@ -10,7 +10,7 @@ import { apiGet, apiPost, apiDelete } from '$lib/api.js'
 import { lights, setLightsFromList, applyLightUpdate } from './lights.js'
 import { lightCommandTracker } from './lightCommandResults.js'
 import { sonos, sonosLiveReport } from './sonos.js'
-import { automation, automationStateFromStatus, mergeAutomationUpdate } from './automation.js'
+import { automation, initialAutomationState, mergeAutomationUpdate } from './automation.js'
 import { connected, deviceStatus } from './connection.js'
 import { showMusicSuggestion, showMusicAutoPlayed, dismissMusicSuggestion, musicAutoPlayed } from './music.js'
 import { modeSuggestion, showModeSuggestion, dismissModeSuggestion } from './modeSuggestion.js'
@@ -22,11 +22,39 @@ import { pipeline } from './pipeline.js'
 /** @type {HubSocket | null} */
 let socket = null
 
-// The server is the sole source of displayed mode authority. A single-flight
-// manual request prevents out-of-order user writes; a version check prevents a
-// delayed REST snapshot from overwriting a newer WebSocket mode update.
 let modeRequestPending = false
-let modeUpdateEpoch = 0
+let automationSession = 0
+/** @type {Array<Record<string, any>> | null} */
+let pendingFrames = null
+
+function resetAutomation() {
+  automationSession += 1
+  pendingFrames = null
+  automation.set(initialAutomationState)
+}
+
+/** @param {Record<string, any>} data */
+function receiveAutomation(data) {
+  pendingFrames?.push(data)
+  automation.update(prev => mergeAutomationUpdate(prev, data))
+}
+
+async function refreshAutomationStatus() {
+  // Apply live frames immediately, then replay only those received during
+  // this read. A partial frame supersedes just the fields it reports.
+  /** @type {Array<Record<string, any>>} */
+  const frames = []
+  pendingFrames = frames
+  try {
+    const status = await apiGet('/api/automation/status')
+    if (pendingFrames !== frames || !status) return
+    automation.update(prev => frames.reduce(mergeAutomationUpdate, mergeAutomationUpdate(prev, status)))
+  } catch {
+    // Live reports remain authoritative if the read fails.
+  } finally {
+    if (pendingFrames === frames) pendingFrames = null
+  }
+}
 
 function resetSuggestions() {
   dismissModeSuggestion()
@@ -64,6 +92,7 @@ function pendingSuggestionRows(result, context, invalidModeIds, invalidBrightnes
 export function initStores() {
   let connectionEpoch = 0
   let socketConnected = false
+  let statusRequested = false
   let restored = false
   let modeEvents = 0
   let brightnessEvents = 0
@@ -120,10 +149,6 @@ export function initStores() {
   deviceStatus.update((prev) => ({ ...prev, light_command_results: false }))
   // Initial REST fetches — best-effort, errors swallowed so the UI still mounts
   // if the backend is warming up.
-  apiGet('/api/lights')
-    .then((data) => setLightsFromList(/** @type {any} */ (data)))
-    .catch(() => {})
-
   apiGet('/api/sonos/status')
     .then((data) => sonos.set(/** @type {any} */ (data)))
     .catch(() => {})
@@ -134,16 +159,6 @@ export function initStores() {
 
   apiGet('/api/camera/status')
     .then((data) => camera.set(/** @type {any} */ (data)))
-    .catch(() => {})
-
-  const initialModeEpoch = modeUpdateEpoch
-  apiGet('/api/automation/status')
-    .then((data) => {
-      if (modeUpdateEpoch === initialModeEpoch && data) {
-        modeUpdateEpoch += 1
-        automation.set(automationStateFromStatus(/** @type {any} */ (data)))
-      }
-    })
     .catch(() => {})
 
   apiGet('/api/automation/pipeline')
@@ -173,22 +188,14 @@ export function initStores() {
           lightCommandTracker.receive(data)
           break
         case 'mode_update':
-          // Never suppress physical/automation owner updates to protect a
-          // speculative client choice. A newer live update wins over REST.
-          modeUpdateEpoch += 1
           receiveAmbientContext(data)
-          automation.update((prev) => mergeAutomationUpdate(prev, data))
+          receiveAutomation(data)
           restorePendingSuggestions(data)
           break
         case 'dnd_update':
-          automation.update((prev) => ({
-            ...prev,
-            dnd: {
-              enabled: !!data.enabled,
-              expiry_utc: data.expiry_utc ?? null,
-              minutes_remaining: data.minutes_remaining ?? 0,
-            },
-          }))
+          receiveAutomation(Object.fromEntries(
+            Object.entries(data).map(([key, value]) => ['dnd_' + key, value])
+          ))
           break
         case 'music_suggestion':
           showMusicSuggestion(data)
@@ -201,25 +208,29 @@ export function initStores() {
           if (socketConnected && ['home','winding_down'].includes(liveContext.house_state ?? '') && liveContext.mode && validModeSuggestion(data) && !invalidModeIds.has(data.suggestion_id)) showModeSuggestion(data)
           break
         case 'mode_suggestion_dismissed':
-          modeEvents += 1
+          // An ID-specific dismissal filters that row in the pending read.
+          // Only a new offer or unscoped clear supersedes the whole kind.
           if (Number.isSafeInteger(data?.id)) {
             invalidModeIds.add(data.id)
             modeSuggestion.update(current => current?.suggestion_id === data.id ? null : current)
+          } else if (data?.id == null) {
+            modeEvents += 1
+            dismissModeSuggestion()
           }
-          else if (data?.id == null) dismissModeSuggestion()
           break
         case 'brightness_suggestion':
           brightnessEvents += 1
           if (socketConnected && ['home','winding_down'].includes(liveContext.house_state ?? '') && validBrightnessSuggestion(data) && data.payload.mode === liveContext.mode && data.payload.period === liveContext.time_period && !invalidBrightnessIds.has(data.id)) showBrightnessSuggestion(data)
           break
         case 'brightness_suggestion_dismissed':
-          brightnessEvents += 1
           if (Number.isSafeInteger(data?.id)) {
             invalidBrightnessIds.add(data.id)
             brightnessSuggestion.update(current => current?.id === data.id ? null : current)
             brightnessSuggestionResolution.set({ id: data.id })
+          } else if (data?.id == null) {
+            brightnessEvents += 1
+            dismissBrightnessSuggestion()
           }
-          else if (data?.id == null) dismissBrightnessSuggestion()
           break
         case 'ambient_update':
           ambient.set(data)
@@ -252,18 +263,38 @@ export function initStores() {
       resetSuggestions()
       sonosLiveReport.set(null)
       resetAmbientContext()
+      if (isConnected) {
+        if (!statusRequested) refreshAutomationStatus()
+        statusRequested = true
+        // The handshake grants capability, not current fixture state. A socket
+        // update received during the snapshot wins for that fixture.
+        const epoch = connectionEpoch
+        setLightsFromList([])
+        apiGet('/api/lights').then(rows => {
+          if (socketConnected && epoch === connectionEpoch && Array.isArray(rows)) {
+            setLightsFromList(rows, { keepCurrent: true })
+          }
+        }).catch(() => {})
+      }
       connected.set(isConnected)
       if (!isConnected) {
+        statusRequested = false
+        resetAutomation()
         lightCommandTracker.disconnect()
         deviceStatus.update((prev) => ({ ...prev, light_command_results: false }))
       }
     }
   )
   socket.connect()
+  // connect() signals offline before opening. Start the first read now so
+  // settings can still report status while the socket is connecting.
+  statusRequested = true
+  refreshAutomationStatus()
 
   return () => {
     connectionEpoch += 1
     socketConnected = false
+    resetAutomation()
     resetSuggestions()
     sonosLiveReport.set(null)
     resetAmbientContext()
@@ -313,20 +344,11 @@ export async function activateScene(sceneId) {
 export async function setManualMode(mode) {
   if (modeRequestPending) return 'busy'
   modeRequestPending = true
+  const session = automationSession
   try {
     const outcome = await apiPost('/api/automation/override', { mode })
     if (outcome?.status !== 'ok') return 'uncertain'
-    // A successful HTTP response acknowledges server handling, not the
-    // displayed effective mode. Re-read authority; discard a delayed snapshot
-    // if a newer live mode_update arrived while this fetch was pending.
-    const observedEpoch = modeUpdateEpoch
-    try {
-      const state = await apiGet('/api/automation/status')
-      if (state && modeUpdateEpoch === observedEpoch) {
-        modeUpdateEpoch += 1
-        automation.set(automationStateFromStatus(state))
-      }
-    } catch { /* Keep last reported state; live WebSocket remains authority. */ }
+    if (session === automationSession) await refreshAutomationStatus()
     return 'acknowledged'
   } catch (e) {
     console.error('Mode override not confirmed:', e)

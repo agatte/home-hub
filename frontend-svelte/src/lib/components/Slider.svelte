@@ -19,30 +19,47 @@
   $: if (!dragging) displayValue = value
 
   let dragging = false
-  let suppressNextChange = false
+  /** @type {number | null} */
+  let pointerId = null
+  /** @type {number | null} */
+  let lastRelease = null
 
   /** @param {Event} e */
   function handleInput(e) {
     dragging = true
+    lastRelease = null
     const target = /** @type {HTMLInputElement} */ (e.target)
     displayValue = Number(target.value)
     if (liveUpdate) onChange(displayValue)
   }
 
-  /** @param {Event} e */
-  function handleCommit(e) {
-    if (e.type === 'change' && suppressNextChange) {
-      suppressNextChange = false
+  /** @param {PointerEvent} e */
+  function finishPointer(e) {
+    if (pointerId !== null && pointerId !== e.pointerId) return
+    pointerId = null
+    if (!dragging) return
+    lastRelease = displayValue
+    if (e.type === 'pointercancel') {
+      dragging = false
+      displayValue = value
       return
     }
+    commit(displayValue)
+  }
 
-    const target = /** @type {HTMLInputElement} */ (e.target)
-    const val = Number(target.value)
-    displayValue = val
-    if (!liveUpdate) onChange(val)
-    onCommit(val)
+  /** @param {Event} e */
+  function handleChange(e) {
+    const next = Number(/** @type {HTMLInputElement} */ (e.target).value)
+    // Browsers can emit change either before or after pointerup.
+    if (pointerId !== null || (!dragging && (next === lastRelease || next === value))) return
+    commit(next)
+  }
+
+  /** @param {number} next */
+  function commit(next) {
     dragging = false
-    suppressNextChange = e.type === 'pointerup' || e.type === 'pointercancel'
+    if (!liveUpdate) onChange(next)
+    onCommit(next)
   }
 </script>
 
@@ -56,9 +73,10 @@
     {max}
     value={displayValue}
     on:input={handleInput}
-    on:change={handleCommit}
-    on:pointerup={handleCommit}
-    on:pointercancel={handleCommit}
+    on:change={handleChange}
+    on:pointerdown={(e) => { pointerId = e.pointerId; lastRelease = null }}
+    on:pointerup={finishPointer}
+    on:pointercancel={finishPointer}
     class="slider-input"
   />
   <span class="slider-value">{displayValue}</span>

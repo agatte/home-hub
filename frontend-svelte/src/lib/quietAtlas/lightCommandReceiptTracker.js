@@ -100,7 +100,7 @@ export function createLightCommandReceiptTracker({
      * A newly reported mode/owner/lifecycle context makes old settled
      * receipts historical. Keep in-flight commands and their correlation,
      * including any result that arrives after the context changes.
-     * @param {{house_state?: string | null, mode?: string, override_user_owned?: boolean}} state
+     * @param {{house_state?: string | null, mode?: string, override_user_owned?: boolean | null}} state
      */
     observeModeContext(state) {
       if (!['home', 'winding_down', 'away', 'sleeping'].includes(state.house_state ?? '')) return

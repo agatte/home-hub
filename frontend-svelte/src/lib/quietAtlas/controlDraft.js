@@ -92,11 +92,18 @@ export function reviewSceneDraft(sceneId, sceneList, status) {
       status.loading || status.error) return null
   const scene = normalizeSceneList(sceneList).find((item) => item.id === sceneId)
   if (!scene) return null
-  const raw = Array.isArray(sceneList) ? sceneList.find((item) =>
-    item?.id === scene.id && item?.source === scene.source) : null
+  const matches = Array.isArray(sceneList) ? sceneList.filter(item => item?.id === scene.id) : []
+  if (matches.length !== 1) return null
+  const raw = matches[0]
+  const { id, source, name, display_name, group_id, effect, lights } = raw
+  // Preserve exact declared values, including fields omitted by the rounded preview.
+  const activationKey = JSON.stringify({ id, source, name, display_name, group_id, effect, lights },
+    (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+      : value)
   const declaredTargets = scene.source === 'bridge' ? null : declaredSceneTargets(raw)
   return {
-    id: scene.id, name: scene.name, source: scene.source, declaredTargets,
+    id: scene.id, name: scene.name, source: scene.source, declaredTargets, activationKey,
     previewRows: declaredTargets ? scenePreviewRows(raw?.lights) : null,
     description: scene.source === 'bridge'
       ? 'A Hue bridge scene can affect multiple lights; its exact fixture manifest is not available from this list.'
