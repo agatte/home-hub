@@ -2,15 +2,15 @@
 
 As of 2026-05-27 the Latitude camera relocated to the living room: it sees
 the couch and produces ``zone=couch`` (its bedroom desk/bed left-right split
-is retired). The desktop pc_agent (frontal at-desk) is now the authoritative
-"at desk" source — it emits ``zone=desk`` on a confident face. ``reclined``
-posture is no longer produced now that no camera frames the bed.
+is retired). The desktop pc_agent is the bedroom source — it emits ``zone=desk`` on a confident close face or
+``zone=bed`` on a calibrated distant pose. Bed carries no posture.
 
 This service merges the two into a single attendance model:
 
   - ``is_at_desk_fresh()``        — True if ANY source confirms at-desk
   - ``is_strongly_present_any()`` — True if ANY source has a fresh, strong reading
-  - ``latest_zone`` / ``latest_posture`` — Latitude-authoritative (it has both zones)
+  - ``latest_zone`` for location, ``latest_zone_posture`` for a paired decision
+  - ``latest_posture`` for historical diagnostics only
   - ``get_at_desk_attribution()`` — which source most recently confirmed at-desk
   - ``get_sources()``             — per-source freshness for diagnostics
 
@@ -88,12 +88,19 @@ class PresenceReading:
     # person only; face still owns Desk and calibrated pose geometry owns Bed.
     detection_source: Optional[str] = None
     zone: Optional[str] = None  # "desk"/"bed" (desktop) | "couch" (Latitude) | None
-    # Latitude reports "upright" | "reclined". Desktop adds
-    # "slouched" / "upright" (frontal-only). New sources may extend
-    # the vocabulary; consumers should treat unknown values as opaque.
+    # Only frontal Desktop Desk supplies current posture. Latitude Couch
+    # posture is suppressed upstream. Preserve historical wire labels.
     posture: Optional[str] = None
     posture_confidence: Optional[float] = None  # 0..1
     pose_visible_landmarks: Optional[int] = None  # diagnostics
+
+
+@dataclass
+class _PostureWindow:
+    """One current observation per camera. Never extends the wall-clock policy."""
+    reading: PresenceReading
+    received_ns: int
+    deadline_ns: int
 
 
 class PresenceFusion:
@@ -117,6 +124,7 @@ class PresenceFusion:
 
         self._physical_source_gate = RLock()
         self._physical_source_generations: dict[str, int] = {}
+        self._lifetimes: dict[str, _PostureWindow] = {}
         self._incident_capture = incident_capture
         self._readings: dict[str, PresenceReading] = {}
         # Stamp the last source that confirmed at-desk so dashboards
@@ -175,6 +183,28 @@ class PresenceFusion:
         with getattr(self, "_physical_source_gate", nullcontext()):
             return getattr(self, "_physical_source_generations", {}).get(source, 0)
 
+    def _sample_tick_ns(self) -> int:
+        """Sample outside the source gate, including during deterministic replay."""
+        if self._physical_source_gate._is_owned():
+            raise RuntimeError("capture monotonic clock before entering physical source gate")
+        # Older wall-only test clocks exercise the wall fence exclusively.
+        tick = getattr(self._clock, "monotonic_ns", None)
+        return tick() if tick is not None else 0
+
+    @staticmethod
+    def posture_budget_ns(captured_at: datetime, now: datetime) -> int:
+        """Maximum original posture time left, including delivery delay."""
+        age = max(0, (now - captured_at).total_seconds())
+        return max(-1, round((STRONG_PRESENCE_FRESHNESS_S - age) * 1_000_000_000))
+
+    def _publish_lifetime(self, reading: PresenceReading, now: datetime, tick: int) -> None:
+        """Called under the gate. Charge delivery delay before starting the timer."""
+        deadline = tick + self.posture_budget_ns(reading.captured_at, now)
+        previous = self._lifetimes.get(reading.source)
+        if previous is not None and previous.reading.captured_at == reading.captured_at:
+            deadline = min(deadline, previous.deadline_ns)
+        self._lifetimes[reading.source] = _PostureWindow(reading, tick, deadline)
+
     def set_navigation_incident_capture(self, capture: object | None) -> None:
         """Attach or detach the passive navigation evidence recorder."""
         self._incident_capture = capture
@@ -203,11 +233,25 @@ class PresenceFusion:
             # camera observation. Ignore delayed legacy packets defensively.
             logger.debug("ignoring non-physical legacy media reading")
             return
-        self._capture_call("record_fusion_ingest", reading)
-        from contextlib import nullcontext
-
+        # Legacy constructor-free source fixtures have no timing state.
+        timed = hasattr(self, "_lifetimes") and reading.source in ("desktop", "latitude")
+        tick = self._sample_tick_ns() if timed else None
         # One wall-clock snapshot before publication and all nested predicates.
         now = getattr(self, "_sample_utc_now", self._clock.utc_now)()
+
+        # A slow recorder cannot move the arrival instant or renew posture.
+        # Keep legacy observers on their original one-argument callback.
+        capture = getattr(self, "_incident_capture", None)
+        if timed and callable(getattr(type(capture), "record_fusion_ingest_at", None)):
+            self._capture_call("record_fusion_ingest_at", reading, now, tick)
+        else:
+            self._capture_call("record_fusion_ingest", reading)
+
+        self._admit_at(reading, now=now, tick=tick)
+
+    def _admit_at(self, reading: PresenceReading, *, now: datetime, tick: int | None) -> None:
+        """Live and replay use the same clock sample for ordering and lifetime."""
+        from contextlib import nullcontext
 
         def strong_presence_at_snapshot(now: datetime) -> bool:
             return any(
@@ -235,6 +279,8 @@ class PresenceFusion:
                 # the bad reading instead.
                 future_skew_s = prior_skew_s
             had_strong_presence = strong_presence_at_snapshot(now)
+            if tick is not None:
+                self._publish_lifetime(reading, now, tick)
             self._readings[reading.source] = reading
             generations = self.__dict__.setdefault("_physical_source_generations", {})
             generations[reading.source] = generations.get(reading.source, 0) + 1
@@ -313,6 +359,7 @@ class PresenceFusion:
 
         with getattr(self, "_physical_source_gate", nullcontext()):
             self._readings.pop(source, None)
+            getattr(self, "_lifetimes", {}).pop(source, None)
             generations = self.__dict__.setdefault("_physical_source_generations", {})
             generations[source] = generations.get(source, 0) + 1
             if self._last_at_desk_source == source:
@@ -572,10 +619,17 @@ class PresenceFusion:
 
     def _latest_zone_at(
         self, max_age_s: int = DEFAULT_FRESHNESS_S, *, now: datetime) -> Optional[str]:
+        zone, _ = self._latest_zone_reading_at(max_age_s, now=now)
+        return zone
+
+    def _latest_zone_reading_at(
+        self, max_age_s: int, *, now: datetime,
+    ) -> tuple[Optional[str], Optional[PresenceReading]]:
+        """Select the existing qualified zone winner and its immutable reading."""
         from contextlib import nullcontext
 
         with getattr(self, "_physical_source_gate", nullcontext()):
-            candidates: list[tuple[datetime, str]] = []
+            candidates: list[tuple[datetime, str, PresenceReading]] = []
             lat = self._readings.get("latitude")
             if (
                 lat is not None
@@ -583,25 +637,70 @@ class PresenceFusion:
                 and self._fresh(lat, max_age_s, now=now)
                 and self._is_strongly_present(lat)
             ):
-                candidates.append((lat.captured_at, lat.zone))
+                candidates.append((lat.captured_at, lat.zone, lat))
 
             desktop = self._readings.get("desktop")
             if desktop is not None and self._fresh(desktop, max_age_s, now=now):
                 if desktop.zone == "bed" and desktop.detection_source == "pose":
-                    candidates.append((desktop.captured_at, "bed"))
+                    candidates.append((desktop.captured_at, "bed", desktop))
                 elif desktop.zone == "desk" and desktop.face_present:
-                    candidates.append((desktop.captured_at, "desk"))
+                    candidates.append((desktop.captured_at, "desk", desktop))
                 elif (
                     desktop.zone is None
                     and desktop.face_present
                     and desktop.detection_source is None
                 ):
                     # Backward compatibility with pre-zone desktop agents only.
-                    candidates.append((desktop.captured_at, "desk"))
+                    candidates.append((desktop.captured_at, "desk", desktop))
 
             if candidates:
-                return max(candidates, key=lambda item: item[0])[1]
-            return None
+                _, zone, reading = max(candidates, key=lambda item: item[0])
+                return zone, reading
+            return None, None
+
+    def latest_zone_posture(
+        self, max_age_s: int = DEFAULT_FRESHNESS_S,
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Return one coherent physical context for combined decisions.
+
+        Use the same qualified zone winner as latest_zone(), with a single
+        clock sample and source snapshot. Do not borrow posture from another
+        room/source. The desktop classifier only supports frontal Desk
+        posture; even older agents must not lend those labels to Bed.
+        Unknown posture is not evidence of reclining or standing.
+        """
+        now = self._sample_utc_now()
+        return self._latest_zone_posture_at(max_age_s, now=now, tick=self._sample_tick_ns())
+
+    def _latest_zone_posture_at(
+        self, max_age_s: int = DEFAULT_FRESHNESS_S, *, now: datetime,
+        tick: int | None, remember_expiry: bool = True,
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Resolve with caller-sampled clocks. A checkpoint must remain read-only."""
+        with self.physical_source_acceptance_gate():
+            # A forward clock correction can expire a reading before its timer.
+            # Remember that expiry even if UTC later moves back or the winner changes.
+            if tick is not None and remember_expiry:
+                for item in self._lifetimes.values():
+                    if (now - item.reading.captured_at).total_seconds() > STRONG_PRESENCE_FRESHNESS_S:
+                        item.deadline_ns = min(item.deadline_ns, tick - 1)
+            zone, reading = self._latest_zone_reading_at(max_age_s, now=now)
+            if reading is None:
+                return None, None
+            window = self._lifetimes.get(reading.source)
+            if (tick is None or window is None or window.reading is not reading
+                    or not self._fresh(reading, STRONG_PRESENCE_FRESHNESS_S, now=now)
+                    or reading.captured_at > now or not window.received_ns <= tick <= window.deadline_ns):
+                return zone, None
+        if reading.source == "desktop":
+            if (
+                zone != "desk" or reading.detection_source not in (None, "face")
+                or reading.posture not in ("upright", "slouched")
+            ):
+                return zone, None
+        elif zone != "couch" or reading.posture not in ("upright", "reclined"):
+            return zone, None
+        return zone, reading.posture
 
     def latest_strong_zone(
         self, max_age_s: int = STRONG_PRESENCE_FRESHNESS_S,
@@ -633,25 +732,11 @@ class PresenceFusion:
     def latest_posture(
         self, max_age_s: int = DEFAULT_FRESHNESS_S,
     ) -> Optional[str]:
-        """Best posture reading across sources, honoring geometry.
+        """Standalone posture diagnostic, not a coherent room/posture pair.
 
-        Merge rule (Phase 2):
-          - If the desktop has a fresh desk-area posture
-            (``upright`` / ``slouched``), prefer it. The desktop's frontal
-            close-range view is more reliable than the Latitude's
-            three-quarter corner view for desk-area posture, and
-            ``slouched`` is desktop-only by construction.
-          - Else fall back to the most-recent fresh non-None reading
-            across all sources. This covers Latitude-only postures
-            (``reclined``, bed-only) and any source-of-last-resort
-            scenarios where future cameras might be the only contributor.
-
-        ``reclined`` and ``slouched`` are geometrically exclusive (one
-        requires being in bed, the other at the desk), so the only
-        practical conflict is when both Latitude and desktop report
-        ``upright``. The desktop wins by design — its frontal view sees
-        the subject head-on at high confidence; the Latitude sees a
-        three-quarter profile at 2-3m.
+        Prefer recent Desktop frontal labels, then any recent non-empty label.
+        Older senders can supply posture outside their current zone. Only use
+        latest_zone_posture() for decisions and combined status.
         """
         now = self._sample_utc_now()
         return self._latest_posture_at(max_age_s, now=now)
@@ -730,18 +815,19 @@ class PresenceFusion:
     def get_status(self) -> dict:
         """Aggregate snapshot — included in ``/api/camera/status`` payloads."""
         now = self._sample_utc_now()
-        return self._get_status_at(now=now)
+        return self._get_status_at(now=now, tick=self._sample_tick_ns())
 
-    def _get_status_at(self, *, now: datetime) -> dict:
+    def _get_status_at(self, *, now: datetime, tick: int | None = None) -> dict:
         from contextlib import nullcontext
 
         with getattr(self, "_physical_source_gate", nullcontext()):
+            zone, posture = self._latest_zone_posture_at(now=now, tick=tick)
             return {
                 "at_desk_fresh": self._is_at_desk_fresh_at(now=now),
                 "at_desk_source": self._get_at_desk_attribution_at(now=now),
                 "strongly_present": self._freshest_strong_presence_at(now=now) is not None,
-                "zone": self._latest_zone_at(now=now),
-                "posture": self._latest_posture_at(now=now),
+                "zone": zone,
+                "posture": posture,
                 "sources": self._get_sources_at(now=now),
             }
 

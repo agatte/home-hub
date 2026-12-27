@@ -238,6 +238,7 @@ class PhysicalSourceAcceptanceGate(unittest.TestCase):
             lambda: self.fusion.seconds_since_at_desk(),
             lambda: self.fusion.get_at_desk_attribution(),
             lambda: self.fusion.latest_zone(),
+            lambda: self.fusion.latest_zone_posture(),
             lambda: self.fusion.latest_strong_zone(),
             lambda: self.fusion.latest_posture(),
             lambda: self.fusion.get_sources(),
@@ -390,8 +391,8 @@ class PhysicalSourceAcceptanceGate(unittest.TestCase):
                         self.assertIn('now', [kw.arg for kw in call.keywords], method.name)
 
     def test_constructor_bypass_ast_fixture_compatibility(self):
-        # Existing tests extract only these methods, so no added helper dependency.
-        names = {'on_observation', 'invalidate_source', 'get_source_reading', '_is_at_desk', '_is_strongly_present', '_latest_zone_at', '_fresh'}
+        # Extract the zone reader together with its selection helper.
+        names = {'on_observation', '_admit_at', 'invalidate_source', 'get_source_reading', '_is_at_desk', '_is_strongly_present', '_latest_zone_at', '_latest_zone_reading_at', '_fresh'}
         tree = ast.parse(PATH.read_text(encoding='utf-8'))
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'PresenceFusion')
         cls.body = [n for n in cls.body if getattr(n, 'name', '') in names]

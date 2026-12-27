@@ -218,7 +218,7 @@ async def lifespan(app: FastAPI):
     from backend.api.routes.routines import load_setting, save_setting
     from backend.api.routes.automation import (
         SCHEDULE_CONFIG_KEY, BRIGHTNESS_CONFIG_KEY, SCREEN_SYNC_LAPTOP_KEY,
-        WATCHING_POSTURE_KEY, WATCHING_POSTURE_DEFAULTS, RUST_LIGHTING_KEY,
+        WATCHING_POSTURE_KEY, apply_watching_posture, RUST_LIGHTING_KEY,
         RUST_EVENT_CONFIG_KEY,
         _dict_to_schedule_config,
     )
@@ -620,16 +620,8 @@ async def lifespan(app: FastAPI):
 
     automation.register_on_mode_change(_pregame_audio_dispatch)
 
-    # Apply persisted watching-posture tuning (settings-page sliders for the
-    # projector-safe caps + reclined L1 night ambient).
-    posture_cfg = {**WATCHING_POSTURE_DEFAULTS, **(saved_watching_posture or {})}
-    screen_sync.set_cap_override(
-        "watching", "bed", "reclined", posture_cfg["reclined_sync_cap"]
-    )
-    screen_sync.set_cap_override(
-        "watching", "bed", "upright", posture_cfg["upright_sync_cap"]
-    )
-    automation.set_bed_reclined_l1_night(posture_cfg["reclined_l1_night"])
+    # Defaults already live in the engine. Only selected sync limits are overrides.
+    apply_watching_posture(saved_watching_posture, screen_sync, automation)
 
     # Restore persisted Rust luma-brightness tuning (no-redeploy knob —
     # PUT /api/automation/rust-lighting). Partial or full; merges over defaults.

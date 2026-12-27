@@ -395,6 +395,22 @@ def test_non_desk_lower_runtime_cap_is_not_ambient_lifted():
     assert floor == 10
 
 
+def test_unknown_bed_keeps_selected_limits_without_raising_ordinary_brightness():
+    sync = ss.ScreenSyncService(_FakeHue(), target_light_ids=["2", "5"])
+    periods = ("day", "evening", "night", "late_night")
+
+    def caps(zone):
+        return [sync.get_cap("watching", "2", zone, None, period) for period in periods]
+
+    ordinary, desk = caps("bed"), caps("desk")
+    for value in (24, 25, 26, 90):
+        sync.set_cap_override("watching", "bed", "reclined", value)
+        assert caps("bed") == [min(value, prior) for prior in ordinary]
+        assert caps("desk") == desk
+    sync.set_cap_override("watching", "bed", "upright", 12)
+    assert caps("bed") == [12] * 4
+
+
 def test_non_desk_static_bed_cap_is_not_ambient_lifted():
     sync = ss.ScreenSyncService(_FakeHue(), target_light_ids=["2"])
 
@@ -1086,3 +1102,147 @@ async def test_evening_desk_neutral_respects_lower_runtime_cap_370():
         )
         assert hue.last_for("2")["bri"] == cap
         assert "hue" not in hue.last_for("2")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field,value", [
+    ("reclined_sync_cap", 24), ("reclined_sync_cap", 25), ("reclined_sync_cap", 26),
+    ("upright_sync_cap", 59), ("upright_sync_cap", 60), ("upright_sync_cap", 61),
+])
+async def test_explicit_projector_limits_survive_partial_update_and_reload(monkeypatch, field, value):
+    from types import SimpleNamespace
+    from backend.api.routes import automation as api
+
+    def fresh():
+        return ss.ScreenSyncService(_FakeHue(), target_light_ids=["2", "5"])
+
+    def ceiling(sync):
+        return sync.get_cap("watching", "2", "bed", None, "day")
+
+    saved = dict(api.WATCHING_POSTURE_DEFAULTS)
+
+    async def load(key):
+        assert key == api.WATCHING_POSTURE_KEY
+        return dict(saved)
+
+    async def save(key, data):
+        assert key == api.WATCHING_POSTURE_KEY
+        saved.update(data)
+
+    monkeypatch.setattr(api, "load_setting", load)
+    monkeypatch.setattr(api, "save_setting", save)
+    live = fresh()
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screen_sync=live)))
+    # An old record populated with defaults or an unrelated adjustment cannot
+    # establish a location-only ceiling.
+    await api.update_watching_posture({"reclined_l1_night": 20}, request)
+    assert ceiling(live) == ceiling(fresh()) > 61
+    result = await api.update_watching_posture({field: value}, request)
+    assert ceiling(live) == value
+    assert result["config"] == await api.get_watching_posture()
+    assert set(result["config"]) == set(api.WATCHING_POSTURE_DEFAULTS)
+    await api.update_watching_posture({"reclined_l1_night": 15}, request)
+    reboot = fresh()
+    api.apply_watching_posture(saved, reboot, None)
+    assert ceiling(reboot) == ceiling(live) == value
+    for lamp, zone in [("5", "bed"), ("2", "desk"), ("2", "couch"), ("2", None)]:
+        assert reboot.get_cap("watching", lamp, zone, None, "day") == fresh().get_cap(
+            "watching", lamp, zone, None, "day",
+        )
+    assert not live._hue.calls
+
+
+def test_legacy_watch_limits_only_distinct_values_bound_bed():
+    from backend.api.routes import automation as api
+
+    ordinary = ss.ScreenSyncService(_FakeHue(), target_light_ids=["2", "5"]).get_cap(
+        "watching", "2", "bed", None, "day",
+    )
+    for config, expected in [
+        (None, ordinary), (dict(api.WATCHING_POSTURE_DEFAULTS), ordinary),
+        ({**api.WATCHING_POSTURE_DEFAULTS, "upright_sync_cap": 36}, 36),
+        ({"reclined_sync_cap": 12}, 12),
+    ]:
+        sync = ss.ScreenSyncService(_FakeHue(), target_light_ids=["2", "5"])
+        api.apply_watching_posture(config, sync, None)
+        assert sync.get_cap("watching", "2", "bed", None, "day") == expected
+
+
+@pytest.mark.asyncio
+async def test_partial_watching_save_preserves_other_stored_fields_privately(db_engine, monkeypatch):
+    """A partial update owns only its public fields and internal selection history."""
+    from types import SimpleNamespace
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from backend.api.routes import automation as api, routines
+
+    monkeypatch.setattr(
+        routines, "async_session", async_sessionmaker(db_engine, expire_on_commit=False),
+    )
+    key = api.WATCHING_POSTURE_KEY
+    other = {"inherited": [2, 5]}
+    await routines.save_setting(key, {"unrelated": other})
+    sync = ss.ScreenSyncService(_FakeHue(), target_light_ids=["2", "5"])
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screen_sync=sync)))
+    response = await api.update_watching_posture({
+        "reclined_sync_cap": 25, "unrelated": {}, "unexpected": 9,
+        "_selected_sync_caps": ["upright_sync_cap"],
+    }, request)
+    assert response["config"] == await api.get_watching_posture()
+    assert set(response["config"]) == set(api.WATCHING_POSTURE_DEFAULTS)
+    await api.update_watching_posture({"reclined_l1_night": 26}, request)
+    saved = await routines.load_setting(key)
+    assert saved.get("unrelated") == other
+    assert "unexpected" not in saved
+    assert saved["_selected_sync_caps"] == ["reclined_sync_cap"]
+    restored = ss.ScreenSyncService(_FakeHue(), target_light_ids=["2", "5"])
+    api.apply_watching_posture(saved, restored, None)
+    assert restored.get_cap("watching", "2", "bed", None, "day") == 25
+    assert not sync._hue.calls and not restored._hue.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect", [False, True])
+async def test_overlapping_watching_edits_survive_restart(db_engine, monkeypatch, disconnect):
+    import asyncio
+    from types import SimpleNamespace
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from backend.api.routes import automation as api, routines
+
+    monkeypatch.setattr(routines, "async_session", async_sessionmaker(db_engine))
+    monkeypatch.setattr(api, "_watching_lock", asyncio.Lock(), raising=False)
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    async def save(key, value):
+        if not started.is_set():
+            started.set()
+            await resume.wait()
+        await routines.save_setting(key, value)
+
+    monkeypatch.setattr(api, "save_setting", save)
+    sync = ss.ScreenSyncService(_FakeHue(), target_light_ids=["2", "5"])
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screen_sync=sync)))
+    first = asyncio.create_task(api.update_watching_posture({"reclined_sync_cap": 25}, request))
+    await asyncio.wait_for(started.wait(), 2)
+    if disconnect:
+        first.cancel()
+    second = asyncio.create_task(api.update_watching_posture({"upright_sync_cap": 19}, request))
+    await asyncio.sleep(0)
+    resume.set()
+    if disconnect:
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    else:
+        await first
+    await second
+    saved = await routines.load_setting(api.WATCHING_POSTURE_KEY)
+    assert saved["_selected_sync_caps"] == ["reclined_sync_cap", "upright_sync_cap"]
+    restored = ss.ScreenSyncService(_FakeHue(), target_light_ids=["2", "5"])
+    api.apply_watching_posture(saved, restored, None)
+    for service in (sync, restored):
+        assert service.get_cap("watching", "2", "bed", "reclined", "day") == 25
+        assert service.get_cap("watching", "2", "bed", "upright", "day") == 19
+        assert not service._hue.calls

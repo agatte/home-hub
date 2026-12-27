@@ -1,19 +1,9 @@
-"""Camera presence detection — MediaPipe face + pose on the Latitude webcam.
+"""Latitude living-room presence, Couch localization and ambient light.
 
-Captures one frame every ``POLL_INTERVAL`` seconds, runs MediaPipe Face
-Detection first, and falls back to MediaPipe Pose Landmarker when face
-detection misses. Reports presence/absence to the automation engine and
-measures ambient light level from frame luminance.
-
-The pose fallback exists because the Latitude sits in a corner ~2–3m from
-the desk; the user spends most working sessions in deep three-quarter
-profile toward the monitor, which BlazeFace (even full-range) scores
-unreliably. Body pose is invariant to head angle at that distance.
-
-Phase 2a: Presence via face OR pose (~5ms face, ~25ms pose-on-miss).
-Phase 2b: Posture classification (upright vs reclined) from the same pose
-    landmarks — expose-only (published via status / WS / ml_decisions, no
-    automation behavior consumes it yet).
+The promoted person detector gates localization. The legacy face and
+pose path remains available when configured. Current Latitude observations
+never establish Bedroom Desk, Bed or Bed posture. The Desktop agent owns
+bedroom localization.
 
 Privacy guarantees:
   - Frames are numpy arrays in memory only, overwritten each cycle.
@@ -220,11 +210,8 @@ def _zone_weighted_lux(gray, zone: Optional[str]) -> float:
 # through brief blanks, so a face-only session doesn't erase a prior
 # upright/reclined commit.
 #
-# Expose-only: published via status / WebSocket / ml_decisions, no
-# automation behavior consumes it yet. Future use: zone + posture gate
-# for mode-transition actuation (e.g. zone=bed + reclined sustained →
-# nudge toward relax, while carving out the watch-projector-from-bed
-# pattern where zone=bed but posture is upright).
+# Retain historical classifications for compatibility. The living-room
+# detector suppresses Couch posture and supplies no Bed posture.
 POSTURE_UPRIGHT = "upright"
 POSTURE_RECLINED = "reclined"
 # Minimum (hip_y - shoulder_y) in normalized coords to classify upright.
@@ -402,7 +389,7 @@ class CameraService:
         # consumers (e.g. _apply_zone_overlay) can ignore stale values that
         # outlived a long absence — the overlay reads ``camera.zone`` directly
         # and would otherwise honor a commit from hours ago.
-        self._last_zone: Optional[str] = None            # "desk" | "bed" | None
+        self._last_zone: Optional[str] = None            # "couch" | None
         self._last_zone_at: Optional[datetime] = None
         self._candidate_zone: Optional[str] = None       # pending zone awaiting commit
         self._candidate_zone_since: Optional[datetime] = None
@@ -1187,7 +1174,7 @@ class CameraService:
 
     @property
     def zone(self) -> Optional[str]:
-        """Currently committed zone after hysteresis — 'desk' | 'bed' | None.
+        """Currently committed Couch location, or None.
 
         None when no zone has yet committed (camera just started, or the user
         hasn't been detected yet). Brief absences preserve the committed zone;
@@ -1907,8 +1894,8 @@ class CameraService:
                         # User has been gone long enough that any committed
                         # zone/posture is now stale by definition, since we
                         # have no idea where they'll re-enter from. Clearing
-                        # here prevents the bed+reclined overlay from firing
-                        # on values committed hours (or a sleep cycle) ago.
+                        # here prevents an old location from surviving a long
+                        # absence or a sleep cycle.
                         self._clear_committed_zone_posture("absent threshold")
                         report = await self._automation.report_activity(
                             mode="idle", source="camera", factors=camera_factors,
@@ -2182,7 +2169,7 @@ class CameraService:
         Called once per poll, after both hysteresis methods have run.
         Compares pre-hysteresis state to post-hysteresis state and only
         fires when a value transitioned to a new non-None commit
-        (None → "bed", "desk" → "bed", None → "reclined", etc.). Skips:
+        (normally a new Couch location). Skips:
 
         - Steady-state refreshes (value unchanged) — those touched the
           ``_committed_at`` timestamp only; the overlay's output is

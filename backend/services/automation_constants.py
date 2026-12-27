@@ -24,23 +24,9 @@ SCREEN_SYNC_MODES = frozenset(("gaming", "watching"))
 # Past this with no push, the engine reclaims the lamps on the next tick.
 SCREEN_SYNC_FRESH_SECONDS = 8.0
 
-# Zone+posture → relax rule — first mode-changing sensor actuation. Auto-
-# applies the "relax" manual override when the camera sees bed+reclined for
-# a sustained window. Ships in shadow mode (settings.ZONE_POSTURE_RULE_APPLY
-# defaults False) so the firing pattern can be observed via ml_decisions
-# before flipping to live actuation. Full spec in docs/PROJECT_SPEC.md.
-#
-# Design notes:
-# - Dwell (2 min idle/working, 3 min social) filters brief lean-backs.
-# - Projector-from-bed carves itself out: sitting up against the headboard
-#   keeps posture=upright, so the (bed, reclined) gate never trips.
-# - Re-fire suppression reuses `_override_timeout_hours` so shadow and live
-#   cadence match: once the rule logs/fires, it won't re-fire for 4h.
-# - Eligible modes are idle/working/social. Social is included because the
-#   override often outlives its context (guest left, Anthony stays in social
-#   then goes to bed — observed 6× in 30 days). Gated by minimum
-#   override age so actively-set social isn't instantly stomped.
-# - Time gate: evening always; weekend afternoons (≥13:00) also eligible.
+# Historical bedroom rules only (#80). The periodic loop calls neither
+# evaluator. Keep these inputs for compatibility tests. Wind-down and wake
+# policy belong to #138 and #139.
 ZONE_POSTURE_RULE_DWELL_SECONDS = 120
 ZONE_POSTURE_RULE_DWELL_SOCIAL_SECONDS = 180
 # Minimum age of a social override before the rule may supersede it.
@@ -53,17 +39,7 @@ ZONE_POSTURE_RULE_ELIGIBLE_MODES = frozenset(("idle", "working", "social"))
 # ---------------------------------------------------------------------------
 # Watching-sleep guard rule
 # ---------------------------------------------------------------------------
-# Catches the "fell asleep with YouTube on the projector" case the
-# late_night_rescue can't reach (rescue is gated to working/idle and skips
-# while a video player is foregrounded). Fires watching → sleeping after a
-# sustained late-night dwell with the camera observing bed+reclined.
-#
-# Reference incident (2026-05-13 → 2026-05-14): manual `watching` set at
-# 22:26 from the bed, YouTube ran on the projector all night, mode held
-# `watching` for 7h 39m. Lights stayed on the bed-watching cycle the whole
-# time. No existing rule could catch it because a real video player was
-# foregrounded — process detector kept reporting watching, late_night_rescue
-# correctly stayed out.
+# Dormant. Desktop Bed cannot establish reclining or sleep.
 WATCHING_SLEEP_GUARD_DWELL_SECONDS = 90 * 60  # 90 minutes
 # Minimum age of a manual `watching` override before the guard may supersede
 # it. Mirrors the social-supersede pattern in zone_posture_rule — fresh user

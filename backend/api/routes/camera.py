@@ -191,11 +191,9 @@ async def post_observation(
     automation = getattr(request.app.state, "automation", None)
     enrollment = pin_gradient_enrollment(automation)
     try:
-        zone_before = presence.latest_zone()
-        posture_before = presence.latest_posture()
+        zone_before, posture_before = presence.latest_zone_posture()
         presence.on_observation(reading)
-        zone_after = presence.latest_zone()
-        posture_after = presence.latest_posture()
+        zone_after, posture_after = presence.latest_zone_posture()
 
         if automation is not None:
             await automation.notify_presence_observation(reading)

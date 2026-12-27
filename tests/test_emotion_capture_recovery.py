@@ -751,3 +751,68 @@ def test_capture_inactive_clears_lux_reopen_recovery(monkeypatch):
         assert agent._lux_reopen_exhausted is False
     finally:
         agent.close()
+
+
+def _location_ticks(monkeypatch, frames):
+    """One synthetic face mesh and pose per tick, plus the actual observation encoder."""
+    from backend.services.pc_agent import emotion_capture as ec
+
+    agent = _agent(monkeypatch)
+    agent.set_enabled(emotion=False, presence=True)
+    agent._cap = _Cap()
+    posts = []
+    current = SimpleNamespace()
+
+    def post(_url, *, json):
+        posts.append(json)
+        return SimpleNamespace(status_code=200)
+
+    monkeypatch.setattr(agent._client, "post", post)
+    monkeypatch.setattr(agent, "_landmark_haar_face_crop", lambda **kw: (None, None))
+    monkeypatch.setattr(agent, "_detect_pose_landmarks", lambda image: current.pose)
+    monkeypatch.setattr(agent, "_detect_segmented_person", lambda image: (current.segment, None))
+    monkeypatch.setattr(ec, "_init_face_landmarker", lambda: SimpleNamespace(
+        detect=lambda image: current.face, close=lambda: None,
+    ))
+    try:
+        for name in frames:
+            current.face = _empty_result() if name in ("pose", "segment", "absent") else _usable_result()
+            if name in ("far_bed", "far"):
+                current.face.face_landmarks[0][1].x = .47
+            current.segment = name == "segment"
+            current.pose = None
+            if name in ("close", "far_bed", "pose"):
+                points = [SimpleNamespace(x=.2, y=.5, visibility=1.0) for _ in range(33)]
+                points[11].x, points[12].x = (.32, .68) if name == "close" else (.13, .27)
+                points[0].y = .34
+                points[23].y = points[24].y = .88
+                current.pose = points
+            agent.tick()
+        assert len(posts) == len(frames)
+        return posts
+    finally:
+        agent.close()
+
+
+def test_distant_face_cannot_refresh_desk_through_zone_flicker(monkeypatch):
+    posts = _location_ticks(monkeypatch, ["close"] * 3 + ["far_bed", "far"] * 6
+                            + ["far_bed"] * 3 + ["far", "close_only"] + ["close"] * 3)
+    assert posts[2]["zone"] == "desk" and posts[2]["posture"] == "upright"
+    for row in posts[3:17] + [posts[18]]:
+        assert row["face_present"] is True and row["detection_source"] == "face"
+        assert "zone" not in row and "posture" not in row and "posture_confidence" not in row
+    assert posts[17]["zone"] == "bed" and posts[17]["detection_source"] == "pose"
+    assert "posture" not in posts[17]
+    assert posts[19]["zone"] == "desk"
+    assert [row.get("posture") for row in posts[19:]] == [None, None, None, "upright"]
+
+
+def test_pending_bed_without_face_neither_refreshes_desk_nor_proves_absence(monkeypatch):
+    posts = _location_ticks(monkeypatch, ["close", "pose", "pose", "pose", "segment", "absent"])
+    assert posts[0]["zone"] == "desk"
+    for row in posts[1:3]:
+        assert row["face_present"] is None and "zone" not in row and "posture" not in row
+    assert posts[3]["zone"] == "bed" and posts[3]["detection_source"] == "pose"
+    assert posts[3]["face_present"] is False
+    assert posts[4]["detection_source"] == "segmenter" and "zone" not in posts[4]
+    assert posts[5]["face_present"] is False and "zone" not in posts[5]

@@ -33,6 +33,7 @@ from backend.replay.schema import (
 from backend.replay.validate import load_fixture_bundle
 from backend.services.automation_constants import SCREEN_SYNC_FRESH_SECONDS
 from backend.services.decision_clock import DecisionClock, SystemDecisionClock
+from backend.services.presence_fusion import PresenceFusion
 
 
 DEFAULT_MAX_DURATION_SECONDS = 15 * 60
@@ -268,6 +269,8 @@ class NavigationIncidentCapture:
                 presence=presence,
                 camera=camera,
                 checkpoint_utc=checkpoint_utc,
+                checkpoint_ns=capture._checkpoint_mono_ns,
+                offset_us=cls._known_value(initial.fusion, "fusion")["posture_window"]["offset_us"],
             )
             expected = {
                 name: cls._known_value(getattr(initial, name), name)
@@ -397,7 +400,7 @@ class NavigationIncidentCapture:
         self._bytes_used += encoded_size
         return True
 
-    def _next_timing(self, label: str) -> tuple[int, datetime] | None:
+    def _next_timing(self, label: str, received_ns: int | None = None) -> tuple[int, datetime] | None:
         if self._stopped:
             self._dropped_records += 1
             self._mark_gap(
@@ -405,7 +408,7 @@ class NavigationIncidentCapture:
                 reason="record arrived after capture stop",
             )
             return None
-        mono_ns = int(self.clock.monotonic_ns())
+        mono_ns = int(self.clock.monotonic_ns()) if received_ns is None else received_ns
         if mono_ns < self._last_mono_ns:
             self._dropped_records += 1
             self._mark_gap(
@@ -445,11 +448,12 @@ class NavigationIncidentCapture:
         captured_at_original: Any | None = None,
         source_sequence: Any | None = None,
         normalization_provenance: Any | None = None,
+        received_ns: int | None = None,
         evidence_refs: list[str] | None = None,
     ) -> str | None:
         with self._lock:
             session = self._source_session(source_id)
-            timing = self._next_timing(kind)
+            timing = self._next_timing(kind, received_ns)
             if session is None or timing is None:
                 return None
             mono_ns, received_utc = timing
@@ -503,6 +507,10 @@ class NavigationIncidentCapture:
         return _jsonable(payload)
 
     def record_fusion_ingest(self, reading: Any) -> str | None:
+        tick = int(self.clock.monotonic_ns())
+        return self.record_fusion_ingest_at(reading, self.clock.utc_now(), tick)
+
+    def record_fusion_ingest_at(self, reading: Any, now: datetime, tick: int) -> str | None:
         payload = self._presence_payload(reading)
         captured_at = getattr(reading, "captured_at")
         return self._append_input(
@@ -511,7 +519,14 @@ class NavigationIncidentCapture:
             payload=payload,
             captured_at_normalized=captured_at,
             captured_at_original=captured_at,
-            normalization_provenance={"boundary": "PresenceFusion.on_observation"},
+            received_ns=tick,
+            normalization_provenance={
+                "boundary": "PresenceFusion.on_observation",
+                # Admission uses the actual wall sample, including the
+                # out-of-order repair threshold. Preserve only its offset
+                # from the existing monotonic mapping, at UTC precision.
+                "ingest_offset_us": (now - self._utc_for_mono(tick)) // timedelta(microseconds=1),
+            },
         )
     def record_fusion_invalidation(self, source: str) -> str | None:
         return self._append_input(
@@ -1061,7 +1076,7 @@ def _runtime_ownership_snapshot(
 
 def _runtime_working_context(
     automation: Any,
-    presence: Any,
+    pair: tuple[str | None, str | None],
     checkpoint_utc: datetime,
 ) -> dict[str, Any]:
     period_getter = getattr(automation, "_get_time_period", None)
@@ -1084,10 +1099,7 @@ def _runtime_working_context(
         else None
     )
     weather_condition = getattr(automation, "current_weather_class", None)
-    zone_getter = getattr(presence, "latest_zone", None)
-    posture_getter = getattr(presence, "latest_posture", None)
-    zone = zone_getter() if callable(zone_getter) else None
-    posture = posture_getter() if callable(posture_getter) else None
+    zone, posture = pair
 
     learner = getattr(automation, "_lighting_learner", None)
     learner_overlay = None
@@ -1185,16 +1197,42 @@ def _runtime_snapshot(
     presence: Any,
     camera: Any,
     checkpoint_utc: datetime,
+    checkpoint_ns: int,
+    offset_us: int,
 ) -> dict[str, Any]:
+    # Both cuts and the post-attach verification use exactly one checkpoint.
+    # Only immutable camera state and its remaining lifetime belong under the
+    # source gate. In particular no clock, camera or learner callbacks run here.
+    with presence.physical_source_acceptance_gate():
+        fusion = _runtime_fusion_snapshot(presence)
+        observed_utc = checkpoint_utc + timedelta(microseconds=offset_us)
+        remaining = {}
+        for name in ("latitude", "desktop"):
+            row = presence.get_source_reading(name)
+            if row is None:
+                continue
+            window = presence._lifetimes.get(name)
+            if window is None or window.reading is not row or window.received_ns > checkpoint_ns:
+                raise NavigationCaptureError("inconsistent camera posture window at checkpoint")
+            wall_ns = PresenceFusion.posture_budget_ns(row.captured_at, max(observed_utc, checkpoint_utc))
+            remaining[name] = max(-1, min(wall_ns, window.deadline_ns - checkpoint_ns))
+        fusion["posture_window"] = {"version": 1, "remaining_ns": remaining, "offset_us": offset_us}
+        pair = presence._latest_zone_posture_at(
+            now=checkpoint_utc, tick=checkpoint_ns, remember_expiry=False,
+        )
+        if offset_us and pair != presence._latest_zone_posture_at(
+            now=observed_utc, tick=checkpoint_ns, remember_expiry=False,
+        ):
+            raise NavigationCaptureError("camera clocks disagree on posture at checkpoint")
     return {
-        "fusion": _runtime_fusion_snapshot(presence),
+        "fusion": fusion,
         "engine": _runtime_engine_snapshot(automation),
         "transit": _runtime_transit_snapshot(transit),
         "camera": _runtime_camera_snapshot(camera),
         "engine_state": _runtime_engine_state_snapshot(automation),
         "working_context": _runtime_working_context(
             automation,
-            presence,
+            pair,
             checkpoint_utc,
         ),
         "ownership": _runtime_ownership_snapshot(
@@ -1273,6 +1311,8 @@ def snapshot_navigation_initial_state(
         presence=presence,
         camera=camera,
         checkpoint_utc=checkpoint_utc,
+        checkpoint_ns=mono_ns - delta_ns % 1_000,
+        offset_us=(observed_utc - checkpoint_utc) // timedelta(microseconds=1),
     )
     _require_supported_runtime_snapshot(first)
     second = _runtime_snapshot(
@@ -1281,6 +1321,8 @@ def snapshot_navigation_initial_state(
         presence=presence,
         camera=camera,
         checkpoint_utc=checkpoint_utc,
+        checkpoint_ns=mono_ns - delta_ns % 1_000,
+        offset_us=(observed_utc - checkpoint_utc) // timedelta(microseconds=1),
     )
     if _canonical_bytes(first) != _canonical_bytes(second):
         raise NavigationCaptureError(

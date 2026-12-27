@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import math
 from dataclasses import fields
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from backend.services.automation_constants import (
@@ -424,8 +424,7 @@ class _NavigationAuthority:
         period = self.root.require_day_period()
         lux_ema, lux_baseline = self._read_fresh_camera_lux()
         gaming_lux_ema, gaming_lux_baseline = self._read_fresh_camera_lux()
-        zone = self.root.fusion.latest_zone()
-        posture = self.root.fusion.latest_posture()
+        zone, posture = self.root.fusion.latest_zone_posture()
         composition = compose_working_lights(
             period=period,
             current_game=self.context["current_game"],
@@ -1154,10 +1153,8 @@ class NavigationV1Replay:
 
     def _validate_working_context_alignment(self) -> None:
         captured = self.context["zone_posture"]
-        resolved = {
-            "zone": self.fusion.latest_zone(),
-            "posture": self.fusion.latest_posture(),
-        }
+        zone, posture = self.fusion.latest_zone_posture()
+        resolved = {"zone": zone, "posture": posture}
         if captured != resolved:
             raise UnsupportedNavigationReplay(
                 "INCOMPLETE_INITIAL_STATE: working_context.zone_posture "
@@ -1176,6 +1173,20 @@ class NavigationV1Replay:
             )
         return period
 
+    def _bound_replay_onset(self, reading, observed_at: datetime, tick: int, previous=None) -> None:
+        """A faster mapped clock cannot make a future camera pose appear early.
+
+        Only the replay copy uses this later lower bound. Arrival ordering
+        and the original expiration deadline remain untouched.
+        """
+        current = self.fusion._lifetimes[reading.source]
+        if current.reading is not reading:
+            return  # Admission ignored an older packet.
+        ahead_us = (reading.captured_at - observed_at) // timedelta(microseconds=1)
+        current.received_ns = tick + max(0, ahead_us) * 1_000
+        if previous is not None and previous.reading.captured_at == reading.captured_at:
+            current.received_ns = max(current.received_ns, previous.received_ns)
+
     def _restore_fusion(self, value: dict[str, Any]) -> None:
         readings = value["readings"]
         order = value["reading_order"]
@@ -1193,7 +1204,47 @@ class NavigationV1Replay:
             restored[source] = reading
         if set(restored) != set(readings):
             raise UnsupportedNavigationReplay("INCOMPLETE_INITIAL_STATE: fusion reading order")
-        self.fusion._readings = restored
+        # Rebuild only the current observations and their remaining time.
+        # Ingesting them as live arrivals could manufacture movement edges.
+        now = self.clock.utc_now()
+        tick = self.clock.monotonic_ns()
+        cameras = {source for source in restored if source in ("desktop", "latitude")}
+        remaining = None
+        self._timed_posture = "posture_window" in value
+        self._ingest_utc: dict[str, datetime] = {}
+        if self._timed_posture:
+            window = value["posture_window"]
+            if (not isinstance(window, dict) or set(window) != {"version", "remaining_ns", "offset_us"}
+                    or type(window["offset_us"]) is not int or abs(window["offset_us"]) > 250_000
+                    or type(window["version"]) is not int or window["version"] != 1
+                    or not isinstance(window["remaining_ns"], dict)
+                    or set(window["remaining_ns"]) != cameras):
+                raise UnsupportedNavigationReplay("INCOMPLETE_INITIAL_STATE: posture window")
+            remaining = window["remaining_ns"]
+            observed_at = now + timedelta(microseconds=window["offset_us"])
+        with self.fusion.physical_source_acceptance_gate():
+            for source in cameras:
+                reading = restored[source]
+                self.fusion._publish_lifetime(reading, now, tick)
+                if remaining is not None:
+                    left = remaining[source]
+                    live = self.fusion._lifetimes[source]
+                    budget = PresenceFusion.posture_budget_ns(reading.captured_at, max(now, observed_at))
+                    if type(left) is not int or not -1 <= left <= budget:
+                        raise UnsupportedNavigationReplay("INCOMPLETE_INITIAL_STATE: posture window")
+                    live.deadline_ns = tick + left
+                    self._bound_replay_onset(reading, observed_at, tick)
+                elif reading.captured_at > now:
+                    raise UnsupportedNavigationReplay("INCOMPLETE_INITIAL_STATE: unversioned future capture")
+            self.fusion._readings = restored
+            if remaining is None:
+                # Old v1 checkpoints used independent getters. An ambiguous
+                # checkpoint needs its original artifact, never a guessed pair.
+                _, paired = self.fusion._latest_zone_posture_at(now=now, tick=tick)
+                if self.fusion._latest_posture_at(now=now) != paired:
+                    raise UnsupportedNavigationReplay(
+                        "INCOMPLETE_INITIAL_STATE: ambiguous unversioned working_context.zone_posture"
+                    )
         for attr, key in (
             ("_last_at_desk_at", "last_at_desk_at"),
             ("_last_global_absence_observed_at", "last_global_absence_observed_at"),
@@ -1312,6 +1363,16 @@ class NavigationV1Replay:
                 raise UnsupportedNavigationReplay(
                     f"INCOMPLETE_INPUT: {event.event_id} fusion envelope identity"
                 )
+            if event.source_id in ("desktop", "latitude"):
+                provenance = event.normalization_provenance
+                meta = provenance.value if isinstance(provenance, KnownValue) else None
+                if self._timed_posture or (isinstance(meta, dict) and "ingest_offset_us" in meta):
+                    offset = meta.get("ingest_offset_us") if isinstance(meta, dict) else None
+                    if type(offset) is not int or abs(offset) > 250_000:
+                        raise UnsupportedNavigationReplay(
+                            f"INCOMPLETE_INPUT: {event.event_id} camera clock offset"
+                        )
+                    self._ingest_utc[event.event_id] = received + timedelta(microseconds=offset)
         elif event.kind == "fusion_invalidation":
             if not isinstance(event.payload, KnownValue) or event.payload.value != {
                 "source": event.source_id
@@ -1340,7 +1401,14 @@ class NavigationV1Replay:
         before = self._trace_state()
         if event.kind == "fusion_ingest":
             assert isinstance(event.payload, KnownValue)
-            self.fusion.on_observation(_reading(event.payload.value, label=event.event_id))
+            reading = _reading(event.payload.value, label=event.event_id)
+            observed_at = self._ingest_utc.get(event.event_id)
+            if observed_at is None:
+                self.fusion.on_observation(reading)
+            else:
+                prior = self.fusion._lifetimes.get(reading.source)
+                self.fusion._admit_at(reading, now=observed_at, tick=event.received_mono_ns)
+                self._bound_replay_onset(reading, observed_at, event.received_mono_ns, prior)
             self._trace_fact(event, before, self._trace_state())
             return
         if event.kind == "fusion_invalidation":

@@ -67,8 +67,8 @@ def fixture_modules():
     presence.__dict__.update(base)
     sys.modules[presence.__name__] = presence
     selected('presence_fusion', {'PresenceReading': None, 'PresenceFusion': {
-        'on_observation', 'invalidate_source', 'get_source_reading', 'physical_source_acceptance_gate',
-        '_is_at_desk', '_is_strongly_present', '_latest_zone_at', '_fresh'}}, presence.__dict__)
+        'on_observation', '_admit_at', 'invalidate_source', 'get_source_reading', 'physical_source_acceptance_gate',
+        '_is_at_desk', '_is_strongly_present', '_latest_zone_at', '_latest_zone_reading_at', '_fresh'}}, presence.__dict__)
     sys.modules[presence.__name__] = presence
     for name in ('lighting_authority', 'lighting_transition_boundary', 'circuit_breaker', 'hue_service'):
         fullname = 'backend.services.' + name

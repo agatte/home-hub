@@ -27,6 +27,7 @@ Usage (normally launched by supervisor.py, not directly):
 """
 import argparse
 import logging
+import math
 import signal
 import sys
 import threading
@@ -417,7 +418,7 @@ def _classify_posture(
     Confidence is ``min(1.0, abs(head_drop - 0.50) * 5.0)`` — low near
     the boundary, saturates to 1.0 for unambiguous readings.
     """
-    if head_drop is None:
+    if head_drop is None or not math.isfinite(head_drop):
         return None, None
     confidence = min(1.0, abs(head_drop - POSTURE_THRESHOLD_CENTER) * 5.0)
     if head_drop <= POSTURE_UPRIGHT_MAX:
@@ -477,7 +478,7 @@ def _classify_posture_from_shoulders(
       - LOW ratio (head dropped toward shoulder line) → slouched
       - Between → preserve prior commit (dead-band against flicker)
     """
-    if ratio is None:
+    if ratio is None or not math.isfinite(ratio):
         return None, None
     confidence = min(
         1.0, abs(ratio - HEAD_ABOVE_SHOULDER_THRESHOLD_CENTER) * 5.0,
@@ -1531,16 +1532,19 @@ class EmotionCapture:
                     pose_landmarks,
                     face_width=face_width,
                 )
-                zone = self._update_zone_candidate(
+                committed_zone = self._update_zone_candidate(
                     candidate, immediate=candidate == "desk",
                 )
-                if raw_face_present and pose_landmarks is not None:
-                    posture, posture_confidence = self._classify_pose_landmarks(
-                        pose_landmarks,
-                    )
-                else:
-                    self._update_posture_candidate(None, None)
+                posture, posture_confidence = self._observe_desk_posture(
+                    candidate_zone=candidate,
+                    committed_zone=committed_zone,
+                    face_present=raw_face_present,
+                    pose_landmarks=pose_landmarks,
+                )
 
+                # Dwell can retain the previous zone. A fresh report needs
+                # both a committed location and support from this frame.
+                zone = committed_zone if candidate == committed_zone else None
                 if zone == "bed":
                     # Hysteresis keeps the zone through two misses. A blind
                     # frame must not renew the last pose's presence timestamp.
@@ -1558,6 +1562,10 @@ class EmotionCapture:
                     zone = None
                     posture = None
                     posture_confidence = None
+                elif candidate == "bed":
+                    # No face or confirmed segmentation. A pending pose can
+                    # clear old location evidence, but cannot prove absence.
+                    face_present = None
                 elif segmenter_present is None:
                     # Startup/inference ambiguity is abstention, not absence.
                     return
@@ -1670,6 +1678,31 @@ class EmotionCapture:
         poses = getattr(result, "pose_landmarks", None) or []
         return poses[0] if poses else None
 
+    def _observe_desk_posture(
+        self,
+        *,
+        candidate_zone: Optional[str],
+        committed_zone: Optional[str],
+        face_present: bool,
+        pose_landmarks: Any,
+    ) -> tuple[Optional[str], Optional[float]]:
+        """Report desk posture only with current qualified Desk evidence.
+
+        Desk head-drop ratios cannot establish standing or reclining.
+        A stale Desk zone cannot lend posture authority to a non-Desk
+        observation. Returning to Desk requires a fresh posture streak.
+        """
+        if candidate_zone != "desk" or committed_zone != "desk":
+            self._posture_committed = None
+            self._posture_candidate = None
+            self._posture_candidate_streak = 0
+            self._posture_confidence = None
+            return None, None
+        if not face_present or pose_landmarks is None:
+            self._update_posture_candidate(None, None)
+            return None, None
+        return self._classify_pose_landmarks(pose_landmarks)
+
     def _classify_pose_landmarks(
         self, pose_landmarks: Any,
     ) -> tuple[Optional[str], Optional[float]]:
@@ -1685,6 +1718,10 @@ class EmotionCapture:
                 ratio, prior=self._posture_committed,
             )
         self._update_posture_candidate(candidate, confidence)
+        # Hysteresis may retain a prior value during an occlusion or
+        # change. Only a matching current observation can renew it.
+        if candidate is None or candidate != self._posture_committed:
+            return None, None
         return self._posture_committed, self._posture_confidence
 
     def _update_zone_candidate(
@@ -1781,7 +1818,7 @@ class EmotionCapture:
     def _post_observation(
         self,
         *,
-        face_present: bool,
+        face_present: Optional[bool],
         face_confidence: float,
         captured_at: datetime,
         detection_source: Optional[str] = None,

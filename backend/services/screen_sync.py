@@ -324,12 +324,9 @@ MODE_MIN_BRIGHTNESS_PERIOD: dict[tuple[str, str, str], int] = {
 # Lookup prefers the most specific match: (mode, zone, posture, light_id) →
 # (mode, zone, light_id) → MODE_MAX_BRIGHTNESS[(mode, light_id)] → default.
 #
-# Bedroom localization candidate (2026-08-30): the desktop wide-FoV camera may
-# now produce zone="bed" from calibrated distant-pose geometry. The legacy
-# posture-specific Bed entries remain useful when posture exists, but current
-# Desktop Bed intentionally carries no inferred posture. #154 therefore adds a
-# stronger period-specific non-Desk projector ceiling below. Desk entries
-# continue to use the close-face desktop signal.
+# Desktop Bed supplies location only. Explicitly selected Bed limits
+# can only lower that lamp's existing Watching cap. A default-filled
+# settings row without selection metadata cannot imply a preference.
 #
 # Provisional projector-safe envelope for Watching when there is no explicit
 # Desk authority. These are the historical #154 calibration starting bounds,
@@ -724,8 +721,18 @@ class ScreenSyncService:
             else None
         )
 
+        # Only actual choices are installed as overrides. Without posture,
+        # preserve the lower limit, even for a value equal to a factory default.
+        bed_limit = None
+        if mode == "watching" and zone == "bed" and posture is None:
+            bed_limit = min(
+                (self._cap_overrides[key] for label in ("upright", "reclined")
+                 if (key := (mode, zone, label, light_id)) in self._cap_overrides),
+                default=None,
+            )
+
         def bounded(value: int, raw_cap: Optional[int] = None) -> int:
-            result = value
+            result = min(value, bed_limit) if bed_limit is not None else value
             if projector_cap is not None:
                 result = min(result, projector_cap)
                 # Non-Desk projector mode is fail-darker: ambient compensation

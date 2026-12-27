@@ -118,9 +118,8 @@ def compute_celebration_volume(
         volume = min(volume, _LATE_NIGHT_CAP)
 
     if camera_absent:
-        # No one at the desk or in bed reclined — we don't need couch
-        # volume. Floor at 5 so we never drop to 0 (which could behave
-        # weirdly on Sonos).
+        # Only the caller's absence flag matters. No location or posture
+        # is inferred here. Retain the speaker volume floor.
         volume = max(_VOL_MIN, volume - 10)
 
     volume = max(_VOL_MIN, min(_VOL_MAX, volume))
