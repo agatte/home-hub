@@ -141,6 +141,17 @@ def _baseline_step(light_id: str, delay_ms: int, base: dict,
     return LightStep(light_id=light_id, delay_ms=delay_ms, state=state)
 
 
+def _baseline_fade(delay_ms: int, *, transition: int) -> list[LightStep]:
+    return [
+        _baseline_step("1", delay_ms, _BASELINE_L1, transition=transition),
+        _baseline_step("6", delay_ms, _BASELINE_PLANT, transition=transition),
+        _baseline_step("2", delay_ms, _BASELINE_FILL, transition=transition),
+        _baseline_step("5", delay_ms, _BASELINE_FILL, transition=transition),
+        _baseline_step("3", delay_ms, _BASELINE_KITCHEN, transition=transition),
+        _baseline_step("4", delay_ms, _BASELINE_KITCHEN, transition=transition),
+    ]
+
+
 # ----- Touchdown: ~6s. Rotation L1→L2/L5→L3+L4 (kitchen pair fires together,
 #       L5 mirrors L2 on the same beat) at 350ms each, then 3s sustained
 #       alternating blue/white across the primary fixtures while L6 holds a
@@ -187,12 +198,7 @@ _TD_STEPS: list[LightStep] = [
     _pulse("3", 2800, blue=False),
     _pulse("4", 2800, blue=False),
     # Fade home to gameday baseline. transitiontime=20 (=2.0s).
-    _baseline_step("1", 3500, _BASELINE_L1, transition=20),
-    _baseline_step("6", 3500, _BASELINE_PLANT, transition=20),
-    _baseline_step("2", 3500, _BASELINE_FILL, transition=20),
-    _baseline_step("5", 3500, _BASELINE_FILL, transition=20),
-    _baseline_step("3", 3500, _BASELINE_KITCHEN, transition=20),
-    _baseline_step("4", 3500, _BASELINE_KITCHEN, transition=20),
+    *_baseline_fade(3500, transition=20),
 ]
 
 # ----- Field goal: ~2.5s. Single blue pulse → white flash → fade home.
@@ -209,12 +215,7 @@ _FG_STEPS: list[LightStep] = [
     _pulse("5", 500, blue=False),
     _pulse("3", 500, blue=False),
     _pulse("4", 500, blue=False),
-    _baseline_step("1", 1500, _BASELINE_L1, transition=10),
-    _baseline_step("6", 1500, _BASELINE_PLANT, transition=10),
-    _baseline_step("2", 1500, _BASELINE_FILL, transition=10),
-    _baseline_step("5", 1500, _BASELINE_FILL, transition=10),
-    _baseline_step("3", 1500, _BASELINE_KITCHEN, transition=10),
-    _baseline_step("4", 1500, _BASELINE_KITCHEN, transition=10),
+    *_baseline_fade(1500, transition=10),
 ]
 
 # ----- Kickoff: 3-beat wave across the apartment (~1.7s). L1 → L2 →
@@ -231,12 +232,7 @@ _KICKOFF_STEPS: list[LightStep] = [
     _pulse("3", 300, blue=True),
     _pulse("4", 300, blue=True),  # kitchen pair beat
     # Settle to gameday baseline. transitiontime=10 (=1.0s).
-    _baseline_step("1", 700, _BASELINE_L1, transition=10),
-    _baseline_step("6", 700, _BASELINE_PLANT, transition=10),
-    _baseline_step("2", 700, _BASELINE_FILL, transition=10),
-    _baseline_step("5", 700, _BASELINE_FILL, transition=10),
-    _baseline_step("3", 700, _BASELINE_KITCHEN, transition=10),
-    _baseline_step("4", 700, _BASELINE_KITCHEN, transition=10),
+    *_baseline_fade(700, transition=10),
 ]
 
 # ----- End of game (win): 6s — sustained blue/white celebration → baseline.
@@ -271,12 +267,7 @@ _EOG_WIN_STEPS: list[LightStep] = [
     _pulse("5", 2400, blue=False, bri=254),
     _pulse("3", 2400, blue=True, bri=254),
     _pulse("4", 2400, blue=True, bri=254),
-    _baseline_step("1", 4000, _BASELINE_L1, transition=30),
-    _baseline_step("6", 4000, _BASELINE_PLANT, transition=30),
-    _baseline_step("2", 4000, _BASELINE_FILL, transition=30),
-    _baseline_step("5", 4000, _BASELINE_FILL, transition=30),
-    _baseline_step("3", 4000, _BASELINE_KITCHEN, transition=30),
-    _baseline_step("4", 4000, _BASELINE_KITCHEN, transition=30),
+    *_baseline_fade(4000, transition=30),
 ]
 
 # ----- End of game (loss): silent ~6s gentle fade from current state to a
@@ -338,12 +329,7 @@ _SAFETY_STEPS: list[LightStep] = [
     _pulse("5", 1200, blue=True, bri=254),
     _pulse("3", 1200, blue=True, bri=254),
     _pulse("4", 1200, blue=True, bri=254),
-    _baseline_step("1", 2000, _BASELINE_L1, transition=20),
-    _baseline_step("6", 2000, _BASELINE_PLANT, transition=20),
-    _baseline_step("2", 2000, _BASELINE_FILL, transition=20),
-    _baseline_step("5", 2000, _BASELINE_FILL, transition=20),
-    _baseline_step("3", 2000, _BASELINE_KITCHEN, transition=20),
-    _baseline_step("4", 2000, _BASELINE_KITCHEN, transition=20),
+    *_baseline_fade(2000, transition=20),
 ]
 
 # ----- Extra point (PAT good): ~0.5s. Single brief L1-only pulse — fires
@@ -372,12 +358,7 @@ _2PT_STEPS: list[LightStep] = [
     _pulse("3", 600, blue=False, bri=254),
     _pulse("4", 600, blue=False, bri=254),
     # Fade home.
-    _baseline_step("1", 1500, _BASELINE_L1, transition=10),
-    _baseline_step("6", 1500, _BASELINE_PLANT, transition=10),
-    _baseline_step("2", 1500, _BASELINE_FILL, transition=10),
-    _baseline_step("5", 1500, _BASELINE_FILL, transition=10),
-    _baseline_step("3", 1500, _BASELINE_KITCHEN, transition=10),
-    _baseline_step("4", 1500, _BASELINE_KITCHEN, transition=10),
+    *_baseline_fade(1500, transition=10),
 ]
 
 # ----- Defensive TD (pick-six / fumble-return TD): ~4s. Distinct flavor
@@ -412,12 +393,7 @@ _DEFENSIVE_TD_STEPS: list[LightStep] = [
     _pulse("3", 2500, blue=False, bri=254),
     _pulse("4", 2500, blue=False, bri=254),
     # Fade home.
-    _baseline_step("1", 3500, _BASELINE_L1, transition=20),
-    _baseline_step("6", 3500, _BASELINE_PLANT, transition=20),
-    _baseline_step("2", 3500, _BASELINE_FILL, transition=20),
-    _baseline_step("5", 3500, _BASELINE_FILL, transition=20),
-    _baseline_step("3", 3500, _BASELINE_KITCHEN, transition=20),
-    _baseline_step("4", 3500, _BASELINE_KITCHEN, transition=20),
+    *_baseline_fade(3500, transition=20),
 ]
 
 # ----- Semantic football moment: ~1.2s lower-amp blue lift. This is for
@@ -459,12 +435,7 @@ _BIG_PLAY_STEPS: list[LightStep] = [
     _pulse("3", 500, blue=False, bri=200, transition=3),
     _pulse("4", 500, blue=False, bri=200, transition=3),
     # Fade home in 1.5s — back to gameday baseline before next play.
-    _baseline_step("1", 1200, _BASELINE_L1, transition=10),
-    _baseline_step("6", 1200, _BASELINE_PLANT, transition=10),
-    _baseline_step("2", 1200, _BASELINE_FILL, transition=10),
-    _baseline_step("5", 1200, _BASELINE_FILL, transition=10),
-    _baseline_step("3", 1200, _BASELINE_KITCHEN, transition=10),
-    _baseline_step("4", 1200, _BASELINE_KITCHEN, transition=10),
+    *_baseline_fade(1200, transition=10),
 ]
 
 
