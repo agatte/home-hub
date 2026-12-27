@@ -82,39 +82,45 @@ class MorningRoutineService:
             scheduler.add_task(sunrise)
             scheduler.add_task(wake)
 
+    def _schedule_matches(self, revision: int) -> bool:
+        return self.wake_job.enabled and revision == self._revision
+
     async def _current(self, revision: int | None) -> bool:
         # Manual Test is independent of whether the weekday job is enabled.
         if revision is None:
             return True
         async with self.schedule_lock:
-            return self.wake_job.enabled and revision == self._revision
+            return self._schedule_matches(revision)
 
     async def execute(self, *, revision: int | None = None) -> bool:
         """Run one briefing and lighting pass. Never retry a partial effect."""
-        if not await self._current(revision) or self._briefing_active:
-            return False
-        if self._automation is not None and self._automation.is_dnd_active():
+        async def allowed() -> bool:
+            return await self._current(revision) and (
+                self._automation is None or not self._automation.is_dnd_active()
+            )
+
+        if not await allowed() or self._briefing_active:
             return False
         self._briefing_active = True
         try:
             weather = await self._fetch_weather()
             traffic = await self._fetch_traffic()
             greeting = " ".join(part for part in ("Good morning Anthony.", weather, traffic) if part)
-            if not await self._current(revision) or (
-                self._automation is not None and self._automation.is_dnd_active()
-            ):
+            if not await allowed():
                 return False
             try:
-                spoken = await self._tts.speak(greeting, volume=self._morning_volume)
+                spoken = await self._tts.speak(
+                    greeting, volume=self._morning_volume, admission=allowed,
+                )
             except Exception:
                 logger.exception("Morning TTS failed")
                 return False
 
-            if self._automation is None or not await self._current(revision) or self._automation.is_dnd_active():
+            if self._automation is None or not await allowed():
                 return False
             try:
-                from backend.services.automation_engine import _morning_ramp
-                result = await self._automation._apply_state(_morning_ramp(minute_in_window=0))
+                schedule_current = None if revision is None else partial(self._schedule_matches, revision)
+                result = await self._automation.apply_wake_lights(schedule_current)
             except Exception:
                 logger.exception("Morning light ramp failed")
                 return False

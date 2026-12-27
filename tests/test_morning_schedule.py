@@ -1,8 +1,9 @@
 """Wake scheduling and feedback with disposable settings, lights and audio."""
 import asyncio
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -31,7 +32,7 @@ def hub(monkeypatch):
     scheduler.set_persistence(save)
     lights = SimpleNamespace(
         is_dnd_active=Mock(return_value=False),
-        _apply_state=AsyncMock(return_value=LightApplyResult(successful={"2"})),
+        apply_wake_lights=AsyncMock(return_value=LightApplyResult(successful={"2"})),
         apply_sunrise_light_step=AsyncMock(return_value=LightApplyResult(successful={"2"})),
         update_schedule_config=Mock(),
     )
@@ -159,7 +160,7 @@ async def test_pending_save_blocks_old_dispatch_and_serializes_toggle(hub, monke
     assert writes == [expected, dict(expected, enabled=False)]
     assert hub.morning.sunrise_job.enabled is False
     hub.tts.speak.assert_not_awaited()
-    hub.lights._apply_state.assert_not_awaited()
+    hub.lights.apply_wake_lights.assert_not_awaited()
 
 
 async def test_toggle_off_then_on_never_revives_queued_ramp(hub):
@@ -209,7 +210,7 @@ async def test_failed_history_save_blocks_dispatch(hub):
     await dispatched
     assert job.last_status == "error"
     hub.tts.speak.assert_not_awaited()
-    hub.lights._apply_state.assert_not_awaited()
+    hub.lights.apply_wake_lights.assert_not_awaited()
 
 
 async def test_disable_during_speech_does_not_cancel_sonos_or_start_lighting(hub):
@@ -229,7 +230,187 @@ async def test_disable_during_speech_does_not_cancel_sonos_or_start_lighting(hub
     release.set()
     await work
     hub.tts.speak.assert_awaited_once()
-    hub.lights._apply_state.assert_not_awaited()
+    hub.lights.apply_wake_lights.assert_not_awaited()
+
+
+async def change_while_queued(hub, engine, change):
+    if change in ("disable", "reenable"):
+        await routines.toggle_morning_routine(hub.req)
+        if change == "reenable":
+            await routines.toggle_morning_routine(hub.req)
+    elif change == "reschedule":
+        await update(hub, 8, 15)
+    elif change == "dnd":
+        engine.is_dnd_active = Mock(return_value=True)
+    elif change == "new_owner":
+        engine._current_mode = "working"
+    elif change == "volume":
+        await update(hub, 6, 40, volume=25)
+
+
+async def start_wake(hub, manual):
+    if manual:
+        return asyncio.create_task(routines.test_morning_routine(hub.req))
+    return await hub.scheduler._execute_task(hub.morning.wake_job, MONDAY)
+
+
+@pytest.mark.parametrize("manual", [False, True], ids=["scheduled", "manual"])
+@pytest.mark.parametrize("owned", [True, False])
+@pytest.mark.parametrize("change", ["unchanged", "disable", "reenable", "reschedule", "dnd"])
+async def test_queued_speech_rechecks_admission_before_starting(hub, manual, owned, change):
+    from backend.services.tts_service import TTSService
+
+    tts = TTSService(
+        SimpleNamespace(connected=True), MagicMock(), "127.0.0.1",
+        audio_ownership=object() if owned else None,
+    )
+    admitted = AsyncMock(return_value=True)
+    tts._speak_with_ownership = tts._speak_without_ownership = admitted
+    queued = asyncio.Event()
+
+    async def speak(*args, **kwargs):
+        queued.set()
+        return await tts.speak(*args, **kwargs)
+
+    hub.tts.speak.side_effect = speak
+    async with tts._speak_lock:
+        pending = await start_wake(hub, manual)
+        await asyncio.wait_for(queued.wait(), 1)
+        assert pending in tts._speech_tasks
+        admitted.assert_not_awaited()
+        await change_while_queued(hub, hub.lights, change)
+    result = await asyncio.wait_for(pending, 1)
+    permitted = change != "dnd" if manual else change == "unchanged"
+    assert admitted.await_count == hub.lights.apply_wake_lights.await_count == int(permitted)
+    if manual:
+        assert result["status"] == ("ok" if permitted else "partial_failure")
+    else:
+        assert hub.morning.wake_job.last_status == ("ok" if permitted else "error")
+    assert not tts._speech_tasks
+    assert await tts.speak("next unrelated announcement") is True
+    assert admitted.await_count == int(permitted) + 1
+
+
+@pytest.mark.parametrize("owned", [True, False])
+@pytest.mark.parametrize("stage", ["synthesis", "dispatch"])
+@pytest.mark.parametrize("change", ["disable", "reenable", "dnd"])
+async def test_stale_briefing_cannot_dispatch_or_restore_sonos(hub, owned, stage, change):
+    from backend.services.audio_ownership import AudioOwnershipService
+    from backend.services.tts_service import TTSService
+
+    entered, resume = asyncio.Event(), asyncio.Event()
+    clip = SimpleNamespace(name="briefing.mp3")
+
+    async def pause(at):
+        if at == stage:
+            entered.set()
+            await resume.wait()
+
+    async def generate(text):
+        await pause("synthesis")
+        return clip
+
+    async def status():
+        await pause("dispatch")
+        return {"volume": 17}
+
+    authority = None
+    if owned:
+        authority = AudioOwnershipService(
+            setting_loader=AsyncMock(return_value=None), setting_saver=AsyncMock(),
+        )
+        run = authority.run_if_valid
+
+        async def run_after_wait(lease, dimensions, operation):
+            # Make the last check wait until the ownership lock has been won.
+            async def under_lock():
+                await pause("dispatch")
+                return await operation()
+
+            return await run(lease, dimensions, under_lock)
+
+        authority.run_if_valid = run_after_wait
+
+    sonos = SimpleNamespace(
+        connected=True, get_status=status,
+        get_current_playback_snapshot=AsyncMock(return_value=object()),
+        get_playback_ownership_evidence=AsyncMock(return_value={"volume": 17}),
+        play_uri=AsyncMock(return_value=False), play_uri_if_unchanged=AsyncMock(return_value=False),
+        set_volume=AsyncMock(), restore_playback=AsyncMock(),
+        restore_tts_snapshot_if_unchanged=AsyncMock(),
+    )
+    tts = TTSService(sonos, MagicMock(), "127.0.0.1", audio_ownership=authority)
+    tts._generate_audio = generate
+    tts._schedule_cleanup = Mock()
+    hub.morning._tts = tts
+    work = await start_wake(hub, manual=False)
+    await asyncio.wait_for(entered.wait(), 1)
+    await change_while_queued(hub, hub.lights, change)
+    resume.set()
+    await asyncio.wait_for(work, 1)
+
+    sonos.play_uri.assert_not_awaited()
+    sonos.play_uri_if_unchanged.assert_not_awaited()
+    sonos.set_volume.assert_not_awaited()
+    sonos.restore_playback.assert_not_awaited()
+    sonos.restore_tts_snapshot_if_unchanged.assert_not_awaited()
+    if owned:
+        assert not (await authority.snapshot())["leases"]
+        assert sonos.get_playback_ownership_evidence.await_count == (2 if stage == "dispatch" else 0)
+    tts._schedule_cleanup.assert_called_once_with(clip)
+    assert not tts.is_speaking
+    hub.lights.apply_wake_lights.assert_not_awaited()
+
+
+@pytest.mark.parametrize("manual", [False, True], ids=["scheduled", "manual"])
+@pytest.mark.parametrize("stage", ["boundary", "dispatch"])
+@pytest.mark.parametrize("change", [
+    "unchanged", "volume", "disable", "reenable", "reschedule", "dnd", "new_owner",
+])
+async def test_wake_lights_recheck_authority_after_speech(hub, manual, stage, change):
+    from backend.services.automation_engine import ALL_LIGHT_IDS, AutomationEngine
+    from backend.services.lighting_transition_boundary import lighting_write_validator
+
+    queued, release = asyncio.Event(), asyncio.Event()
+    writes = []
+
+    async def set_light(light_id, state):
+        # Stand in for the bridge worker's readiness check after delegation.
+        queued.set()
+        await release.wait()
+        allowed, _ = boundary.validate_dispatch(lighting_write_validator.get())
+        if allowed:
+            writes.append((light_id, state))
+        return allowed
+
+    engine = AutomationEngine(SimpleNamespace(connected=True, set_light=set_light), None, None)
+    boundary = engine._transition_boundary
+    hub.morning._automation = engine
+    job = hub.morning.wake_job
+
+    async def speak(*args, **kwargs):
+        if stage == "boundary":
+            queued.set()
+        return True
+
+    hub.tts.speak.side_effect = speak
+    async with boundary.serialized() if stage == "boundary" else nullcontext():
+        pending = await start_wake(hub, manual)
+        await asyncio.wait_for(queued.wait(), 1)
+        assert not pending.done() and not writes
+        await change_while_queued(hub, engine, change)
+        release.set()
+    result = await asyncio.wait_for(pending, 1)
+    hub.tts.speak.assert_awaited_once()
+    permitted = change not in ("new_owner", "dnd") if manual else change in ("unchanged", "volume")
+    expected = [(lid, {"on": True, "bri": 80, "ct": 400}) for lid in sorted(ALL_LIGHT_IDS)]
+    assert sorted(writes) == (expected if permitted else [])
+    if manual:
+        assert result["status"] == ("ok" if permitted else "partial_failure")
+        assert job.last_run is None
+        return
+    assert job.last_status == ("ok" if permitted else "error")
+    assert hub.stored[PERSIST_KEY][job.name]["last_status"] == job.last_status
 
 
 @pytest.mark.parametrize(("spoken", "lights", "status"), [
@@ -242,18 +423,18 @@ async def test_disable_during_speech_does_not_cancel_sonos_or_start_lighting(hub
 async def test_manual_test_reports_partial_effects_without_retry(hub, spoken, lights, status):
     await routines.toggle_morning_routine(hub.req)
     hub.tts.speak.return_value = spoken
-    hub.lights._apply_state.return_value = lights
+    hub.lights.apply_wake_lights.return_value = lights
     result = await routines.test_morning_routine(hub.req)
     assert result["status"] == status
-    hub.tts.speak.assert_awaited_once_with("Good morning Anthony.", volume=0)
-    hub.lights._apply_state.assert_awaited_once_with({"on": True, "bri": 80, "ct": 400})
+    hub.tts.speak.assert_awaited_once_with("Good morning Anthony.", volume=0, admission=ANY)
+    hub.lights.apply_wake_lights.assert_awaited_once_with(None)
 
 
 async def test_dnd_during_weather_read_blocks_both_effects(hub):
     hub.lights.is_dnd_active.side_effect = [False, True]
     assert await hub.morning.execute() is False
     hub.tts.speak.assert_not_awaited()
-    hub.lights._apply_state.assert_not_awaited()
+    hub.lights.apply_wake_lights.assert_not_awaited()
 
 
 async def test_old_and_new_dashboard_http_contracts_share_the_same_settings(hub, monkeypatch):

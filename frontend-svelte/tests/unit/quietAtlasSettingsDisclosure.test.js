@@ -315,9 +315,9 @@ it.each([{ status: 'error' }, {}])('requires a positive TTS result from Sonos (%
   expect(apiPost).toHaveBeenCalledTimes(1)
 })
 
-function morningSettings() {
+function morningSettings(rampMinutes = 60) {
   const weekday = {
-    wake_hour: 5, wake_brightness: 40, ramp_start_hour: 6, ramp_duration_minutes: 60,
+    wake_hour: 5, wake_brightness: 40, ramp_start_hour: 6, ramp_duration_minutes: rampMinutes,
     evening_start_hour: 18, winddown_start_hour: 21, late_night_start_hour: 23,
   }
   const schedule = { weekday, weekend: { ...weekday, wake_hour: 8, ramp_start_hour: 8 } }
@@ -368,6 +368,9 @@ it('keeps lighting hours ordered and excludes rejected weekday edits from a week
   expect(screen.getByText(/Ramp start must be before evening/)).toBeVisible()
   await fireEvent.change(screen.getByLabelText('weekday wind-down start time'), { target: { value: '18:00' } })
   expect(screen.getByText(/Wind-down must follow/)).toBeVisible()
+  await fireEvent.click(screen.getByRole('tab', { name: 'Weekends' }))
+  expect(screen.queryByText(/Wind-down must follow/)).not.toBeInTheDocument()
+  await fireEvent.click(screen.getByRole('tab', { name: 'Weekdays' }))
   expect(apiPost).not.toHaveBeenCalled()
 
   const ramp = screen.getByLabelText('weekday ramp start time')
@@ -381,6 +384,7 @@ it('keeps lighting hours ordered and excludes rejected weekday edits from a week
   expect(await screen.findByText(/Light schedule save unconfirmed/)).toBeVisible()
   expect(wake).toHaveValue('05:00')
   await fireEvent.click(screen.getByRole('tab', { name: 'Weekends' }))
+  expect(screen.queryByText(/Light schedule save unconfirmed/)).not.toBeInTheDocument()
   vi.mocked(apiPost).mockResolvedValueOnce({
     status: 'ok', config: {
       weekday: { ...changed.weekday, wake_hour: 7 },
@@ -392,6 +396,64 @@ it('keeps lighting hours ordered and excludes rejected weekday edits from a week
   await fireEvent.click(screen.getByRole('tab', { name: 'Weekdays' }))
   expect(screen.getByLabelText('weekday wake-up time')).toHaveValue('07:00')
 })
+
+it('steps a custom ramp in either direction and keeps a pending save on its own day', async () => {
+  const schedule = morningSettings(45)
+  const pending = Promise.withResolvers()
+  vi.mocked(apiPost).mockReturnValueOnce(pending.promise)
+  render(ScheduleSection)
+  const shorter = await screen.findByTitle('Shorten morning ramp')
+  const longer = screen.getByTitle('Lengthen morning ramp')
+  const weekends = screen.getByRole('tab', { name: 'Weekends' })
+  expect(screen.getByText('45m')).toBeVisible()
+  expect(apiPost).not.toHaveBeenCalled()
+  await fireEvent.click(longer)
+  expect(longer).toBeDisabled()
+  expect(shorter).toBeDisabled()
+  expect(weekends).toBeDisabled()
+  await fireEvent.click(shorter)
+  await fireEvent.click(weekends)
+  expect(weekends).toHaveAttribute('aria-selected', 'false')
+  expect(screen.getByText('45m')).toBeVisible()
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/automation/schedule/weekday', { ramp_duration_minutes: 60 })
+
+  const changed = { ...schedule, weekday: { ...schedule.weekday, ramp_duration_minutes: 60 } }
+  pending.resolve({ status: 'ok', config: changed })
+  expect(await screen.findByText('60m')).toBeVisible()
+  expect(screen.getByText('Light schedule saved.')).toBeVisible()
+  await fireEvent.click(weekends)
+  expect(screen.queryByText('Light schedule saved.')).not.toBeInTheDocument()
+  expect(screen.getByText('45m')).toBeVisible()
+  vi.mocked(apiPost).mockResolvedValueOnce({
+    status: 'ok', config: { ...changed, weekend: { ...changed.weekend, ramp_duration_minutes: 30 } },
+  })
+  await fireEvent.click(shorter)
+  expect(apiPost).toHaveBeenLastCalledWith('/api/automation/schedule/weekend', { ramp_duration_minutes: 30 })
+  expect(await screen.findByText('30m')).toBeVisible()
+  expect(shorter).toBeDisabled()
+  await fireEvent.click(screen.getByRole('tab', { name: 'Weekdays' }))
+  expect(screen.getByText('60m')).toBeVisible()
+  expect(shorter).toBeEnabled()
+  expect(apiPost).toHaveBeenCalledTimes(2)
+})
+
+it.each([[10, 30], [30, 60], [120, 90], [240, 120]])(
+  'offers only the inward step from %i to %i minutes at the preset and API limits',
+  async (from, to) => {
+    morningSettings(from)
+    render(ScheduleSection)
+    const shorter = await screen.findByTitle('Shorten morning ramp')
+    const longer = screen.getByTitle('Lengthen morning ramp')
+    const inward = from < to ? longer : shorter
+    expect(from < to ? shorter : longer).toBeDisabled()
+    vi.mocked(apiPost).mockRejectedValueOnce(new Error('Rejected'))
+    await fireEvent.click(inward)
+    expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/automation/schedule/weekday', { ramp_duration_minutes: to })
+    expect(await screen.findByText(/Light schedule save unconfirmed/)).toBeVisible()
+    expect(screen.getByText(`${from}m`)).toBeVisible()
+    expect(inward).toBeEnabled()
+  },
+)
 
 it('displays a partial routine result without retrying either effect and accepts only confirmed toggles', async () => {
   morningSettings()

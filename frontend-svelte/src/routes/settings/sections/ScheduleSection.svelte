@@ -25,6 +25,9 @@
   let routineMessage = ''
   const VALID_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/
   $: currentSchedule = scheduleConfig?.[scheduleDay]
+  $: rampMinutes = currentSchedule?.ramp_duration_minutes
+  $: shorterRamp = RAMP_OPTIONS.filter(minutes => minutes < rampMinutes).at(-1)
+  $: longerRamp = RAMP_OPTIONS.find(minutes => minutes > rampMinutes)
 
   onMount(async () => {
     try {
@@ -121,13 +124,15 @@
   /** @param {number} n */
   const pad = (n) => String(n).padStart(2, '0')
 
-  function stepRamp(/** @type {number} */ dir) {
-    if (!currentSchedule) return
-    const idx = RAMP_OPTIONS.indexOf(currentSchedule.ramp_duration_minutes)
-    const next = idx + dir
-    if (next >= 0 && next < RAMP_OPTIONS.length) {
-      saveScheduleConfig({ ramp_duration_minutes: RAMP_OPTIONS[next] })
-    }
+  /** @param {'weekday' | 'weekend'} day */
+  function selectDay(day) {
+    if (saving || day === scheduleDay) return
+    scheduleDay = day
+    scheduleMessage = ''
+  }
+
+  function stepRamp(/** @type {number | undefined} */ minutes) {
+    if (minutes !== undefined) saveScheduleConfig({ ramp_duration_minutes: minutes })
   }
 </script>
 
@@ -144,7 +149,7 @@
         disabled={!!saving}
         class:active={scheduleDay === 'weekday'}
         aria-selected={scheduleDay === 'weekday'}
-        on:click={() => (scheduleDay = 'weekday')}
+        on:click={() => selectDay('weekday')}
       >Weekdays</button>
       <button
         role="tab"
@@ -152,7 +157,7 @@
         disabled={!!saving}
         class:active={scheduleDay === 'weekend'}
         aria-selected={scheduleDay === 'weekend'}
-        on:click={() => (scheduleDay = 'weekend')}
+        on:click={() => selectDay('weekend')}
       >Weekends</button>
     </div>
 
@@ -183,9 +188,11 @@
 
       <SettingRow label="Morning ramp" hint="How long to brighten from dim warm to full">
         <div class="stepper">
-          <SettingButton variant="ghost" title="Shorten morning ramp" disabled={!!saving} on:click={() => stepRamp(-1)}>−</SettingButton>
-          <span class="stepper-val">{currentSchedule.ramp_duration_minutes}m</span>
-          <SettingButton variant="ghost" title="Lengthen morning ramp" disabled={!!saving} on:click={() => stepRamp(1)}>+</SettingButton>
+          <SettingButton variant="ghost" title="Shorten morning ramp"
+            disabled={!!saving || shorterRamp === undefined} on:click={() => stepRamp(shorterRamp)}>−</SettingButton>
+          <span class="stepper-val">{rampMinutes}m</span>
+          <SettingButton variant="ghost" title="Lengthen morning ramp"
+            disabled={!!saving || longerRamp === undefined} on:click={() => stepRamp(longerRamp)}>+</SettingButton>
         </div>
       </SettingRow>
 
