@@ -5,7 +5,9 @@ Tests that need a trained model are skipped if lightgbm isn't installed,
 so the suite runs cleanly in environments without it. The production
 deployment has lightgbm.
 """
+import sys
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock, Mock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -14,6 +16,7 @@ from backend.config import settings
 from backend.models import ActivityEvent
 from backend.services.ml.behavioral_predictor import (
     AUTO_APPLY_THRESHOLD,
+    FEATURE_COLUMNS,
     MIN_TRAINING_EVENTS,
     SUGGEST_THRESHOLD,
     BehavioralPredictor,
@@ -67,11 +70,194 @@ class TestStaleEncoder:
         assert predictor._label_encoder == {}
 
 
+class TestCalibrationBinding:
+    """Round-trip in-memory artifacts without fitting a model or opening files."""
+
+    @pytest.fixture
+    def fitted(self, monkeypatch):
+        manager = MagicMock()
+        manager._meta = {}
+        model_file, sidecar = Mock(), Mock()
+        manager.data_dir.__truediv__.side_effect = {
+            "mode_predictor.lgb": model_file,
+            "mode_predictor_calib.pkl": sidecar,
+        }.__getitem__
+        model_file.exists.return_value = False
+        model_file.read_bytes.return_value = b"booster"
+        sidecar.read_bytes.return_value = b"calibrators"
+        model = Mock()
+        model.num_feature.return_value = len(FEATURE_COLUMNS)
+        model.predict.return_value = [[0.99, 0.01]]
+        model.feature_importance.return_value = []
+        loader = Mock()
+        loader.Booster.return_value = model
+        serializer = Mock()
+        monkeypatch.setitem(sys.modules, "lightgbm", loader)
+        monkeypatch.setitem(sys.modules, "joblib", serializer)
+        monkeypatch.setattr(
+            "backend.services.ml.behavioral_predictor.build_runtime_features",
+            AsyncMock(return_value={}),
+        )
+
+        predictor = BehavioralPredictor(manager)
+        predictor._status = "active"
+        calibrated = [Mock(), Mock()]
+        calibrated[0].transform.return_value = [0.1]
+        calibrated[1].transform.return_value = [0.9]
+        predictor._install_model(model, 0.73, {0: "working", 1: "watching"}, calibrated, 600)
+        model.save_model.assert_called_once_with(str(model_file))
+        serializer.dump.assert_called_once_with(calibrated, sidecar)
+        serializer.load.return_value = serializer.dump.call_args.args[0]
+        model_file.exists.return_value = True
+        manager._meta["mode_predictor"] = manager.save_model.call_args.kwargs["metadata"]
+        return predictor, manager, serializer
+
+    def test_holdout_score_is_not_a_seven_day_metric(self, fitted):
+        _, manager, _ = fitted
+        meta = manager._meta["mode_predictor"]
+        assert meta["validation_accuracy"] == 0.73
+        assert "accuracy_7d" not in meta
+        for old_key in (False, True):
+            if old_key:
+                meta["accuracy_7d"] = meta.pop("validation_accuracy")
+            status = BehavioralPredictor(manager).get_status()
+            assert status["validation_accuracy"] == 0.73
+            assert status["accuracy_7d"] is None
+
+    @pytest.mark.asyncio
+    async def test_matching_reload_uses_calibration(self, fitted):
+        _, manager, serializer = fitted
+        result = await BehavioralPredictor(manager).predict("idle")
+        assert result["predicted_mode"] == "watching"
+        assert result["confidence"] == pytest.approx(0.9)
+        assert not result.get("shadow")
+        serializer.load.assert_called_once()
+        assert serializer.load.call_args.args[0].read() == b"calibrators"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("sidecar", [True, False])
+    @pytest.mark.parametrize("changed", ["booster", "labels", "malformed"])
+    async def test_rejects_conflicting_booster_or_labels(self, fitted, changed, sidecar):
+        _, manager, serializer = fitted
+        meta = manager._meta["mode_predictor"]
+        if not sidecar:
+            meta["calibration"]["sidecar_sha256"] = None
+        if changed == "booster":
+            (manager.data_dir / "mode_predictor.lgb").read_bytes.return_value = b"another fit"
+        elif changed == "labels":
+            meta["label_encoder"] = {"0": "watching", "1": "working"}
+        else:
+            meta["calibration"] = ["unexpected"]
+
+        loaded = BehavioralPredictor(manager)
+        assert loaded._model is None
+        assert await loaded.predict("idle") is None
+        serializer.load.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("changed", ["legacy", "missing", "wrong"])
+    async def test_raw_high_confidence_stays_in_shadow_even_when_active(self, fitted, changed):
+        _, manager, serializer = fitted
+        sidecar = manager.data_dir / "mode_predictor_calib.pkl"
+        if changed == "legacy":
+            del manager._meta["mode_predictor"]["calibration"]
+        elif changed == "missing":
+            sidecar.read_bytes.side_effect = FileNotFoundError()
+        else:
+            sidecar.read_bytes.return_value = b"stale"
+        loaded = BehavioralPredictor(manager)
+        assert loaded.get_status()["status"] == "active"
+        result = await loaded.predict("idle")
+        assert result["confidence"] > AUTO_APPLY_THRESHOLD
+        assert result["shadow"] is True
+        serializer.load.assert_not_called()
+
+    @pytest.mark.parametrize("invalid", [{}, [], [None, None]])
+    def test_malformed_sidecar_falls_back_to_raw(self, fitted, invalid):
+        _, manager, serializer = fitted
+        serializer.load.return_value = invalid
+        loaded = BehavioralPredictor(manager)
+        assert loaded._model is not None
+        assert loaded._calibrators is None
+
+    def test_failed_sidecar_save_cannot_reactivate_previous_calibration(self, fitted):
+        predictor, manager, serializer = fitted
+        serializer.dump.side_effect = OSError("sidecar unavailable")
+        predictor._install_model(predictor._model, 0.8, predictor._label_encoder,
+                                 predictor._calibrators, 601)
+        manager._meta["mode_predictor"] = manager.save_model.call_args.kwargs["metadata"]
+        assert predictor._calibrators is None
+        assert BehavioralPredictor(manager)._calibrators is None
+        serializer.load.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_refit_without_calibration_stays_raw_after_reload(self, fitted):
+        predictor, manager, serializer = fitted
+        predictor._install_model(predictor._model, 0.71, predictor._label_encoder, None, 601)
+        manager._meta["mode_predictor"] = manager.save_model.call_args.kwargs["metadata"]
+        for current in (predictor, BehavioralPredictor(manager)):
+            result = await current.predict("idle")
+            assert result["predicted_mode"] == "working"
+            assert result["confidence"] == pytest.approx(0.99)
+            assert result["shadow"] is True
+        serializer.load.assert_not_called()
+
+    def test_metadata_failure_does_not_install_partial_fit(self, fitted):
+        from backend.services.ml.model_manager import ModelManager
+
+        predictor, fake, _ = fitted
+        manager = ModelManager(data_dir=fake.data_dir)
+        predictor._model_manager = manager
+        previous = predictor._model
+        previous_path = manager.data_dir / "mode_predictor.lgb"
+        metadata_file = Mock()
+        paths = {
+            "mode_predictor.lgb": previous_path,
+            "model_meta.json": metadata_file,
+        }
+        manager.data_dir.__truediv__.side_effect = paths.__getitem__
+        manager.save_model("mode_predictor", previous_path, file_name="mode_predictor.lgb",
+                           metadata=fake._meta["mode_predictor"])
+        prior_health = manager.get_health()
+        assert prior_health["mode_predictor"]["validation_accuracy"] == 0.73
+        # Simulate a new booster replacing the previous file before the metadata write fails.
+        paths["mode_predictor.lgb"] = Mock()
+        paths["mode_predictor.lgb"].read_bytes.return_value = b"new booster"
+        metadata_file.write_text.side_effect = OSError("metadata unavailable")
+        with pytest.raises(OSError, match="metadata unavailable"):
+            predictor._install_model(Mock(), 0.8, {0: "watching", 1: "gaming"}, None, 603)
+        assert predictor._model is previous
+        assert predictor._label_encoder == {0: "working", 1: "watching"}
+        assert manager.get_model("mode_predictor") is previous_path
+        assert manager.get_health() == prior_health
+        assert BehavioralPredictor(manager)._model is None
+
+    @pytest.mark.asyncio
+    async def test_status_normalizes_legacy_score_without_rewriting_history(self, fitted):
+        from types import SimpleNamespace
+
+        from backend.api.routes.learning import get_status
+        from backend.services.ml.model_manager import ModelManager
+
+        _, manager, _ = fitted
+        meta = manager._meta["mode_predictor"]
+        meta["accuracy_7d"] = meta.pop("validation_accuracy")
+        manager.get_health.side_effect = lambda: ModelManager.get_health(manager)
+        state = SimpleNamespace(model_manager=manager, behavioral_predictor=BehavioralPredictor(manager))
+        status = await get_status(SimpleNamespace(app=SimpleNamespace(state=state)))
+        for view in (status["models"]["mode_predictor"], status["behavioral_predictor"]):
+            assert view["accuracy_7d"] is None
+            assert view["validation_accuracy"] == 0.73
+            assert "calibration" not in view
+        assert meta["accuracy_7d"] == 0.73
+        assert "validation_accuracy" not in meta
+
+
 class TestStatus:
     def test_get_status_shape(self, predictor):
         status = predictor.get_status()
         for key in (
-            "status", "model_loaded", "last_trained", "accuracy_7d",
+            "status", "model_loaded", "last_trained", "validation_accuracy", "accuracy_7d",
             "training_rows", "min_events", "auto_apply_threshold",
             "suggest_threshold",
         ):
@@ -365,22 +551,20 @@ class TestRetrainWithLightGBM:
         # Promote so predict returns a result instead of None on shadow.
         predictor._status = "active"
         result = await predictor.predict(current_mode="working")
-        # Confidence might land below SUGGEST_THRESHOLD with synthetic data;
-        # accept None or a properly-shaped dict.
-        if result is not None:
-            assert "predicted_mode" in result
-            assert "confidence" in result
-            assert "source" in result
-            assert result["source"] == "behavioral_predictor"
-            # factors carries both the feature echo and the full-class
-            # softmax distribution after the 2026-04-28 plumbing change.
-            factors = result["factors"]
-            assert isinstance(factors, dict)
-            assert "features" in factors
-            assert "distribution" in factors
-            assert isinstance(factors["distribution"], dict)
-            # distribution should sum to ~1.0 across all classes.
-            assert abs(sum(factors["distribution"].values()) - 1.0) < 1e-3
+        assert result is not None
+        assert "predicted_mode" in result
+        assert "confidence" in result
+        assert "source" in result
+        assert result["source"] == "behavioral_predictor"
+        # factors carries both the feature echo and the full-class
+        # softmax distribution after the 2026-04-28 plumbing change.
+        factors = result["factors"]
+        assert isinstance(factors, dict)
+        assert "features" in factors
+        assert "distribution" in factors
+        assert isinstance(factors["distribution"], dict)
+        # distribution should sum to ~1.0 across all classes.
+        assert abs(sum(factors["distribution"].values()) - 1.0) < 1e-3
 
 
 @pytest.mark.skipif(not _HAS_LIGHTGBM, reason="lightgbm not installed")
@@ -457,13 +641,13 @@ class TestClassImbalance:
         )
         predictor._status = "active"
         result = await predictor.predict(current_mode="working")
-        if result is not None:
-            dist = result["factors"]["distribution"]
-            # Either gaming is the top prediction, or it has ≥ 5% mass —
-            # both are huge improvements over the 0-prediction baseline.
-            assert dist.get("gaming", 0.0) >= 0.05 or (
-                result["predicted_mode"] == "gaming"
-            ), f"Gaming starved in distribution: {dist}"
+        assert result is not None
+        dist = result["factors"]["distribution"]
+        # Either gaming is the top prediction, or it has ≥ 5% mass —
+        # both are huge improvements over the 0-prediction baseline.
+        assert dist.get("gaming", 0.0) >= 0.05 or (
+            result["predicted_mode"] == "gaming"
+        ), f"Gaming starved in distribution: {dist}"
 
 
 @pytest.mark.skipif(not _HAS_LIGHTGBM, reason="lightgbm not installed")
@@ -509,7 +693,6 @@ class TestCalibration:
         import numpy as np
 
         # Save a minimal booster matching FEATURE_COLUMNS shape.
-        from backend.services.ml.behavioral_predictor import FEATURE_COLUMNS
         rng = np.random.default_rng(0)
         x = rng.random((100, len(FEATURE_COLUMNS)))
         y = rng.integers(0, 3, size=100)

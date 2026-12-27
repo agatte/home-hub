@@ -95,7 +95,8 @@ async def test_preview_read_only_confirm_single_use(setup):
     preview = await service.preview()
     assert preview['track'] == 'The Poplar Tree'
     assert device.writes == []
-    assert 'uri' not in repr(preview).lower()
+    assert set(preview) == {'status', 'token', 'expires_in', 'source_kind', 'track', 'warning'}
+    assert device.media_uri not in repr(preview)
     result, duplicate = await asyncio.gather(service.confirm(preview['token']), service.confirm(preview['token']))
     assert result['status'] == 'ready'
     assert duplicate['status'] == 'refused'
@@ -217,7 +218,8 @@ async def test_stopped_nonqueue_empty_queue_requires_confirm_without_stop(setup)
     preview = await service.preview()
     assert preview['status'] == 'preview'
     assert preview['source_kind'] == 'stopped'
-    assert 'track' not in preview and 'uri' not in repr(preview).lower()
+    assert set(preview) == {'status', 'token', 'expires_in', 'source_kind', 'warning'}
+    assert device.media_uri not in repr(preview)
     assert device.writes == []
     assert (await service.confirm(preview['token'])) == {
         'status': 'ready', 'reason': 'unloaded_verified_play_requires_separate_action'}

@@ -10,7 +10,9 @@ build. Inspect affected routes plus shared chrome only when relevant.
 
 Check an appropriate desktop viewport and a narrow/mobile viewport. Verify layout,
 navigation, loading/empty/error states, readable controls, media, and relevant
-WebSocket state.
+WebSocket state. Check the affected row or control against its source value
+and units. Reopen the original bookmark after refresh and verify the selected
+view and its data. A warning in another panel cannot establish correctness.
 
 For Three.js/Threlte changes, confirm the canvas is nonblank, framed correctly,
 responsive, and cleaned up across route changes. Prefer screenshots as evidence

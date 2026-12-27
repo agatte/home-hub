@@ -1,6 +1,7 @@
 """Tests for the staged-arrival VibeRouter (GH#107 NL layer)."""
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -47,6 +48,7 @@ class FakeAutomation:
 
     async def _set_manual_override(self, *_args, **_kwargs):
         self.events.append("mode")
+        return True
 
     def _mark_light_manual(self, *_args, **_kwargs):
         self.events.append("manual_stamp")
@@ -117,6 +119,54 @@ async def test_handle_request_stages_when_away(db_engine):
     pending = settings.store[PENDING_ARRIVAL_VIBE_KEY]
     assert pending["plan"]["scene_id"] == "house_party"
     notifier.emit_alert.assert_awaited_once()
+
+
+@pytest.mark.parametrize("staged", [False, True])
+async def test_superseded_override_never_sends_a_scene_or_reports_success(db_engine, mock_hue, staged):
+    settings = FakeSettings()
+    automation = FakeAutomation()
+    automation.set_manual_override = AsyncMock(return_value=False)
+    router = _router(SimpleNamespace(automation=automation, hue=mock_hue), settings, db_engine, anthropic_api_key="")
+    router._log_request = AsyncMock()
+    with patch("backend.services.personality.vibe_router._activate_scene_safely") as scene:
+        if staged:
+            plan, *_ = await router.parse("party mood")
+            await router.stage_for_arrival(plan, transcript="party mood", source="ios_shortcut")
+            pending = settings.store[PENDING_ARRIVAL_VIBE_KEY]
+            result = await router.apply_pending_arrival(source="arrival:ios_shortcut")
+            assert result["status"] == "not_applied" and result["applied"] is False
+            assert settings.store[PENDING_ARRIVAL_VIBE_KEY] == pending
+        else:
+            with pytest.raises(VibeRouterError, match="not applied"):
+                await router.handle_request(transcript="party mood", source="ios_shortcut")
+        scene.assert_not_awaited()
+    automation.set_manual_override.assert_awaited_once()
+    automation.mark_light_manual.assert_not_called()
+    assert router._log_request.await_args.kwargs["applied"] is False
+
+
+async def test_staged_replacement_survives_a_slow_arrival(db_engine):
+    settings = FakeSettings()
+    router = _router(SimpleNamespace(), settings, db_engine, anthropic_api_key="")
+    first, *_ = await router.parse("party mood")
+    second, *_ = await router.parse("sunset")
+    await router.stage_for_arrival(first, transcript="party mood", source="app")
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_apply(plan, *, source):
+        assert plan.mode == first.mode
+        entered.set()
+        await release.wait()
+        return True
+
+    router.apply_plan = slow_apply
+    task = asyncio.create_task(router.apply_pending_arrival(source="arrival"))
+    await asyncio.wait_for(entered.wait(), 1)
+    newer = asyncio.create_task(router.stage_for_arrival(second, transcript="sunset", source="app"))
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(task, newer)
+    assert settings.store[PENDING_ARRIVAL_VIBE_KEY]["plan"] == second.to_dict()
 
 
 async def test_apply_pending_arrival_applies_mode_then_scene_and_clears(db_engine, mock_hue, mock_hue_v2, mock_ws):

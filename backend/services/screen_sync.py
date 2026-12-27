@@ -739,39 +739,23 @@ class ScreenSyncService:
                 result = min(result, comfort_cap)
             return result
 
+        cap = None
         if zone is not None and posture is not None:
-            override = self._cap_overrides.get((mode, zone, posture, light_id))
-            if override is not None:
-                return bounded(self._scale_for_ambient(
-                    override, mode, period, lux_multiplier, weather_condition, light_id,
-                ), override)
-            cap = MODE_ZONE_MAX_BRIGHTNESS.get((mode, zone, posture, light_id))
-            if cap is not None:
-                return bounded(self._scale_for_ambient(
-                    cap, mode, period, lux_multiplier, weather_condition, light_id,
-                ), cap)
-        if zone is not None and period is not None:
+            key = (mode, zone, posture, light_id)
+            cap = self._cap_overrides.get(key)
+            if cap is None:
+                cap = MODE_ZONE_MAX_BRIGHTNESS.get(key)
+        if cap is None and zone is not None and period is not None:
             cap = MODE_ZONE_MAX_BRIGHTNESS.get((mode, zone, period, light_id))
-            if cap is not None:
-                return bounded(self._scale_for_ambient(
-                    cap, mode, period, lux_multiplier, weather_condition, light_id,
-                ), cap)
-        if zone is not None:
+        if cap is None and zone is not None:
             cap = MODE_ZONE_MAX_BRIGHTNESS.get((mode, zone, light_id))
-            if cap is not None:
-                return bounded(self._scale_for_ambient(
-                    cap, mode, period, lux_multiplier, weather_condition, light_id,
-                ), cap)
-        if period is not None:
+        if cap is None and period is not None:
             cap = MODE_MAX_BRIGHTNESS_PERIOD.get((mode, period, light_id))
-            if cap is not None:
-                return bounded(self._scale_for_ambient(
-                    cap, mode, period, lux_multiplier, weather_condition, light_id,
-                ), cap)
-        base = MODE_MAX_BRIGHTNESS.get((mode, light_id), DEFAULT_MAX_BRIGHTNESS)
+        if cap is None:
+            cap = MODE_MAX_BRIGHTNESS.get((mode, light_id), DEFAULT_MAX_BRIGHTNESS)
         return bounded(self._scale_for_ambient(
-            base, mode, period, lux_multiplier, weather_condition, light_id,
-        ), base)
+            cap, mode, period, lux_multiplier, weather_condition, light_id,
+        ), cap)
 
     def get_floor(
         self,
@@ -1690,7 +1674,6 @@ class ScreenSyncService:
                 light_id,
                 source=source,
                 zone=zone,
-                posture=posture,
                 period=period,
                 desk_edge=desk_edge,
                 valheim_fire=valheim_fire,
@@ -1769,7 +1752,6 @@ class ScreenSyncService:
         *,
         source: str,
         zone: Optional[str],
-        posture: Optional[str],
         period: Optional[str],
         desk_edge: tuple[int, int, int] | None = None,
         valheim_fire: bool = False,
