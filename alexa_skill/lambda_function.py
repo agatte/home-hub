@@ -152,9 +152,54 @@ def _call_homehub(
         return 0, "unexpected"
 
 
-def _post_to_homehub(path: str, body: dict | None) -> tuple[int, str]:
-    """Backwards-compatible POST wrapper."""
-    return _call_homehub(path, body, method="POST")
+def _write(
+    path: str, confirmation: str, *, body: dict | None = None,
+    method: str = "POST", unavailable: str | None = None,
+) -> dict:
+    """Speak success only on a positive write receipt. Never repeat a command."""
+    status, text = _call_homehub(path, body, method=method)
+    if status == 401:
+        return _speak("Home Hub rejected the request. Check the skill token.")
+    if status == 503 and unavailable:
+        return _speak(unavailable)
+    unconfirmed = "Home Hub couldn't confirm that change."
+    if not 200 <= status < 300:
+        return _speak(unconfirmed)
+    try:
+        receipt = json.loads(text)
+    except (ValueError, TypeError):
+        return _speak(unconfirmed)
+    if not isinstance(receipt, dict):
+        return _speak(unconfirmed)
+    if receipt.get("status") == "partial_failure":
+        return _speak("Some changes may have applied. Check Home Hub for the result.")
+    if receipt.get("status") != "ok":
+        return _speak(unconfirmed)
+    if path == "/api/automation/dnd":
+        # The DND endpoints return current state after saving and broadcasting.
+        # Another request may have superseded ours during those waits.
+        enabling = method == "POST"
+        if receipt.get("enabled") is not enabling or (
+            enabling and receipt.get("duration_minutes") != DEFAULT_DND_MINUTES
+        ):
+            return _speak(unconfirmed)
+    if path.startswith("/api/sonos/volume/"):
+        direction = path.rsplit("/", 1)[-1]
+        volume = receipt.get("volume")
+        if (
+            receipt.get("direction") != direction
+            or type(volume) is not int
+            or not 0 <= volume <= 100
+            or (direction == "up" and volume == 0)
+            or (direction == "down" and volume == 100)
+        ):
+            return _speak(unconfirmed)
+        if volume in (0, 100):
+            # Reaching the limit and already being there give the same receipt.
+            return _speak(f"Volume is at {volume}.")
+    if path.startswith("/api/lights/brightness/") and receipt.get("updated") == []:
+        return _speak("No lights were adjusted.")
+    return _speak(confirmation)
 
 
 def _speak(text: str, end_session: bool = True) -> dict:
@@ -219,12 +264,7 @@ def _handle_set_mode(slots: dict) -> dict:
                       "For automatic, just say auto.")
     if mode not in VALID_MODES:
         return _speak(f"I don't know the mode {mode}.")
-    status, _ = _post_to_homehub("/api/automation/override", {"mode": mode})
-    if 200 <= status < 300:
-        return _speak(f"Setting {mode} mode.")
-    if status == 401:
-        return _speak("Home Hub rejected the request. Check the skill token.")
-    return _speak("Home Hub didn't respond.")
+    return _write("/api/automation/override", f"Setting {mode} mode.", body={"mode": mode})
 
 
 def _handle_release_override(_slots: dict) -> dict:
@@ -235,38 +275,25 @@ def _handle_release_override(_slots: dict) -> dict:
     confidence threshold and Alexa fallback-routes to smart-home,
     where the most-recently-used Hue scene name wins.
     """
-    status, _ = _post_to_homehub("/api/automation/override", {"mode": "auto"})
-    if 200 <= status < 300:
-        return _speak("Releasing manual override.")
-    if status == 401:
-        return _speak("Home Hub rejected the request. Check the skill token.")
-    return _speak("Home Hub didn't respond.")
+    return _write("/api/automation/override", "Releasing manual override.", body={"mode": "auto"})
 
 
 def _handle_play_music(_slots: dict) -> dict:
-    status, _ = _post_to_homehub("/api/sonos/smart-play", None)
-    if 200 <= status < 300:
-        return _speak("Playing.")
-    return _speak("Couldn't start the music.")
+    return _write("/api/sonos/smart-play", "Playing.")
 
 
 def _handle_pause_music(_slots: dict) -> dict:
-    status, _ = _post_to_homehub("/api/sonos/pause", None)
-    if 200 <= status < 300:
-        return _speak("Paused.")
-    return _speak("Couldn't pause the music.")
+    return _write("/api/sonos/pause", "Paused.")
 
 
 def _handle_adjust_brightness(slots: dict) -> dict:
     direction = _slot_value(slots, "Direction")
     if direction not in {"up", "down"}:
         return _speak("Say brighter or dimmer.")
-    status, _ = _post_to_homehub(
-        f"/api/lights/brightness/{direction}", None,
+    return _write(
+        f"/api/lights/brightness/{direction}",
+        "Brighter." if direction == "up" else "Dimmer.",
     )
-    if 200 <= status < 300:
-        return _speak("Brighter." if direction == "up" else "Dimmer.")
-    return _speak("Couldn't adjust the lights.")
 
 
 def _handle_set_effect(slots: dict) -> dict:
@@ -278,21 +305,17 @@ def _handle_set_effect(slots: dict) -> dict:
         )
     if effect not in VALID_EFFECTS:
         return _speak(f"I don't have an effect called {effect}.")
-    status, _ = _post_to_homehub(f"/api/scenes/effects/{effect}", None)
-    if 200 <= status < 300:
-        return _speak(f"{effect.capitalize()} effect on.")
-    if status == 503:
-        return _speak("The Hue bridge isn't ready for effects right now.")
-    return _speak("Couldn't start the effect.")
+    return _write(
+        f"/api/scenes/effects/{effect}", f"{effect.capitalize()} effect on.",
+        unavailable="The Hue bridge isn't ready for effects right now.",
+    )
 
 
 def _handle_stop_effect(_slots: dict) -> dict:
-    status, _ = _post_to_homehub("/api/scenes/effects/stop", None)
-    if 200 <= status < 300:
-        return _speak("Effect stopped.")
-    if status == 503:
-        return _speak("The Hue bridge isn't ready right now.")
-    return _speak("Couldn't stop the effect.")
+    return _write(
+        "/api/scenes/effects/stop", "Effect stopped.",
+        unavailable="The Hue bridge isn't ready right now.",
+    )
 
 
 def _handle_activate_scene(slots: dict) -> dict:
@@ -307,28 +330,21 @@ def _handle_activate_scene(slots: dict) -> dict:
         )
     if scene_id not in VALID_SCENE_IDS:
         return _speak(f"I don't have a scene called {spoken or scene_id}.")
-    status, _ = _post_to_homehub(f"/api/scenes/{scene_id}/activate", None)
-    if 200 <= status < 300:
-        return _speak(f"Setting the {spoken or scene_id} scene.")
-    return _speak("Couldn't activate that scene.")
+    return _write(
+        f"/api/scenes/{scene_id}/activate", f"Setting the {spoken or scene_id} scene.",
+    )
 
 
 def _handle_enable_dnd(_slots: dict) -> dict:
-    status, _ = _post_to_homehub(
-        "/api/automation/dnd",
-        {"duration_minutes": DEFAULT_DND_MINUTES},
+    hours = DEFAULT_DND_MINUTES // 60
+    return _write(
+        "/api/automation/dnd", f"Do not disturb on for {hours} hours.",
+        body={"duration_minutes": DEFAULT_DND_MINUTES},
     )
-    if 200 <= status < 300:
-        hours = DEFAULT_DND_MINUTES // 60
-        return _speak(f"Do not disturb on for {hours} hours.")
-    return _speak("Couldn't enable do not disturb.")
 
 
 def _handle_disable_dnd(_slots: dict) -> dict:
-    status, _ = _call_homehub("/api/automation/dnd", None, method="DELETE")
-    if 200 <= status < 300:
-        return _speak("Do not disturb off.")
-    return _speak("Couldn't clear do not disturb.")
+    return _write("/api/automation/dnd", "Do not disturb off.", method="DELETE")
 
 
 # Map raw slot values (whatever the user actually said) to canonical
@@ -358,32 +374,18 @@ def _handle_adjust_volume(slots: dict) -> dict:
             "Say up or down. For example, music up, or music down.",
             end_session=False,
         )
-    status, _ = _post_to_homehub(
-        f"/api/sonos/volume/{direction}", None,
+    return _write(
+        f"/api/sonos/volume/{direction}", "Music up." if direction == "up" else "Music down.",
+        unavailable="Sonos volume is unavailable.",
     )
-    if 200 <= status < 300:
-        return _speak("Music up." if direction == "up" else "Music down.")
-    if status == 503:
-        return _speak("Sonos isn't connected.")
-    return _speak("Couldn't change the volume.")
 
 
 def _handle_next_track(_slots: dict) -> dict:
-    status, _ = _post_to_homehub("/api/sonos/next", None)
-    if 200 <= status < 300:
-        return _speak("Skipping.")
-    if status == 503:
-        return _speak("Sonos isn't connected.")
-    return _speak("Couldn't skip the track.")
+    return _write("/api/sonos/next", "Skipping.", unavailable="Sonos isn't connected.")
 
 
 def _handle_previous_track(_slots: dict) -> dict:
-    status, _ = _post_to_homehub("/api/sonos/previous", None)
-    if 200 <= status < 300:
-        return _speak("Going back.")
-    if status == 503:
-        return _speak("Sonos isn't connected.")
-    return _speak("Couldn't go back a track.")
+    return _write("/api/sonos/previous", "Going back.", unavailable="Sonos isn't connected.")
 
 
 def _handle_what_mode(_slots: dict) -> dict:

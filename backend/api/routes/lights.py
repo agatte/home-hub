@@ -194,16 +194,19 @@ async def adjust_brightness(direction: str, request: Request) -> dict:
     unavailable: list[str] = []
     uncertain: list[str] = []
     for light in lights:
-        if not light.get("on") or "bri" not in light:
+        current = light.get("bri")
+        # Hue uses zero for unknown brightness. Clamping must never reverse a step.
+        if not light.get("on") or type(current) is not int or not 1 <= current <= 254:
             continue
-        current = light["bri"]
+        if sign > 0 and current >= ceiling:
+            continue
         delta = max(_BRIGHTNESS_MIN_STEP, round(current * multiplicative_delta))
         new_bri = max(1, min(ceiling, current + sign * delta))
         if new_bri == current:
             continue
         light_id = str(light["light_id"])
         result = await dispatch_manual_light(
-            automation, hue, light_id, {"bri": new_bri},
+            automation, hue, light_id, {"bri": new_bri}, expected_brightness=current,
         )
         if result.status != "acknowledged":
             if result.status == "denied":
