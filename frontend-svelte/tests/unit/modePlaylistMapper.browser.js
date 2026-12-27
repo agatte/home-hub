@@ -1,9 +1,33 @@
-import { expect, it, vi } from 'vitest'
+import { beforeEach, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import ModePlaylistMapper from '$lib/components/ModePlaylistMapper.svelte'
 import { apiGet, apiPost } from '$lib/api.js'
 
 vi.mock('$lib/api.js', () => ({ apiGet: vi.fn(), apiPost: vi.fn(), apiDelete: vi.fn() }))
+
+beforeEach(() => { vi.resetAllMocks() })
+
+it('keeps refresh disabled through the request and favorites reload', async () => {
+  const refresh = Promise.withResolvers()
+  const reload = Promise.withResolvers()
+  vi.mocked(apiGet).mockResolvedValueOnce({ favorites: [{ title: 'Old', uri: 'old' }] })
+    .mockReturnValueOnce(reload.promise)
+  vi.mocked(apiPost).mockReturnValueOnce(refresh.promise)
+  render(ModePlaylistMapper)
+  const select = await screen.findByLabelText('Add favorite for gaming mode')
+  const button = screen.getByTitle('Refresh Sonos favorites')
+  expect(button).toBeEnabled()
+  await fireEvent.click(button)
+  expect(button).toBeDisabled()
+  expect(button).toHaveTextContent('↻ Refresh favorites')
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/sonos/favorites/refresh')
+  refresh.resolve({ status: 'ok' })
+  await waitFor(() => expect(apiGet).toHaveBeenCalledTimes(2))
+  expect(button).toBeDisabled()
+  reload.resolve({ favorites: [{ title: 'New', uri: 'new' }] })
+  await waitFor(() => expect(button).toBeEnabled())
+  expect(within(select).getByRole('option', { name: 'New' })).toBeInTheDocument()
+})
 
 it('replaces a saved ID in place, using the submitted selection, and appends a new ID', async () => {
   vi.mocked(apiGet).mockResolvedValue({

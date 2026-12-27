@@ -120,7 +120,7 @@
 
 <div class="mode-playlist-mapper">
   <button class="refresh-btn" on:click={refreshFavorites} disabled={refreshing} title="Refresh Sonos favorites">
-    {refreshing ? '↻' : '↻'} Refresh favorites
+    ↻ Refresh favorites
   </button>
   {#each MODE_CONFIG as { mode, label, icon } (mode)}
     {@const entries = mappings[mode] || []}

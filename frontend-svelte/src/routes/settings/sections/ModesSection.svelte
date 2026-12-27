@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte'
   import { Palette } from 'lucide-svelte'
-  import { apiGet, apiPut, apiDelete } from '$lib/api.js'
+  import { apiGet, apiPost, apiPut, apiDelete } from '$lib/api.js'
   import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
   import SettingGroup from '$lib/components/settings/SettingGroup.svelte'
   import ModeAccordion from '$lib/components/settings/ModeAccordion.svelte'
@@ -38,13 +38,21 @@
   let allScenes = []
   /** @type {string | null} */
   let saving = null
-  let saveError = ''
+  let brightnessError = ''
+  let volumeError = ''
+  let sceneError = ''
+
+  const brightnessPath = '/api/automation/mode-brightness'
+  const liveBrightnessPath = brightnessPath + '?require_live=true'
+  const volumePath = '/api/automation/mode-volume'
 
   onMount(async () => {
-    try { modeBrightness = await readBrightness() } catch {
-      saveError = 'Brightness settings unavailable. Reload before editing.'
+    try { modeBrightness = checkedBrightness(await apiGet(liveBrightnessPath)) } catch {
+      brightnessError = 'Brightness settings unavailable. Reload before editing.'
     }
-    try { modeVolume = await apiGet('/api/automation/mode-volume') } catch {}
+    try { modeVolume = checkedVolume(await apiGet(volumePath)) } catch {
+      volumeError = 'Volume settings unavailable. Reload before editing.'
+    }
     try {
       const data = /** @type {any} */ (await apiGet('/api/automation/mode-scenes'))
       modeSceneOverrides = data.overrides || []
@@ -69,11 +77,29 @@
     return parts.join(' · ')
   }
 
-  async function readBrightness() {
-    const values = await apiGet('/api/automation/mode-brightness')
-    // Missing multipliers would be reset to defaults by the server.
-    if (!MODES.every(mode => !mode.hasBrightness || Number.isFinite(values?.[mode.key]))) {
-      throw new Error('Incomplete brightness settings')
+  function checkedBrightness(values) {
+    for (const mode of MODES) {
+      if (!mode.hasBrightness) continue
+      const value = values?.[mode.key]
+      if (!Number.isFinite(value) || value < 0.3 || value > 1.5) {
+        throw new Error('Invalid brightness settings')
+      }
+    }
+    return values
+  }
+
+  function checkedVolume(values) {
+    for (const mode of MODES) {
+      if (!mode.hasVolume) continue
+      const curve = values?.[mode.key]
+      const levelsValid = PERIODS.every(({ key }) => {
+        const level = curve?.[key]
+        return Number.isInteger(level) && level >= 0 && level <= 100
+      })
+      const fade = curve?.fade_duration_s
+      if (!levelsValid || !Number.isInteger(fade) || fade < 1 || fade > 30) {
+        throw new Error('Invalid volume settings')
+      }
     }
     return values
   }
@@ -81,20 +107,22 @@
   /** @param {string} mode @param {number} pct */
   async function saveModeBrightness(mode, pct) {
     if (!modeBrightness || saving) return
-    const next = { ...modeBrightness, [mode]: pct / 100 }
+    const value = pct / 100
     saving = mode + ' brightness'
-    saveError = ''
+    brightnessError = ''
     try {
-      const response = await apiPut('/api/automation/mode-brightness', next)
-      if (response?.status !== 'ok') throw new Error('Unconfirmed')
-      modeBrightness = next
+      const response = await apiPost(brightnessPath, { [mode]: value })
+      if (response?.status !== 'ok' || response.config?.[mode] !== value) {
+        throw new Error('Unconfirmed')
+      }
+      modeBrightness = checkedBrightness(response.config)
     } catch {
       try {
-        modeBrightness = await readBrightness()
-        saveError = 'Brightness save unconfirmed. Showing the latest reported values.'
+        modeBrightness = checkedBrightness(await apiGet(liveBrightnessPath))
+        brightnessError = 'Brightness save unconfirmed. Showing the latest reported values.'
       } catch {
         modeBrightness = null
-        saveError = 'Could not verify brightness. Reload before editing.'
+        brightnessError = 'Could not verify brightness. Reload before editing.'
       }
     } finally { saving = null }
   }
@@ -102,26 +130,21 @@
   /** @param {string} mode @param {string} key @param {number} value */
   async function saveModeVolume(mode, key, value) {
     if (!modeVolume?.[mode] || saving) return
-    const current = modeVolume[mode]
-    if (![current.day, current.evening, current.night, current.fade_duration_s].every(Number.isInteger)) {
-      saveError = 'Incomplete volume settings. Reload before editing.'
-      return
-    }
-    const curve = { ...modeVolume[mode], [key]: value }
     saving = mode + ' ' + (key === 'fade_duration_s' ? 'fade duration' : key + ' volume')
-    saveError = ''
+    volumeError = ''
     try {
-      const response = await apiPut('/api/automation/mode-volume', { [mode]: curve })
-      if (response?.status !== 'ok') throw new Error('Unconfirmed')
-      modeVolume = { ...modeVolume, [mode]: curve }
+      const response = await apiPost(volumePath, { [mode]: { [key]: value } })
+      if (response?.status !== 'ok' || response.config?.[mode]?.[key] !== value) {
+        throw new Error('Unconfirmed')
+      }
+      modeVolume = checkedVolume(response.config)
     } catch {
       try {
-        modeVolume = await apiGet('/api/automation/mode-volume')
-        if (!modeVolume?.[mode]) throw new Error('Volume unavailable')
-        saveError = 'Volume save unconfirmed. Showing the latest reported values.'
+        modeVolume = checkedVolume(await apiGet(volumePath))
+        volumeError = 'Volume save unconfirmed. Showing the latest reported values.'
       } catch {
         modeVolume = null
-        saveError = 'Could not verify volume. Reload before editing.'
+        volumeError = 'Could not verify volume. Reload before editing.'
       }
     } finally { saving = null }
   }
@@ -136,7 +159,7 @@
   async function setScene(mode, period, scene) {
     if (saving) return
     saving = mode + ' ' + period + ' scene'
-    saveError = ''
+    sceneError = ''
     try {
       await apiPut(`/api/automation/mode-scenes/${mode}/${period}`, {
         scene_id: scene.id,
@@ -145,7 +168,7 @@
       })
       const data = /** @type {any} */ (await apiGet('/api/automation/mode-scenes'))
       modeSceneOverrides = data.overrides || []
-    } catch { saveError = 'Scene change unconfirmed. Reload to check the saved override.' }
+    } catch { sceneError = 'Scene change unconfirmed. Reload to check the saved override.' }
     finally { saving = null }
   }
 
@@ -153,12 +176,12 @@
   async function clearScene(mode, period) {
     if (saving) return
     saving = mode + ' ' + period + ' scene'
-    saveError = ''
+    sceneError = ''
     try {
       await apiDelete(`/api/automation/mode-scenes/${mode}/${period}`)
       const data = /** @type {any} */ (await apiGet('/api/automation/mode-scenes'))
       modeSceneOverrides = data.overrides || []
-    } catch { saveError = 'Scene change unconfirmed. Reload to check the saved override.' }
+    } catch { sceneError = 'Scene change unconfirmed. Reload to check the saved override.' }
     finally { saving = null }
   }
 </script>
@@ -169,7 +192,9 @@
   icon={Palette}
 >
   {#if saving}<p role="status">Saving {saving}…</p>{/if}
-  {#if saveError}<p role="alert">{saveError}</p>{/if}
+  {#if brightnessError}<p role="alert">{brightnessError}</p>{/if}
+  {#if volumeError}<p role="alert">{volumeError}</p>{/if}
+  {#if sceneError}<p role="alert">{sceneError}</p>{/if}
   <fieldset class="mode-stack" disabled={saving !== null} aria-label="Mode settings">
     {#each MODES as mode (mode.key)}
       <ModeAccordion
@@ -211,8 +236,11 @@
                 max="30"
                 value={modeVolume[mode.key].fade_duration_s}
                 on:change={(e) => {
-                  const v = Number(/** @type {HTMLInputElement} */ (e.currentTarget).value)
-                  if (Number.isFinite(v)) saveModeVolume(mode.key, 'fade_duration_s', v)
+                  if (!modeVolume) return
+                  const input = /** @type {HTMLInputElement} */ (e.currentTarget)
+                  const value = input.valueAsNumber
+                  input.valueAsNumber = modeVolume[mode.key].fade_duration_s
+                  if (Number.isFinite(value)) saveModeVolume(mode.key, 'fade_duration_s', value)
                 }}
                 aria-label="{mode.label} fade duration seconds"
               />
