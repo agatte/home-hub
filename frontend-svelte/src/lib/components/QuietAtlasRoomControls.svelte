@@ -116,7 +116,7 @@
         <div class="fixture" class:identified={$lights[lightId]?.reachable === true} aria-label={`Light L${lightId}`}>
           <div class="fixture-heading"><span class="fixture-id">L{lightId}</span></div>
           {#if $lights[lightId] && $lights[lightId].reachable === true}
-            <LightCard light={$lights[lightId]} optimisticStore={false} individualFixture />
+            <LightCard light={$lights[lightId]} individualFixture />
           {:else}
             <p role="status" class="warning">{ $lights[lightId] ? 'Light unavailable' : 'Waiting for light status' }</p>
           {/if}

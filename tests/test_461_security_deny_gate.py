@@ -9,6 +9,7 @@ from fastapi.websockets import WebSocketDisconnect
 
 from backend.api.auth import require_explicit_api_key
 from backend.main import websocket_endpoint
+from tests.support.socket_automation import socket_automation
 
 
 @pytest.mark.asyncio
@@ -17,9 +18,7 @@ async def test_socket_subscribes_but_never_dispatches_commands():
     state = SimpleNamespace(
         ws_manager=manager, hue=SimpleNamespace(connected=True),
         sonos=SimpleNamespace(connected=True), build_id="fixture",
-        automation=SimpleNamespace(current_mode="idle", mode_source="test",
-            manual_override=None, house_state="home", activity="general",
-            get_time_period=lambda: "day"),
+        automation=socket_automation(),
     )
     frames = [
         {"type": "light_command", "data": {"command_id": "fixture_123", "light_id": "1", "on": True}},

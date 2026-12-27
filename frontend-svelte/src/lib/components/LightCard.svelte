@@ -10,11 +10,6 @@
   /** @type {{ light_id: string, name: string, on: boolean, bri: number, hue: number, sat: number, ct?: number, colormode?: string, reachable: boolean }} */
   export let light
 
-  // Legacy callers still pass this compatibility prop; guarded receipts
-  // always render server-reported state, regardless of its value.
-  export let optimisticStore = false
-  void optimisticStore
-
   $: commandIds = [light.light_id, ...linkedIds]
   $: commandPending = commandIds.some(id => $lightCommandResults[id]?.status === 'pending')
   $: controlUnavailable = $deviceStatus.light_command_results !== true
