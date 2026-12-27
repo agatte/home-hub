@@ -3,7 +3,6 @@ import { compile } from 'svelte/compiler'
 import gateway from '../../src/routes/quiet-atlas/settings/+page.svelte?raw'
 import rail from '../../src/lib/components/settings/SettingsRail.svelte?raw'
 import row from '../../src/lib/components/settings/SettingRow.svelte?raw'
-import functional from '../../src/routes/quiet-atlas/settings/+page.svelte?raw'
 
 describe('Quiet Atlas phone-native Settings navigation (#461)', () => {
   it('makes the actual Settings controls the native page rather than an intermediate gateway', () => {
@@ -27,10 +26,10 @@ describe('Quiet Atlas phone-native Settings navigation (#461)', () => {
     expect(rail).toContain('position:sticky;top:0')
     expect(rail).toContain('min-height:56px')
     expect(rail).not.toContain('<select')
-    expect(functional).toContain("url.searchParams.set('section', id)")
-    expect(functional).toContain("parent.searchParams.delete('section')")
-    expect(functional).toContain('indexView = !valid')
-    expect(functional).not.toContain('noScroll: true')
+    expect(gateway).toContain("url.searchParams.set('section', id)")
+    expect(gateway).toContain("parent.searchParams.delete('section')")
+    expect(gateway).toContain('indexView = !valid')
+    expect(gateway).not.toContain('noScroll: true')
   })
 
   it('stacks real form labels and their existing controls without adding writes', () => {

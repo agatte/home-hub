@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 
 import { apiGet, apiPost, apiPut, apiDelete } from '$lib/api.js'
@@ -20,11 +20,11 @@ function fetchOnceRejecting(error) {
   globalThis.fetch = vi.fn().mockRejectedValueOnce(error)
 }
 
-describe('apiGet', () => {
-  beforeEach(() => {
-    errors.set([])
-  })
+beforeEach(() => {
+  errors.set([])
+})
 
+describe('apiGet', () => {
   it('returns parsed JSON on 2xx', async () => {
     fetchOnce(mockResponse({ body: '{"ok":1}' }))
     const result = await apiGet('/api/foo')
@@ -50,10 +50,6 @@ describe('apiGet', () => {
 })
 
 describe('JSON body parsing', () => {
-  beforeEach(() => {
-    errors.set([])
-  })
-
   it('returns null when body is empty (HTTP 204 style)', async () => {
     fetchOnce(mockResponse({ body: '' }))
     const result = await apiPost('/api/empty')
@@ -75,10 +71,6 @@ describe('JSON body parsing', () => {
 })
 
 describe('apiPost / apiPut / apiDelete', () => {
-  beforeEach(() => {
-    errors.set([])
-  })
-
   it('apiPost sets JSON content-type when a body is provided', async () => {
     const fetch = vi.fn().mockResolvedValueOnce(mockResponse({ body: '{}' }))
     globalThis.fetch = fetch
@@ -117,10 +109,6 @@ describe('apiPost / apiPut / apiDelete', () => {
 })
 
 describe('safeFetch timeout', () => {
-  beforeEach(() => {
-    errors.set([])
-  })
-
   it('aborts via AbortController on timeout and surfaces the timeout', async () => {
     // Real timers + a fetch that resolves only when its signal aborts.
     // Avoids fake-timer interaction with jsdom's AbortSignal dispatch.

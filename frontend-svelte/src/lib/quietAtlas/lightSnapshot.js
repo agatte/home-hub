@@ -2,6 +2,8 @@
  * Read-only snapshot provenance for the Quiet Atlas review route (#270).
  * A recent API response is not fixture telemetry recency or write permission.
  */
+import { validTicket } from './readTicket.js';
+
 export const DEFAULT_SNAPSHOT_MAX_AGE_MS = 30_000;
 
 /** @typedef {{connected:boolean,generation:number,requestId:number,pending:boolean,receivedAt:number|null,fixtures:Record<string,object>}} ReadOnlySnapshot */
@@ -29,11 +31,6 @@ export function beginLightRead(state) {
   const requestId=state.requestId+1;
   return {state:{...state,requestId,pending:true},ticket:{generation:state.generation,requestId}};
 }
-/** @param {ReadOnlySnapshot} state @param {{generation:number,requestId:number}|null} ticket */
-function isCurrent(state,ticket) {
-  return Boolean(state.connected && state.pending && ticket &&
-    state.generation===ticket.generation && state.requestId===ticket.requestId);
-}
 /** @param {unknown} rows @returns {Record<string,object>|null} */
 function validateLightList(rows) {
   if (!Array.isArray(rows)) return null;
@@ -52,7 +49,7 @@ function validateLightList(rows) {
  * @param {unknown} rows @param {number} receivedAtMs @returns {ReadOnlySnapshot}
  */
 export function acceptLightRead(state,ticket,rows,receivedAtMs) {
-  if (!isCurrent(state,ticket)) return state;
+  if (!validTicket(state,ticket)) return state;
   const fixtures=validateLightList(rows);
   if (!fixtures || !Number.isFinite(receivedAtMs) || receivedAtMs<0) {
     return {...state,pending:false,receivedAt:null};
@@ -61,7 +58,7 @@ export function acceptLightRead(state,ticket,rows,receivedAtMs) {
 }
 /** @param {ReadOnlySnapshot} state @param {{generation:number,requestId:number}|null} ticket @returns {ReadOnlySnapshot} */
 export function failLightRead(state,ticket) {
-  return isCurrent(state,ticket) ? {...state,pending:false,receivedAt:null} : state;
+  return validTicket(state,ticket) ? {...state,pending:false,receivedAt:null} : state;
 }
 /** @param {ReadOnlySnapshot} state @param {number} nowMs
  * @param {number} [maxAgeMs]

@@ -15,7 +15,7 @@ function fresh(at = 1000) {
   return acceptLightRead(req.state, req.ticket, fixtures, at)
 }
 describe('Quiet Atlas read-only light snapshot / reconnect (#270)', () => {
-  it('starts unverified, never gives device write rights', () => {
+  it('starts unverified and declares no write capability', () => {
     expect(readStatus(newReadOnlySnapshot(), 0)).toBe('disconnected')
     expect(readStatus(connected(), 1000)).toBe('unverified')
     expect(permitsDeviceWrite()).toBe(false)

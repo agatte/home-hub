@@ -36,9 +36,7 @@
     firing = event
     lastError = null
     try {
-      const path = event === 'pregame'
-        ? '/api/gameday/test/pregame'
-        : `/api/gameday/test/${event}`
+      const path = `/api/gameday/test/${event}`
       const body = event === 'pregame' ? { matchup: 'TEST vs IND', kickoff_in_seconds: 60 } : {}
       const resp = /** @type {any} */ (await apiPost(path, body))
       lastFired = {

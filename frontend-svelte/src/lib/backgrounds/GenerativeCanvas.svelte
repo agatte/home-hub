@@ -1,6 +1,7 @@
 <script>
   import { onMount, onDestroy } from 'svelte'
   import { createNoise3D } from 'simplex-noise'
+  import { hexToRGB } from './scene-utils.js'
   import { lights } from '$lib/stores/lights.js'
   import { sonos } from '$lib/stores/sonos.js'
   import { automation } from '$lib/stores/automation.js'
@@ -17,8 +18,6 @@
 
   const noise3D = createNoise3D()
   const GRID_SIZE = 32
-  let cols = 0
-  let rows = 0
   let cellSize = 0
 
   // Current and target state (lerped during transitions)
@@ -121,12 +120,6 @@
     return /** @type {import('$lib/theme.js').GenerativeParams} */ (r)
   }
 
-  /** Parse hex color to {r,g,b} 0-255 */
-  function hexToRGB(hex) {
-    const n = parseInt(hex.slice(1), 16)
-    return { r: (n >> 16) & 0xff, g: (n >> 8) & 0xff, b: n & 0xff }
-  }
-
   function initCanvas() {
     if (!canvas) return
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
@@ -136,9 +129,7 @@
     if (!ctx2d) return
     ctx = ctx2d
     ctx.scale(dpr, dpr)
-    cols = GRID_SIZE
-    rows = Math.round((canvas.clientHeight / canvas.clientWidth) * GRID_SIZE)
-    cellSize = canvas.clientWidth / cols
+    cellSize = canvas.clientWidth / GRID_SIZE
     particles = []
     for (let i = 0; i < (currentParams.particleCount || 60); i++) {
       particles.push(createParticle())
@@ -417,8 +408,6 @@
     drawGeoOverlay(w, h)
   }
 
-  function handleResize() { initCanvas() }
-
   function startLoop() {
     if (running) return
     running = true
@@ -438,7 +427,7 @@
 
   onMount(() => {
     initCanvas()
-    window.addEventListener('resize', handleResize)
+    window.addEventListener('resize', initCanvas)
     document.addEventListener('visibilitychange', handleVisibility)
 
     const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -460,7 +449,7 @@
 
   onDestroy(() => {
     stopLoop()
-    window.removeEventListener('resize', handleResize)
+    window.removeEventListener('resize', initCanvas)
     document.removeEventListener('visibilitychange', handleVisibility)
     unsubMode()
     unsubLights()

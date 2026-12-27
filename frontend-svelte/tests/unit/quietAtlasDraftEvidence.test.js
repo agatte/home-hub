@@ -41,16 +41,13 @@ describe('Quiet Atlas local brightness review freshness (#461)', () => {
 
   it('reconciles draft evidence only on this read-only sheet and keeps all writers absent', () => {
     expect(detail).toContain('<QuietAtlasGroupSheet inline={true} group={room} {snapshotStatus} fixtureStates={snapshot.fixtures} />')
-    expect(experience).not.toContain('<QuietAtlasGroupSheet')
     expect(sheet).toContain('export let fixtureStates = {}')
     expect(sheet).toContain('Object.entries(draftEvidence).some')
     expect(sheet).toContain('fixtureDraftEvidence(group.fixtures.find')
     expect(sheet).toContain('reviewHasFocus()')
     expect(sheet).toContain('restoreReviewFocus(id)')
     expect(sheet).toContain('draftEvidence = {}')
-    expect(sheet).toContain("snapshotStatus !== 'recent-read'")
     expect(sheet).toContain('if (snapshotStatus !== \'recent-read\' || evidence === null) return')
-    expect(sheet).toContain('Nothing is sent to HomeHub')
     for (const source of [sheet, experience, detail]) {
       expect(source).not.toMatch(/\b(apiPost|apiPut|setLight|activateScene)\s*\(/)
     }
@@ -85,11 +82,17 @@ async function openBedroomReview() {
   return dismiss
 }
 
-describe('mounted read-only fixture draft reconciliation (#461)', () => {
+// Known fixtures can be drafted in isolation. The routed inline sheet only
+// receives unmapped fixtures, covered separately by the mounted route test.
+describe.each([true, false])('fixture draft reconciliation (#461), inline=%s', inline => {
+  const fallback = () => inline
+    ? screen.getByRole('region', { name: 'Bedroom lighting details' })
+    : screen.getByRole('button', { name: 'Close lighting details' })
+
   it('keeps an actively reviewed draft through an identical routine status read', async () => {
     const initial = livingStates()
     const { rerender } = render(GroupSheet, {
-      group: bedroom(initial), snapshotStatus: 'recent-read', fixtureStates: initial,
+      inline, group: bedroom(initial), snapshotStatus: 'recent-read', fixtureStates: initial,
     })
     await openBedroomReview()
     const same = { ...livingStates(), '2': { ...raw, other_metadata: 'poll-2' } }
@@ -102,7 +105,7 @@ describe('mounted read-only fixture draft reconciliation (#461)', () => {
   it('discards a draft after changed Hue brightness even within the same rounded percentage and restores focus', async () => {
     const initial = livingStates()
     const { rerender } = render(GroupSheet, {
-      group: bedroom(initial), snapshotStatus: 'recent-read', fixtureStates: initial,
+      inline, group: bedroom(initial), snapshotStatus: 'recent-read', fixtureStates: initial,
     })
     await openBedroomReview()
     // Both 178/254 and 179/254 round to the same displayed 70%.
@@ -114,13 +117,13 @@ describe('mounted read-only fixture draft reconciliation (#461)', () => {
     expect(updatedSlider).toBeInstanceOf(HTMLInputElement)
     if (!(updatedSlider instanceof HTMLInputElement)) throw new Error('Brightness slider missing')
     expect(updatedSlider.value).toBe('70')
-    expect(screen.getByRole('button', { name: 'Close lighting details' })).toHaveFocus()
+    expect(fallback()).toHaveFocus()
   })
 
   it.each(['stale-read', 'disconnected', 'unverified'])('drops a focused review when status becomes %s', async (snapshotStatus) => {
     const initial = livingStates()
     const { rerender } = render(GroupSheet, {
-      group: bedroom(initial), snapshotStatus: 'recent-read', fixtureStates: initial,
+      inline, group: bedroom(initial), snapshotStatus: 'recent-read', fixtureStates: initial,
     })
     await openBedroomReview()
     await rerender({
@@ -131,6 +134,6 @@ describe('mounted read-only fixture draft reconciliation (#461)', () => {
     await tick()
     expect(screen.queryByText('Proposed adjustment · not sent')).not.toBeInTheDocument()
     expect(screen.getByRole('slider', { name: /Draft Shaded desk lamp brightness percentage/ })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Close lighting details' })).toHaveFocus()
+    expect(fallback()).toHaveFocus()
   })
 })

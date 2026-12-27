@@ -15,7 +15,6 @@ import { lights as lightsStore } from './lights.js'
 import { debounced } from './_debounce.js'
 import { decisionDisplayMode, matchingFusionConfidence } from '../components/sector-board/decisionPresentation.js'
 
-const VOTER_KEYS = ['process', 'camera', 'audio', 'rules']
 // pipeline payload uses backend-canonical keys for voters; we map for our id space.
 const VOTER_BACKEND_KEY = {
   process: 'process',
