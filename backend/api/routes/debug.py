@@ -62,8 +62,43 @@ def _is_read_only_query(sql: str) -> bool:
     return first_token in _ALLOWED_LEADING_TOKENS
 
 
+def _event_bound(instant: datetime) -> str:
+    """UTC text for >= and < comparisons on indexed SQLite event columns.
+
+    At whole seconds the shorter prefix includes legacy second-only rows
+    at the lower edge and excludes both spellings at the upper edge.
+    """
+    return instant.replace(tzinfo=None).isoformat(" ")
+
+
+def _parse_utc(value: str) -> datetime:
+    # fromisoformat alone silently discards precision beyond microseconds.
+    pattern = r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)"
+    if re.fullmatch(pattern, value):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            pass
+    raise HTTPException(400, "Expected UTC timestamps with seconds, up to six fractional digits and Z or +00:00")
+
+
+class _WindowBindings(dict):
+    """sqlite3 ignores extra keys. Check which parameters it actually bound."""
+
+    def __init__(self, start: str, stop: str):
+        lo, hi = _parse_utc(start), _parse_utc(stop)
+        if lo >= hi:
+            raise HTTPException(400, "start_utc must precede stop_utc")
+        super().__init__(start_db=_event_bound(lo), stop_db=_event_bound(hi))
+        self.unused = set(self)
+
+    def __getitem__(self, key):
+        self.unused.discard(key)
+        return super().__getitem__(key)
+
+
 @router.get("/query", dependencies=[Depends(require_api_key_strict)])
-async def query(sql: str) -> dict[str, Any]:
+async def query(sql: str, start_utc: str | None = None, stop_utc: str | None = None) -> dict[str, Any]:
     """Run a SELECT-only SQL query against the live SQLite DB.
 
     This arbitrary-query compatibility endpoint is strict-auth only during the
@@ -73,6 +108,8 @@ async def query(sql: str) -> dict[str, Any]:
     Args:
         sql: A SELECT statement (CTEs starting with WITH are also
             accepted — they're read queries too).
+        start_utc: Inclusive UTC instant for the optional :start_db binding.
+        stop_utc: Exclusive UTC instant for :stop_db. Supply both or neither.
 
     Returns:
         ``{"result": [row, ...], "truncated": bool}`` where each row
@@ -88,10 +125,16 @@ async def query(sql: str) -> dict[str, Any]:
             detail="Only SELECT (or WITH ... SELECT) queries are permitted",
         )
 
+    if (start_utc is None) != (stop_utc is None):
+        raise HTTPException(400, "Supply start_utc and stop_utc together")
+    window = _WindowBindings(start_utc, stop_utc) if start_utc is not None and stop_utc is not None else None
+
     async with aiosqlite.connect(_RO_URI, uri=True) as db:
         db.row_factory = aiosqlite.Row
         try:
-            async with db.execute(sql) as cursor:
+            async with db.execute(sql, window or ()) as cursor:
+                if window and window.unused:
+                    raise HTTPException(400, "Use both :start_db and :stop_db in the query")
                 # Pull MAX+1 to detect overflow without loading the whole table.
                 rows = list(await cursor.fetchmany(MAX_QUERY_ROWS + 1))
         except aiosqlite.Error as e:
@@ -117,7 +160,7 @@ async def event_summary(days: int = 7) -> dict[str, Any]:
     # Match SQLAlchemy's SQLite DateTime text so an indexed comparison
     # includes events later on the cutoff day, down to the microsecond.
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    since = cutoff.strftime("%Y-%m-%d %H:%M:%S.%f")
+    since = _event_bound(cutoff)
     result: dict[str, Any] = {
         "days": days,
         "mode_transitions": {},

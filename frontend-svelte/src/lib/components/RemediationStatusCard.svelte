@@ -20,7 +20,7 @@
 
   $: mode = remediationMode(status?.mode)
   $: recent = remediationHistory(status?.recent)
-  $: autoToday = remediationCount(status?.auto_executed_last_24h)
+  $: autoToday = remediationCount(status?.auto_attempted_last_24h ?? status?.auto_executed_last_24h)
   $: maxAuto = remediationCount(status?.max_auto_per_day)
 
   const MODE_LABEL = {

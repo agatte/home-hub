@@ -657,17 +657,29 @@ class TestFusionHistory:
         assert result.closed
         assert not session.in_transaction()
 
-    async def test_malformed_details_keep_each_reports_failure_policy(self, logger, ml_db):
+    @pytest.mark.parametrize("malformed", [["bad"], "bad", 1, True])
+    async def test_malformed_details_skip_votes_but_keep_fusion_outcome(
+        self, logger, ml_db, malformed,
+    ):
         async with ml_db() as session:
-            session.add(MLDecision(
-                predicted_mode="working", actual_mode="working", applied=False,
-                decision_source="fusion", factors={"signal_details": ["bad"]},
-            ))
+            for predicted, details in [
+                ("working", malformed),
+                ("gaming", {"process": {"mode": "working"}}),
+            ]:
+                session.add(MLDecision(
+                    predicted_mode=predicted, actual_mode="working", applied=False,
+                    decision_source="fusion", factors={"signal_details": details},
+                ))
             await session.commit()
 
-        assert await logger.compute_per_source_metrics() == {}
-        with pytest.raises(AttributeError):
-            await logger.compare_strategies()
+        assert await logger.compute_per_source_metrics() == {
+            "process": {"samples": 1, "correct": 1, "accuracy": 1.0},
+        }
+        assert await logger.compare_strategies() == {
+            "fusion": {"total": 2, "correct": 1, "accuracy": 0.5},
+            "process": {"total": 1, "correct": 1, "accuracy": 1.0},
+            "rule_engine": {"total": 0, "correct": 0, "accuracy": None},
+        }
 
 
 @pytest.mark.asyncio

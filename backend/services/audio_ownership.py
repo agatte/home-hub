@@ -74,6 +74,7 @@ class AudioOwnershipService:
         self._loaded = False
         self._generation = 0
         self._leases: dict[str, dict[str, Any]] = {}
+        self._pending_retirements: dict[str, int | None] = {}
         self._last_invalidation: dict[str, Any] | None = None
         # Ephemeral per-dimension epochs for low-priority/opportunistic writers.
         # These deliberately do not persist: no opportunistic operation survives
@@ -182,6 +183,17 @@ class AudioOwnershipService:
         if self._loaded:
             return
         raw = await self._load_setting(AUDIO_OWNERSHIP_SETTING_KEY) or {}
+        if self._pending_retirements:
+            raw = deepcopy(raw)
+            await self._reconcile_failed_claim_locked(raw)
+            stored_generation = int(raw.get("generation") or 0)
+            self._pending_retirements.clear()
+            if stored_generation < self._generation:
+                # Save failed before commit. Keep local intent fences intact.
+                self._loaded = True
+                return
+            self._leases.clear()
+            self._last_invalidation = None
         if raw.get("version") == AUDIO_OWNERSHIP_VERSION:
             try:
                 self._generation = max(0, int(raw.get("generation") or 0))
@@ -222,6 +234,43 @@ class AudioOwnershipService:
             },
         )
 
+    async def _reconcile_failed_claim_locked(self, raw: dict) -> None:
+        # A save may raise after committing. Only retire the unreturned claim
+        # and reservations preempted by this very command, never a newer owner.
+        if raw and raw.get("version") != AUDIO_OWNERSHIP_VERSION:
+            raise RuntimeError("Cannot reconcile unknown audio ownership version")
+        leases = raw.get("leases", {})
+        retired = [
+            key for key, generation in self._pending_retirements.items()
+            if key in leases and leases[key].get("generation") == generation
+        ]
+        if not retired:
+            return
+        for key in retired:
+            del leases[key]
+        previous = int(raw["generation"])
+        if previous < self._generation:
+            raw["last_invalidation"] = deepcopy(self._last_invalidation)
+        raw["generation"] = max(previous, self._generation) + 1
+        await self._save_setting(AUDIO_OWNERSHIP_SETTING_KEY, raw)
+
+    async def _save_claim_locked(
+        self, lease: dict[str, Any], preempted: dict[str, int | None] | None = None,
+    ) -> None:
+        lease_id = lease["lease_id"]
+        self._leases[lease_id] = lease
+        try:
+            await self._persist_locked()
+        except (Exception, asyncio.CancelledError):
+            del self._leases[lease_id]
+            self._pending_retirements = {**(preempted or {}), lease_id: lease["generation"]}
+            self._loaded = False
+            try:
+                await self._load_locked()
+            except Exception:
+                # No authority can be issued until a subsequent reload succeeds.
+                logger.exception("Audio claim reconciliation deferred")
+            raise
 
     async def acquire(
         self,
@@ -257,8 +306,7 @@ class AudioOwnershipService:
                 "metadata": deepcopy(metadata or {}),
                 "created_at": _utc_now_iso(),
             }
-            self._leases[lease_id] = lease
-            await self._persist_locked()
+            await self._save_claim_locked(lease)
             logger.info(
                 "audio ownership acquired owner=%s purpose=%s dims=%s gen=%s",
                 owner, purpose, ",".join(sorted(requested)), self._generation,
@@ -316,6 +364,7 @@ class AudioOwnershipService:
                     return None
 
             preempted: list[dict[str, Any]] = []
+            retired: dict[str, int | None] = {}
             for lease_id, lease in list(self._leases.items()):
                 held = frozenset(lease.get("dimensions") or ())
                 overlap = requested.intersection(held)
@@ -334,6 +383,7 @@ class AudioOwnershipService:
                 })
                 # A reservation is one unfinished transaction; partial
                 # dimensional survival would leave an unusable zombie claim.
+                retired[lease_id] = lease.get("generation")
                 del self._leases[lease_id]
 
             if preempted:
@@ -383,8 +433,7 @@ class AudioOwnershipService:
                 "overlaid_lease_ids": overlaid_lease_ids,
                 "created_at": _utc_now_iso(),
             }
-            self._leases[lease_id] = lease
-            await self._persist_locked()
+            await self._save_claim_locked(lease, retired)
             logger.info(
                 "audio interruption acquired owner=%s purpose=%s dims=%s gen=%s",
                 owner, purpose, ",".join(sorted(requested)), self._generation,

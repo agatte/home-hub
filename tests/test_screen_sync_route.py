@@ -2035,6 +2035,16 @@ async def test_manual_activity_real_pipeline_lends_only_l2(desk_fill_rig, mode):
     engine._manual_override = True
     engine._override_mode = mode
     engine._get_time_period = lambda now=None: "night"
+
+    # Compare the same point in the night ramp. Even a few milliseconds
+    # can shift L6's gaming hue. Presence and lux still use live clocks.
+    handoff = engine._compose_period_handoff
+    ramp_time = engine._now().replace(hour=22, minute=45, second=0, microsecond=0)
+
+    def fixed_handoff(state, mode, period, now):
+        return handoff(state, mode, period, ramp_time)
+
+    engine._compose_period_handoff = fixed_handoff
     engine._get_desired_effect = lambda *args: None
     engine._effect_manager.needs_reconcile = lambda desired: False
     hue = HueService("memory", "memory")

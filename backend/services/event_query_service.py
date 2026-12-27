@@ -21,10 +21,10 @@ logger = logging.getLogger("home_hub.event_query")
 MAX_DAYS = 90
 
 
-def _since(days: int) -> datetime:
+def _since(days: int, *, now: Optional[datetime] = None) -> datetime:
     """Return a UTC datetime `days` ago, clamped to MAX_DAYS."""
     days = min(max(days, 1), MAX_DAYS)
-    return datetime.now(timezone.utc) - timedelta(days=days)
+    return (now or datetime.now(timezone.utc)) - timedelta(days=days)
 
 
 async def _event_page(
@@ -243,14 +243,15 @@ class EventQueryService:
         """
         Time-based pattern analysis for the rule engine.
 
-        Returns dominant mode per hour, per day+hour, and manual override stats.
-        Uses at least 30 days of data by default for meaningful patterns.
+        Returns dominant modes by time and counts of events tagged ``manual``.
+        Uses 30 days of data by default.
         """
-        since = _since(days)
+        now = datetime.now(timezone.utc)
+        since = _since(days, now=now)
 
         async with async_session() as session:
             rows = (await session.execute(
-                select(ActivityEvent).where(ActivityEvent.timestamp >= since)
+                select(ActivityEvent).where(ActivityEvent.timestamp.between(since, now))
             )).scalars().all()
 
         if not rows:

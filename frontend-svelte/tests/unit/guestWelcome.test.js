@@ -144,3 +144,14 @@ it('renders only valid guest bar counts and boolean party status', async () => {
   expect(screen.getByText('—')).toBeInTheDocument()
   expect(screen.queryByText('Party mode')).toBeNull()
 })
+
+it('keeps the cooldown and reports the lights separately from a refused hold', async () => {
+  localStorage.setItem(key, '1')
+  render(GuestWelcome)
+  const button = await screen.findByRole('button', { name: 'Sunset Strip' })
+  api.mockResolvedValueOnce(reply({ status: 'partial', hold_applied: false }))
+  await fireEvent.click(button)
+  await screen.findByText(/Lights set to Sunset Strip.*hold was declined/)
+  expect(button).toBeDisabled()
+  expect(api.mock.calls.filter(([, o]) => o.method === 'POST')).toHaveLength(1)
+})

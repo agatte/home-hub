@@ -103,34 +103,34 @@ def test_classification_consumes_fresh_buffer_and_policy(monkeypatch):
         def update(self, *_args): return None
     monitor._scene_state = Scene()
     class Stream:
-        def read(self, *_args, **_kwargs):
-            return np.zeros(module.CHUNK_SIZE, dtype=np.int16).tobytes()
+        def get_read_available(self):
+            return 0
+
+        def read(self, count, **_kwargs):
+            clock[0] += count / module.SAMPLE_RATE
+            return np.zeros(count, dtype=np.int16).tobytes()
+
     monitor._stream = Stream()
-    for _ in range(15):
-        clock[0] += 1
+    for _ in range(4):
         monitor.check()
-        assert monitor.classify_scene() is None
-    monitor.check()
-    assert monitor.classify_scene() is not None
-    assert monitor.classify_scene() is None
-    assert calls == [1]
-    for _ in range(3):
-        clock[0] += 1
-        monitor.check()
+        assert 0.975 <= clock[0] - monitor._window_started < 1.1
+        assert len(monitor._audio_buffer) == module.YAMNET_SAMPLES
         assert monitor.classify_scene() is not None
         assert monitor.classify_scene() is None
-        assert len(monitor._audio_buffer) == module.YAMNET_SAMPLES
+        assert not monitor._audio_buffer
     assert calls == [1] * 4
+    assert len(monitor._rms_history) == 4
     monitor._classifier.classify = lambda _audio: calls.append("failed") or None
     monitor.check()
     assert monitor.classify_scene() is None
     assert monitor.classify_scene() is None
     assert calls.count("failed") == 1
-    assert len(monitor._audio_buffer) == module.YAMNET_SAMPLES
+    assert not monitor._audio_buffer
+    monitor.check()
     gate.update_from_status({"current_mode": "gaming"})
     assert monitor.classify_scene() is None
     assert not monitor._audio_buffer
-    assert monitor._audio_sample_sequence == monitor._classified_sample_sequence == 0
+    assert monitor._window_started is None
 
 
 def test_classifier_receives_independent_rolling_pcm_windows():
@@ -140,24 +140,87 @@ def test_classifier_receives_independent_rolling_pcm_windows():
     windows = []
     monitor._classifier = SimpleNamespace(classify=windows.append)
     monitor._scene_state = object()
-    samples = np.arange(18 * module.CHUNK_SIZE, dtype=np.int16) - 9000
+    stride = 16 * module.CHUNK_SIZE
+    samples = np.arange(3 * stride, dtype=np.int16) - 9000
     samples[-4:] = [-32768, -1, 0, 32767]
     chunks = iter(samples.reshape(-1, module.CHUNK_SIZE))
-    monitor._stream = SimpleNamespace(read=lambda *a, **kw: next(chunks).tobytes())
+    monitor._stream = SimpleNamespace(get_read_available=lambda: 0, read=lambda *a, **kw: next(chunks).tobytes())
 
-    ends = []
-    for end in range(module.CHUNK_SIZE, len(samples) + 1, module.CHUNK_SIZE):
+    for _ in range(3):
         monitor.check()
+        assert monitor._audio_buffer.itemsize == 2
+        assert len(monitor._audio_buffer) == module.YAMNET_SAMPLES
         monitor.classify_scene()
-        monitor.classify_scene()  # No second inference on the same read.
-        if end >= module.YAMNET_SAMPLES:
-            ends.append(end)
-
-    assert len(windows) == len(ends)
-    for waveform, end in zip(windows, ends):
+        monitor.classify_scene()
+    assert len(windows) == 3
+    for index, waveform in enumerate(windows, 1):
+        end = index * stride
         expected = samples[end - module.YAMNET_SAMPLES:end].astype(np.float32) / 32768.0
         assert waveform.dtype == np.float32
         np.testing.assert_array_equal(waveform, expected)
+
+
+@pytest.mark.parametrize("delay", ["drain", "read", "before_inference", "inference", "disabled"])
+def test_slow_or_disabled_capture_never_produces_a_decision(monkeypatch, delay):
+    clock = [0.0]
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0]))
+    monitor = module.AmbientMonitor(classifier_gate=ClassifierGate(True))
+    monitor._classifier_enabled = True
+    reads = []
+    classified = []
+
+    def read(count, **kwargs):
+        reads.append(count)
+        if len(reads) == 3 and delay == "disabled":
+            monitor._classifier_gate.update_from_status({"current_mode": "gaming"})
+        if delay == "drain" and len(reads) == 1:
+            clock[0] += 5
+        clock[0] += 1 if delay == "read" else count / module.SAMPLE_RATE
+        return np.ones(count, dtype=np.int16).tobytes()
+
+    def classify(audio):
+        classified.append(len(audio))
+        clock[0] += 5
+        return object()
+
+    monitor._stream = SimpleNamespace(get_read_available=lambda: 20 if delay == "drain" else 0, read=read)
+    monitor._classifier = SimpleNamespace(classify=classify, reset_history=lambda: None)
+    monitor._scene_state = object()
+    monitor.check()
+    if delay == "before_inference":
+        clock[0] = 5
+    assert monitor.classify_scene() is None
+    assert classified == ([15600] if delay == "inference" else [])
+    assert not monitor._audio_buffer and monitor._window_started is None
+    if delay == "disabled":
+        assert len(reads) == 3
+        assert monitor._classifier is None
+        assert monitor._stream_state == "healthy"
+
+
+def test_capture_drops_queued_frames_and_fails_closed_on_overflow():
+    windows = []
+    monitor = module.AmbientMonitor()
+    monitor._classifier_enabled = True
+    monitor._classifier = SimpleNamespace(classify=windows.append, reset_history=lambda: None)
+    monitor._scene_state = object()
+    reads = []
+
+    def read(count, *, exception_on_overflow):
+        reads.append((count, exception_on_overflow))
+        return np.full(count, 99 if len(reads) == 1 else 11, dtype=np.int16).tobytes()
+
+    monitor._stream = SimpleNamespace(get_read_available=lambda: 701, read=read)
+    monitor.check()
+    monitor.classify_scene()
+    assert reads == [(701, False)] + [(1024, True)] * 16
+    np.testing.assert_array_equal(windows[0], np.full(15600, 11 / 32768, dtype=np.float32))
+
+    monitor._stream.get_read_available = lambda: 9_999_999
+    monitor.check()
+    assert monitor.classify_scene() is None
+    assert len(reads) == 17
+    assert not monitor._audio_buffer and monitor._stream is None
 
 
 def test_merge_ages_audio_without_changing_other_agents():
@@ -219,11 +282,11 @@ def test_recovered_samples_resume_ml_without_old_scene_history(monkeypatch):
     assert not monitor._scene_state.old
     assert not monitor._audio_buffer
     class Stream:
+        def get_read_available(self): return 0
         def read(self, *_args, **_kwargs):
             return np.zeros(module.CHUNK_SIZE, dtype=np.int16).tobytes()
     monitor._stream = Stream()
-    for _ in range(16):
-        monitor.check()
+    monitor.check()
     assert monitor.classify_scene()["mode_signal"] is None
     assert monitor._last_audio_success is not None
 

@@ -14,6 +14,7 @@ from backend.services.ml.music_bandit import (
     PRIOR_PREFERRED,
     REWARD_KEEP_PLAYING,
     REWARD_MANUAL_PLAY,
+    _playback_period,
 )
 
 
@@ -27,6 +28,19 @@ def bandit(tmp_path):
 def _seed_random():
     """Make Thompson sampling deterministic across runs."""
     random.seed(42)
+
+
+@pytest.mark.parametrize("stamp, expected", [
+    ("2026-01-15T23:00:00", "evening"),        # SQLite naive UTC
+    ("2026-01-15T23:00:00+00:00", "evening"),
+    ("2026-07-15T18:00:00-04:00", "evening"),
+    ("2026-03-07T09:00:00+00:00", "night"),   # 04:00 EST
+    ("2026-03-08T09:00:00+00:00", "morning"),  # 05:00 EDT
+    ("2026-10-31T14:00:00+00:00", "day"),     # 10:00 EDT
+    ("2026-11-01T14:00:00+00:00", "morning"),  # 09:00 EST
+])
+def test_playback_period_uses_the_mapper_clock(stamp, expected):
+    assert _playback_period(datetime.fromisoformat(stamp)) == expected
 
 
 class TestInit:
@@ -91,6 +105,22 @@ class TestRecordReward:
 
 
 class TestGetStatus:
+    def test_per_mode_counts_include_arms_outside_the_top_five(self, monkeypatch):
+        monkeypatch.setattr(MusicBandit, "_load", lambda self: None)
+        bandit = MusicBandit(model_manager=None)
+        bandit._arms = {
+            **{f"working|day|any|Track {i}": [i, 1.0] for i in range(1, 7)},
+            "working|day|rain|Other": [1.0, 1.0],
+            "gaming|night|any|Ambient": [2.0, 1.0],
+        }
+
+        status = bandit.get_status()
+        assert status["arms_per_mode"] == {"working": 7, "gaming": 1}
+        assert sum(status["arms_per_mode"].values()) == status["arm_count"] == 8
+        assert [arm["title"] for arm in status["top_arms"]["working"]["any"]] == [
+            "Track 6", "Track 5", "Track 4", "Track 3", "Track 2",
+        ]
+
     def test_shape(self, bandit):
         """Phase B: top_arms nests as {mode: {weather_class: [...]}}."""
         bandit._arms = {
@@ -112,34 +142,26 @@ class TestRetrain:
         assert bandit._arms == {}
 
     async def test_rebuilds_from_events(self, bandit, ml_db):
-        now = datetime.now(timezone.utc)
+        # Yesterday at 17:00 UTC is daytime in Indianapolis year-round.
+        stamp = (datetime.now(timezone.utc) - timedelta(days=1)).replace(hour=17)
         async with ml_db() as session:
-            # auto_play kept playing → reward.
-            session.add(SonosPlaybackEvent(
-                timestamp=now - timedelta(hours=2),
-                event_type="auto_play",
-                favorite_title="Lo-Fi",
-                mode_at_time="working",
-                triggered_by="auto",
-            ))
-            # Manual play in same mode → another reward (different arm here).
-            session.add(SonosPlaybackEvent(
-                timestamp=now - timedelta(hours=1),
-                event_type="play",
-                favorite_title="Synthwave",
-                mode_at_time="working",
-                triggered_by="manual",
-            ))
+            for kind, title, source in [
+                ("auto_play", "Lo-Fi", "auto"),
+                ("play", "Synthwave", "manual"),
+                ("play", "Jazz", "auto"),
+                ("play", "Classical", "Manual"),
+            ]:
+                session.add(SonosPlaybackEvent(
+                    timestamp=stamp, event_type=kind, favorite_title=title,
+                    mode_at_time="working", triggered_by=source,
+                ))
             await session.commit()
 
         await bandit.retrain()
-        # Both events produced arms keyed by mode|period|title.
-        keys = list(bandit._arms.keys())
-        assert any("Lo-Fi" in k for k in keys)
-        assert any("Synthwave" in k for k in keys)
-        # Manual-play arm got REWARD_MANUAL_PLAY on top of PRIOR_DEFAULT.
-        synth_key = next(k for k in keys if "Synthwave" in k)
-        assert bandit._arms[synth_key][0] == PRIOR_DEFAULT[0] + REWARD_MANUAL_PLAY
+        assert bandit._arms == {
+            "working|day|any|Lo-Fi": list(PRIOR_DEFAULT),
+            "working|day|any|Synthwave": [PRIOR_DEFAULT[0] + REWARD_MANUAL_PLAY, PRIOR_DEFAULT[1]],
+        }
 
 
 @pytest.mark.asyncio

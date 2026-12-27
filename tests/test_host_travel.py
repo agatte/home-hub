@@ -105,6 +105,11 @@ esac
 """,
         encoding="utf-8",
     )
+    if os.name == "nt":
+        # Git Bash may lack util-linux. The Linux harness checks lock ownership.
+        fake_flock = fake_bin / "flock"
+        fake_flock.write_text('#!/usr/bin/env bash\n[[ "$*" == "-x 9" ]]\n', encoding="utf-8")
+        fake_flock.chmod(0o755)
     fake_sleep = fake_bin / "sleep"
     fake_sleep.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     fake_notify = fake_bin / "notify-send"
@@ -112,6 +117,19 @@ esac
     fake_recycle = fake_repo / "scripts/recycle-kiosk.sh"
     fake_recycle.write_text(
         """#!/usr/bin/env bash
+if [[ "$OSTYPE" == linux* ]]; then
+  lock="$HOME/.local/state/home-hub/travel.lock"
+  for fd in /proc/$$/fd/*; do
+    if [[ "$fd" -ef "$lock" ]]; then
+      printf 'kiosk inherited lock\\n' >> "$EVENT_LOG"
+      exit 1
+    fi
+  done
+  if flock -n "$lock" true; then
+    printf 'kiosk after unlock\\n' >> "$EVENT_LOG"
+    exit 1
+  fi
+fi
 if [[ -f "$HOME/.local/state/home-hub/returning-home" ]]; then
   printf 'kiosk while-returning\\n' >> "$EVENT_LOG"
 else
@@ -295,6 +313,31 @@ def test_hostctl_contract_keeps_ambient_parked_and_dns_out_of_scope():
     assert return_home.index('rm -f "$RETURNING_MARKER"') < return_home.index('for unit in "${RETURN_UNITS[@]}"')
     assert "docker compose stop" not in script
     assert "Google/Nest Wifi DNS failover is not changed" in script
+
+
+def test_both_transitions_hold_one_lock_including_rollback():
+    script = (host.PROJECT_ROOT / "scripts" / "homehub-hostctl.sh").read_text(encoding="utf-8")
+    lock = script.split("run_transition() {", 1)[1].split("\n}", 1)[0]
+    assert lock.index('exec 9>>"$STATE_DIR/travel.lock"') < lock.index("flock -x 9")
+    assert lock.index("flock -x 9") < lock.index('( exec 9>&-; "$1" )')
+    assert script.count("flock -x 9") == 1  # rollback must not acquire the lock again
+    assert "travel) run_transition enter_travel ;;" in script
+    assert "home) run_transition return_home ;;" in script
+
+
+def test_repeated_travel_preserves_the_first_gateway_snapshot():
+    script = (host.PROJECT_ROOT / "scripts" / "homehub-hostctl.sh").read_text(encoding="utf-8")
+    marker = script.split("write_marker() (", 1)[1].split("begin_return_home()", 1)[0]
+    returning = marker.index('if [[ -f "$RETURNING_MARKER" ]]')
+    retry = marker.index('if [[ -f "$MARKER" ]]')
+    probe = marker.index("is-active --quiet home-hub-guest-gateway.service")
+    publish = marker.index('mv "$tmp" "$MARKER"')
+    assert returning < retry < probe < publish
+    assert "exit 2" in marker[returning:retry]
+    assert "exit 0" in marker[retry:probe]
+    travel = script.split("enter_travel() {", 1)[1].split("return_home() {", 1)[0]
+    assert "RETURNING_MARKER" not in travel
+    assert travel.index("write_marker") < travel.index("stop_disable_if_known")
 
 
 def test_systemd_home_units_respect_travel_marker():
