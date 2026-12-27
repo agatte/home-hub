@@ -1,10 +1,7 @@
-"""Capture both cameras + presence state for one truth-table position.
+"""Capture the annotated Latitude frame and presence state for one position.
 
-Used during the dual-camera arbitration diagnostic walk. Each invocation:
-    1. Snapshots the Latitude camera (annotated).
-    2. Requests + polls a snapshot from the desktop pc_agent.
-    3. Captures the current PresenceFusion sources + camera status.
-    4. Saves everything under data/diagnostics/truthtable/<label>/.
+Desktop snapshots are disabled. Camera status still reports presence from
+enabled sources. Results go under data/diagnostics/truthtable/<label>/.
 
 Usage:
     python scripts/capture_truth_table_position.py <label>
@@ -15,7 +12,6 @@ Example:
 import json
 import os
 import sys
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -25,11 +21,6 @@ import httpx
 BASE = os.environ.get("HOME_HUB_URL", "http://192.168.86.210:8000")
 API_KEY = os.environ.get("HOME_HUB_API_KEY", "")
 HEADERS = {"X-API-Key": API_KEY} if API_KEY else {}
-DESKTOP_POLL_TIMEOUT_S = 20
-
-
-def _post(path: str, **kwargs) -> httpx.Response:
-    return httpx.post(f"{BASE}{path}", headers=HEADERS, timeout=8, **kwargs)
 
 
 def _get(path: str, **kwargs) -> httpx.Response:
@@ -43,22 +34,22 @@ def main(label: str) -> int:
 
     print(f"[{label}] capturing at {capture_ts}")
 
-    # 1. Latitude snapshot (annotated for context)
+    print("  Desktop snapshots are disabled. Capturing Latitude and presence only.")
     r = _get("/api/camera/snapshot?annotate=true")
-    if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/"):
+    have_image = r.status_code == 200 and r.headers.get("content-type", "").startswith("image/")
+    if have_image:
         (out_dir / f"latitude_{capture_ts}.jpg").write_bytes(r.content)
         print(f"  Latitude snapshot: {len(r.content)} bytes")
     else:
         print(f"  Latitude snapshot FAILED: {r.status_code} {r.text[:150]}")
 
-    # 2. Capture presence + camera status BEFORE requesting desktop snapshot
-    #    so we have the state at the moment we triggered the test.
     r = _get("/api/camera/status")
     if r.status_code == 200:
+        status = r.json()
         (out_dir / f"camera_status_{capture_ts}.json").write_text(
-            json.dumps(r.json(), indent=2)
+            json.dumps(status, indent=2)
         )
-        sources = r.json().get("presence", {}).get("sources", {})
+        sources = (status.get("presence") or {}).get("sources", {})
         for src, info in sources.items():
             print(
                 f"  {src}: face_present={info.get('face_present')} "
@@ -67,51 +58,12 @@ def main(label: str) -> int:
                 f"detection_source={info.get('detection_source')} "
                 f"age_s={info.get('age_s')}"
             )
-
-    # 3. Desktop snapshot — request + poll. Note the previous latest ts so
-    #    we know when a NEW upload arrives (versus a stale one from before).
-    prior_head = _get("/api/camera/desktop/snapshot/latest")
-    prior_ts = prior_head.headers.get("X-Snapshot-Ts") if prior_head.status_code == 200 else None
-
-    req = _post("/api/camera/desktop/snapshot/request")
-    if req.status_code >= 400:
-        print(f"  Desktop snapshot REQUEST failed: {req.status_code} {req.text[:150]}")
-        return 1
-    print(f"  Desktop snapshot requested, waiting up to {DESKTOP_POLL_TIMEOUT_S}s...")
-
-    desktop_jpg = None
-    desktop_ts = None
-    for _ in range(DESKTOP_POLL_TIMEOUT_S):
-        time.sleep(1)
-        r = _get("/api/camera/desktop/snapshot/latest")
-        if r.status_code != 200:
-            continue
-        ts = r.headers.get("X-Snapshot-Ts")
-        if ts and ts != prior_ts:
-            desktop_jpg = r.content
-            desktop_ts = ts
-            break
-
-    if desktop_jpg:
-        (out_dir / f"desktop_{capture_ts}.jpg").write_bytes(desktop_jpg)
-        print(f"  Desktop snapshot: {len(desktop_jpg)} bytes (camera ts={desktop_ts})")
     else:
-        print(f"  Desktop snapshot TIMED OUT after {DESKTOP_POLL_TIMEOUT_S}s")
-        # Not fatal — record the timeout state. For bed/kitchen positions
-        # this might mean the desktop can't see the user from there.
-        (out_dir / f"desktop_TIMEOUT_{capture_ts}.txt").write_text(
-            "Desktop snapshot did not arrive within timeout. The pc_agent "
-            "may not have detected a face, the webcam may be shuttered, or "
-            "the supervisor isn't running. Check logs/supervisor.log."
-        )
+        print(f"  Camera status failed: {r.status_code}")
+        return 1
 
-    # 4. Capture presence state AFTER snapshot (might shift mid-position).
-    r = _get("/api/camera/status")
-    if r.status_code == 200:
-        (out_dir / f"camera_status_after_{capture_ts}.json").write_text(
-            json.dumps(r.json(), indent=2)
-        )
-
+    if not have_image:
+        return 1
     print(f"[{label}] done -> {out_dir}")
     return 0
 

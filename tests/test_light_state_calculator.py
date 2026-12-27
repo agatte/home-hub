@@ -947,6 +947,14 @@ class TestWeatherAdjust:
         assert out["1"]["hue"] == 12000  # +4000
         assert out["1"]["sat"] == 130    # +30
 
+    @pytest.mark.parametrize("period", ["evening", "night", "late_night"])
+    def test_rain_caps_relax_plant_hue_before_logging_or_transport(self, period):
+        palette = ACTIVITY_LIGHT_STATES["relax"][period]
+        original = palette["6"]["hue"]
+        target = apply_weather_adjust(palette, "rain")
+        assert target["6"]["hue"] == 65535
+        assert palette["6"]["hue"] == original
+
     def test_off_lights_pass_through(self):
         state = {
             "1": {"on": False},

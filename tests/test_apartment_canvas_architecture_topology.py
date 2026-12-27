@@ -31,6 +31,7 @@ from backend.apartment_canvas.exact_geometry import (
     classify_segments,
     interior_witness,
     point_in_contours_parity,
+    point_in_ring,
     rational,
     shoelace,
 )
@@ -95,18 +96,23 @@ def test_exact_segment_bounds_preserve_touches_and_tiny_gaps(start, end, kind):
 
 def test_scan_slab_witness_handles_rectangle_concave_self_crossing_nested_and_touching():
     fixtures = [
-        [square("r", 0, 0, 4, 3)],
-        [("concave", [[0, 0], [5, 0], [5, 1], [1, 1], [1, 5], [0, 5]])],
-        [("bow", [[0, 0], [4, 4], [0, 4], [4, 0]])],
-        [square("outer", 0, 0, 8, 8), square("inner", 2, 2, 6, 6)],
-        [square("left", 0, 0, 2, 2), square("right", 2, 2, 4, 4)],
+        ([square("r", 0, 0, 4, 3)], [12]),
+        ([("concave", [[0, 0], [5, 0], [5, 1], [1, 1], [1, 5], [0, 5]])], [9]),
+        ([("bow", [[0, 0], [4, 4], [0, 4], [4, 0]])], [4, 4]),
+        ([square("outer", 0, 0, 8, 8), square("inner", 2, 2, 6, 6)], [16, 64]),
+        ([square("left", 0, 0, 2, 2), square("right", 2, 2, 4, 4)], [4, 4]),
     ]
-    for values in fixtures:
+    for values, areas in fixtures:
         arrangement = build_arrangement(values)
-        for ring in arrangement.faces:
-            if shoelace(ring) > 0:
-                witness = interior_witness(ring)
-                assert point_in_contours_parity(witness, arrangement.contours) in (True, False)
+        rings = [ring for ring in arrangement.faces if shoelace(ring) > 0]
+        assert sorted(shoelace(ring) for ring in rings) == areas
+        assert len({frozenset(ring) for ring in rings}) == len(rings)
+        for ring in rings:
+            witness = interior_witness(ring)
+            assert point_in_ring(witness, ring)
+            # A witness inside the nested square belongs to both contours.
+            in_hole = values[0][0] == "outer" and 2 < witness.x < 6 and 2 < witness.y < 6
+            assert point_in_contours_parity(witness, arrangement.contours) is (not in_hole)
 
 
 def test_accepted_exact_arrangement_and_canonical_owner_output():
