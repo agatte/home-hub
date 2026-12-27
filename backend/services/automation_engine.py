@@ -1754,11 +1754,11 @@ class AutomationEngine:
                 {"on": True, "bri": schedule.wake_brightness, "hue": 6000, "sat": 200},
             ))
 
-        # Morning ramp
-        ramp_end_hour = schedule.ramp_start_hour + max(
-            1, schedule.ramp_duration_minutes // 60
+        # Preserve minute-length ramps in the existing hour-based tuples.
+        ramp_end = min(
+            (schedule.ramp_start_hour * 60 + schedule.ramp_duration_minutes) / 60,
+            schedule.evening_start_hour,
         )
-        ramp_end = min(ramp_end_hour, schedule.evening_start_hour)
         rules.append((
             schedule.ramp_start_hour,
             ramp_end,
@@ -4146,6 +4146,33 @@ class AutomationEngine:
             and not self._external_off_detected
         )
 
+    def _retire_departed_league(self, previous_mode: str) -> None:
+        # A second override can supersede this one during persistence and
+        # skip both callbacks. Retire the outgoing receipts before yielding.
+        if previous_mode != "gaming" or self.current_mode == "gaming":
+            return
+        for owner in self._external_light_owners:
+            if getattr(owner, "owner_name", None) == "league_champion":
+                released = owner.active_lights()
+                owner.invalidate_ownership("mode_exit")
+                for light_id in released:
+                    self._last_applied_per_light.pop(light_id, None)
+
+    async def _log_accepted_mode_change(
+        self, mode: str, previous_mode: str, source: str, revision: int, accepted_at: datetime,
+    ) -> None:
+        if not self._event_logger:
+            return
+        # A newer owner can finish first. Keep the old edge only if history
+        # hasn't advanced, and never attach the new owner's sensor readings.
+        # Current changes retain normal insertion order for equal timestamps.
+        history = {}
+        if revision != self._mode_transition_revision or self.current_mode != mode:
+            history = {"occurred_at": accepted_at.astimezone(timezone.utc), "enrich": False}
+        await self._event_logger.log_mode_change(
+            mode=mode, previous_mode=previous_mode, source=source, **history,
+        )
+
     async def _dispatch_mode_change_if_current(self, mode: str, revision: int) -> None:
         # This fences dispatch only. Listeners with internal waits still need
         # consumer-side checks before effects; it is not a final-write lease.
@@ -4564,6 +4591,7 @@ class AutomationEngine:
 
         # Accept the new detected mode (tracks what the PC is actually doing)
         self._current_mode = mode
+        self._retire_departed_league(old_mode)
         # Track the active game (drives GAME_LIGHT_PROFILES). Only meaningful in
         # gaming mode; any other mode clears it so a stale profile can't linger.
         # Set in lockstep with _current_mode so the next _apply_mode resolves the
@@ -4593,6 +4621,7 @@ class AutomationEngine:
             self._idle_entered_at = None
 
         transition_revision = self._mode_transition_revision
+        accepted_at = datetime.now(timezone.utc)
         if desktop_desk_acceptance:
             self._desk_activity_owner = (transition_revision, mode, source_key)
             # The accepted semantic adds its own expiry, independently of the
@@ -4622,6 +4651,7 @@ class AutomationEngine:
         if self._override_source in RESCUE_OVERRIDE_SOURCES:
             override_priority = max(override_priority, MODE_PRIORITY["idle"])
         process_arbitration = self._physical_context_process_arbitration(now)
+        displaced_mode = None
 
         if (
             self._manual_override
@@ -4655,6 +4685,9 @@ class AutomationEngine:
                 self._override_source,
                 mode, new_priority, source,
             )
+            # The effective predecessor can differ from the hidden detector
+            # mode, which still governs dispatch and lighting decisions.
+            displaced_mode = self.current_mode
             self._manual_override = False
             self._override_mode = None
             self._override_source = None
@@ -4680,6 +4713,11 @@ class AutomationEngine:
                 self._refresh_desk_authority_observation()
                 await self._refresh_scheduled_desk(apply_mode)
             await self._broadcast_mode()
+            if displaced_mode is not None:
+                # A replacement selecting this same mode has no edge of its own.
+                await self._log_accepted_mode_change(
+                    mode, displaced_mode, source, transition_revision, accepted_at,
+                )
             if observation is not None:
                 return await self._finalize_process_report(
                     observation=observation,
@@ -4701,6 +4739,10 @@ class AutomationEngine:
             transition_revision != self._mode_transition_revision
             or self.current_mode != mode
         ):
+            if displaced_mode is not None:
+                await self._log_accepted_mode_change(
+                    mode, displaced_mode, source, transition_revision, accepted_at,
+                )
             if observation is not None:
                 return await self._finalize_process_report(
                     observation=observation, disposition="accepted",
@@ -4740,6 +4782,7 @@ class AutomationEngine:
         if mode not in ("idle",) and not self._away_hold:
             self._external_off_detected = False
 
+        history_previous = displaced_mode or old_mode
         # While suppressed (away hard-hold, or the soft Hue-app all-off
         # that an idle report doesn't clear): keep the mode bookkeeping
         # above + the event log + WS broadcast, but do NOT actuate
@@ -4758,12 +4801,10 @@ class AutomationEngine:
                     "tracked, not actuated",
                     old_mode, mode,
                 )
-                if self._event_logger:
-                    await self._event_logger.log_mode_change(
-                        mode=mode,
-                        previous_mode=old_mode,
-                        source=source,
-                    )
+            if history_previous != mode:
+                await self._log_accepted_mode_change(
+                    mode, history_previous, source, transition_revision, accepted_at,
+                )
             await self._broadcast_mode()
             if observation is not None:
                 return await self._finalize_process_report(
@@ -4799,14 +4840,12 @@ class AutomationEngine:
         # Log committed history, but only dispatch for the surviving owner.
         if old_mode != mode:
             await self._dispatch_mode_change_if_current(mode, transition_revision)
-            if self._event_logger:
-                await self._event_logger.log_mode_change(
-                    mode=mode,
-                    previous_mode=old_mode,
-                    source=source,
-                )
         else:
             await self._refresh_camera_owner_if_current(mode, transition_revision)
+        if history_previous != mode:
+            await self._log_accepted_mode_change(
+                mode, history_previous, source, transition_revision, accepted_at,
+            )
 
         # Broadcast mode change
         await self._broadcast_mode()
@@ -4958,10 +4997,12 @@ class AutomationEngine:
         self._manual_override = True
         self._override_mode = mode
         self._override_source = source
+        self._retire_departed_league(old_mode)
         self._scheduled_desk_target = None
         if self._scheduled_game_lighting():
             self._refresh_desk_authority_observation()
-        self._override_time = datetime.now(tz=TZ)
+        accepted_at = datetime.now(tz=TZ)
+        self._override_time = accepted_at
         self._override_expiry_deferred = False
         self._last_activity_change = self._override_time
         if (
@@ -4999,14 +5040,11 @@ class AutomationEngine:
         # Fire mode change callbacks only if the mode and owner survived awaits.
         if old_mode != mode:
             await self._dispatch_mode_change_if_current(mode, transition_revision)
+            await self._log_accepted_mode_change(
+                mode, old_mode, source, transition_revision, accepted_at,
+            )
         else:
             await self._refresh_camera_owner_if_current(mode, transition_revision)
-        if self._event_logger and old_mode != mode:
-            await self._event_logger.log_mode_change(
-                mode=mode,
-                previous_mode=old_mode,
-                source=source,
-            )
         return (
             self._mode_transition_is_current(mode, transition_revision)
             and self.override_source == source
@@ -5091,6 +5129,7 @@ class AutomationEngine:
         self._override_source = None
         self._override_time = None
         self._override_expiry_deferred = False
+        self._retire_departed_league(old_effective)
         if (
             old_source == "physical_context_relax"
             and self._living_room_atmosphere_curator is not None
@@ -7880,22 +7919,21 @@ class AutomationEngine:
         return True
 
     async def reclaim_external_light_release(
-        self, owner: Any, light_ids: set[str],
+        self, owner: Any, light_ids: set[str], *,
+        activity_guard: Callable[[], bool] | None = None,
     ) -> LightApplyResult:
         """Synchronously replace one writer with the accepted Gaming plan."""
-        targets = {
-            light_id: self._last_gaming_target[light_id].copy()
-            for light_id in light_ids
-            if self._last_gaming_target is not None
-            and light_id in self._last_gaming_target
-        }
-        unresolved = set(light_ids) - set(targets)
-        if unresolved or self.current_mode != "gaming" or self._gaming_scene_override:
-            return LightApplyResult(failed=set(light_ids))
-        if self._external_off_detected:
-            return LightApplyResult(skipped=set(light_ids))
-
         async with self._transition_boundary.serialized():
+            if self._external_off_detected or (activity_guard is not None and not activity_guard()):
+                return LightApplyResult(skipped=set(light_ids))
+            plan = self._last_gaming_target
+            if (
+                self.current_mode != "gaming" or self._gaming_scene_override
+                or plan is None or not light_ids.issubset(plan)
+            ):
+                return LightApplyResult(failed=set(light_ids))
+            targets = {light_id: plan[light_id].copy() for light_id in light_ids}
+
             sync = self._screen_sync
             supersede = getattr(sync, "supersede_light", None)
             for light_id in light_ids:
@@ -7903,14 +7941,35 @@ class AutomationEngine:
                     supersede(light_id)
                 self._last_applied_per_light.pop(light_id, None)
 
+            # Scene handoffs inherit their mode's dispatch fence. A desktop
+            # report must carry its own decision through each delegated write.
+            if activity_guard is not None:
+                def current() -> bool:
+                    return activity_guard() and self._last_gaming_target is plan
+
+                epoch_token = mode_apply_epoch.set((self._mode_transition_revision, "gaming"))
+                physical_token = mode_physical_validator.set(current)
+
             self._suspended_external_owner_ids.add(id(owner))
             try:
                 result = await self._apply_per_light(
                     targets, MODE_TRANSITION_TIME.get("gaming"),
                 )
+            except asyncio.CancelledError:
+                # The boundary waits for in-flight writes to settle. A cancelled
+                # waiter that never acquired it must leave the current owner intact.
+                owner.forget_ambiguous_targets(light_ids)
+                raise
             finally:
                 self._suspended_external_owner_ids.discard(id(owner))
+                if activity_guard is not None:
+                    mode_physical_validator.reset(physical_token)
+                    mode_apply_epoch.reset(epoch_token)
 
+            if activity_guard is not None and not current():
+                if result.successful:
+                    self.forget_ambiguous_light_write(result.successful, preserve_screen_sync=True)
+                return result
             synchronize = getattr(sync, "synchronize_physical_state", None)
             if callable(synchronize):
                 for light_id in result.successful:
@@ -8151,12 +8210,6 @@ class AutomationEngine:
             await self._apply_legacy_time_based_state(state)
             return
 
-        rules = self._build_time_rules(schedule)
-        ramp_end_hour = schedule.ramp_start_hour + max(
-            1, schedule.ramp_duration_minutes // 60
-        )
-        ramp_end = min(ramp_end_hour, schedule.evening_start_hour)
-
         # General uses fixture-aware authored states once the morning ramp is
         # complete. Blend its evening -> night composition across the existing
         # wind-down ramp instead of fading one uniform legacy state on L1-L5.
@@ -8208,51 +8261,38 @@ class AutomationEngine:
                 await self._apply_state(state)
                 return
 
-        for start, end, rule in rules:
-            if start <= hour < end:
-                if isinstance(rule, tuple) and rule[0] == "morning_ramp":
-                    _, ramp_start_hour, ramp_duration = rule
-                    # Suppress the ramp if the user is likely still asleep.
-                    # Reference incident 2026-05-15: watching held all night,
-                    # PC went idle at 06:05, this ramp climbed bri 80→196
-                    # over 36min and woke the user. Hold the pre-ramp dim
-                    # state (same shape as the wake_hour → ramp_start_hour
-                    # rule from `_build_time_rules`) until attendance lands.
-                    if self._is_likely_still_asleep(now):
-                        state = {
-                            "on": True,
-                            "bri": schedule.wake_brightness,
-                            "hue": 6000,
-                            "sat": 200,
-                        }
-                        logger.info(
-                            "Morning ramp suppressed — user likely still asleep "
-                            "(bed+reclined observed at %s)",
-                            self._last_bed_reclined_during_watching_at,
-                        )
-                    else:
-                        minutes_since_start = (hour - ramp_start_hour) * 60 + minute
-                        state = _morning_ramp(minutes_since_start, ramp_duration)
-                elif isinstance(rule, dict):
-                    # Keep only the conservative pre-ramp/off rules on the
-                    # legacy uniform path. Once the morning ramp is complete,
-                    # internal idle projects to user-facing General and gets
-                    # fixture-specific targets instead of cloning one state.
-                    if start >= ramp_end:
-                        period = self._get_time_period(now)
-                        state = _resolve_activity_state("general", period)
-                        state = self._compose_period_handoff(state, "general", period, now)
-                        state = self._compose_general_state(state, period, now=now)
-                        await self._apply_state(state)
-                        return
-                    state = rule
-                else:
-                    logger.warning("Unknown rule shape in time-based rules: %r", rule)
-                    return
-                overnight_off = hour < schedule.wake_hour and state == {"on": False}
-                state = self._weather_adjust(state)
-                await self._apply_legacy_time_based_state(state, overnight_off=overnight_off)
+        # A short ramp can finish in under an hour. The existing first-hour
+        # dim hold still protects a sleeper until attendance or its usual end.
+        elapsed_minutes = current_total_minute - schedule.ramp_start_hour * 60
+        if (
+            period == "day" and hour < schedule.evening_start_hour
+            and 0 <= elapsed_minutes < max(60, schedule.ramp_duration_minutes)
+            and self._is_likely_still_asleep(now)
+        ):
+            state = {"on": True, "bri": schedule.wake_brightness, "hue": 6000, "sat": 200}
+            await self._apply_legacy_time_based_state(self._weather_adjust(state))
+            return
+
+        for start, end, rule in self._build_time_rules(schedule):
+            if not start <= current_total_minute / 60 < end:
+                continue
+            if isinstance(rule, tuple) and period == "day":
+                state = _morning_ramp(elapsed_minutes, rule[2])
+            elif start >= schedule.ramp_start_hour:
+                # Twilight may end before a long ramp. Stay in General once
+                # evening has started, even if the nominal ramp hasn't ended.
+                state = _resolve_activity_state("general", period)
+                state = self._compose_period_handoff(state, "general", period, now)
+                state = self._compose_general_state(state, period, now=now)
+                await self._apply_state(state)
                 return
+            else:
+                state = rule
+            overnight_off = hour < schedule.wake_hour and state == {"on": False}
+            await self._apply_legacy_time_based_state(
+                self._weather_adjust(state), overnight_off=overnight_off,
+            )
+            return
 
     async def _apply_legacy_time_based_state(
         self, state: dict[str, Any], *, overnight_off: bool = False,
@@ -8283,6 +8323,69 @@ class AutomationEngine:
     # ------------------------------------------------------------------
     # Background loop
     # ------------------------------------------------------------------
+
+    def _relax_trigger(self) -> str | None:
+        """Late-night rescue also covers Working. Ambient Relax requires sustained Idle."""
+        if not self._enabled or self._manual_override or self.is_dnd_active():
+            return None
+        if self._current_mode not in ("working", "idle"):
+            return None
+        if self._get_time_period() == "late_night":
+            return "late_night_rescue"
+        if (
+            self._current_mode == "idle" and self._idle_entered_at is not None
+            and (self._now() - self._idle_entered_at).total_seconds() >= IDLE_AMBIENT_RELAX_DWELL_SECONDS
+            and not self.is_present_in_room()
+        ):
+            return "ambient_relax"
+        return None
+
+    async def _maybe_auto_relax(self) -> None:
+        """A slow playback read cannot authorize a different mode, owner or idle interval."""
+        source = self._relax_trigger()
+        if source is None:
+            return
+        mode, revision = self._current_mode, self._mode_transition_revision
+        idle_since = self._idle_entered_at
+        if await self._sonos_is_playing():
+            return
+        if (
+            not self._mode_transition_is_current(mode, revision)
+            or self._idle_entered_at != idle_since
+            or self._relax_trigger() != source
+        ):
+            return
+        veto = (self._ambient_relax_veto_reason() if source == "ambient_relax"
+                else self._attendance_veto_reason())
+        if veto is None:
+            await self.set_manual_override("relax", source=source)
+        elif self._ml_logger:
+            await self._ml_logger.log_decision(
+                predicted_mode="relax", confidence=1.0, decision_source=source,
+                factors={"vetoed_by": veto}, applied=False, broadcast=False,
+            )
+
+    async def _apply_idle_prediction(self, prediction: dict, revision: int) -> None:
+        """Keep the attempted forecast even when its override loses admission."""
+        reason = self._attendance_veto_reason()
+        if not self._enabled or not self._mode_transition_is_current("idle", revision):
+            reason = "superseded"
+        applied = False
+        if reason is None:
+            applied = await self.set_manual_override(
+                prediction["predicted_mode"], source="behavioral_predictor",
+            )
+            if not applied:
+                reason = "override_not_accepted"
+        if self._ml_logger:
+            factors = prediction.get("factors")
+            if reason:
+                factors = {**(factors or {}), "vetoed_by": reason}
+            await self._ml_logger.log_decision(
+                predicted_mode=prediction["predicted_mode"],
+                confidence=prediction["confidence"], decision_source="ml",
+                factors=factors, applied=applied,
+            )
 
     async def run_loop(self) -> None:
         """
@@ -8447,87 +8550,7 @@ class AutomationEngine:
                     await asyncio.sleep(60)
                     continue
 
-                # Late-night rescue — after late_night_start_hour, prefer relax
-                # over "still working" or idle when no Sonos media is playing.
-                # Catches the 02:00+ edge when someone's still at the desk.
-                # Guarded so real gaming/watching/social/sleeping are respected,
-                # and music playback counts as intentional activity. Attendance
-                # vetoes (camera at desk / recent process working) are checked
-                # inside the block so suppressed rescues are logged to
-                # ml_decisions for observability — mirrors the predictor path.
-                if (
-                    not self._manual_override
-                    and not self.is_dnd_active()
-                    and self._get_time_period() == "late_night"
-                    and self._current_mode in ("working", "idle")
-                    and not await self._sonos_is_playing()
-                ):
-                    _rescue_veto = self._attendance_veto_reason()
-
-                    if _rescue_veto is None:
-                        logger.info(
-                            "Late-night rescue: switching to relax from %s",
-                            self._current_mode,
-                        )
-                        await self.set_manual_override("relax", source="late_night_rescue")
-                    else:
-                        logger.debug(
-                            "Late-night rescue suppressed (%s)", _rescue_veto,
-                        )
-                        _rescue_ml = getattr(self, "_ml_logger", None)
-                        if _rescue_ml:
-                            await _rescue_ml.log_decision(
-                                predicted_mode="relax",
-                                confidence=1.0,
-                                decision_source="late_night_rescue",
-                                factors={"vetoed_by": _rescue_veto},
-                                applied=False,
-                                broadcast=False,
-                            )
-
-                # Ambient relax — soft default when nothing's happening. Idle
-                # held for IDLE_AMBIENT_RELAX_DWELL_SECONDS without any
-                # attendance signal, no Sonos → push to relax. Day-agnostic;
-                # the late_night branch above handles the post-23:00 case where
-                # mode is still "working" (vs idle) at the desk.
-                #
-                # is_present_in_room() stays in the outer elif (camera sees
-                # someone on the couch → just not our trigger, not a veto).
-                # Attendance vetoes (at-desk / recent-process-working) move
-                # inside for the same ml_decisions observability as the rescue.
-                elif (
-                    not self._manual_override
-                    and not self.is_dnd_active()
-                    and not self.is_present_in_room()
-                    and self._current_mode == "idle"
-                    and self._idle_entered_at is not None
-                    and (now - self._idle_entered_at).total_seconds()
-                        >= IDLE_AMBIENT_RELAX_DWELL_SECONDS
-                    and not await self._sonos_is_playing()
-                ):
-                    _relax_veto = self._ambient_relax_veto_reason()
-
-                    if _relax_veto is None:
-                        logger.info(
-                            "Ambient relax: idle held %.0fs without presence "
-                            "— switching to relax",
-                            (now - self._idle_entered_at).total_seconds(),
-                        )
-                        await self.set_manual_override("relax", source="ambient_relax")
-                    else:
-                        logger.debug(
-                            "Ambient relax suppressed (%s)", _relax_veto,
-                        )
-                        _relax_ml = getattr(self, "_ml_logger", None)
-                        if _relax_ml:
-                            await _relax_ml.log_decision(
-                                predicted_mode="relax",
-                                confidence=1.0,
-                                decision_source="ambient_relax",
-                                factors={"vetoed_by": _relax_veto},
-                                applied=False,
-                                broadcast=False,
-                            )
+                await self._maybe_auto_relax()
 
                 # Expired ScreenSync protection does not lift DND or re-enable
                 # automation. Keep the rest of the loop and explicit input live.
@@ -8611,43 +8634,7 @@ class AutomationEngine:
                     if not prediction.get("shadow"):
                         confidence = prediction["confidence"]
                         if confidence >= 0.95:
-                            # Auto-apply at high confidence — unless the user
-                            # is demonstrably present (camera at desk OR PC
-                            # agent reported working within the last 10min),
-                            # in which case defer to active presence and log
-                            # the veto for audit. Parallel-veto pattern mirrors
-                            # late_night_rescue (commit 0dcb245).
-                            veto_reason = self._attendance_veto_reason()
-
-                            if veto_reason is not None:
-                                logger.debug(
-                                    "Predictor suppressed (%s): %s @ %.2f",
-                                    veto_reason,
-                                    prediction["predicted_mode"], confidence,
-                                )
-                                if ml_logger:
-                                    factors = dict(prediction.get("factors") or {})
-                                    factors["vetoed_by"] = veto_reason
-                                    await ml_logger.log_decision(
-                                        predicted_mode=prediction["predicted_mode"],
-                                        confidence=confidence,
-                                        decision_source="ml",
-                                        factors=factors,
-                                        applied=False,
-                                    )
-                            else:
-                                await self.set_manual_override(
-                                    prediction["predicted_mode"],
-                                    source="behavioral_predictor",
-                                )
-                                if ml_logger:
-                                    await ml_logger.log_decision(
-                                        predicted_mode=prediction["predicted_mode"],
-                                        confidence=confidence,
-                                        decision_source="ml",
-                                        factors=prediction.get("factors"),
-                                        applied=True,
-                                    )
+                            await self._apply_idle_prediction(prediction, forecast_revision)
                         elif confidence >= 0.70:
                             # Suggest via WebSocket toast (suppressed during DND
                             # — prediction toasts feel like automation noise to
