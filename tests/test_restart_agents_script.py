@@ -202,6 +202,7 @@ def _failed_launch(*, enable_fails: bool) -> str:
         else "[Console]::WriteLine('RESTORE_ATTEMPTED'); $global:taskState = 'Ready'"
     )
     return f"""
+$env:LOCALAPPDATA = [IO.Path]::GetTempPath()
 $global:taskState = 'Ready'
 function Get-ScheduledTask {{ param($TaskName, $ErrorAction) [pscustomobject]@{{ State = $global:taskState }} }}
 function Disable-ScheduledTask {{ param($TaskName, $ErrorAction) $global:taskState = 'Disabled' }}
