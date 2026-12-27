@@ -144,11 +144,12 @@ def run_git(args: list[str]) -> str:
     result = subprocess.run(
         ["git", *args],
         check=True,
-        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    return result.stdout.strip()
+    return result.stdout
 
 
 def default_base() -> str:
@@ -163,38 +164,33 @@ def default_base() -> str:
         except subprocess.CalledProcessError:
             continue
         try:
-            return run_git(["merge-base", "HEAD", ref])
+            return run_git(["merge-base", "HEAD", ref]).strip()
         except subprocess.CalledProcessError:
             return ref
     return "HEAD"
-
-
-def untracked_files() -> str:
-    return run_git(["ls-files", "--others", "--exclude-standard"])
 
 
 def changed_files(args: argparse.Namespace) -> list[str]:
     if args.files:
         return sorted({normalize_path(item) for item in args.files})
 
-    if args.staged:
-        output = run_git(["diff", "--cached", "--name-only", "--diff-filter=ACMR"])
-    elif args.all:
-        output = "\n".join(
-            part
-            for part in (
-                run_git(["diff", "--name-only", "--diff-filter=ACMR", "HEAD"]),
-                untracked_files(),
-            )
-            if part
-        )
-    else:
-        base = args.base or default_base()
-        output = run_git(["diff", "--name-only", "--diff-filter=ACMR", f"{base}...HEAD"])
-        uncommitted = run_git(["diff", "--name-only", "--diff-filter=ACMR"])
-        output = "\n".join(part for part in (output, uncommitted, untracked_files()) if part)
+    # A rename can cross validation domains. Treat it as delete + add so
+    # --name-only returns both names, including the old one.
+    diff = ["diff", "--name-only", "--no-renames", "-z"]
+    commands = [[*diff, "--cached", "--"]]
+    if not args.staged:
+        commands.append([*diff, "--"])
+        commands.append(["ls-files", "--others", "--exclude-standard", "-z"])
+        if not args.all:
+            base = args.base or default_base()
+            commands.append([*diff, f"{base}...HEAD", "--"])
 
-    return sorted({normalize_path(line) for line in output.splitlines() if line.strip()})
+    return sorted({
+        normalize_path(name)
+        for command in commands
+        for name in run_git(command).split("\0")
+        if name
+    })
 
 
 def normalize_path(value: str) -> str:
@@ -202,7 +198,11 @@ def normalize_path(value: str) -> str:
 
 
 def matches(path: str, pattern: str) -> bool:
-    return fnmatch.fnmatch(path, pattern)
+    # fnmatch already lets * cross directories. The slash after ** would
+    # otherwise require a directory even when the child is at the root.
+    return fnmatch.fnmatch(path, pattern) or (
+        "**/" in pattern and fnmatch.fnmatch(path, pattern.replace("**/", ""))
+    )
 
 
 def rule_matches(rule: Rule, files: list[str]) -> bool:
@@ -225,7 +225,7 @@ def main() -> int:
     )
     parser.add_argument("--staged", action="store_true", help="Only inspect staged files.")
     parser.add_argument(
-        "--all", action="store_true", help="Inspect all tracked changes against HEAD."
+        "--all", action="store_true", help="Inspect staged, unstaged and untracked files without the branch diff."
     )
     parser.add_argument(
         "--strict",

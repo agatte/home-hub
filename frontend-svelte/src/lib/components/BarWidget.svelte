@@ -1,6 +1,7 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte'
   import { apiGet } from '$lib/api.js'
+  import { portal } from '$lib/utils/portal.js'
   import { reportedCount } from '$lib/barSummary.js'
   import { Wine, PartyPopper, AlertTriangle } from 'lucide-svelte'
 
@@ -11,15 +12,6 @@
   // A secure owner page cannot frame the local HTTP Bar app. This is
   // presentation only; the browser and server still enforce their policies.
   $: externalOnly = securePage && barAppUrl.startsWith('http:')
-
-  function portal(node) {
-    document.body.appendChild(node)
-    return {
-      destroy() {
-        if (node.parentNode === document.body) document.body.removeChild(node)
-      },
-    }
-  }
 
   /** @type {{ total_bottles: number, low_stock_count: number, total_recipes: number, makeable_count: number, party_mode: boolean, pending_orders: number, session_name: string | null, cocktail_suggestion: { name: string, slug: string, image_url: string | null } | null } | null} */
   let summary = null

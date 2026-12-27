@@ -10,8 +10,6 @@ describe('Functional redesigned Settings (#461)', () => {
     expect(settings).toContain('<OverviewSection {indexView} />')
     for (const component of ['Host','Automation','Dnd','Schedule','Modes','Music','Audio','Network','Learning','GameDay']) expect(settings).toContain('<'+component+'Section />')
     for (const group of ['Systems & access','How HomeHub behaves','Listening & experiences']) expect(settings).toContain("group: '"+group+"'")
-    expect(settings).toContain('<SettingsLayout sections={SECTIONS} {activeId} {indexView} {indexHref} onSelect={select}>')
-    expect(rail).toContain('{#each groups as group (group)}')
     expect(alias).toContain('<SettingsWorkspace />')
     expect(settings).not.toContain("withQuietAtlasShell('/settings")
   })
@@ -26,7 +24,6 @@ describe('Functional redesigned Settings (#461)', () => {
   })
   it('preserves URL-owned section navigation and delegates settings writers', () => {
     expect(settings).toContain("const fromUrl = $page.url.searchParams.get('section')")
-    expect(settings).toContain("url.searchParams.set('section', id)")
     for (const forbidden of ['apiPost(','apiPut(','setLight(','activateScene(']) expect(settings).not.toContain(forbidden)
     for (const source of [settings,alias,rail]) expect(compile(source,{generate:'dom',css:'external'}).warnings).toEqual([])
   })

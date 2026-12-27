@@ -20,8 +20,6 @@
   /** @type {number} */
   export let cy
   /** @type {number} */
-  export let R_input
-  /** @type {number} */
   export let R_sub
   /** @type {{x: number, y: number}} */
   export let position
@@ -70,7 +68,7 @@
   $: labelY = Math.round(bubbleRadius * 0.3)
 
   $: subPositions = subBubblePositions(
-    index, cx, cy, R_input, R_sub, sectorData?.factors?.length || 0,
+    index, cx, cy, R_sub, sectorData?.factors?.length || 0,
   )
 
   // Inward-radial direction for the headline pill placement. The outward
@@ -78,8 +76,6 @@
   // inward donut between the input bubble and the nucleus is empty space.
   $: outwardAngle = sectorMidAngle(index)
   $: pillDistance = bubbleRadius + 22
-  $: pillX = position.x - Math.cos(outwardAngle) * pillDistance
-  $: pillY = position.y - Math.sin(outwardAngle) * pillDistance
 
   // Weight readout (voters only, when actively voting).
   $: weightLabel = voterWeightLabel(sectorMeta?.kind, sectorData)

@@ -10,7 +10,6 @@
 
   /** @type {{ provider_id: string } | null} */
   let selectedAppleTrack = null
-  let advancedOpen = false
   let toolsOpen = false
   let listeningInsightsOpen = false
   let showBanditDiagnostics = false
@@ -39,7 +38,7 @@
   <details class="tools-drawer" id="music-tools" bind:open={toolsOpen}>
     <summary><span><strong>Your music, behind the scenes</strong><small>Library, preferences and advanced listening tools</small></span><span class="manage-action">Open</span></summary>
     <div class="tools-body">
-  <details class="music-manage music-primary" id="music-discover" bind:open={advancedOpen}>
+  <details class="music-manage music-primary" id="music-discover">
     <summary><span><strong>Advanced listening tools</strong><small>Track review, exact playback and discovery diagnostics</small></span><span class="manage-action">Open</span></summary>
     <ShadowDiscoveryPanel onReviewAppleTrack={reviewAppleTrack} />
 

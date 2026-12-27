@@ -41,12 +41,13 @@ describe('initActivityTracking', () => {
   it('cleanup removes the event listeners', () => {
     const cleanup = initActivityTracking()
     cleanup()
-    // After cleanup, mousemove should not affect the timer.
     vi.advanceTimersByTime(60_000)
-    // userIdle is whatever the last reset/timeout set it to before cleanup.
-    // Sending a mousemove now should NOT bring it out of idle.
-    const before = get(userIdle)
-    window.dispatchEvent(new Event('mousemove'))
-    expect(get(userIdle)).toBe(before)
+    expect(get(userIdle)).toBe(false)
+    userIdle.set(true)
+    for (const type of ['mousemove', 'mousedown', 'touchstart', 'keydown', 'scroll']) {
+      window.dispatchEvent(new Event(type))
+      expect(get(userIdle), type).toBe(true)
+    }
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
