@@ -57,9 +57,13 @@ describe('Functional scene tools', () => {
   })
 })
 
-it('does not physically try a scene whose declared color changed after review', async () => {
-  const original = [{ ...rows[0], lights: { '1': { on: true, bri: 150, ct: 350 } } }]
-  const changed = [{ ...rows[0], lights: { '1': { on: true, bri: 150, ct: 351 } } }]
+it.each([
+  ['temperature', { lights: { 1: { on: true, bri: 178, ct: 351 } } }],
+  ['raw brightness', { lights: { 1: { on: true, bri: 179, ct: 350 } } }],
+  ['effect', { effect: 'fire' }],
+])('does not try a scene whose %s changed after review', async (_, change) => {
+  const original = [{ ...rows[0], lights: { '1': { on: true, bri: 178, ct: 350 } } }]
+  const changed = [{ ...original[0], ...change }]
   vi.mocked(apiGet).mockResolvedValue({ scenes: changed, available: true, effects: [] })
   render(SceneTools, { scene: reviewSceneDraft('golden_hour', original, { connected: true, loading: false, error: '' }), connected: true })
   await fireEvent.click(screen.getByRole('button', { name: 'Try for 30 seconds' }))

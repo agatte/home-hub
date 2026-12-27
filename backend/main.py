@@ -514,13 +514,18 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     }):
         return
 
-    # Send current automation mode
+    dnd = automation.dnd_status()
     if not await _send_snapshot({
         "type": "mode_update",
         "data": {
             "mode": automation.current_mode,
             "source": automation.mode_source,
             "manual_override": automation.manual_override,
+            "override_source": automation.override_source,
+            "override_user_owned": automation.override_user_owned,
+            "dnd_enabled": dnd["enabled"],
+            "dnd_expiry_utc": dnd["expiry_utc"],
+            "dnd_minutes_remaining": dnd["minutes_remaining"],
             "time_period": automation.get_time_period(),
             # Fresh source-qualified context on each websocket connection.
             "house_state": automation.house_state,

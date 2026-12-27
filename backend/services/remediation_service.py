@@ -16,12 +16,12 @@ narrow:
   records what it would do and notifies, but mutates nothing.
 * **Policy tiers.** ``auto``-tier actions execute when autonomous is on;
   ``propose``-tier actions always only propose, regardless of the flag.
-* **Rate-limited.** At most ``REMEDIATION_MAX_AUTO_PER_DAY`` executions per
+* **Rate-limited.** At most ``REMEDIATION_MAX_AUTO_PER_DAY`` attempts per
   rolling 24h, plus a per-action cooldown — derived from the audit table so
   the ceiling survives restarts (mirrors the celebration cooldown + rule
   refractory patterns).
-* **Audited + notified always.** Every decision writes a ``remediation_log``
-  row and fires a notification before returning.
+* **Audited.** Each attempt reserves a ``remediation_log``
+  row before dispatch. The response flags unconfirmed audit writes.
 
 Verify-or-escalate (re-running the failing sweep check after a fix) is the
 remediator agent's job — this service records the immediate handler result and
@@ -30,11 +30,14 @@ leaves the loop to confirm recovery.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import async_session
 from backend.models import RemediationLog
@@ -55,9 +58,14 @@ ACTION_POLICY: dict[str, str] = {
 
 # Results recorded in the audit row.
 _EXECUTED = "executed"
+_PENDING = "pending"
 _PROPOSED = "proposed"
 _SKIPPED = "skipped"
 _ERROR = "error"
+# An errored or interrupted handler might already have acted.
+_ATTEMPTS = (_PENDING, _EXECUTED, _ERROR)
+_Reservation = tuple[int, str]
+_ledger_lock = asyncio.Lock()
 
 
 class RemediationService:
@@ -85,8 +93,15 @@ class RemediationService:
     async def status(self) -> dict[str, Any]:
         """Subsystem status for the route + remediator agent: flags, policy,
         rolling auto-count, and the recent audit tail."""
-        recent = await self._recent_log(limit=15)
-        auto_today = await self._auto_count_last_24h()
+        # A reader sharing the SQLite connection can roll back another session's flush.
+        async with _ledger_lock:
+            recent = await self._recent_log(limit=15)
+            try:
+                async with async_session() as session:
+                    attempted, executed = await self._counts(session, datetime.now(timezone.utc))
+            except Exception:
+                logger.exception("remediation: auto-count query failed")
+                attempted = executed = None
         return {
             "enabled": self.enabled,
             "autonomous": self.autonomous,
@@ -96,7 +111,8 @@ class RemediationService:
             "policy": dict(ACTION_POLICY),
             "max_auto_per_day": self.max_auto_per_day,
             "action_cooldown_seconds": self.action_cooldown_seconds,
-            "auto_executed_last_24h": auto_today,
+            "auto_executed_last_24h": executed,
+            "auto_attempted_last_24h": attempted,
             "recent": recent,
         }
 
@@ -142,26 +158,21 @@ class RemediationService:
             )
 
         # Autonomous + auto-tier: enforce ceilings before touching state.
-        gate = await self._rate_gate(action)
+        reservation, gate = await self._reserve(action, source, diagnosis_ref, params)
         if gate is not None:
             return await self._record(
-                action, source, tier="auto", result=_SKIPPED,
+                action, source, tier="auto", result=_SKIPPED, reservation=reservation,
                 diagnosis_ref=diagnosis_ref, params=params, detail=gate,
             )
 
-        # Execute the bounded handler.
         try:
             ok, detail = await self._dispatch(action, source=source, params=params)
         except Exception as exc:
             logger.exception("Remediation handler '%s' raised", action)
-            return await self._record(
-                action, source, tier="auto", result=_ERROR,
-                diagnosis_ref=diagnosis_ref, params=params,
-                detail=f"handler raised: {type(exc).__name__}: {exc}"[:480],
-            )
+            ok, detail = False, f"handler raised: {type(exc).__name__}: {exc}"
 
         return await self._record(
-            action, source, tier="auto",
+            action, source, tier="auto", reservation=reservation,
             result=_EXECUTED if ok else _ERROR,
             diagnosis_ref=diagnosis_ref, params=params,
             detail=(detail or ("executed" if ok else "handler reported failure"))[:480],
@@ -225,62 +236,62 @@ class RemediationService:
     # Internals
     # ------------------------------------------------------------------
 
-    async def _rate_gate(self, action: str) -> Optional[str]:
-        """Return a skip-reason string if the action is rate-limited, else None."""
-        auto_today = await self._auto_count_last_24h()
-        if auto_today >= self.max_auto_per_day:
-            return (
-                f"daily auto-remediation ceiling reached "
-                f"({auto_today}/{self.max_auto_per_day} in 24h)"
+    @staticmethod
+    async def _counts(session: AsyncSession, now: datetime) -> tuple[int, int]:
+        result = await session.execute(
+            select(func.count(), func.count().filter(RemediationLog.result == _EXECUTED))
+            .where(
+                RemediationLog.tier == "auto",
+                RemediationLog.result.in_(_ATTEMPTS),
+                RemediationLog.timestamp >= now - timedelta(hours=24),
             )
-        last = await self._last_executed_at(action)
-        if last is not None:
-            age = (datetime.now(timezone.utc) - last).total_seconds()
-            if age < self.action_cooldown_seconds:
-                return (
-                    f"'{action}' fired {age:.0f}s ago "
-                    f"(<{self.action_cooldown_seconds}s cooldown)"
-                )
-        return None
+        )
+        attempted, executed = result.one()
+        return attempted, executed
 
-    async def _auto_count_last_24h(self) -> int:
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    async def _reserve(
+        self, action: str, source: Optional[str], diagnosis_ref: Optional[str], params: dict,
+    ) -> tuple[Optional[_Reservation], Optional[str]]:
+        """Claim one slot before dispatch. Release the database lock before the handler."""
+        reservation = None
         try:
-            async with async_session() as session:
-                result = await session.execute(
-                    select(func.count())
-                    .select_from(RemediationLog)
-                    .where(
-                        RemediationLog.tier == "auto",
-                        RemediationLog.result == _EXECUTED,
-                        RemediationLog.timestamp >= cutoff,
-                    )
-                )
-                return int(result.scalar() or 0)
-        except Exception:
-            logger.exception("remediation: auto-count query failed")
-            # Fail safe: if we can't read the ledger, treat as at-ceiling so we
-            # don't execute blind.
-            return self.max_auto_per_day
-
-    async def _last_executed_at(self, action: str) -> Optional[datetime]:
-        try:
-            async with async_session() as session:
-                result = await session.execute(
+            # Serialize local writers, including those sharing an in-memory connection.
+            # BEGIN IMMEDIATE also excludes competing writers in other SQLite processes.
+            async with _ledger_lock, async_session() as session:
+                await session.execute(text("BEGIN IMMEDIATE"))
+                now = datetime.now(timezone.utc)
+                used, _ = await self._counts(session, now)
+                if used >= self.max_auto_per_day:
+                    return None, f"daily auto-remediation ceiling reached ({used}/{self.max_auto_per_day} in 24h)"
+                last = await session.scalar(
                     select(func.max(RemediationLog.timestamp)).where(
+                        RemediationLog.tier == "auto",
+                        RemediationLog.result.in_(_ATTEMPTS),
                         RemediationLog.action == action,
-                        RemediationLog.result == _EXECUTED,
                     )
                 )
-                ts = result.scalar()
-                if ts is not None and ts.tzinfo is None:
-                    ts = ts.replace(tzinfo=timezone.utc)
-                return ts
-        except Exception:
-            logger.exception("remediation: last-executed query failed")
-            return None
+                if last is not None:
+                    if last.tzinfo is None:
+                        last = last.replace(tzinfo=timezone.utc)
+                    if now - last < timedelta(seconds=self.action_cooldown_seconds):
+                        return None, f"'{action}' is within the {self.action_cooldown_seconds}s cooldown"
 
-    async def _recent_log(self, limit: int = 15) -> list[dict]:
+                token = uuid4().hex
+                row = RemediationLog(
+                    action=action, source=source, tier="auto", timestamp=now, result=_PENDING,
+                    diagnosis_ref=diagnosis_ref, params={"reservation": token, "params": params},
+                    detail="Completion unconfirmed",
+                )
+                session.add(row)
+                await session.flush()
+                reservation = row.id, token
+                await session.commit()
+                return reservation, None
+        except Exception:
+            logger.exception("remediation: unable to reserve %s", action)
+            return reservation, "Could not verify and reserve remediation limits"
+
+    async def _recent_log(self, limit: int = 15) -> Optional[list[dict]]:
         try:
             async with async_session() as session:
                 result = await session.execute(
@@ -305,7 +316,7 @@ class RemediationService:
                 ]
         except Exception:
             logger.exception("remediation: recent-log query failed")
-            return []
+            return None
 
     async def _record(
         self,
@@ -318,24 +329,38 @@ class RemediationService:
         params: Optional[dict],
         detail: str,
         notify: bool = True,
+        reservation: Optional[_Reservation] = None,
     ) -> dict[str, Any]:
         """Write the audit row + fire a notification. Returns the decision dict."""
-        row_id: Optional[int] = None
+        row_id = None
         try:
-            async with async_session() as session:
-                row = RemediationLog(
-                    action=action,
-                    source=source,
-                    tier=tier,
-                    result=result,
-                    diagnosis_ref=diagnosis_ref,
-                    params=params or None,
-                    detail=detail,
-                )
-                session.add(row)
+            async with _ledger_lock, async_session() as session:
+                row = None
+                if reservation is not None:
+                    # A commit can succeed with a lost reply. Reconcile that same
+                    # reservation without overwriting a subsequently reused ID.
+                    row = await session.get(RemediationLog, reservation[0])
+                    if row is not None and (
+                        row.result != _PENDING or row.action != action
+                        or (row.params or {}).get("reservation") != reservation[1]
+                    ):
+                        row = None
+                    if row is None and result != _SKIPPED:
+                        raise RuntimeError("Missing remediation reservation")
+                if row is None:
+                    row = RemediationLog(
+                        action=action, source=source, tier=tier, result=result,
+                        diagnosis_ref=diagnosis_ref, params=params or None, detail=detail,
+                    )
+                    session.add(row)
+                    await session.flush()
+                else:
+                    row.result = result
+                    row.params = params or None
+                    row.detail = detail
+                saved_id = row.id
                 await session.commit()
-                await session.refresh(row)
-                row_id = row.id
+                row_id = saved_id
         except Exception:
             logger.exception("remediation: audit write failed (action=%s)", action)
 
@@ -353,6 +378,7 @@ class RemediationService:
             "result": result,
             "detail": detail,
             "log_id": row_id,
+            "audit_confirmed": row_id is not None,
         }
 
     async def _notify(self, action: str, *, tier: str, result: str, detail: str) -> None:

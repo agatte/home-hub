@@ -41,7 +41,7 @@
   $: reportedOwner = canChange ? automationSourceLabel($automation) : 'Mode status not verified'
 
   $: if (armedMode && (!canChange || armedHouseState !== $automation.house_state)) cancelConfirmation()
-  $: activeId = canChange ? ($automation.override_user_owned
+  $: activeId = canChange && $automation.override_user_owned != null ? ($automation.override_user_owned
     ? ($automation.house_state === 'sleeping' ? 'sleeping' : $automation.mode)
     : 'auto') : null
   // A server acknowledgement is not an effective mode. Once the reported

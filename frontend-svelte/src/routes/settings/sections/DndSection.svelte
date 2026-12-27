@@ -19,7 +19,7 @@
   /** @type {string | null} */
   let saving = null
 
-  $: dndState = $automation?.dnd ?? { enabled: false, minutes_remaining: 0, expiry_utc: null }
+  $: dndState = $automation.dnd
 
   let tickNow = Date.now()
   /** @type {ReturnType<typeof setInterval> | null} */
@@ -32,8 +32,9 @@
     if (dndState.expiry_utc) {
       m = Math.max(0, Math.round((new Date(dndState.expiry_utc).getTime() - tickNow) / 60_000))
     } else {
-      m = dndState.minutes_remaining ?? 0
+      m = dndState.minutes_remaining
     }
+    if (m == null || !Number.isFinite(m)) return null
     return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`
   })()
 
@@ -63,16 +64,18 @@
     <div class="dnd-status">
       <span class="status-dot" class:on={dndState.enabled}></span>
       <div class="status-meta">
-        <span class="status-headline">{dndState.enabled ? `Active · ${remainingLabel} left` : 'Inactive'}</span>
-        <span class="status-sub">
-          {dndState.enabled
-            ? 'The apartment will hold its current mode and lighting.'
-            : 'The apartment is running autonomously.'}
-        </span>
+        {#if dndState.enabled == null}
+          <span class="status-headline">Status unavailable</span>
+        {:else if dndState.enabled}
+          <span class="status-headline">{remainingLabel ? `Active · ${remainingLabel} left` : 'Active'}</span>
+          <span class="status-sub">The apartment will hold its current mode and lighting.</span>
+        {:else}
+          <span class="status-headline">Inactive</span>
+        {/if}
       </div>
     </div>
 
-    {#if !dndState.enabled}
+    {#if dndState.enabled === false}
       <div class="duration-row" role="radiogroup" aria-label="DND duration">
         {#each DURATIONS as opt (opt.minutes)}
           <button
@@ -92,7 +95,7 @@
           {saving === 'enable' ? 'Locking…' : 'Enable Do Not Disturb'}
         </SettingButton>
       </div>
-    {:else}
+    {:else if dndState.enabled}
       <div class="action-row">
         <SettingButton variant="ghost" loading={saving === 'clear'} on:click={deactivate}>
           {saving === 'clear' ? 'Clearing…' : 'Clear Do Not Disturb'}

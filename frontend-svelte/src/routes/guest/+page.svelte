@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte'
   import { Play, ArrowRight, Pause, SkipForward } from 'lucide-svelte'
+  import { guestActionMessage } from '$lib/stores/guest.js'
   import GuestFilm from '$lib/components/GuestFilm.svelte'
 
   const seenKey = 'homehub.guest.welcome.v1'
@@ -115,12 +116,13 @@
       const result = await request((scene ? 'scene/' : 'sonos/') + action, { method: 'POST' })
       if (generation !== epoch) return
       if (scene) {
-        if (result?.status !== 'ok') throw new Error()
-        message = 'Lights set to ' + sceneNames.get(action)
+        if (result?.status !== 'ok' && result?.status !== 'partial') throw new Error()
+        message = guestActionMessage('Lights set to ' + sceneNames.get(action), result)
         cooling = true
         cooldown = setTimeout(() => cooling = false, (result.cooldown_seconds ?? 15) * 1000)
         try {
-          sessionStorage.setItem('guest-vibe-tuning-v1', JSON.stringify({ activeScene: action }))
+          if (result.hold_applied === false) sessionStorage.removeItem('guest-vibe-tuning-v1')
+          else sessionStorage.setItem('guest-vibe-tuning-v1', JSON.stringify({ activeScene: action }))
         } catch { /* Optional tuning view. */ }
       }
     } catch (error) {

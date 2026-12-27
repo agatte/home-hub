@@ -1,6 +1,7 @@
 """Synthetic policy checks for scripts/create-chatgpt-snapshot.ps1."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -70,6 +71,30 @@ def _write_fake_git(fakebin, tracked, untracked):
             encoding="utf-8",
         )
         git_exe.chmod(0o755)
+
+
+def test_manifest_header_accepts_windows_and_unix_line_endings():
+    script = SCRIPT.read_text(encoding="utf-8")
+    pattern = script.split("$manifestText -notmatch '", 1)[1].split("'", 1)[0]
+    header = "Home Hub - ChatGPT Snapshot Manifest"
+    for ending in ("\r\n", "\n"):
+        assert re.search(pattern, header + ending + "HEAD: deadbeefcafe")
+        assert not re.search(pattern, header + " altered" + ending)
+
+
+def test_export_validates_privately_and_never_cleans_a_shared_name():
+    script = SCRIPT.read_text(encoding="utf-8")
+    publishing = script.split("$zipPath = ", 1)[1]
+    assert '$tempRoot = Join-Path $SnapshotsDir (".pending-" + [guid]::NewGuid())' in publishing
+    assert "$pendingZip = Join-Path $tempRoot 'snapshot.partial'" in publishing
+    create = publishing.index("::CreateFromDirectory($stageRoot,$pendingZip,")
+    validate = publishing.index("Assert-SnapshotArchiveSafe -ArchivePath $pendingZip")
+    publish = publishing.index("[IO.File]::Move($pendingZip, $zipPath)")
+    assert create < validate < publish
+    # No cleanup, direct output write or overwrite retry may name the final ZIP.
+    uses = [line.strip() for line in publishing.splitlines()
+            if "$zipPath" in line and not line.strip().startswith(("#", "Write-Host "))]
+    assert uses == ["[IO.File]::Move($pendingZip, $zipPath)"]
 
 
 @unittest.skipIf(_powershell() is None, "PowerShell is unavailable")

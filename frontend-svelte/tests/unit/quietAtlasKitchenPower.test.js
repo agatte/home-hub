@@ -128,6 +128,28 @@ describe('Kitchen linked precision controls', () => {
       '4': { ...fixture('4', true), bri: 160 }, '5': fixture('5') })
   }
 
+  it.each(['both off', 'mixed', 'same tick', 'stable'])('checks linked power at drag release with %s', async state => {
+    bothOn()
+    render(RoomControls, { room: 'kitchen', id: 'linked-dim' })
+    const surface = screen.getByRole('button', { name: /Kitchen .*front reference/ })
+    surface.setPointerCapture = vi.fn()
+    surface.releasePointerCapture = vi.fn()
+    surface.getBoundingClientRect = () => new DOMRect(0, 0, 253, 40)
+    const touch = (type, clientX) => surface.dispatchEvent(Object.assign(
+      new Event(type, { bubbles: true, cancelable: true }),
+      { pointerId: 8, pointerType: 'touch', clientX },
+    ))
+    touch('pointerdown', 175)
+    touch('pointermove', 3)
+    expect(setLight).not.toHaveBeenCalled()
+    lights.set({ 3: fixture('3', state === 'stable'), 4: fixture('4', state === 'stable' || state === 'mixed') })
+    if (state !== 'same tick') await tick()
+    touch('pointerup', 3)
+    expect(vi.mocked(setLight).mock.calls).toEqual(state === 'stable' ? [
+      ['3', { bri: 4 }, { optimistic: false }], ['4', { bri: 4 }, { optimistic: false }],
+    ] : [])
+  })
+
   it('starts without writes and labels the primary reference even if brightness differs', async () => {
     bothOn()
     render(RoomControls, { room: 'kitchen', id: 'linked-kitchen' })
