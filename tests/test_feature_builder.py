@@ -99,6 +99,11 @@ class TestDSTBoundary:
         assert fb.get_time_period(before) == "day"
         assert fb.get_time_period(after) == "day"
 
+    def test_repeated_local_hour_keeps_real_elapsed_time(self):
+        first = datetime(2026, 11, 1, 1, 30, tzinfo=LOCAL, fold=0)
+        second = first.replace(fold=1)
+        assert fb._to_utc(second) - fb._to_utc(first) == timedelta(hours=1)
+
     def test_naive_utc_input_still_treated_as_utc(self):
         # SQLite returns naive datetimes; the helpers must coerce them
         # to UTC before converting, not assume they're already local.
@@ -156,6 +161,55 @@ class TestBuildTrainingData:
             assert "hour" in row
             assert "previous_mode" in row
             assert "manual_override_count_7d" in row
+
+    async def test_override_history_is_prior_only_and_includes_the_seven_day_boundary(self, ml_db):
+        now = datetime(2026, 11, 5, 12, tzinfo=timezone.utc)
+        first = now - timedelta(days=2)
+        week_ago = first - timedelta(days=7)
+        tick = timedelta(microseconds=1)
+        async with ml_db() as session:
+            session.add_all([
+                ActivityEvent(timestamp=week_ago - tick, mode="gaming", source="manual"),
+                ActivityEvent(timestamp=week_ago, mode="relax", source="manual"),
+                ActivityEvent(timestamp=first, mode="working", source="process"),
+                ActivityEvent(timestamp=first + tick, mode="gaming", source="api:dashboard"),
+                ActivityEvent(timestamp=first + 2 * tick, mode="cooking", source="manual"),
+                ActivityEvent(timestamp=first + 3 * tick, mode="idle", source="manual"),
+                ActivityEvent(timestamp=first + 4 * tick, mode="working", source="process"),
+            ])
+            await session.commit()
+
+        with patch.object(fb, "datetime") as clock:
+            clock.now.return_value = now
+            rows = await fb.build_training_data(days=2)
+
+        assert [(r["target"], r["manual_override_count_7d"]) for r in rows] == [
+            ("working", 1), ("gaming", 0), ("idle", 1), ("working", 2),
+        ]
+
+    @pytest.mark.parametrize("later_minutes", [9, 45])
+    @pytest.mark.parametrize("previous_duration", [0, None])
+    async def test_previous_dwell_uses_only_adjacent_past_timestamps(
+        self, ml_db, later_minutes, previous_duration,
+    ):
+        start = datetime.now(timezone.utc) - timedelta(hours=2)
+        middle = start + timedelta(milliseconds=500)
+        async with ml_db() as session:
+            session.add_all([
+                ActivityEvent(id=2, timestamp=start, mode="gaming", source="process",
+                              duration_seconds=previous_duration),
+                ActivityEvent(id=1, timestamp=start, mode="working", source="manual",
+                              duration_seconds=600),
+                ActivityEvent(id=3, timestamp=middle, mode="watching", source="process",
+                              duration_seconds=later_minutes * 60),
+                ActivityEvent(id=4, timestamp=middle + timedelta(minutes=later_minutes),
+                              mode="working", source="process"),
+            ])
+            await session.commit()
+
+        rows = await fb.build_training_data()
+        assert [r["target"] for r in rows] == ["working", "gaming", "watching", "working"]
+        assert [r["previous_mode_duration_min"] for r in rows] == [0, 0, 0.5 / 60, later_minutes]
 
     async def test_prior_transitions_follow_local_day_across_fall_back(self, ml_db, monkeypatch):
         class Clock(datetime):
@@ -252,6 +306,7 @@ class TestBuildRuntimeFeatures:
                 ActivityEvent(timestamp=midnight, mode="idle", source="process"),
                 ActivityEvent(timestamp=now - timedelta(hours=1), mode="working",
                               source="process", zone="desk"),
+                ActivityEvent(timestamp=now + tick, mode="gaming", source="manual", zone="bed"),
             ])
             await session.commit()
             statements = []
@@ -284,7 +339,7 @@ class TestBuildRuntimeFeatures:
         async with ml_db() as session:
             # First non-idle event of "today" — wake.
             session.add(ActivityEvent(
-                timestamp=today_start + timedelta(seconds=30),
+                timestamp=today_start + elapsed * 0.1,
                 mode="working", source="process", duration_seconds=600,
             ))
             # Two more transitions today, both safely after today_start.

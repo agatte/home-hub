@@ -209,8 +209,12 @@ class EventLogger:
                     prev_ts = datetime.fromisoformat(str(prev_ts))
                 if prev_ts.tzinfo is None:
                     prev_ts = prev_ts.replace(tzinfo=timezone.utc)
-                if occurred_at is not None and prev_ts >= captured_now:
-                    # An older delayed observation cannot close a newer row.
+                if prev_ts > captured_now or (occurred_at is not None and prev_ts == captured_now):
+                    # A delayed retry cannot close a newer row or become a second
+                    # open interval. Count lost normal events like other drops.
+                    if occurred_at is None:
+                        self._drop_count["mode"] += 1
+                        self._maybe_warn("mode")
                     return
                 elapsed = int((captured_now - prev_ts).total_seconds())
                 await session.execute(
@@ -273,6 +277,7 @@ class EventLogger:
                     SELECT json_extract(factors, '$.top_class')
                     FROM ml_decisions
                     WHERE decision_source = 'audio_ml'
+                      AND quarantined = 0
                       AND timestamp >= datetime('now', '-60 seconds')
                     ORDER BY timestamp DESC
                     LIMIT 1

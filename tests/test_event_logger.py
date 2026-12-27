@@ -401,6 +401,38 @@ async def test_log_mode_change_enriches_with_recent_audio_class(ml_db):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("trusted_class", [None, "music"])
+async def test_training_and_live_audio_ignore_quarantined_labels(ml_db, trusted_class):
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import select
+
+    from backend.models import ActivityEvent, MLDecision
+    from backend.services.ml.feature_builder import latest_audio_class
+
+    now = datetime.now(timezone.utc)
+    async with ml_db() as session:
+        if trusted_class:
+            session.add(MLDecision(
+                timestamp=now - timedelta(seconds=10), decision_source="audio_ml",
+                predicted_mode="relax", applied=False, confidence=0.8,
+                factors={"top_class": trusted_class},
+            ))
+        session.add(MLDecision(
+            timestamp=now, decision_source="audio_ml", quarantined=True,
+            predicted_mode="gaming", applied=False, confidence=0.9,
+            factors={"top_class": "game_audio"},
+        ))
+        await session.commit()
+
+    assert await latest_audio_class() == trusted_class
+    await EventLogger().log_mode_change(mode="working", previous_mode="idle", source="process")
+    async with ml_db() as session:
+        row = (await session.execute(select(ActivityEvent))).scalar_one()
+    assert row.audio_class == trusted_class
+
+
+@pytest.mark.asyncio
 async def test_log_mode_change_audio_lookup_ignores_stale_rows(ml_db):
     """audio_ml rows older than 60s must not leak into the new event's audio_class."""
     from datetime import datetime, timedelta, timezone
