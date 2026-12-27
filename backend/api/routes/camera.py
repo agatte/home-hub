@@ -589,10 +589,11 @@ async def post_desktop_lux_calibration(
     """Persist a bedroom-lux calibration result + apply it to the live channel.
 
     Saves ``desktop_lux_calibration_config`` (the agent reloads ``exposure``
-    to pin every future sample), sets the live channel's baseline so the
-    multiplier is centered immediately, and clears the calibrate-request flag.
+    to pin every future sample) and clears the calibrate-request flag. Only
+    readings from the new exposure can contribute to the live multiplier.
     """
-    from backend.api.routes.routines import save_setting
+    from backend.database import async_session
+    from backend.models import AppSetting
 
     config = {
         "exposure": payload.exposure,
@@ -600,12 +601,14 @@ async def post_desktop_lux_calibration(
         "target_lux": payload.target_lux,
         "calibrated_at": datetime.now(timezone.utc).isoformat(),
     }
-    await save_setting("desktop_lux_calibration_config", config)
-    # Clear the request flag (Part B sets it; harmless no-op until then).
-    await save_setting("desktop_lux_calibrate_requested", {"requested": False})
+    async with async_session.begin() as session:
+        await session.merge(AppSetting(key="desktop_lux_calibration_config", value=config))
+        await session.merge(AppSetting(
+            key="desktop_lux_calibrate_requested", value={"requested": False},
+        ))
     channel = getattr(request.app.state, "bedroom_lux", None)
     if channel is not None:
-        channel.set_baseline(float(payload.baseline_lux))
+        channel.set_baseline(float(payload.baseline_lux), reset_readings=True)
     logger.info(
         "bedroom lux calibrated: exposure=%.2f baseline_lux=%.1f",
         payload.exposure, payload.baseline_lux,
