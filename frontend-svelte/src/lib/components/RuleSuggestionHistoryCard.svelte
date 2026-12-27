@@ -187,12 +187,7 @@
     color: var(--text-muted);
     border-color: var(--border, rgba(255, 255, 255, 0.1));
   }
-  .hist-status-expired {
-    color: var(--text-muted);
-    border-color: var(--border, rgba(255, 255, 255, 0.08));
-    opacity: 0.75;
-  }
-  .hist-status-superseded {
+  .hist-status-expired, .hist-status-superseded {
     color: var(--text-muted);
     border-color: var(--border, rgba(255, 255, 255, 0.08));
     opacity: 0.75;

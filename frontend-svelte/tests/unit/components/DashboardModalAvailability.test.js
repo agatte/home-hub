@@ -19,15 +19,20 @@ describe('dashboard modal availability', () => {
     vi.mocked(apiGet).mockRejectedValue(new Error('plant status unavailable'))
     const { component } = render(PlantWidget, { cardClickable: true })
 
+    expect(await screen.findByText('Plant app unavailable')).toBeVisible()
+    expect(apiGet).toHaveBeenCalledWith('/api/plants/status')
     await component.openModal()
 
     expect(screen.getByTitle('Plant Care App')).toBeInTheDocument()
   })
 
-  it('does not expose the retired Pi-hole admin proxy', () => {
+  it('does not expose the retired Pi-hole admin proxy', async () => {
+    vi.mocked(apiGet).mockResolvedValue({ status: 'ok', pihole: { total_queries: 42 } })
     const { container } = render(PiholeCard)
 
     expect(screen.getByText('Loading...')).toBeInTheDocument()
+    expect(await screen.findByText('42')).toBeVisible()
+    expect(apiGet).toHaveBeenCalledWith('/api/pihole/stats')
     expect(screen.queryByText('Open Admin')).not.toBeInTheDocument()
     expect(container.querySelector('iframe')).toBeNull()
   })

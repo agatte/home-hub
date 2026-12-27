@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 
 import {
@@ -23,11 +23,16 @@ describe('showModeSuggestion', () => {
   })
 
   it('does not auto-dismiss — expiry is server-driven', () => {
-    // The 20s client-side auto-hide was removed; the server expires the
-    // suggestion via `mode_suggestion_dismissed` (60min automation-tick
-    // auto-expire). The store value persists until explicitly cleared.
-    showModeSuggestion(sample)
-    expect(get(modeSuggestion)).toEqual(sample)
+    vi.useFakeTimers()
+    try {
+      showModeSuggestion(sample)
+      vi.advanceTimersByTime(60 * 60 * 1000)
+      expect(get(modeSuggestion)).toEqual(sample)
+      dismissModeSuggestion()
+      expect(get(modeSuggestion)).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('a second call replaces the value', () => {

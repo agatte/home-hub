@@ -309,14 +309,6 @@ export async function activateScene(sceneId) {
   await apiPost(`/api/scenes/${encodeURIComponent(sceneId)}/activate`)
 }
 
-/**
- * @param {string} text
- * @param {number} [volume]
- */
-export async function speakText(text, volume) {
-  await apiPost('/api/sonos/tts', { text, volume })
-}
-
 /** @param {string} mode */
 export async function setManualMode(mode) {
   if (modeRequestPending) return 'busy'

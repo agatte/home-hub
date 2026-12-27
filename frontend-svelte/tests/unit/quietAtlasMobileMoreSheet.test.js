@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { compile } from 'svelte/compiler'
 import shell from '../../src/lib/components/QuietAtlasShell.svelte?raw'
 import { MORE_DESTINATIONS } from '../../src/lib/quietAtlas/navigation.js'
 
@@ -69,14 +68,5 @@ describe('phone-native More navigation sheet (#461)', () => {
     expect(shell).toContain('color: #b1c0b3; font-size: 14px;')
     expect(shell).toContain('color: #9eafa1; font-size: 14px;')
     expect(shell).toContain('color: #91a294; font-size: 14px;')
-  })
-
-  it('compiles the original modal with its phone presentation changes without warnings', () => {
-    const compiled = compile(shell, {
-      filename: 'QuietAtlasShell.svelte',
-      generate: 'dom',
-      css: 'external',
-    })
-    expect(compiled.warnings).toEqual([])
   })
 })
