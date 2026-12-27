@@ -183,11 +183,10 @@ class ConfidenceFusion:
         confidence: float,
         factors: Optional[list[dict[str, Any]]] = None,
         timestamp: Optional[datetime] = None,
-    ) -> None:
-        """Store the latest reading from a signal source.
+    ) -> bool:
+        """Return whether the reading was stored, independently of its vote.
 
-        Fire-and-forget — never raises.  Invalid inputs are logged and
-        silently dropped.
+        Invalid inputs are logged and dropped.
 
         Args:
             source: One of SIGNAL_SOURCES.
@@ -202,10 +201,10 @@ class ConfidenceFusion:
         try:
             if source not in SIGNAL_SOURCES:
                 logger.warning("Unknown signal source: %s", source)
-                return
+                return False
             if mode not in VALID_MODES:
                 logger.warning("Invalid mode from %s: %s", source, mode)
-                return
+                return False
             confidence = max(0.0, min(1.0, float(confidence)))
 
             if timestamp is not None and timestamp.tzinfo is None:
@@ -218,8 +217,18 @@ class ConfidenceFusion:
                 timestamp=timestamp or datetime.now(timezone.utc),
                 factors=_clean_factors(factors),
             )
+            return True
         except Exception:
             logger.exception("Error recording signal from %s", source)
+            return False
+
+    def signal_eligible(self, source: str) -> bool:
+        """A snapshot only. Fusion checks freshness and trust again at voting time."""
+        signal = self._signals.get(source)
+        return bool(
+            signal and not self._is_untrusted(source)
+            and (datetime.now(timezone.utc) - signal.timestamp).total_seconds() <= STALE_SIGNAL_SECONDS
+        )
 
     def clear_signal(self, source: str) -> None:
         """Remove one lane's current vote without changing other lane ages.
