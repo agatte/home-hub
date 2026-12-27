@@ -59,6 +59,18 @@ class MusicFeedbackService:
         if not provider or not provider_id:
             raise ValueError("provider and provider_id are required")
 
+        feedback_fields = {
+            "action": action,
+            "target_kind": target_kind,
+            "artist_name": artist_name,
+            "target_track_name": target_track_name,
+            "provider": provider,
+            "provider_id": provider_id,
+            "mode": mode,
+            "policy": policy,
+            "intent": intent,
+            "source": source,
+        }
         async with self._session_factory() as session:
             result = await session.execute(
                 select(MusicFeedbackEvent).where(
@@ -67,35 +79,11 @@ class MusicFeedbackService:
             )
             existing = result.scalar_one_or_none()
             if existing is not None:
-                if not self._same_event(
-                    existing,
-                    action=action,
-                    target_kind=target_kind,
-                    artist_name=artist_name,
-                    target_track_name=target_track_name,
-                    provider=provider,
-                    provider_id=provider_id,
-                    mode=mode,
-                    policy=policy,
-                    intent=intent,
-                    source=source,
-                ):
+                if not self._same_event(existing, **feedback_fields):
                     raise ValueError("client_event_id already used for different feedback")
                 return self._to_dict(existing), True
 
-            row = MusicFeedbackEvent(
-                client_event_id=client_event_id,
-                action=action,
-                target_kind=target_kind,
-                artist_name=artist_name,
-                target_track_name=target_track_name,
-                provider=provider,
-                provider_id=provider_id,
-                mode=mode,
-                policy=policy,
-                intent=intent,
-                source=source,
-            )
+            row = MusicFeedbackEvent(client_event_id=client_event_id, **feedback_fields)
             session.add(row)
             try:
                 await session.commit()
@@ -109,19 +97,7 @@ class MusicFeedbackService:
                 existing = result.scalar_one_or_none()
                 if existing is None:
                     raise
-                if not self._same_event(
-                    existing,
-                    action=action,
-                    target_kind=target_kind,
-                    artist_name=artist_name,
-                    target_track_name=target_track_name,
-                    provider=provider,
-                    provider_id=provider_id,
-                    mode=mode,
-                    policy=policy,
-                    intent=intent,
-                    source=source,
-                ):
+                if not self._same_event(existing, **feedback_fields):
                     raise ValueError("client_event_id already used for different feedback")
                 return self._to_dict(existing), True
             await session.refresh(row)

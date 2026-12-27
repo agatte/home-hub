@@ -222,8 +222,11 @@ def _fact_evidence_fingerprint(records: list[dict[str, Any]]) -> str:
             "decision": canonicalize(record["decision"]),
             "payload": canonicalize(record["payload"]),
         }
-        if record["decision"] == {"input_kind": "initial_checkpoint"}:
-            fact["initial_state"] = canonicalize(record["relevant_state_delta"])
+        decision = record["decision"]
+        if isinstance(decision, dict) and decision.get("input_kind") == "initial_checkpoint":
+            # An initial checkpoint records the same state before and after.
+            fact["initial_state_digest"] = record["state_before_digest"]
+            fact["initial_state_delta"] = canonicalize(record["relevant_state_delta"])
         facts.append(fact)
     return _canonical_json(facts)
 

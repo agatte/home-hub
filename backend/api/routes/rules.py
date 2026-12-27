@@ -148,32 +148,39 @@ async def delete_rule(rule_id: int, request: Request) -> dict:
     return {"status": "ok"}
 
 
-@router.post("/suggestion/accept", dependencies=[Depends(require_api_key)])
-async def accept_suggestion(request: Request) -> dict:
-    """Accept the latest pending mode suggestion and apply it.
-
-    Returns 410 Gone when the pending row was auto-expired or
-    superseded between WS broadcast and the click — UI handles
-    silently (optimistic dismiss).
-    """
+async def _accept_mode_suggestion(request: Request, sid: int | None = None) -> dict:
     service = _get_service(request)
     remote = getattr(request.client, "host", None) or "unknown"
-    suggestion = await service.accept_suggestion(remote=remote)
+    if sid is None:
+        suggestion = await service.accept_suggestion(remote=remote)
+    else:
+        suggestion = await service.accept_suggestion_by_id(sid, remote=remote)
     if not suggestion:
-        raise HTTPException(
-            status_code=410, detail="suggestion no longer pending",
-        )
+        raise HTTPException(status_code=410, detail="suggestion no longer pending")
 
-    automation = request.app.state.automation
-    # IMPORTANT: do NOT append suggestion_id to the source string. The exact
-    # value `rule_suggestion_accept:<remote>` is what bypasses the
-    # USER_CLEAR_AUTO_PUSH_COOLDOWN gate (automation_engine.py:97) and what
-    # analytics LIKE-match against. The suggestion_id lives on the
-    # rule_suggestions row's resolved_source column.
-    await automation.set_manual_override(
-        suggestion["predicted_mode"], source=f"rule_suggestion_accept:{remote}",
-    )
-    return {"status": "ok", "applied_mode": suggestion["predicted_mode"]}
+    # Feedback is already committed. Never reopen the row or try the override
+    # again if admission was refused, superseded or interrupted.
+    mode = suggestion["predicted_mode"]
+    try:
+        # Keep the caller label stable for the user-clear cooldown and analytics.
+        admitted = await request.app.state.automation.set_manual_override(
+            mode, source=f"rule_suggestion_accept:{remote}",
+        )
+    except Exception:
+        logger.exception("Mode change unconfirmed for accepted suggestion %s", suggestion["id"])
+        admitted = None
+    finally:
+        await service.broadcast_mode_dismissed(suggestion["id"])
+
+    if admitted is not True:
+        return {"status": "partial_failure", "feedback": "accepted", "applied_mode": None}
+    return {"status": "ok", "applied_mode": mode}
+
+
+@router.post("/suggestion/accept", dependencies=[Depends(require_api_key)])
+async def accept_suggestion(request: Request) -> dict:
+    """Accept the latest pending suggestion. Return 410 if none is available."""
+    return await _accept_mode_suggestion(request)
 
 
 @router.post("/suggestion/dismiss", dependencies=[Depends(require_api_key)])
@@ -190,19 +197,7 @@ async def dismiss_suggestion(request: Request) -> dict:
 @router.post("/suggestion/accept/{sid}", dependencies=[Depends(require_api_key)])
 async def accept_suggestion_by_id(sid: int, request: Request) -> dict:
     """Accept a specific pending mode suggestion and apply it."""
-    service = _get_service(request)
-    remote = getattr(request.client, "host", None) or "unknown"
-    suggestion = await service.accept_suggestion_by_id(sid, remote=remote)
-    if not suggestion:
-        raise HTTPException(
-            status_code=410, detail="suggestion no longer pending",
-        )
-
-    automation = request.app.state.automation
-    await automation.set_manual_override(
-        suggestion["predicted_mode"], source=f"rule_suggestion_accept:{remote}",
-    )
-    return {"status": "ok", "applied_mode": suggestion["predicted_mode"]}
+    return await _accept_mode_suggestion(request, sid)
 
 
 @router.post("/suggestion/dismiss/{sid}", dependencies=[Depends(require_api_key)])

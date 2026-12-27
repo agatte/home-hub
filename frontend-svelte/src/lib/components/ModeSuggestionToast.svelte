@@ -1,43 +1,43 @@
 <script>
-  import { page } from '$app/stores'
+  import { validModeSuggestion } from '$lib/quietAtlas/suggestionValidation.js'
   import { modeSuggestion, dismissModeSuggestion } from '$lib/stores/modeSuggestion.js'
   import { addError } from '$lib/stores/errors.js'
   import { modeColor, modeLabel } from '$lib/theme.js'
 
-  // The Home page (/) renders <ModeSuggestionCard /> as a full banner.
-  // Toast self-suppresses there to avoid duplication. Other routes
-  // (/music, /settings, /journal, /analytics, /gameday) still get the
-  // toast for cross-page coverage.
-  $: onHome = $page?.url?.pathname === '/'
+  // The root layout mounts this only outside the Quiet Atlas shell.
+  /** @type {Set<number>} */
+  const attempted = new Set()
+  $: shown = $modeSuggestion && validModeSuggestion($modeSuggestion) &&
+    !attempted.has($modeSuggestion.suggestion_id) ? $modeSuggestion : null
 
-  // Direct fetch so we can swallow 410 Gone silently (the "auto-expired
-  // before the click" race) — using apiPost would surface an error toast.
-  /** @param {string} path */
-  async function postSilently(path) {
+  /** @param {'accept'|'dismiss'} action */
+  async function respond(action) {
+    // A store update may arrive between rendering the button and handling its click.
+    const intended = shown
+    if (!intended || intended !== $modeSuggestion || attempted.has(intended.suggestion_id)) return
+    const id = intended.suggestion_id
+    attempted.add(id)
+    dismissModeSuggestion()
     try {
-      const res = await fetch(path, { method: 'POST' })
-      if (res.status === 410) return
-      if (!res.ok) addError(`POST ${path}: ${res.status}`)
-    } catch (e) {
-      addError(`POST ${path}: network error`)
+      // An expired or superseded suggestion is already settled.
+      const response = await fetch('/api/rules/suggestion/' + action + '/' + id, { method: 'POST' })
+      if (response.status === 410) return
+      const receipt = response.ok ? await response.json() : null
+      if (receipt?.status === 'ok' && (action === 'dismiss' || receipt.applied_mode === intended.predicted_mode)) return
+      if (action === 'accept' && receipt?.feedback === 'accepted') {
+        addError('Suggestion accepted. Mode change unconfirmed.')
+        return
+      }
+    } catch {
+      // A missing receipt does not mean the command failed.
     }
-  }
-
-  async function accept() {
-    if (!$modeSuggestion) return
-    dismissModeSuggestion()
-    await postSilently('/api/rules/suggestion/accept')
-  }
-
-  async function dismiss() {
-    dismissModeSuggestion()
-    await postSilently('/api/rules/suggestion/dismiss')
+    addError('Suggestion response unconfirmed. Check HomeHub before another action.')
   }
 </script>
 
-{#if $modeSuggestion && !onHome}
-  {@const color = modeColor($modeSuggestion.predicted_mode)}
-  {@const label = modeLabel($modeSuggestion.predicted_mode)}
+{#if shown}
+  {@const color = modeColor(shown.predicted_mode)}
+  {@const label = modeLabel(shown.predicted_mode)}
   <div class="music-toast music-toast-suggestion" style="--accent: {color}">
     <div class="music-toast-content">
       <span class="music-toast-icon">
@@ -47,22 +47,24 @@
         </svg>
       </span>
       <span class="music-toast-text">
-        Switch to <strong>{label}</strong>? <span style="opacity: 0.7">{$modeSuggestion.confidence}% confidence</span>
+        Switch to <strong>{label}</strong>? <span style="opacity: 0.7">{shown.confidence}% confidence</span>
       </span>
     </div>
-    <div class="music-toast-actions">
-      <button class="music-toast-btn music-toast-accept" on:click={accept}>
-        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="4,10 8,14 16,6" />
-        </svg>
-        Switch
-      </button>
-      <button class="music-toast-btn music-toast-dismiss" on:click={dismiss}>
-        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <line x1="5" y1="5" x2="15" y2="15" />
-          <line x1="15" y1="5" x2="5" y2="15" />
-        </svg>
-      </button>
-    </div>
+    {#key shown.suggestion_id}
+      <div class="music-toast-actions">
+        <button class="music-toast-btn music-toast-accept" on:click={() => respond('accept')}>
+          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="4,10 8,14 16,6" />
+          </svg>
+          Switch
+        </button>
+        <button class="music-toast-btn music-toast-dismiss" aria-label="Dismiss" on:click={() => respond('dismiss')}>
+          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="5" y1="5" x2="15" y2="15" />
+            <line x1="15" y1="5" x2="5" y2="15" />
+          </svg>
+        </button>
+      </div>
+    {/key}
   </div>
 {/if}

@@ -389,7 +389,7 @@ class TestAutomationEngine:
         assert engine.manual_override is False
         assert engine.current_mode == "gaming"
         engine._event_logger.log_mode_change.assert_awaited_once_with(
-            mode="gaming", previous_mode="idle", source="process",
+            mode="gaming", previous_mode="relax", source="process",
         )
 
     async def test_clear_override(self, engine):

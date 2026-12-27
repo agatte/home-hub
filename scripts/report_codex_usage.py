@@ -1,6 +1,6 @@
 """Read-only, aggregate Codex task usage from the HomeHub Sandbox registry.
 
-Only reads task.json, state.json, and turn.completed usage in attempt event logs.
+Reads task.json, state.json, turn boundaries, usage and an optional saved report.
 Never reads prompt files, model responses, commands, credentials or a Codex config.
 Token counts are CLI telemetry, NOT account billing or rate-limit balances.
 """
@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -41,18 +42,28 @@ def _metadata(path: Path) -> dict:
     return result
 
 
-def _usage_logs(task_folder: Path) -> tuple[dict[str, int], int]:
+def _usage_logs(task_folder: Path, attempts: object = None) -> tuple[dict[str, int], int, bool]:
     totals = dict.fromkeys(TOKEN_FIELDS, 0)
     turns = 0
+    partial = False
+    seen = set()
     for attempt in task_folder.glob("attempt-*"):
-        if attempt.is_symlink() or not attempt.is_dir():
+        if attempt.is_symlink():
+            partial = True
             continue
+        if not attempt.is_dir():
+            continue
+        seen.add(attempt.name)
         events = attempt / "events.jsonl"
         if events.is_symlink() or not events.is_file():
+            partial = True
             continue
+        pending = False
+        before = turns
         with events.open(encoding="utf-8-sig", errors="replace") as handle:
             while line := handle.readline(MAX_EVENT_LINE + 1):
                 if len(line) > MAX_EVENT_LINE:
+                    partial = True
                     # Drain the rest of this record without buffering it or
                     # treating a JSON-looking suffix as another event.
                     while line and not line.endswith("\n"):
@@ -60,26 +71,69 @@ def _usage_logs(task_folder: Path) -> tuple[dict[str, int], int]:
                     continue
                 # Skip unrelated payloads. JSON can also spell the type with
                 # Unicode escapes, so keep those on the normal decoding path.
-                if "turn.completed" not in line and "\\u" not in line:
+                if (
+                    "turn.started" not in line and "turn.completed" not in line
+                    and "\\u" not in line and line.endswith("\n")
+                ):
                     continue
                 try:
                     event = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
+                    partial = True
                     continue
-                if not isinstance(event, dict) or event.get("type") != "turn.completed":
+                if not isinstance(event, dict):
                     continue
+                if event.get("type") == "turn.started":
+                    partial |= pending
+                    pending = True
+                if event.get("type") != "turn.completed":
+                    continue
+                pending = False
                 usage = event.get("usage")
                 if not isinstance(usage, dict):
+                    partial = True
                     continue
                 fields = [usage.get(name) for name in TOKEN_FIELDS]
-                if any(type(value) is not int or value < 0 for value in fields):
-                    continue
-                if fields[1] > fields[0]:
+                if (
+                    any(type(value) is not int or value < 0 for value in fields)
+                    or fields[1] > fields[0]
+                ):
+                    partial = True
                     continue
                 turns += 1
                 for name, value in zip(TOKEN_FIELDS, fields):
                     totals[name] += value
-    return totals, turns
+        if pending or turns == before:
+            partial = True
+    # The launcher records the retry before creating its directory. Older
+    # state files may omit the count. Bound the check by the disk scan.
+    if attempts is not None and (type(attempts) is not int or attempts != len(seen)):
+        partial = True
+    if any(f"attempt-{n:03d}" not in seen for n in range(1, len(seen) + 1)):
+        partial = True
+    return totals, turns, partial
+
+
+def _aggregate_version(report: dict) -> str:
+    # Only published counters participate. Sliding endpoints and previous
+    # comparison results would change on an otherwise identical repeat.
+    counters = {key: report[key] for key in (
+        "tasks", "modes", "statuses", "tasks_without_usage", "tasks_with_partial_logs",
+        "skipped_invalid_task_records", "tasks_by_utc_day", "requested_model_overrides",
+        "requested_efforts", "turns_with_usage", "tokens",
+    )}
+    payload = json.dumps(counters, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _complete(report: dict) -> bool:
+    return (
+        report["turns_with_usage"] > 0
+        and report["tasks_without_usage"] == 0
+        and report["tasks_with_partial_logs"] == 0
+        and report["skipped_invalid_task_records"] == 0
+        and set(report["statuses"]) <= {"completed", "failed", "superseded"}
+    )
 
 
 def summarize(registry: Path, now: datetime, days: int = 7) -> dict:
@@ -98,6 +152,7 @@ def summarize(registry: Path, now: datetime, days: int = 7) -> dict:
     requested_efforts: Counter[str] = Counter()
     tasks = 0
     tasks_without_usage = 0
+    tasks_with_partial_logs = 0
     skipped_invalid = 0
     turns = 0
 
@@ -119,8 +174,8 @@ def summarize(registry: Path, now: datetime, days: int = 7) -> dict:
                 "interrupted-or-unverified", "queued-stale",
             ):
                 status = "unknown"
-            used, nturns = _usage_logs(folder)
-        except (OSError, ValueError, TypeError, UnicodeError):
+            used, nturns, partial = _usage_logs(folder, state.get("attempts"))
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError):
             skipped_invalid += 1
             continue
         tasks += 1
@@ -130,6 +185,8 @@ def summarize(registry: Path, now: datetime, days: int = 7) -> dict:
         turns += nturns
         if nturns == 0:
             tasks_without_usage += 1
+        elif partial:
+            tasks_with_partial_logs += 1
         model = task.get("model")
         if isinstance(model, str) and MODEL_NAME.fullmatch(model):
             explicit_models[model] += 1
@@ -151,12 +208,13 @@ def summarize(registry: Path, now: datetime, days: int = 7) -> dict:
 
     input_total = totals["input_tokens"]
     cached = totals["cached_input_tokens"]
-    return {
+    result = {
         "window_utc": {"from": since.isoformat(), "to": now.isoformat()},
         "tasks": tasks,
         "modes": dict(sorted(modes.items())),
         "statuses": dict(sorted(statuses.items())),
         "tasks_without_usage": tasks_without_usage,
+        "tasks_with_partial_logs": tasks_with_partial_logs,
         "skipped_invalid_task_records": skipped_invalid,
         "tasks_by_utc_day": dict(sorted(dates.items())),
         "requested_model_overrides": dict(sorted(explicit_models.items())),
@@ -172,17 +230,51 @@ def summarize(registry: Path, now: datetime, days: int = 7) -> dict:
             "Cached input is included in input_tokens; do not add them together."
         ),
     }
+    result["aggregate_version"] = _aggregate_version(result)
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
     parser.add_argument("--days", type=int, default=7)
+    parser.add_argument(
+        "--compare-with", type=Path, metavar="REPORT",
+        help=(
+            "Compare to a saved UTF-8 report from this registry with the same --days. "
+            "aggregate_changed covers observed counters even when coverage is incomplete. "
+            "Compares aggregate values only. Cannot verify registry identity or atomic snapshots."
+        ),
+    )
     args = parser.parse_args(argv)
+    now = datetime.now(timezone.utc)
+    if args.compare_with is not None:
+        try:
+            previous = _metadata(args.compare_with)
+            window = previous["window_utc"]
+            start, end = _timestamp(window["from"]), _timestamp(window["to"])
+            if end > now or end - start != timedelta(days=args.days):
+                raise ValueError
+            if previous["aggregate_version"] != _aggregate_version(previous):
+                raise ValueError
+            complete = _complete(previous)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+            parser.error("expected a valid earlier usage report with matching --days")
     try:
-        result = summarize(args.registry, datetime.now(timezone.utc), args.days)
+        result = summarize(args.registry, now, args.days)
     except ValueError as error:
         parser.error(str(error))
+    except OSError:
+        parser.error("unable to read registry")
+    if args.compare_with is not None:
+        # Even an incomplete week can show a late turn. Keep that observation
+        # separate from whether a comparison of complete totals is possible.
+        changed = previous["aggregate_version"] != result["aggregate_version"]
+        result["aggregate_changed"] = changed
+        if complete and _complete(result):
+            result["comparison"] = "changed" if changed else "unchanged"
+        else:
+            result["comparison"] = "inconclusive"
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 

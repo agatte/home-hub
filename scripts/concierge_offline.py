@@ -361,7 +361,10 @@ def _statement(kind: ClaimKind, text: str, *rows: Evidence) -> Statement:
 
 
 def _clock_label(at: datetime) -> str:
-    return at.astimezone(SITE).isoformat(timespec="minutes")
+    local = at.astimezone(SITE)
+    if local.microsecond:
+        return local.isoformat(timespec="microseconds")
+    return local.isoformat(timespec="seconds" if local.second else "minutes")
 
 
 def _state_statements(result: ReadResult) -> list[Statement]:

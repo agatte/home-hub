@@ -758,3 +758,34 @@ def test_failed_tts_start_does_not_rollback_different_external_source() -> None:
     assert result["source_transport_reason"] == "source_changed"
     snapshot._restore_coordinator.assert_not_called()
     service._device.play.assert_not_called()
+
+
+@pytest.mark.parametrize("reply", [None, {}, {"CurrentMute": None}, {"CurrentMute": ""}, {"CurrentMute": "bad"}])
+@pytest.mark.parametrize("phase", ["before_setup", "before_play", "verification"])
+def test_queue_start_requires_explicit_unmuted_proof(reply, phase):
+    from tests.test_sonos_apple_music_sharelink import FakeDevice
+
+    sonos = SonosService()
+    device = FakeDevice()
+    device.play_mode = "NORMAL"
+    device.queue_size = 1
+    sonos._device = device
+    snapshot = sonos._queue_item_snapshot_sync(0)
+    good_reads = {"before_setup": 0, "before_play": 1, "verification": 2}[phase]
+    replies = [{"CurrentMute": "0"}] * 3
+    replies[good_reads] = reply
+    mute = MagicMock(side_effect=replies)
+    device.renderingControl.GetMute = mute
+
+    played = sonos._play_queue_item_if_unchanged_sync(
+        0, 1, snapshot, queue_uid=device.uid, max_volume=20, expected_source=("", "", "", ""),
+    )
+    if phase == "verification":
+        assert played is True
+        assert sonos._playback_start_sample_sync(0, 1, snapshot, device.uid, 20, 1.0) is None
+    else:
+        assert played is False
+        assert not device.calls
+        expected = [] if phase == "before_setup" else ["SetAVTransportURI", "Seek"]
+        assert [name for name, _, _ in device.upnp_calls] == expected
+    assert mute.call_count == good_reads + 1

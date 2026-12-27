@@ -334,12 +334,9 @@ class AmbientSoundService:
                     self._source,
                 )
 
-        # First-boot defaults — only when truly empty so we don't clobber
-        # user-edited config on subsequent restarts. Relax → fireplace is the
-        # one mode default we ship; weather-reactive ambient covers
-        # working/gaming/cooking organically without forcing a sound when
-        # weather is clear.
-        if not self._mode_sounds:
+        # Only seed a missing mapping. An empty mapping is the persisted
+        # result of clearing the last mode, even during other migrations.
+        if "mode_sounds" not in config:
             self._mode_sounds = {"relax": "fireplace.mp3"}
             seeded = True
         if "relax" not in self._mode_auto_play:
@@ -720,10 +717,7 @@ class AmbientSoundService:
                 self._sonos_ambient_is_stream = False
                 self._sonos_pending_start_context = None
                 self._sonos_start_monitor_task = None
-                self._sonos_paused_evidence = None
-                self._sonos_paused_uri = None
-                self._sonos_paused_is_stream = False
-                self._sonos_paused_dimensions = frozenset()
+                self._clear_sonos_paused_claim()
                 self._sonos_absent_since = None
                 self._sonos_present_since = None
                 await self._release_sonos_lease(
@@ -1289,6 +1283,12 @@ class AmbientSoundService:
         ):
             task.cancel()
 
+    def _clear_sonos_paused_claim(self) -> None:
+        self._sonos_paused_evidence = None
+        self._sonos_paused_uri = None
+        self._sonos_paused_is_stream = False
+        self._sonos_paused_dimensions = frozenset()
+
     async def _abandon_sonos_ambient(
         self,
         reason: str,
@@ -1303,10 +1303,7 @@ class AmbientSoundService:
         self._sonos_ambient_is_stream = False
         self._sonos_absent_since = None
         self._sonos_present_since = None
-        self._sonos_paused_evidence = None
-        self._sonos_paused_uri = None
-        self._sonos_paused_is_stream = False
-        self._sonos_paused_dimensions = frozenset()
+        self._clear_sonos_paused_claim()
         self._playing = False
         self._weather_override_active = False
         await self._release_sonos_lease(reason)
@@ -1659,10 +1656,8 @@ class AmbientSoundService:
         paused_resume: bool,
         preflight: dict[str, Any],
         start_volume: int,
-        acquire_dimensions: frozenset[str],
     ) -> tuple[str, dict[str, Any] | None, bool]:
         """Bound the initiating wait without ever releasing ambiguous ownership."""
-        del acquire_dimensions  # Current lease dimensions are re-read as they change.
         lease_id = self._sonos_lease_id
         if not lease_id or self._audio_ownership is None:
             return "failed", None, False
@@ -1848,10 +1843,7 @@ class AmbientSoundService:
         self._sonos_ambient_active = True
         self._sonos_ambient_pending = False
         self._sonos_pending_start_context = None
-        self._sonos_paused_evidence = None
-        self._sonos_paused_uri = None
-        self._sonos_paused_is_stream = False
-        self._sonos_paused_dimensions = frozenset()
+        self._clear_sonos_paused_claim()
         self._sonos_absent_since = None
         self._sonos_present_since = None
         self._sonos_loop_task = asyncio.create_task(
@@ -1976,7 +1968,6 @@ class AmbientSoundService:
     async def _finish_pending_pause_locked(
         self,
         *,
-        sound_id: str,
         uri: str,
         is_stream: bool,
         fresh: dict[str, Any],
@@ -2178,7 +2169,6 @@ class AmbientSoundService:
                                     )
                                     if exact_target_pause:
                                         await self._finish_pending_pause_locked(
-                                            sound_id=sound_id,
                                             uri=uri,
                                             is_stream=is_stream,
                                             fresh=post,
@@ -2438,10 +2428,7 @@ class AmbientSoundService:
                     )
                     if not paused_resume and not self._neutral_sonos_evidence(preflight):
                         if self._sonos_paused_evidence is not None:
-                            self._sonos_paused_evidence = None
-                            self._sonos_paused_uri = None
-                            self._sonos_paused_is_stream = False
-                            self._sonos_paused_dimensions = frozenset()
+                            self._clear_sonos_paused_claim()
                         logger.info(
                             "Sonos ambient start refused: speaker not neutral "
                             "or exact Ambient-paused state=%s play_mode=%s "
@@ -2462,10 +2449,7 @@ class AmbientSoundService:
                         and not AMBIENT_SOURCE_TRANSPORT_DIMENSIONS
                         <= acquire_dimensions
                     ):
-                        self._sonos_paused_evidence = None
-                        self._sonos_paused_uri = None
-                        self._sonos_paused_is_stream = False
-                        self._sonos_paused_dimensions = frozenset()
+                        self._clear_sonos_paused_claim()
                         logger.info(
                             "Sonos ambient resume refused: paused ownership dimensions lost"
                         )
@@ -2530,7 +2514,6 @@ class AmbientSoundService:
                         paused_resume=paused_resume,
                         preflight=preflight,
                         start_volume=start_volume,
-                        acquire_dimensions=acquire_dimensions,
                     )
                     if start_result == "pending":
                         self._sonos_ambient_pending = True
@@ -2570,10 +2553,7 @@ class AmbientSoundService:
                         return
                     self._sonos_ambient_active = True
                     self._sonos_ambient_pending = False
-                    self._sonos_paused_evidence = None
-                    self._sonos_paused_uri = None
-                    self._sonos_paused_is_stream = False
-                    self._sonos_paused_dimensions = frozenset()
+                    self._clear_sonos_paused_claim()
 
                 self._sonos_absent_since = None
                 self._sonos_present_since = None
@@ -2684,10 +2664,7 @@ class AmbientSoundService:
             self._sonos_ambient_pending = False
             self._sonos_ambient_uri = None
             self._sonos_ambient_is_stream = False
-            self._sonos_paused_evidence = None
-            self._sonos_paused_uri = None
-            self._sonos_paused_is_stream = False
-            self._sonos_paused_dimensions = frozenset()
+            self._clear_sonos_paused_claim()
             self._reset_stream_failure_streak()
             self._sonos_absent_since = None
             self._sonos_present_since = None

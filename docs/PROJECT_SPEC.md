@@ -1360,8 +1360,9 @@ Pi-hole (Docker container, host networking, same machine)
        ├── Local DNS (homehub.lan etc.) — Pi-hole resolves them but Google Wifi NXDOMAINs .lan; use mDNS homehub-dashboard.local
        └── Upstream → Unbound 127.0.0.1#5335 (DNSSEC recursive; mvance/unbound, loopback-only)
 
-Uptime Kuma (Docker container, port 3002, same machine)
-   └── louislam/uptime-kuma:1 ─────> monitors Home Hub :8000/health + Pi-hole :8080 (localhost-to-localhost)
+Uptime Kuma (Docker bridge, host port 3002)
+   └── Use the Latitude LAN address for Home Hub HTTP :8000/health and Pi-hole DNS :53.
+       The Pi-hole admin UI on host loopback :8080 is unavailable from the bridge.
        └── Alerting via Telegram/Pushover on downtime
 
 PC Agent (supervised on the dev machine only, 2026-04-19+)
@@ -2020,11 +2021,11 @@ contributes degradation.
 
 #### Remediation — `/api/remediation/`
 
-Bounded auto-remediation for the source-trust watchdog (camera lux decoupling etc.). Propose-only unless `REMEDIATION_AUTONOMOUS=true`; the `homehub-remediator` agent drives it via the MCP `remediate`/`get_remediation_status` tools. Every action writes a `remediation_log` audit row; the `RemediationStatusCard` (Settings → Learning) polls `/status`. Proposals respect DND (push suppressed, audit row still written). Full design: memory `project_source_trust_watchdog`.
+Bounded auto-remediation for the source-trust watchdog (camera lux decoupling etc.). Propose-only unless `REMEDIATION_AUTONOMOUS=true`; the `homehub-remediator` agent drives it via the MCP `remediate`/`get_remediation_status` tools. Autonomous dispatch requires a committed `remediation_log` reservation. Pending, executed and failed attempts count toward both limits. A missed completion can leave an attempt pending. The response reports `audit_confirmed` separately from the handler result. The `RemediationStatusCard` (Settings → Learning) polls `/status`. Proposals respect DND (push suppressed, audit row still written). Full design: memory `project_source_trust_watchdog`.
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/remediation/status` | Mode badge (propose-only / autonomous / disabled), 24h auto-fix count vs ceiling (6/day), recent proposals with result badges |
+| GET | `/api/remediation/status` | Mode badge (propose-only / autonomous / disabled), attempts and confirmed executions in the last 24 hours, ceiling, recent history and result badges. Unavailable counts or history are null |
 | POST | `/api/remediation/action` | Execute (or propose) one whitelisted fix — recover camera, recalibrate lux, set source trust, clear stuck override/DND. API-key gated; 1800s per-action cooldown |
 
 #### Events — `/api/events/`
