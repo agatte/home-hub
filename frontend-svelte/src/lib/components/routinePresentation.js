@@ -14,7 +14,7 @@ export function routineScheduleLabel(routine) {
   const time = typeof routine?.time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(routine.time) ? routine.time + ' Indianapolis time' : 'Time unavailable'
   const days = routine?.weekdays
   const valid = Array.isArray(days) && days.every(d => Number.isInteger(d) && d >= 0 && d <= 6) && new Set(days).size === days.length
-  return time + ' ? ' + (valid ? days.length ? [...days].sort((a,b) => a-b).map(d => DAYS[d]).join(', ') : 'No days reported' : 'Days unavailable')
+  return time + ' · ' + (valid ? days.length ? [...days].sort((a,b) => a-b).map(d => DAYS[d]).join(', ') : 'No days reported' : 'Days unavailable')
 }
 
 export function routineEnabledLabel(enabled) {

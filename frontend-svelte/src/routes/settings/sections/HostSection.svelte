@@ -50,10 +50,16 @@
     error = null
     try {
       const result = await apiPost('/api/host/travel', null, { timeout: 7000 })
-      armedMessage = result?.message ?? 'Travel Mode armed — HomeHub is shutting down.'
-      status = { ...(status ?? {}), mode: 'TRAVEL' }
+      status = result
+      if (result?.status === 'arming') {
+        armedMessage = result.message ?? 'Travel Mode armed — HomeHub is shutting down.'
+      } else if (!['already_returning_home', 'already_travel'].includes(result?.status)) {
+        throw new Error('Could not confirm Travel Mode')
+      }
     } catch (e) {
+      status = null
       error = e instanceof Error ? e.message : 'Could not arm Travel Mode'
+    } finally {
       arming = false
     }
   }
@@ -68,6 +74,7 @@
     <div class="host-status">
       <span
         class="status-dot"
+        class:home={status?.mode === 'HOME'}
         class:travel={status?.mode === 'TRAVEL'}
         class:returning={status?.mode === 'RETURNING_HOME'}
       ></span>
@@ -80,7 +87,9 @@
             ? 'Apartment-specific Latitude services are intentionally suppressed.'
             : status?.mode === 'RETURNING_HOME'
               ? 'Core HomeHub is reconciling occupancy; tunnel, streaming, and kiosk remain held.'
-              : 'HomeHub is running as the apartment host.'}
+              : status?.mode === 'HOME'
+                ? 'HomeHub is running as the apartment host.'
+                : loading ? 'Waiting for the host to respond.' : 'Host status unavailable.'}
         </span>
       </div>
     </div>
@@ -130,6 +139,9 @@
   .host-status { display: flex; align-items: center; gap: 14px; }
   .status-dot {
     width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0;
+    background: var(--text-secondary);
+  }
+  .status-dot.home {
     background: #4ade80; box-shadow: 0 0 10px rgba(74, 222, 128, 0.45);
   }
   .status-dot.travel {

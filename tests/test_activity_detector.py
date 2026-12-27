@@ -17,6 +17,7 @@ from unittest.mock import patch
 import pytest
 import psutil
 
+from backend.services.pc_agent import activity_detector
 from backend.services.pc_agent.activity_detector import (
     ActivityDetector,
     DWELL_DEFAULT,
@@ -33,6 +34,27 @@ from backend.services.pc_agent.game_list import (
 from backend.services.pc_agent.trusted_input import TrustedInputSnapshot
 
 DETECTOR_DATETIME = "backend.services.pc_agent.activity_detector.datetime"
+
+
+def test_standalone_claim_never_takes_over_an_existing_pid():
+    with patch.object(activity_detector, "PID_FILE") as lock, patch.object(
+        activity_detector, "psutil"
+    ) as processes:
+        lock.open.side_effect = FileExistsError
+        with pytest.raises(SystemExit, match="already exists"):
+            activity_detector.acquire_pid_lock()
+        lock.open.assert_called_once_with("x", encoding="ascii")
+        lock.unlink.assert_not_called()
+        assert not processes.mock_calls
+
+
+def test_standalone_claim_does_not_scan_for_orphans():
+    with patch.object(activity_detector, "PID_FILE") as lock, patch.object(
+        activity_detector, "psutil"
+    ) as processes, patch.object(activity_detector.os, "getpid", return_value=123):
+        activity_detector.acquire_pid_lock()
+        lock.open.return_value.__enter__.return_value.write.assert_called_once_with("123")
+        assert not processes.mock_calls
 
 
 # ---------------------------------------------------------------------------

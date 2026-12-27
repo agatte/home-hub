@@ -16,8 +16,6 @@ describe('Quiet Atlas phone-first Home composition', () => {
     expect(home).toContain('.phone-status,.phone-actions,.phone-apartment-entry {display:none;}')
     expect(home).toContain('.phone-status,.phone-actions,.phone-apartment-entry {display:block;min-width:0;}')
     expect(home).toContain('.apartment-stage,.lighting-dock {display:none;}')
-    expect(home).toContain('.desktop-home-heading {display:none;}')
-    expect(home).toContain('.mobile-home-heading {display:inline;}')
     expect(home).not.toMatch(/\border:\s*[0-9]+\s*;/)
   })
 

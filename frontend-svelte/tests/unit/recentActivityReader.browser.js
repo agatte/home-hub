@@ -47,6 +47,11 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+it('gives Home a single level-one heading', () => {
+  render(Home)
+  expect(screen.getByRole('heading', { level: 1 })).toHaveAccessibleName('Home')
+})
+
 const pages = { Home: () => render(Home), Insights: () => render(Insights) }
 for (const [name, mount] of Object.entries(pages)) {
   describe(name + ' activity', () => {

@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
 from backend.database import async_session
@@ -138,6 +139,16 @@ def _brightness_review_url(suggestion_id: int) -> str | None:
     if len(matching) != 1:
         return None
     return f"{matching.pop()}/?brightness_suggestion={suggestion_id}"
+
+
+async def _latest_pending_mode(session: AsyncSession) -> Optional[RuleSuggestion]:
+    result = await session.execute(
+        select(RuleSuggestion)
+        .where(RuleSuggestion.status == "pending", RuleSuggestion.kind == "mode")
+        .order_by(RuleSuggestion.fired_at.desc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
 
 
 def _suggestion_to_dict(
@@ -705,8 +716,8 @@ class RuleEngineService:
     async def dismiss_suggestion(self, remote: str = "unknown") -> Optional[dict[str, Any]]:
         """Dismiss the latest pending suggestion. DB-backed; idempotent.
 
-        Broadcasts `mode_suggestion_dismissed` whether or not a row was
-        actually resolved — UI's optimistic dismiss should always settle.
+        Broadcast only for the ID selected, even if another client resolved
+        it first. An empty dismissal could hide a newer offer.
         """
         return await self._resolve_pending(
             new_status="dismissed",
@@ -1215,16 +1226,9 @@ class RuleEngineService:
         """Shared accept/dismiss path. Race-safe via WHERE status='pending'."""
         now_utc = datetime.now(timezone.utc)
         async with async_session() as session:
-            latest = (await session.execute(
-                select(RuleSuggestion)
-                .where(
-                    RuleSuggestion.status == "pending",
-                    RuleSuggestion.kind == "mode",
-                )
-                .order_by(RuleSuggestion.fired_at.desc())
-                .limit(1)
-            )).scalar_one_or_none()
+            latest = await _latest_pending_mode(session)
 
+            selected_id = latest.id if latest is not None else None
             resolved_dict: Optional[dict[str, Any]] = None
             if latest is not None:
                 result = await session.execute(
@@ -1247,13 +1251,21 @@ class RuleEngineService:
                         "resolved_source": resolved_source,
                     })
 
-        if resolved_dict is not None:
+        cached_id = (self._last_suggestion or {}).get("suggestion_id")
+        if resolved_dict is not None and cached_id == selected_id:
             self._last_suggestion = None
 
-        if broadcast_dismiss:
-            await self._ws_manager.broadcast("mode_suggestion_dismissed", {})
+        if broadcast_dismiss and selected_id is not None:
+            await self.broadcast_mode_dismissed(selected_id)
 
         return resolved_dict
+
+    async def broadcast_mode_dismissed(self, suggestion_id: int) -> None:
+        """Notify other clients without invalidating a newer suggestion."""
+        try:
+            await self._ws_manager.broadcast("mode_suggestion_dismissed", {"id": suggestion_id})
+        except Exception:
+            logger.exception("Mode suggestion dismissal broadcast failed sid=%s", suggestion_id)
 
     async def _resolve_suggestion_by_id(
         self,
@@ -1302,9 +1314,7 @@ class RuleEngineService:
             self._last_suggestion = None
 
         if broadcast_dismiss:
-            await self._ws_manager.broadcast(
-                "mode_suggestion_dismissed", {"id": suggestion_id},
-            )
+            await self.broadcast_mode_dismissed(suggestion_id)
 
         return resolved_dict
 
@@ -1339,7 +1349,7 @@ class RuleEngineService:
         cached_id = (self._last_suggestion or {}).get("suggestion_id")
         if cached_id is not None and cached_id in stale_ids:
             self._last_suggestion = None
-            await self._ws_manager.broadcast("mode_suggestion_dismissed", {})
+            await self.broadcast_mode_dismissed(cached_id)
         for row in stale:
             if row.kind == "brightness":
                 await self.broadcast_brightness_dismissed(row.id)
@@ -1359,15 +1369,7 @@ class RuleEngineService:
         place instead.
         """
         async with async_session() as session:
-            latest = (await session.execute(
-                select(RuleSuggestion)
-                .where(
-                    RuleSuggestion.status == "pending",
-                    RuleSuggestion.kind == "mode",
-                )
-                .order_by(RuleSuggestion.fired_at.desc())
-                .limit(1)
-            )).scalar_one_or_none()
+            latest = await _latest_pending_mode(session)
 
         if latest is None:
             return
@@ -1415,15 +1417,7 @@ class RuleEngineService:
     async def get_latest_pending(self) -> Optional[dict[str, Any]]:
         """Latest pending row as dict, or None. Used by GET /api/rules/status."""
         async with async_session() as session:
-            latest = (await session.execute(
-                select(RuleSuggestion)
-                .where(
-                    RuleSuggestion.status == "pending",
-                    RuleSuggestion.kind == "mode",
-                )
-                .order_by(RuleSuggestion.fired_at.desc())
-                .limit(1)
-            )).scalar_one_or_none()
+            latest = await _latest_pending_mode(session)
 
         return _suggestion_to_dict(latest) if latest is not None else None
 

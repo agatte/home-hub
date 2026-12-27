@@ -243,6 +243,101 @@ def test_rest_brightness_step_scopes_to_individual_unprotected_fixtures(simulate
     assert simulated.engine.persists == 1
 
 
+@pytest.mark.parametrize("direction,expected", [
+    ("up", [("1", 21), ("2", 127)]),
+    ("down", [("2", 106), ("3", 107), ("4", 127), ("5", 127)]),
+])
+def test_rest_brightness_respects_direction_at_mode_limits(simulated, direction, expected):
+    prepare_brightness_inventory(simulated, [
+        {"light_id": str(i), "on": True, "bri": bri}
+        for i, bri in enumerate([1, 126, 127, 200, 254], start=1)
+    ])
+    simulated.engine._mode_brightness[simulated.engine.current_mode] = 0.5
+
+    response = simulated.client.post(f"/api/lights/brightness/{direction}")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["ceiling"] == 127
+    assert response.json()["updated"] == [{"id": lid, "bri": bri} for lid, bri in expected]
+    assert simulated.hue.calls == [(lid, {"bri": bri}) for lid, bri in expected]
+    assert simulated.engine.stamps == simulated.hue.calls
+    assert simulated.engine.persists == len(expected)
+
+
+@pytest.mark.parametrize("direction", ["up", "down"])
+def test_rest_brightness_skips_unusable_readings_before_dispatch(simulated, direction):
+    invalid = [{}, {"bri": 0}, {"bri": None}, {"bri": True}, {"bri": 255}, {"bri": 34.5}]
+    prepare_brightness_inventory(simulated, [
+        {"light_id": str(i), "on": True, **row} for i, row in enumerate(invalid, start=1)
+    ])
+
+    response = simulated.client.post(f"/api/lights/brightness/{direction}")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["updated"] == []
+    assert simulated.hue.read_count == 0
+    assert simulated.hue.calls == []
+    assert simulated.engine.stamps == []
+    assert simulated.engine.persists == 0
+
+
+@pytest.mark.parametrize("direction,on,bri", [
+    ("up", True, 160), ("down", True, 20), ("up", False, 100), ("down", True, None),
+])
+def test_relative_step_rechecks_the_lamp_before_writing(simulated, direction, on, bri):
+    prepare_brightness_inventory(simulated, [{"light_id": "2", "on": True, "bri": 100}])
+    read = simulated.hue.get_light
+
+    async def changed(light_id):
+        return {**await read(light_id), "on": on, "bri": bri}
+
+    simulated.hue.get_light = changed
+    response = simulated.client.post(f"/api/lights/brightness/{direction}")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "partial_failure"
+    assert response.json()["blocked"] == ["2"]
+    assert response.json()["updated"] == []
+    assert simulated.hue.read_count == 1
+    assert simulated.hue.calls == []
+    assert simulated.engine.stamps == []
+    assert simulated.engine.persists == 0
+
+
+@pytest.mark.parametrize("read_name", ["get_all_lights", "get_light"])
+@pytest.mark.parametrize("change", ["lower_limit", "other_mode", "same_limit"])
+def test_relative_step_requires_current_mode_and_limit(simulated, read_name, change):
+    prepare_brightness_inventory(simulated, [{"light_id": "2", "on": True, "bri": 120}])
+    engine = simulated.engine
+    engine.current_mode = "gaming"
+    engine._mode_brightness = {"gaming": 1.0}
+    read = getattr(simulated.hue, read_name)
+
+    async def changed(*args):
+        result = await read(*args)
+        if change == "other_mode":
+            engine.current_mode = "working"
+        else:
+            # The published settings replace the mapping. Values above 1 still cap at 254.
+            engine._mode_brightness = {"gaming": 0.5 if change == "lower_limit" else 1.1}
+        return result
+
+    setattr(simulated.hue, read_name, changed)
+    response = simulated.client.post("/api/lights/brightness/up")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    if change == "same_limit":
+        assert body["status"] == "ok"
+        assert body["updated"] == [{"id": "2", "bri": 140}]
+        assert simulated.hue.calls == engine.stamps == [("2", {"bri": 140})]
+        assert engine.persists == 1
+    else:
+        assert body["status"] == "partial_failure"
+        assert body["blocked"] == ["2"] and body["updated"] == []
+        assert simulated.hue.calls == engine.stamps == []
+        assert engine.persists == 0
+
+
 def test_rest_brightness_step_denies_without_engine(simulated):
     prepare_brightness_inventory(simulated, [
         {"light_id": "2", "on": True, "bri": 80},

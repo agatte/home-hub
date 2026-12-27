@@ -1360,8 +1360,9 @@ Pi-hole (Docker container, host networking, same machine)
        ├── Local DNS (homehub.lan etc.) — Pi-hole resolves them but Google Wifi NXDOMAINs .lan; use mDNS homehub-dashboard.local
        └── Upstream → Unbound 127.0.0.1#5335 (DNSSEC recursive; mvance/unbound, loopback-only)
 
-Uptime Kuma (Docker container, port 3002, same machine)
-   └── louislam/uptime-kuma:1 ─────> monitors Home Hub :8000/health + Pi-hole :8080 (localhost-to-localhost)
+Uptime Kuma (Docker bridge, host port 3002)
+   └── Use the Latitude LAN address for Home Hub HTTP :8000/health and Pi-hole DNS :53.
+       The Pi-hole admin UI on host loopback :8080 is unavailable from the bridge.
        └── Alerting via Telegram/Pushover on downtime
 
 PC Agent (supervised on the dev machine only, 2026-04-19+)

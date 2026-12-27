@@ -12,7 +12,7 @@ $py = 'C:\Work\home-hub-project\main\.venv\Scripts\python.exe'
 & $py -B -m ruff check --no-cache scripts/concierge_offline.py scripts/eval_concierge_offline.py tests/test_concierge_offline.py
 ```
 
-The evaluator reports each named case and exits nonzero on failure. Every step checks its answer status, required and forbidden output fragments, and the exact reader trace, including zero reads for invalid scopes and action requests. The 44 named cases exceed the original 20-case bar. The focused tests also check typed evidence references, confirm that invalid fixture data produces no claims or provider calls, and verify that evaluator failures affect the exit code.
+The evaluator reports each named case and exits nonzero on failure. Every step checks its answer status, required and forbidden output fragments, and the exact reader trace, including zero reads for invalid scopes and action requests. The 46 named cases include coverage ending mid-minute and mid-second. Local labels retain seconds and fractional seconds when needed to distinguish an included event from the exclusive cutoff. The focused tests also check typed evidence references, confirm that invalid fixture data produces no claims or provider calls, and verify that evaluator failures affect the exit code.
 
 ## Fixture provenance and semantics
 

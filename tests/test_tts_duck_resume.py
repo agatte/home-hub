@@ -908,6 +908,129 @@ async def test_owned_tts_cancellation_restores_and_releases_lease(
     assert sonos.evidence["volume"] == 20
 
 
+async def _start_blocked_speech(tts, monkeypatch):
+    speaking = asyncio.Event()
+
+    async def block_speech(_delay):
+        speaking.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("backend.services.tts_service.asyncio.sleep", block_speech)
+    task = asyncio.create_task(tts.speak("hello", volume=60))
+    await asyncio.wait_for(speaking.wait(), 2)
+    assert tts.is_speaking is True
+    return task
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owned", [True, False])
+async def test_cancellation_during_restore_finishes_speech_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owned: bool,
+) -> None:
+    restoring = asyncio.Event()
+
+    async def block_restore(*args, **kwargs):
+        restoring.set()
+        await asyncio.Event().wait()
+
+    if owned:
+        authority = await _authority()
+        base = await authority.acquire(
+            owner="music_mapper", purpose="mode_auto_play", dimensions=(QUEUE_SOURCE, TRANSPORT),
+        )
+        assert base is not None
+        sonos = OwnedTTSFakeSonos()
+        sonos.restore_tts_snapshot_if_unchanged = block_restore
+    else:
+        authority = None
+        sonos = AsyncMock(connected=True)
+        sonos.get_status.return_value = {"volume": 20}
+        sonos.play_uri.return_value = True
+        sonos.set_volume = block_restore
+
+    tts = TTSService(sonos, tmp_path, "127.0.0.1", audio_ownership=authority)
+    audio = tmp_path / "interrupted.mp3"
+    tts._generate_audio = AsyncMock(return_value=audio)
+    tts._schedule_cleanup = MagicMock()
+
+    task = await _start_blocked_speech(tts, monkeypatch)
+    task.cancel()
+    await asyncio.wait_for(restoring.wait(), 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert tts.is_speaking is False
+    tts._schedule_cleanup.assert_called_once_with(audio)
+    if owned:
+        assert (await authority.snapshot())["leases"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restore_safe", [True, False])
+async def test_repeated_cancellation_waits_for_lease_retirement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restore_safe: bool,
+) -> None:
+    authority = await _authority()
+    base = await authority.acquire(owner="music", purpose="session", dimensions=(TRANSPORT,))
+    assert base is not None
+    restored = asyncio.Event()
+
+    async def restore(**kwargs):
+        restored.set()
+        return restore_safe
+
+    tts = TTSService(OwnedTTSFakeSonos(), tmp_path, "127.0.0.1", audio_ownership=authority)
+    audio = tmp_path / "retire.mp3"
+    tts._generate_audio = AsyncMock(return_value=audio)
+    tts._restore_owned_interruption = restore
+    tts._schedule_cleanup = MagicMock()
+
+    task = await _start_blocked_speech(tts, monkeypatch)
+    async with authority._lock:
+        task.cancel("stop speech")
+        await asyncio.wait_for(restored.wait(), 2)
+        task.cancel("cancel retirement")
+        await _REAL_SLEEP(0)
+        assert not task.done()
+    with pytest.raises(asyncio.CancelledError, match="stop speech"):
+        await task
+
+    assert not tts.is_speaking
+    tts._schedule_cleanup.assert_called_once_with(audio)
+    assert (await authority.snapshot())["leases"] == ([base] if restore_safe else [])
+    retry = await authority.acquire_interruption(
+        owner="tts", purpose="announcement", dimensions=(TRANSPORT, "interruption"),
+    )
+    assert retry is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_release_save_failure_preserves_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel: bool,
+) -> None:
+    authority = await _authority()
+    tts = TTSService(OwnedTTSFakeSonos(), tmp_path, "127.0.0.1", audio_ownership=authority)
+    audio = tmp_path / "release.mp3"
+    tts._generate_audio = AsyncMock(return_value=audio)
+    tts._schedule_cleanup = MagicMock()
+    fail_save = AsyncMock(side_effect=OSError("failed to persist release"))
+
+    async def speech_wait(_delay):
+        authority._save_setting = fail_save
+        if cancel:
+            raise asyncio.CancelledError("stop speech")
+
+    monkeypatch.setattr("backend.services.tts_service.asyncio.sleep", speech_wait)
+    with pytest.raises(asyncio.CancelledError if cancel else OSError):
+        await tts.speak("hello")
+    fail_save.assert_awaited_once()
+    assert not tts.is_speaking
+    tts._schedule_cleanup.assert_called_once_with(audio)
+    assert (await authority.snapshot())["leases"] == []
+
+
 @pytest.mark.asyncio
 async def test_tts_close_abandons_inflight_restore_without_sonos_mutation(
     tmp_path: Path,

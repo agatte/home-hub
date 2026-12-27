@@ -1511,3 +1511,33 @@ async def test_legacy_async_verification_guard_remains_supported(db_engine, monk
     )
     assert result is verified
     assert calls == ["legacy"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("available", [False, True], ids=["suppression", "claim"])
+@pytest.mark.parametrize("change", [{}, {"provider": "other"}, {"provider_id": "other"}])
+async def test_competing_playback_insert_checks_candidate_identity(db_engine, available, change):
+    delayed, app, _, _, factory = await build_service(db_engine)
+    winner, other_app, *_ = await build_service(db_engine, approved=False)
+    winner._catalog.candidate = None
+
+    async def competing_lookup(provider, provider_id):
+        # The second service commits after the first read, before either kind of insert.
+        identity = {"provider": provider, "provider_id": provider_id, **change}
+        await winner.play_exact(client_event_id="race", source="winner", **identity)
+        return apple_candidate() if available else None
+
+    delayed._catalog.get_by_identity = competing_lookup
+    if change:
+        with pytest.raises(ValueError, match="different candidate"):
+            await assisted_request(delayed, event="race")
+    else:
+        result = await assisted_request(delayed, event="race")
+        assert result["duplicate"] is True
+        assert result["source"] == "winner"
+        assert result["reason"] == "candidate_unavailable"
+
+    async with factory() as session:
+        row = (await session.execute(select(MusicAssistedPlaybackEvent))).scalar_one()
+        assert row.source == "winner"
+    assert app.sonos.play_calls == other_app.sonos.play_calls == []

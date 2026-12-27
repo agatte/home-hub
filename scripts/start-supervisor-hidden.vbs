@@ -26,4 +26,4 @@ Set objShell = WScript.CreateObject("Wscript.Shell")
 Set objFSO = WScript.CreateObject("Scripting.FileSystemObject")
 scriptDir = objFSO.GetParentFolderName(WScript.ScriptFullName)
 supervisorScript = objFSO.BuildPath(scriptDir, "start-supervisor.ps1")
-objShell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -File """ & supervisorScript & """", 0, True
+WScript.Quit objShell.Run("powershell.exe -NoProfile -ExecutionPolicy Bypass -File """ & supervisorScript & """", 0, True)

@@ -8,6 +8,7 @@
 #
 # Usage: powershell -ExecutionPolicy Bypass -File scripts\setup-supervisor-task.ps1
 
+$ErrorActionPreference = "Stop"
 $TaskName = "Home Hub Agent Supervisor"
 $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $Python = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
@@ -28,13 +29,6 @@ if ($LASTEXITCODE -ne 0) {
     throw "Desktop dependencies are incomplete. Run: .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-desktop.txt"
 }
 
-# Install the two checked-in launchers into the stable machine-local runtime
-# directory. start-supervisor.ps1 detects the repository from the Scheduled
-# Task's WorkingDirectory when running from LocalAppData.
-New-Item -ItemType Directory -Path $RuntimeDir -Force | Out-Null
-Copy-Item (Join-Path $PSScriptRoot "start-supervisor.ps1") $RuntimePowerShell -Force
-Copy-Item (Join-Path $PSScriptRoot "start-supervisor-hidden.vbs") $RuntimeVbs -Force
-
 # Action chain at fire time:
 #   wscript.exe (windowless from process creation)
 #     -> %LOCALAPPDATA%\home-hub\start-supervisor-hidden.vbs
@@ -48,49 +42,51 @@ Copy-Item (Join-Path $PSScriptRoot "start-supervisor-hidden.vbs") $RuntimeVbs -F
 $Executable = "$env:WINDIR\System32\wscript.exe"
 $Arguments = "`"$RuntimeVbs`""
 
-# ── Remove old individual tasks ────────────────────────────────────────
-$OldTasks = @(
-    "Home Hub PC Activity Detector",
-    "Home Hub Ambient Monitor",
-    "Home Hub Screen Sync Agent"
-)
-foreach ($old in $OldTasks) {
-    $existing = Get-ScheduledTask -TaskName $old -ErrorAction SilentlyContinue
-    if ($existing) {
-        Write-Host "Removing old task '$old'..."
-        Stop-ScheduledTask -TaskName $old -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName $old -Confirm:$false
+# A familiar task name is insufficient. Only accept the installed launcher
+# for this checkout or a direct invocation of the matching retired module.
+$LegacyModules = @{
+    "Home Hub PC Activity Detector" = "activity_detector"
+    "Home Hub Ambient Monitor" = "ambient_monitor"
+    "Home Hub Screen Sync Agent" = "screen_sync_agent"
+}
+$ManagedNames = @($LegacyModules.Keys) + $TaskName
+
+function Test-HomeHubTaskTarget($Task, $TaskSid, $ExpectedSid) {
+    if ($Task.TaskPath -ne "\" -or $TaskSid -ne $ExpectedSid -or
+        $Task.State -notin @("Running", "Ready", "Disabled") -or
+        @($Task.Actions).Count -ne 1) {
+        return $false
     }
+    $target = @($Task.Actions)[0]
+    if ($target.WorkingDirectory -ne $ProjectRoot) { return $false }
+    if ($Task.TaskName -eq $TaskName) {
+        return ($target.Execute -eq $Executable -and $target.Arguments -eq $Arguments)
+    }
+    $module = $LegacyModules[$Task.TaskName]
+    return ($module -and $target.Execute -eq $PythonW -and
+        $target.Arguments -ceq "-m backend.services.pc_agent.$module")
 }
 
-# ── Kill any orphaned pythonw agent processes ──────────────────────────
-Write-Host "Killing orphaned agent processes..."
-$AgentModules = @(
-    "activity_detector",
-    "ambient_monitor",
-    "screen_sync_agent",
-    "sleep_watcher",
-    "emotion_capture",
-    "monitor_brightness",
-    "supervisor"
-)
-Get-CimInstance Win32_Process -Filter "Name = 'pythonw.exe'" | ForEach-Object {
-    foreach ($mod in $AgentModules) {
-        if ($_.CommandLine -match $mod) {
-            Write-Host "  Killing PID $($_.ProcessId) ($mod)"
-            Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
-            break
-        }
+$owner = [Security.Principal.WindowsIdentity]::GetCurrent()
+$existing = @(Get-ScheduledTask -TaskPath "\" -ErrorAction Stop | Where-Object {
+    $_.TaskName -in $ManagedNames
+})
+$replaceSupervisor = $false
+$keepDisabled = $false
+foreach ($task in $existing) {
+    $taskSid = $task.Principal.UserId
+    if (-not $taskSid) { throw "Cannot identify the account for '$($task.TaskName)'." }
+    if ($taskSid -notmatch '^S-1-') {
+        $account = [Security.Principal.NTAccount]::new($taskSid)
+        $taskSid = $account.Translate([Security.Principal.SecurityIdentifier]).Value
     }
-}
-Start-Sleep -Seconds 1
-
-# ── Remove existing supervisor task if present ─────────────────────────
-$existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-if ($existing) {
-    Write-Host "Removing existing task '$TaskName'..."
-    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+    if (-not (Test-HomeHubTaskTarget $task $taskSid $owner.User.Value)) {
+        throw "Unrecognized account, state or launcher for '$($task.TaskName)'. Setup stopped."
+    }
+    if ($task.TaskName -eq $TaskName) {
+        $replaceSupervisor = $true
+        $keepDisabled = $task.State -eq "Disabled" -or $task.Settings.Enabled -eq $false
+    }
 }
 
 # ── Create the new supervisor task ─────────────────────────────────────
@@ -100,7 +96,7 @@ $action = New-ScheduledTaskAction `
     -WorkingDirectory $ProjectRoot
 
 # Trigger 1: on logon with 30s delay (let network settle).
-$loginTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$loginTrigger = New-ScheduledTaskTrigger -AtLogOn -User $owner.Name
 $loginTrigger.Delay = "PT30S"
 
 # Trigger 2: 5-minute watchdog. Combined with MultipleInstances=IgnoreNew
@@ -129,17 +125,52 @@ $settings = New-ScheduledTaskSettingsSet `
     -Hidden
 
 $principal = New-ScheduledTaskPrincipal `
-    -UserId $env:USERNAME `
+    -UserId $owner.Name `
     -LogonType Interactive `
     -RunLevel Limited
 
+if ($keepDisabled) { $settings.Enabled = $false }
+
+# Install the two checked-in launchers into the stable machine-local runtime
+# directory. start-supervisor.ps1 detects the repository from the Scheduled
+# Task's WorkingDirectory when running from LocalAppData.
+New-Item -ItemType Directory -Path $RuntimeDir -Force | Out-Null
+Copy-Item (Join-Path $PSScriptRoot "start-supervisor.ps1") $RuntimePowerShell -Force
+Copy-Item (Join-Path $PSScriptRoot "start-supervisor-hidden.vbs") $RuntimeVbs -Force
+
+foreach ($task in $existing) {
+    if ($task.State -eq "Running") {
+        Stop-ScheduledTask -InputObject $task -ErrorAction Stop
+    }
+}
+
+if ($existing.Count) { Start-Sleep -Seconds 1 }
+
+# This guard sees matching pythonw command lines only. It cannot establish
+# that no other process owns an agent. The supervisor still uses its mutex.
+# Reuse the recovery script's read-only inspection, never its restart path.
+& {
+    . (Join-Path $PSScriptRoot "restart-agents.ps1") -FunctionsOnly
+    if (@(Get-HomeHubProcesses).Count) {
+        throw "Home Hub agent processes may still be running. Verify ownership before retrying setup."
+    }
+}
+
+# Replace a recognized registration in place. Never remove it on failure.
 Register-ScheduledTask `
+    -TaskPath "\" -Force:$replaceSupervisor `
     -TaskName $TaskName `
     -Action $action `
     -Trigger @($loginTrigger, $watchdogTrigger) `
     -Settings $settings `
     -Principal $principal `
     -Description "Unified supervisor for six Home Hub Windows agents: activity, ambient audio, screen sync, sleep watcher, emotion capture, and monitor brightness. Reports to Latitude 192.168.86.210."
+
+foreach ($task in $existing) {
+    if ($task.TaskName -ne $TaskName) {
+        Unregister-ScheduledTask -InputObject $task -Confirm:$false -ErrorAction Stop
+    }
+}
 
 Write-Host ""
 Write-Host "Task '$TaskName' registered successfully." -ForegroundColor Green
@@ -155,5 +186,9 @@ Write-Host "  - StopIfGoingOnBatteries: False"
 Write-Host "  - Restart on failure: 999 times, 1 min apart"
 Write-Host "  - Multiple instances: Ignore new (mutex also prevents duplicates)"
 Write-Host ""
-Write-Host "To start now: Start-ScheduledTask -TaskName '$TaskName'" -ForegroundColor Yellow
+if ($keepDisabled) {
+    Write-Host "The existing supervisor task remains disabled." -ForegroundColor Yellow
+} else {
+    Write-Host "To start now: Start-ScheduledTask -TaskName '$TaskName'" -ForegroundColor Yellow
+}
 Write-Host "Logs: $ProjectRoot\logs\supervisor.log" -ForegroundColor Yellow
