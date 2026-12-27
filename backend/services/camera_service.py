@@ -2567,38 +2567,14 @@ class CameraService:
                 # face_best is weak; we keep the existing low-lux floor as
                 # the second line of defense.
 
-            if face_best is not None:
-                # Weak face + no pose. We trust the detection for *presence*
-                # but not for *zone disambiguation*: face-like silhouettes
-                # (high-back office chair, picture frames) regularly clear
-                # MIN_FACE_CONFIDENCE under low light. Emit zone=None so
-                # the hysteresis layer preserves whatever pose last
-                # committed — prevents the bed-overlay-dims-room → pose-
-                # blinded → chair-back-wins-face → zone-flips-to-desk loop
-                # observed 2026-05-05.
-                #
-                # Low-lux gate: at ema_lux < LOW_LUX_THRESHOLD the chair-back
-                # ghosts hover in the 0.15–0.25 band and re-flip downstream
-                # absent dwells. Demand a tighter confidence floor when the
-                # room is dim so a true exit produces clean sustained
-                # absence (TransitLightingService / DeskExitKitchenService
-                # both depend on this). Strong face and pose paths above
-                # already returned, so we only short-circuit the weak path.
-                if (
-                    self._ema_lux is not None
-                    and self._ema_lux < LOW_LUX_THRESHOLD
-                    and face_conf < LOW_LUX_FACE_FLOOR_CONF
-                ):
-                    return {
-                        "status": "absent",
-                        "confidence": 0.0,
-                        "source": None,
-                        "pose_landmark_count": 0,
-                        "ambient_lux": ambient_lux,
-                        "zone": None,
-                        "posture": None,
-                        "blendshapes": None,
-                    }
+            # A weak face can maintain presence but must not move the last
+            # committed zone. In dim light chair backs can score as faces
+            # and interrupt the sustained absence needed for transit lighting.
+            if face_best is not None and not (
+                self._ema_lux is not None
+                and self._ema_lux < LOW_LUX_THRESHOLD
+                and face_conf < LOW_LUX_FACE_FLOOR_CONF
+            ):
                 return {
                     "status": "present",
                     "confidence": face_conf,
