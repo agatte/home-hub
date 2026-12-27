@@ -10,8 +10,7 @@
 
   let musicPlaying = false
   let weatherDesc = 'clear'
-  /** @type {ReturnType<typeof setInterval> | null} */
-  let weatherTimer = null
+  let mounted = false
   let animId = 0
   let lastTime = 0
   // 60fps cap — matches CSS-pixel scrolling needs, prevents 144Hz monitors
@@ -34,9 +33,9 @@
   async function fetchWeather() {
     try {
       const data = await apiGet('/api/weather')
-      if (data?.weather) weatherDesc = (data.weather.description || 'clear').toLowerCase()
+      if (mounted && data?.weather) weatherDesc = (data.weather.description || 'clear').toLowerCase()
     } catch { /* ignore */ }
-    updateSkyGradient()
+    if (mounted) updateSkyGradient()
   }
 
   function updateSkyGradient() {
@@ -100,44 +99,38 @@
   }
 
   function stopLoop() {
+    if (!running) return
     running = false
     cancelAnimationFrame(animId)
   }
 
-  function handleVisibility() {
-    if (document.hidden) stopLoop()
-    else startLoop()
-  }
-
-  onMount(async () => {
+  onMount(() => {
+    mounted = true
     scrollOffsets = layers.map(() => 0)
     updateSkyGradient()
-    await fetchWeather()
-    weatherTimer = setInterval(fetchWeather, 600_000)
+    void fetchWeather()
+    const weatherTimer = setInterval(fetchWeather, 600_000)
+    const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)')
 
-    // Listener add/remove stay symmetric across mount/destroy. On
-    // reduced-motion devices `startLoop` is skipped so the handler is
-    // wired but never has anything to pause — harmless and avoids the
-    // fragility of a state-dependent removal.
-    document.addEventListener('visibilitychange', handleVisibility)
+    function syncMotion() {
+      if (document.hidden || motion?.matches) stopLoop()
+      else startLoop()
+    }
 
-    // Skip the rAF loop entirely when prefers-reduced-motion is set —
-    // the CSS rule already pins background-position, and there's no point
-    // burning cycles writing to a property the browser will override.
-    const reduceMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    if (reduceMotion) return
+    syncMotion()
+    document.addEventListener('visibilitychange', syncMotion)
+    motion?.addEventListener('change', syncMotion)
 
-    startLoop()
+    return () => {
+      mounted = false
+      stopLoop()
+      clearInterval(weatherTimer)
+      document.removeEventListener('visibilitychange', syncMotion)
+      motion?.removeEventListener('change', syncMotion)
+    }
   })
 
-  onDestroy(() => {
-    stopLoop()
-    unsub()
-    if (weatherTimer) clearInterval(weatherTimer)
-    document.removeEventListener('visibilitychange', handleVisibility)
-  })
+  onDestroy(unsub)
 </script>
 
 <div class="parallax-container" transition:fade={{ duration: 500 }}>
