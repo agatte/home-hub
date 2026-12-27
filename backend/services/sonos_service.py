@@ -79,6 +79,14 @@ _ALLOWED_PLAY_URI_PATTERNS: tuple[re.Pattern, ...] = (
 _ALLOWED_STREAM_URIS: set[str] = set()
 
 
+def _confirmed_unmuted(response: Any) -> bool:
+    """An absent or malformed UPnP result cannot authorize playback."""
+    if not isinstance(response, dict):
+        return False
+    mute = response.get("CurrentMute")
+    return mute is False or mute == "0" or (type(mute) is int and mute == 0)
+
+
 def _absolute_album_art_url(album_art: str, device_ip: Optional[str]) -> str:
     """Turn Sonos relative album-art paths into browser-loadable URLs."""
     if not album_art:
@@ -2417,7 +2425,7 @@ class SonosService:
         mute = self._device.renderingControl.GetMute(
             [("InstanceID", 0), ("Channel", "Master")], timeout=timeout(),
         )
-        if bool(int(mute.get("CurrentMute") or 0)):
+        if not _confirmed_unmuted(mute):
             return False
         if current_volume <= 0 or (max_volume is not None and current_volume != max_volume):
             return False
@@ -2486,7 +2494,7 @@ class SonosService:
             [("InstanceID", 0), ("Channel", "Master")], timeout=timeout(),
         )
         current_volume = int(volume.get("CurrentVolume") or 0)
-        if bool(int(mute.get("CurrentMute") or 0)) or current_volume <= 0:
+        if not _confirmed_unmuted(mute) or current_volume <= 0:
             return False
         if max_volume is not None and current_volume != max_volume:
             return False
@@ -2599,7 +2607,7 @@ class SonosService:
             [("InstanceID", 0), ("Channel", "Master")], timeout=timeout(),
         )
         current_volume = int(volume.get("CurrentVolume") or 0)
-        if bool(int(mute.get("CurrentMute") or 0)) or current_volume <= 0:
+        if not _confirmed_unmuted(mute) or current_volume <= 0:
             return None
         if max_volume is not None and current_volume != max_volume:
             return None

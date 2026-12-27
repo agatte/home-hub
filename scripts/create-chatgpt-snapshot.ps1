@@ -107,7 +107,7 @@ function Assert-SnapshotArchiveSafe {
                 $manifestSeen = $true
                 $reader = New-Object IO.StreamReader($entry.Open())
                 try { $manifestText = $reader.ReadToEnd() } finally { $reader.Dispose() }
-                if ($manifestText -notmatch '(?m)^Home Hub - ChatGPT Snapshot Manifest$' -or
+                if ($manifestText -notmatch '(?m)^Home Hub - ChatGPT Snapshot Manifest\r?$' -or
                     $manifestText -match '(?im)^(Repository|Origin)\s*:' -or
                     $manifestText -match '(?i)(https?://|git@|\.git/config)') {
                     throw 'Archive validation failed: unsafe manifest.'
@@ -136,14 +136,17 @@ $sha = ((Invoke-Git @('rev-parse','--short=12','HEAD')) | Select-Object -First 1
 $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $zipName = "home-hub-chatgpt-$timestamp-$sha.zip"
 $zipPath = Join-Path $SnapshotsDir $zipName
-$tempRoot = Join-Path ([IO.Path]::GetTempPath()) "home-hub-chatgpt-$timestamp-$PID"
+# Publish by a same-volume rename even when TEMP is on a different drive.
+$tempRoot = Join-Path $SnapshotsDir (".pending-" + [guid]::NewGuid())
 $stageRoot = Join-Path $tempRoot 'home-hub'
-New-Item -ItemType Directory -Force -Path $stageRoot | Out-Null
+$pendingZip = Join-Path $tempRoot 'snapshot.partial'
+New-Item -ItemType Directory -Path $tempRoot | Out-Null
 $included = New-Object 'System.Collections.Generic.List[string]'
 $skippedCount = 0
 $maxFileBytes = 25MB
 
 try {
+    New-Item -ItemType Directory -Path $stageRoot | Out-Null
     $tracked = @(Invoke-Git @('ls-files','--cached'))
     $untracked = @(Invoke-Git @('ls-files','--others','--exclude-standard'))
     foreach ($relative in @($tracked + $untracked | Sort-Object -Unique)) {
@@ -175,20 +178,17 @@ Snapshot policy
     Set-Content -LiteralPath (Join-Path $stageRoot 'SNAPSHOT_MANIFEST.txt') -Value $manifest -Encoding UTF8
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    if (Test-Path -LiteralPath $zipPath) { throw 'Snapshot archive path already exists.' }
-    [IO.Compression.ZipFile]::CreateFromDirectory($stageRoot,$zipPath,[IO.Compression.CompressionLevel]::Optimal,$false)
+    [IO.Compression.ZipFile]::CreateFromDirectory($stageRoot,$pendingZip,[IO.Compression.CompressionLevel]::Optimal,$false)
+    Assert-SnapshotArchiveSafe -ArchivePath $pendingZip
 
-    # Independently apply the same policy to every final archive member.
-    Assert-SnapshotArchiveSafe -ArchivePath $zipPath
+    # The two-argument move refuses to overwrite another publisher's archive.
+    # On failure only this attempt's private staging area belongs to us.
+    [IO.File]::Move($pendingZip, $zipPath)
     Write-Host "Snapshot created successfully."
     Write-Host "Path: $zipPath"
     Write-Host "Files: $($included.Count)"
     Write-Host "Branch: $branch"
     Write-Host "HEAD: $sha"
-}
-catch {
-    if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue }
-    throw
 }
 finally {
     if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }

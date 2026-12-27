@@ -98,8 +98,24 @@ notify() {
     fi
 }
 
-write_marker() {
+run_transition() {
     mkdir -p "$STATE_DIR"
+    # The parent holds the same lock throughout Travel, Return and rollback.
+    # Close the child's copy so a relaunched kiosk cannot keep the lock.
+    exec 9>>"$STATE_DIR/travel.lock"
+    flock -x 9
+    ( exec 9>&-; "$1" )
+    exec 9>&-
+}
+
+write_marker() (
+    if [[ -f "$RETURNING_MARKER" ]]; then
+        echo "Return Home is in progress. Resolve it before entering Travel." >&2
+        exit 2
+    fi
+    if [[ -f "$MARKER" ]]; then
+        exit 0
+    fi
     local tmp="$MARKER.tmp.$$"
     local guest_gateway_active=0
     if unit_known home-hub-guest-gateway.service && systemctl --user is-active --quiet home-hub-guest-gateway.service; then
@@ -107,10 +123,9 @@ write_marker() {
     fi
     printf '%s source=local-hostctl guest_gateway_active=%s\n' "$(date --iso-8601=seconds)" "$guest_gateway_active" > "$tmp"
     mv "$tmp" "$MARKER"
-}
+)
 
 begin_return_home() {
-    mkdir -p "$STATE_DIR"
     if [[ -f "$RETURNING_MARKER" ]]; then
         # Resume an interrupted transaction. A stale Travel marker would keep
         # the core blocked, while RETURNING_HOME already preserves safe status.
@@ -233,7 +248,6 @@ enter_travel() {
         sleep "$DELAY_SECONDS"
     fi
     write_marker
-    rm -f "$RETURNING_MARKER"
     install_return_launcher
 
     local degraded=()
@@ -359,8 +373,8 @@ show_status() {
 }
 
 case "$ACTION" in
-    travel) enter_travel ;;
-    home) return_home ;;
+    travel) run_transition enter_travel ;;
+    home) run_transition return_home ;;
     status) show_status ;;
     *) echo "Usage: $0 {travel|home|status} [--delay SECONDS] [--force]" >&2; exit 2 ;;
 esac

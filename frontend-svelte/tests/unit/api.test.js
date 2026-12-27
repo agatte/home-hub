@@ -127,4 +127,31 @@ describe('safeFetch timeout', () => {
     expect(list).toHaveLength(1)
     expect(list[0].message).toMatch(/timed out/)
   })
+
+  it.each([
+    ['GET', options => apiGet('/slow', undefined, options)],
+    ['POST', options => apiPost('/slow', {}, options)],
+    ['PUT', options => apiPut('/slow', {}, options)],
+    ['DELETE', options => apiDelete('/slow', options)],
+  ])('times out a stalled %s body after headers without retrying', async (method, request) => {
+    vi.useFakeTimers()
+    try {
+      const fetcher = vi.fn(async (_, { signal }) => ({
+        ok: true,
+        text: () => new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        }),
+      }))
+      vi.stubGlobal('fetch', fetcher)
+      const pending = request({ timeout: 25 })
+      const failure = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+      await vi.advanceTimersByTimeAsync(25)
+      await failure
+      expect(fetcher).toHaveBeenCalledOnce()
+      expect(get(errors).map(error => error.message)).toEqual([method + ' /slow: timed out (25ms)'])
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
 })

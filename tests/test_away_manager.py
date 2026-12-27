@@ -12,6 +12,7 @@ import pytest
 
 from backend.services import occupancy_persistence
 from backend.services.away_manager import (
+    AWAY_CONFIG_KEY,
     AWAY_STATE_KEY,
     LEAVE_FADE_TRANSITIONTIME,
     AwayManager,
@@ -178,6 +179,30 @@ class TestLeave:
         assert kwargs["kind"] == "away"
         assert kwargs["force"] is False
 
+    @pytest.mark.parametrize("enabled,lights_ok", [(True, True), (True, False), (False, True)])
+    async def test_leave_notice_only_claims_confirmed_actions(self, enabled, lights_ok):
+        mgr, _, settings, hue, sonos, _, notifier = _make_manager(sonos_state="PLAYING")
+        settings.store[AWAY_CONFIG_KEY] = {"pause_music_on_leave": enabled}
+        hue.set_light.return_value = lights_ok
+
+        notice_before_pause = []
+
+        async def pause():
+            notice_before_pause.append(notifier.emit_alert.await_count)
+            return False
+
+        sonos.pause.side_effect = pause
+        try:
+            await mgr.handle_event("leave", "test")
+            notifier.emit_alert.assert_awaited_once()
+            body = notifier.emit_alert.await_args.kwargs["body"]
+            assert "music paused" not in body.lower()
+            assert ("Lights off." in body) is lights_ok
+            assert ("Some lights may still be on." in body) is not lights_ok
+            assert notice_before_pause == ([1] if enabled else [])
+        finally:
+            await mgr.close()
+
     async def test_leave_persists_state(self):
         mgr, _engine, settings, *_ = _make_manager()
         await mgr.handle_event("leave", "ios_shortcut")
@@ -257,6 +282,17 @@ class TestArrive:
         await mgr.handle_event("leave", "ios_shortcut")
         await mgr.handle_event("arrive", "ios_shortcut")
         tts.speak.assert_not_awaited()
+
+    async def test_arrival_never_claims_a_failed_refresh_or_rejected_vibe(self):
+        router = MagicMock()
+        router.apply_pending_arrival = AsyncMock(return_value={"status": "not_applied", "applied": False})
+        mgr, engine, *_, notifier = _make_manager(vibe_router=router)
+        engine.reapply_current_mode.side_effect = RuntimeError("offline")
+        await mgr.handle_event("leave", "test")
+        await mgr.handle_event("arrive", "test")
+        body = notifier.emit_alert.await_args.kwargs["body"].lower()
+        assert "lighting refresh failed" in body and "staged vibe not applied" in body
+        assert "lighting restored" not in body and "staged vibe applied" not in body
 
     async def test_arrive_applies_pending_vibe_once(self):
         vibe_router = MagicMock()

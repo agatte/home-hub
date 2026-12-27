@@ -14,11 +14,13 @@ import uuid
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy import select
 
 from backend.api._guards import _check_hue_available
 from backend.api.auth import require_owner_or_explicit_key, source_from_request
 from backend.api.schemas.lights import CustomSceneCreate
 from backend.database import async_session
+from backend.models import Scene
 
 logger = logging.getLogger("home_hub.scenes")
 
@@ -476,6 +478,26 @@ async def _activate_scene_safely(
     )
 
 
+async def _saved_scenes() -> list[dict[str, Any]]:
+    # Older databases appended category and effect after created_at.
+    async with async_session() as session:
+        result = await session.execute(
+            select(Scene.id, Scene.name, Scene.light_states, Scene.category, Scene.effect)
+            .order_by(Scene.name)
+        )
+        return [
+            {
+                "id": row.id,
+                "name": row.name,
+                "light_states": row.light_states,
+                "category": row.category or "custom",
+                "effect": row.effect,
+                "source": "custom",
+            }
+            for row in result
+        ]
+
+
 @router.get("")
 async def list_scenes(request: Request) -> dict:
     """
@@ -500,24 +522,16 @@ async def list_scenes(request: Request) -> dict:
     # Custom scenes from DB — include per-light states for frontend preview
     custom_scenes = []
     try:
-        from sqlalchemy import text
-
-        async with async_session() as session:
-            result = await session.execute(text("SELECT * FROM scenes ORDER BY name"))
-            rows = result.fetchall()
-            for row in rows:
-                light_states = (
-                    json.loads(row[2]) if isinstance(row[2], str) else row[2]
-                )
-                custom_scenes.append({
-                    "id": f"custom_{row[0]}",
-                    "name": row[1],
-                    "display_name": row[1],
-                    "category": row[3] if len(row) > 3 and row[3] else "custom",
-                    "effect": row[4] if len(row) > 4 else None,
-                    "source": "custom",
-                    "lights": light_states,
-                })
+        for scene in await _saved_scenes():
+            custom_scenes.append({
+                "id": f"custom_{scene['id']}",
+                "name": scene["name"],
+                "display_name": scene["name"],
+                "category": scene["category"],
+                "effect": scene["effect"],
+                "source": "custom",
+                "lights": scene["light_states"],
+            })
     except Exception as e:
         logger.debug(f"No custom scenes or table not ready: {e}")
 
@@ -771,23 +785,17 @@ async def _activate_scene(
 @router.post("/custom", dependencies=[Depends(require_owner_or_explicit_key)])
 async def create_custom_scene(body: CustomSceneCreate, request: Request) -> dict:
     """Create a new custom scene."""
-    from sqlalchemy import text
-
     async with async_session() as session:
-        result = await session.execute(
-            text(
-                "INSERT INTO scenes (name, light_states, category, effect) "
-                "VALUES (:name, :light_states, :category, :effect)"
-            ),
-            {
-                "name": body.name,
-                "light_states": json.dumps(body.light_states),
-                "category": body.category or "custom",
-                "effect": body.effect,
-            },
+        scene = Scene(
+            name=body.name,
+            light_states=body.light_states,
+            category=body.category or "custom",
+            effect=body.effect,
         )
+        session.add(scene)
+        await session.flush()
+        scene_id = scene.id
         await session.commit()
-        scene_id = result.lastrowid
 
     return {"status": "ok", "id": scene_id, "name": body.name}
 
@@ -795,24 +803,7 @@ async def create_custom_scene(body: CustomSceneCreate, request: Request) -> dict
 @router.get("/custom")
 async def list_custom_scenes(request: Request) -> dict:
     """List all custom user scenes."""
-    from sqlalchemy import text
-
-    async with async_session() as session:
-        result = await session.execute(text("SELECT * FROM scenes ORDER BY name"))
-        rows = result.fetchall()
-
-    scenes = []
-    for row in rows:
-        scenes.append({
-            "id": row[0],
-            "name": row[1],
-            "light_states": json.loads(row[2]) if isinstance(row[2], str) else row[2],
-            "category": row[3] if len(row) > 3 and row[3] else "custom",
-            "effect": row[4] if len(row) > 4 else None,
-            "source": "custom",
-        })
-
-    return {"scenes": scenes}
+    return {"scenes": await _saved_scenes()}
 
 
 @router.put("/custom/{scene_id}", dependencies=[Depends(require_owner_or_explicit_key)])

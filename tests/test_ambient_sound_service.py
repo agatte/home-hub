@@ -277,6 +277,37 @@ async def test_manual_stop_learns_weather_suppression(monkeypatch, tmp_path):
     service._save_config.assert_awaited()
 
 
+async def test_clearing_last_mode_survives_restart_and_sonos_migration(monkeypatch, tmp_path):
+    from copy import deepcopy
+
+    stored = {}
+
+    async def load(key):
+        return deepcopy(stored.get(key, {}))
+
+    async def save(key, value):
+        stored[key] = deepcopy(value)
+
+    monkeypatch.setattr("backend.api.routes.routines.load_setting", load)
+    monkeypatch.setattr("backend.api.routes.routines.save_setting", save)
+    service = _make_service(monkeypatch, tmp_path / "first")
+    service._load_stream_library = AsyncMock()
+    await service.load_from_db()
+    assert service.get_state()["mode_sounds"] == {"relax": "fireplace.mp3"}
+
+    await service.update_config(mode_sounds={"relax": None}, mode_auto_play={"relax": False})
+    assert stored[svc.AMBIENT_CONFIG_KEY]["mode_sounds"] == {}
+    stored[svc.AMBIENT_CONFIG_KEY]["sonos_enabled"] = False
+
+    restarted = _make_service(monkeypatch, tmp_path / "second")
+    restarted._load_stream_library = AsyncMock()
+    await restarted.load_from_db()
+    assert restarted.get_state()["mode_sounds"] == {}
+    assert restarted.get_state()["mode_auto_play"]["relax"] is False
+    assert stored[svc.AMBIENT_CONFIG_KEY]["sonos_only_migrated"] is True
+    assert stored[svc.AMBIENT_CONFIG_KEY]["mode_sounds"] == {}
+
+
 async def test_load_from_db_migrates_legacy_browser_only_sonos_disabled(monkeypatch, tmp_path):
     service = _make_service(monkeypatch, tmp_path)
     saved = []

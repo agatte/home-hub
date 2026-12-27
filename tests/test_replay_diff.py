@@ -240,6 +240,32 @@ def test_markdown_render_is_deterministic_and_intelligible():
     assert '"bri":120' in first
 
 
+def test_fixed_evidence_diff_rejects_different_initial_checkpoint():
+    initial = _record(
+        record_id="r000001", kind="FACT", participant="replay_checkpoint",
+        dispatch_sequence=None, cause_ids=["checkpoint:initial"],
+        decision={"input_kind": "initial_checkpoint", "completeness_status": "complete"},
+    )
+    with pytest.raises(ReplayTraceDiffError, match="requires identical FACT evidence streams"):
+        compare_fixed_evidence_traces(
+            _jsonl([initial]),
+            _jsonl([{**initial, "state_before_digest": "b" * 64}]),
+            evidence_identity="fixture:one",
+            response_policy_identity="policy:one",
+        )
+
+
+def test_later_fact_can_expose_divergent_derived_state():
+    event = _record(record_id="r000002", kind="FACT", decision={"input_kind": "presence"})
+    result = compare_fixed_evidence_traces(
+        _jsonl([event]),
+        _jsonl([{**event, "state_before_digest": "b" * 64}]),
+        evidence_identity="fixture:one",
+        response_policy_identity="policy:one",
+    )
+    assert set(result["changes"][0]["field_differences"]) == {"state_before_digest"}
+
+
 def test_fixed_evidence_diff_rejects_different_fact_streams():
     baseline = _record(
         record_id="r000001",

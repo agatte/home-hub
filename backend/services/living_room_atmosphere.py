@@ -575,7 +575,8 @@ class LivingRoomAtmosphereCurator:
         if self._session_key != key or self._selected_id is None:
             self._session_key = key
             self._session_started_at = started_at.astimezone(timezone.utc)
-            self._session_not_before = None
+            # A retained Relax override keeps reporting its pre-reset start.
+            # Keep the floor across ticks until a newer override supersedes it.
             self._selected_id = ranks[0].atmosphere_id
             self._selected_period = period
             self._evolved = False

@@ -919,6 +919,7 @@ class CameraService:
         config = await load_setting(LUX_CALIBRATION_SETTING_KEY)
         if self._open_invalid(revision):
             return
+        self._calibrated = False
         if not config or "exposure_value" not in config:
             logger.warning(
                 "Ambient lux uncalibrated — POST /api/camera/calibrate to enable "
@@ -929,8 +930,12 @@ class CameraService:
         try:
             import cv2
             exposure = float(config["exposure_value"])
-            self._cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, CAP_AUTO_EXPOSURE_MANUAL)
-            self._cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
+            if not (
+                self._cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, CAP_AUTO_EXPOSURE_MANUAL)
+                and self._cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
+            ):
+                logger.warning("Camera refused stored exposure; lux uncalibrated")
+                return
             self._exposure_value = exposure
             baseline = config.get("baseline_lux")
             self._baseline_lux = float(baseline) if baseline is not None else None
@@ -989,6 +994,9 @@ class CameraService:
             }
 
         self._calibrating = True
+        # The sweep changes the hardware. The previous baseline no longer
+        # describes it, even if a measurement or the subsequent save fails.
+        self._calibrated = False
         zone_at_start = self._last_zone
         cap, revision = self._cap, self._capture_revision
         cancelled = threading.Event()
@@ -1068,7 +1076,8 @@ class CameraService:
         with self._cap_lock:
             if not current():
                 return {"status": "error", "detail": "camera unavailable"}
-            cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, CAP_AUTO_EXPOSURE_MANUAL)
+            if not cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, CAP_AUTO_EXPOSURE_MANUAL):
+                return {"status": "error", "detail": "camera refused manual exposure"}
 
         # Sensible DShow exposure range — staying inside the driver's normal
         # bounds avoids the over-dark territory (~-20+) where the sensor is
@@ -1085,7 +1094,8 @@ class CameraService:
             with self._cap_lock:
                 if not current():
                     return -1.0
-                cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
+                if not cap.set(cv2.CAP_PROP_EXPOSURE, exposure):
+                    return -1.0
             time.sleep(AGC_SETTLE_S)
             with self._cap_lock:
                 if not current():
@@ -1111,11 +1121,12 @@ class CameraService:
         # reading sits in [60, 180]. Worst case: 6 attempts × ~5s = 30s.
         exposure = -6.0
         measured = -1.0
-        for _ in range(6):
+        max_attempts = 6
+        for attempt in range(max_attempts):
             measured = steady_measure(exposure)
             if measured < 0:
-                return {"status": "error", "detail": "camera read failed"}
-            if ACCEPT_LO <= measured <= ACCEPT_HI:
+                return {"status": "error", "detail": "camera exposure or read failed"}
+            if ACCEPT_LO <= measured <= ACCEPT_HI or attempt + 1 == max_attempts:
                 break
             # Adjust toward target. Each ±2 roughly halves/doubles brightness.
             if measured > ACCEPT_HI:
@@ -1124,6 +1135,8 @@ class CameraService:
                 exposure += 2.0
             exposure = max(EXPOSURE_MIN, min(EXPOSURE_MAX, exposure))
 
+        if not 0 < round(measured, 1) <= 255:
+            return {"status": "error", "detail": "invalid lux baseline"}
         return {
             "status": "ok",
             "exposure_value": exposure,
@@ -1849,6 +1862,7 @@ class CameraService:
                         "camera", "idle", confidence, factors=camera_factors,
                     )
 
+                report = None
                 if status == "present":
                     was_absent = self._consecutive_absent >= ABSENT_THRESHOLD
                     self._consecutive_absent = 0
@@ -1856,7 +1870,7 @@ class CameraService:
                     # If we were absent for long enough, report idle (return).
                     if was_absent or self._was_absent:
                         self._was_absent = False
-                        await self._automation.report_activity(
+                        report = await self._automation.report_activity(
                             mode="idle", source="camera", factors=camera_factors,
                         )
                         # Occupancy reconciliation happens below through
@@ -1896,7 +1910,7 @@ class CameraService:
                         # here prevents the bed+reclined overlay from firing
                         # on values committed hours (or a sleep cycle) ago.
                         self._clear_committed_zone_posture("absent threshold")
-                        await self._automation.report_activity(
+                        report = await self._automation.report_activity(
                             mode="idle", source="camera", factors=camera_factors,
                         )
                         logger.info(
@@ -1908,9 +1922,19 @@ class CameraService:
                     continue
                 # Log ML decision
                 if self._ml_logger and status in ("present", "absent"):
-                    mode = "idle"
+                    # Applied here means an accepted idle edge that still owns
+                    # the mode, independent of any individual light writes.
+                    applied = (
+                        isinstance(report, dict)
+                        and report.get("semantic_disposition") == "accepted"
+                        and report.get("reason") == "accepted"
+                        and report.get("reported_mode") == "idle"
+                        and report.get("semantic_mode") == "idle"
+                        and report.get("authoritative_mode") == "idle"
+                        and self._automation.current_mode == "idle"
+                    )
                     await self._ml_logger.log_decision(
-                        predicted_mode=mode,
+                        predicted_mode="idle",
                         confidence=confidence,
                         decision_source="camera",
                         factors={
@@ -1924,10 +1948,7 @@ class CameraService:
                             "posture": self._last_posture,
                             "frame_posture": frame_posture,
                         },
-                        applied=self._consecutive_absent >= ABSENT_THRESHOLD or (
-                            status == "present" and self._was_absent is False
-                            and was_absent if status == "present" else False
-                        ),
+                        applied=applied,
                     )
 
                 if not self._capture_current(cap, revision):
@@ -2546,38 +2567,14 @@ class CameraService:
                 # face_best is weak; we keep the existing low-lux floor as
                 # the second line of defense.
 
-            if face_best is not None:
-                # Weak face + no pose. We trust the detection for *presence*
-                # but not for *zone disambiguation*: face-like silhouettes
-                # (high-back office chair, picture frames) regularly clear
-                # MIN_FACE_CONFIDENCE under low light. Emit zone=None so
-                # the hysteresis layer preserves whatever pose last
-                # committed — prevents the bed-overlay-dims-room → pose-
-                # blinded → chair-back-wins-face → zone-flips-to-desk loop
-                # observed 2026-05-05.
-                #
-                # Low-lux gate: at ema_lux < LOW_LUX_THRESHOLD the chair-back
-                # ghosts hover in the 0.15–0.25 band and re-flip downstream
-                # absent dwells. Demand a tighter confidence floor when the
-                # room is dim so a true exit produces clean sustained
-                # absence (TransitLightingService / DeskExitKitchenService
-                # both depend on this). Strong face and pose paths above
-                # already returned, so we only short-circuit the weak path.
-                if (
-                    self._ema_lux is not None
-                    and self._ema_lux < LOW_LUX_THRESHOLD
-                    and face_conf < LOW_LUX_FACE_FLOOR_CONF
-                ):
-                    return {
-                        "status": "absent",
-                        "confidence": 0.0,
-                        "source": None,
-                        "pose_landmark_count": 0,
-                        "ambient_lux": ambient_lux,
-                        "zone": None,
-                        "posture": None,
-                        "blendshapes": None,
-                    }
+            # A weak face can maintain presence but must not move the last
+            # committed zone. In dim light chair backs can score as faces
+            # and interrupt the sustained absence needed for transit lighting.
+            if face_best is not None and not (
+                self._ema_lux is not None
+                and self._ema_lux < LOW_LUX_THRESHOLD
+                and face_conf < LOW_LUX_FACE_FLOOR_CONF
+            ):
                 return {
                     "status": "present",
                     "confidence": face_conf,
@@ -2916,28 +2913,43 @@ CAMERA_SPAWN_WATCHDOG_SECONDS = 30.0
 CAMERA_WEDGE_RESTART_COOLDOWN_SECONDS = 3600.0
 
 
+# The dashboard, watchdog and remediator share one physical camera.
+_camera_lifecycle = asyncio.Lock()
+
+
+async def set_camera_preference(app: "FastAPI", enabled: bool) -> dict:
+    """Keep the saved preference, live service and recovery attempts in order."""
+    from backend.api.routes.routines import save_setting
+
+    async with _camera_lifecycle:
+        await save_setting("camera_enabled", {"enabled": enabled})
+        app.state.latitude_camera_configured = enabled
+        return await _replace_camera(app, reason="api_toggle", enabled=enabled)
+
+
+def _camera_recovery_paused(app: "FastAPI") -> bool:
+    return (
+        getattr(app.state, "latitude_camera_configured", None) is False
+        or getattr(getattr(app.state, "automation", None), "current_mode", None) == "sleeping"
+    )
+
+
 async def spawn_camera_service(app: "FastAPI", *, reason: str) -> dict:
-    """Spawn a fresh CameraService on ``app.state``, replacing any stale
-    instance.
+    """Recover a failed camera only if it is still configured to run."""
+    async with _camera_lifecycle:
+        if _camera_recovery_paused(app):
+            return {"status": "error", "detail": "Camera disabled or paused"}
+        return await _replace_camera(app, reason=reason, enabled=True)
 
-    Shared by ``POST /api/camera/enable`` and ``camera_watchdog_loop``.
-    Releases the V4L2 handle held by a half-dead predecessor before
-    instantiating the replacement, so a stuck ``/dev/video0`` doesn't
-    keep failing acquisitions forever. The return shape matches the
-    route's response contract so the toggle handler can pass it through.
 
-    Wiring mirrors ``bootstrap.py``'s camera-startup block — keep these
-    in sync (subscribers: automation engine, event_logger, ambient_sound,
-    presence fusion, mode-change dispatch).
-
-    Args:
-        app: The FastAPI app whose ``app.state`` holds the wiring.
-        reason: Short tag for logs/notifications (``"api_toggle"``,
-            ``"watchdog_stale_heartbeat"``, ``"watchdog_dead_service"``).
-    """
+async def _replace_camera(app: "FastAPI", *, reason: str, enabled: bool) -> dict:
+    """Retire the previous subscriptions before closing or replacing the camera."""
     automation = app.state.automation
     presence = getattr(app.state, "presence", None)
 
+    emotion = getattr(app.state, "emotion_service", None)
+    if emotion is not None:
+        await emotion.replace_camera(None)
     stale = getattr(app.state, "camera_service", None)
     if stale is not None:
         logger.info(
@@ -2955,11 +2967,16 @@ async def spawn_camera_service(app: "FastAPI", *, reason: str) -> dict:
         try:
             await stale.close()
         except Exception:
-            logger.exception("Previous camera close() raised — continuing")
+            logger.exception("Previous camera shutdown unconfirmed")
+            return {"status": "error", "detail": "Could not confirm camera shutdown"}
         if presence is not None:
             presence.invalidate_source("latitude")
             automation.notify_presence_source_invalidated("latitude")
         app.state.camera_service = None
+        automation.set_camera_service(None)
+
+    if not enabled:
+        return {"status": "ok", "detail": "Camera disabled"}
 
     ws_manager = app.state.ws_manager
     ml_logger = getattr(app.state, "ml_logger", None)
@@ -2972,7 +2989,28 @@ async def spawn_camera_service(app: "FastAPI", *, reason: str) -> dict:
     if source_trust is not None:
         camera.set_source_trust_registry(source_trust)
 
-    await camera.start()
+    registered = False
+    try:
+        await camera.start()
+        if camera.enabled:
+            # start() just removed its temporary Sleep listener. Restore
+            # coverage before waiting on the emotion preferences lock.
+            automation.register_on_mode_change(camera.on_mode_change)
+            registered = True
+            automation.set_camera_service(camera)
+            if emotion is not None:
+                await emotion.replace_camera(camera)
+    except (Exception, asyncio.CancelledError):
+        if registered:
+            automation.deregister_on_mode_change(camera.on_mode_change)
+            automation.set_camera_service(None)
+        # Never hold the capture open while waiting to detach a subscriber.
+        try:
+            await camera.close()
+        finally:
+            if registered and emotion is not None:
+                await emotion.replace_camera(None)
+        raise
 
     if not camera.enabled:
         try:
@@ -2985,8 +3023,6 @@ async def spawn_camera_service(app: "FastAPI", *, reason: str) -> dict:
         }
 
     app.state.camera_service = camera
-    automation.register_on_mode_change(camera.on_mode_change)
-    automation.set_camera_service(camera)
     # Re-wire the rest of the subscriber set so a respawn restores all
     # context (zone enrichment on activity_events rows, presence-aware
     # ambient volume policy) — not just the mode-change dispatch.
@@ -3045,6 +3081,8 @@ async def _escalate_camera_wedge_restart(app: "FastAPI", detail: str) -> bool:
     """
     from backend.api.routes.routines import load_setting, save_setting
 
+    if _camera_recovery_paused(app):
+        return False
     now = datetime.now(timezone.utc)
     try:
         stamp = await load_setting("camera_wedge_last_restart")
@@ -3062,12 +3100,8 @@ async def _escalate_camera_wedge_restart(app: "FastAPI", detail: str) -> bool:
     except Exception:
         logger.exception("Camera wedge cooldown check failed — proceeding with restart")
 
-    try:
-        await save_setting(
-            "camera_wedge_last_restart", {"at": now.isoformat(), "detail": detail}
-        )
-    except Exception:
-        logger.exception("Failed to persist camera wedge restart stamp — continuing")
+    if _camera_recovery_paused(app):
+        return False
 
     logger.critical(
         "Camera wedge unrecoverable in-process after %d respawns (%s) — restarting "
@@ -3091,6 +3125,18 @@ async def _escalate_camera_wedge_restart(app: "FastAPI", detail: str) -> bool:
 
     # Let the WS frame + logs flush before we go down.
     await asyncio.sleep(1.0)
+    if _camera_recovery_paused(app):
+        return False
+
+    try:
+        await save_setting(
+            "camera_wedge_last_restart", {"at": now.isoformat(), "detail": detail}
+        )
+    except Exception:
+        logger.exception("Failed to persist camera wedge restart stamp — continuing")
+
+    if _camera_recovery_paused(app):
+        return False
 
     # SIGTERM lets the lifespan shutdown run cleanly; systemd Restart=always
     # brings the unit back. os._exit is the hard backstop only if the signal
@@ -3151,25 +3197,12 @@ async def camera_watchdog_loop(app: "FastAPI") -> None:
             await asyncio.sleep(CAMERA_WATCHDOG_INTERVAL_SECONDS)
 
             setting = await load_setting("camera_enabled")
-            if not setting or not setting.get("enabled", False):
+            if not setting or not setting.get("enabled", False) or _camera_recovery_paused(app):
+                consecutive_respawn_failures = 0
                 continue
 
-            # Sleeping-mode privacy gate. The whole point of sleeping
-            # mode is that the camera is off — LED dark, no captures.
-            # The watchdog must NEVER respawn the service during this
-            # window, even if the service is dead / None / heartbeat
-            # stale, because doing so turns the LED on while the user
-            # is asleep. This check intentionally fires BEFORE the
-            # three respawn triggers (was previously only the
-            # _paused-on-existing-service case that skipped). Recovery
-            # for a service that died during sleep happens naturally:
-            # on_mode_change leaving sleeping does the right thing if
-            # the service is still live, and the next watchdog tick
-            # after waking respawns it if it isn't.
-            automation = getattr(app.state, "automation", None)
-            if automation is not None and automation.current_mode == "sleeping":
-                continue
-
+            # A sleeping camera can be intentionally absent. Never let
+            # recovery light its LED until the current mode allows it.
             service = getattr(app.state, "camera_service", None)
             heartbeats = getattr(app.state, "heartbeats", None)
 
@@ -3225,6 +3258,10 @@ async def camera_watchdog_loop(app: "FastAPI") -> None:
                     "Camera watchdog: spawn raised — counting as failed respawn"
                 )
 
+            # The watchdog may have waited behind a dashboard opt-out.
+            if _camera_recovery_paused(app):
+                consecutive_respawn_failures = 0
+                continue
             respawn_ok = result.get("status") == "ok"
             if respawn_ok:
                 consecutive_respawn_failures = 0
@@ -3262,7 +3299,8 @@ async def camera_watchdog_loop(app: "FastAPI") -> None:
                 # process is going down; on a cooldown-blocked one we re-arm the
                 # in-process attempts rather than re-logging the block every tick.
                 consecutive_respawn_failures = 0
-                await _escalate_camera_wedge_restart(app, escalation_detail)
+                if not _camera_recovery_paused(app):
+                    await _escalate_camera_wedge_restart(app, escalation_detail)
 
         except asyncio.CancelledError:
             logger.info("Camera watchdog stopped")

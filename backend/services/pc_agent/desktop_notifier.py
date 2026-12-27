@@ -335,9 +335,6 @@ class ToastWidget(QWidget):
                 btn = self._build_action_button(action)
                 self._actions_layout.addWidget(btn)
             self._actions_layout.addStretch(1)
-            # Keep the toast around longer when action buttons are visible —
-            # gives the user time to read and click.
-            self._dismiss_timer.start(TOAST_LIFETIME_MS * 3)
 
         # Size shrinks/grows for expanded view.
         self.setMinimumHeight(TOAST_EXPANDED_HEIGHT if self._expanded else TOAST_HEIGHT)
@@ -510,7 +507,8 @@ class ToastWidget(QWidget):
             self._expanded = False
             self._populate(payload)
             self._position_and_slide_in()
-            self._dismiss_timer.start(TOAST_LIFETIME_MS)
+            duration = TOAST_LIFETIME_MS * (3 if payload.get("actions") else 1)
+            self._dismiss_timer.start(duration)
         except Exception:
             logger.exception("toast show failed")
 

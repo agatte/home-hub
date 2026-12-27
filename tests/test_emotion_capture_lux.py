@@ -1,11 +1,11 @@
-"""Tests for the pure exposure-search helper (D4 Part B bedroom-lux calibration).
-
-``search_exposure`` is camera-agnostic — it drives a ``measure_fn`` callback,
-so we test the convergence logic with a synthetic monotonic brightness curve
-(no webcam / OpenCV needed). The real ``_run_lux_calibration`` wraps this with
-a cv2 measure function and is exercised live (it needs the Brio).
-"""
+"""Synthetic camera sweeps and bedroom-lux sampling, with no device access."""
 from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
 
 from backend.services.pc_agent.emotion_capture import (
     LUX_ACCEPT_HI,
@@ -221,6 +221,101 @@ class TestPostReopenExposureTrust:
         from backend.services.pc_agent.emotion_capture import EmotionCapture
         return EmotionCapture("http://test:8000")
 
+    @pytest.mark.parametrize("reply", ["ok", "error", "wrong_pair", "malformed", "lost"])
+    def test_desktop_sweep_requires_confirmation_of_last_measured_pair(self, monkeypatch, reply):
+        from backend.services.pc_agent import emotion_capture as ec
+
+        agent = self._agent()
+        cap = agent._cap = self.Cap([v for v in [200, 40] * 3 for _ in range(4)])
+        cap.set = Mock(return_value=True)
+        agent._lux_exposure = -4
+        monkeypatch.setattr(ec.time, "sleep", lambda _: None)
+
+        def get(url):
+            if url == agent._lux_calibrate_pending_endpoint:
+                return ec.httpx.Response(200, json={"pending": True})
+            if url == agent._lux_calibration_endpoint:
+                return ec.httpx.Response(200, json={"exposure": -4})
+            return Mock(json=lambda: {}, status_code=200)
+
+        monkeypatch.setattr(agent._client, "get", get)
+
+        def post(url, json):
+            # Settings poll finishes while the server still shows our request.
+            agent.poll_settings()
+            if reply == "lost":
+                raise ec.httpx.ReadTimeout("lost acknowledgement")
+            config = dict(json)
+            if reply == "wrong_pair":
+                config["exposure"] = -6
+            return ec.httpx.Response(
+                500 if reply == "error" else 200,
+                json=[] if reply == "malformed" else {"status": "ok", "config": config},
+            )
+
+        send = Mock(side_effect=post)
+        monkeypatch.setattr(agent._client, "post", send)
+        try:
+            agent._run_lux_calibration(self.CV2)
+            sent = send.call_args.kwargs["json"]
+            assert sent["exposure"] == cap.set.call_args_list[-2].args[1] == -8
+            assert sent["baseline_lux"] == 40
+            assert cap.set.call_args.args == (self.CV2.CAP_PROP_AUTO_EXPOSURE, ec.EXPOSURE_AUTO)
+            assert agent._lux_exposure == (-8 if reply == "ok" else None)
+            assert not agent._take_calibrate_pending()
+            # If a fresh poll still requests a sweep, the retry is legitimate.
+            agent.poll_settings()
+            assert agent._take_calibrate_pending()
+        finally:
+            agent.close()
+
+    @pytest.mark.parametrize("failure", ["manual", "exposure", "restore", "dark"])
+    def test_refused_setting_or_zero_baseline_never_posts(self, monkeypatch, failure):
+        from backend.services.pc_agent import emotion_capture as ec
+
+        agent = self._agent()
+        cap = agent._cap = self.Cap([0.01 if failure == "dark" else 100] * 24)
+        cap.set = Mock(side_effect=lambda prop, value: (prop, value) != {
+            "manual": (self.CV2.CAP_PROP_AUTO_EXPOSURE, ec.EXPOSURE_MANUAL),
+            "exposure": (self.CV2.CAP_PROP_EXPOSURE, -6),
+            "restore": (self.CV2.CAP_PROP_AUTO_EXPOSURE, ec.EXPOSURE_AUTO),
+        }.get(failure))
+        monkeypatch.setattr(ec.time, "sleep", lambda _: None)
+        post = Mock()
+        monkeypatch.setattr(agent._client, "post", post)
+        try:
+            agent._run_lux_calibration(self.CV2)
+            assert cap.set.call_args.args == (self.CV2.CAP_PROP_AUTO_EXPOSURE, ec.EXPOSURE_AUTO)
+            assert cap.released is (failure == "restore")
+            if failure in {"manual", "exposure"}:
+                agent._lux_exposure = -6
+                agent._sample_lux(self.CV2)
+            post.assert_not_called()
+        finally:
+            agent.close()
+
+    def test_slow_poll_cannot_override_new_calibration(self, monkeypatch):
+        from backend.services.pc_agent import emotion_capture as ec
+
+        agent = self._agent()
+        cap = agent._cap = self.Cap([100] * 4)
+        cap.set = Mock(return_value=True)
+        monkeypatch.setattr(ec.time, "sleep", lambda _: None)
+        monkeypatch.setattr(agent, "_post_lux_calibration", Mock(return_value=True))
+
+        def get(url):
+            if url == agent._lux_calibration_endpoint:
+                agent._run_lux_calibration(self.CV2)
+                return ec.httpx.Response(200, json={"exposure": -4})
+            return Mock(json=lambda: {}, status_code=200)
+
+        monkeypatch.setattr(agent._client, "get", get)
+        try:
+            agent.poll_settings()
+            assert agent._lux_exposure == -6
+        finally:
+            agent.close()
+
     def test_dark_actual_frames_abstain_until_two_bright_frames(self):
         agent = self._agent()
         agent._lux_reopen_reference_mean = 24.5
@@ -291,3 +386,59 @@ class TestPostReopenExposureTrust:
             assert agent._lux_reopen_exhausted is False
         finally:
             agent.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_clear", [True, False])
+async def test_desktop_calibration_commits_config_and_request_together(monkeypatch, ml_db, fail_clear):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from backend.api.routes.camera import DesktopLuxCalibration, post_desktop_lux_calibration
+    from backend.models import AppSetting
+    from backend.services.lux_channel import LuxChannel
+
+    monkeypatch.setattr("backend.database.async_session", ml_db)
+    config = "desktop_lux_calibration_config"
+    pending = "desktop_lux_calibrate_requested"
+    channel = LuxChannel("bedroom", baseline_lux=80)
+    old_sample = datetime.now(timezone.utc) - timedelta(seconds=5)
+    channel.update(120, captured_at=old_sample)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(bedroom_lux=channel)))
+    payload = DesktopLuxCalibration(exposure=-8, baseline_lux=40)
+    async with ml_db.begin() as session:
+        session.add(AppSetting(key=config, value={"exposure": -6, "baseline_lux": 80}))
+        session.add(AppSetting(key=pending, value={"requested": True}))
+
+    if fail_clear:
+        merge = AsyncSession.merge
+
+        async def reject_clear(session, setting):
+            if setting.key == pending:
+                await session.flush()
+                raise RuntimeError("clear failed")
+            return await merge(session, setting)
+
+        monkeypatch.setattr(AsyncSession, "merge", reject_clear)
+        with pytest.raises(RuntimeError, match="clear failed"):
+            await post_desktop_lux_calibration(payload, request)
+    else:
+        result = await post_desktop_lux_calibration(payload, request)
+        assert result["status"] == "ok"
+
+    async with ml_db() as session:
+        saved = (await session.get(AppSetting, config)).value
+        assert (await session.get(AppSetting, pending)).value == {"requested": fail_clear}
+    assert saved["exposure"] == (-6 if fail_clear else -8)
+    assert saved["baseline_lux"] == channel.baseline_lux == (80 if fail_clear else 40)
+    if fail_clear:
+        assert channel.ema_lux == 120 and channel.last_lux_update == old_sample
+        return
+
+    # A delayed reading from the old exposure must not reseed the new EMA.
+    assert channel.ema_lux is None and channel.last_lux_update is None
+    channel.update(100, captured_at=old_sample + timedelta(seconds=1))
+    assert channel.snapshot("bedroom") is None
+    channel.update(60)
+    assert channel.ema_lux == 60
+    channel.update(20)
+    assert channel.ema_lux == pytest.approx(48)
