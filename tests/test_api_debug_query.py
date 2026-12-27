@@ -8,14 +8,21 @@ Covers three independent gates:
 3. Engine-level read-only — even if validator is bypassed, the
    underlying SQLite connection refuses every mutation.
 
-Plus the row cap and a regression check that /api/debug/event-summary
-still works with the new RO connection.
+Also covers the row cap, MCP time windows and event summary boundaries.
 """
 from __future__ import annotations
 
+import re
+import runpy
 import sqlite3
+import sys
+from datetime import datetime, timezone
+from functools import partial
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import aiosqlite
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -26,6 +33,7 @@ from backend.api.routes.debug import (
     _is_read_only_query,
 )
 from backend.config import settings
+from backend.models import LightAdjustment, SonosPlaybackEvent
 
 
 @pytest.fixture(autouse=True)
@@ -44,6 +52,7 @@ def diagnostic_db(tmp_path, monkeypatch):
     monkeypatch.setattr(debug, "_RO_URI", f"{path.as_uri()}?mode=ro")
     monkeypatch.setattr(settings, "HOME_HUB_API_KEY", "synthetic-test-key")
     monkeypatch.setattr(settings, "HOME_HUB_SKILL_TOKEN", "synthetic-skill-token")
+    return path
 
 
 @pytest.fixture
@@ -208,6 +217,73 @@ class TestQueryRouteValidator:
         assert "no such table" in resp.json()["detail"].lower()
 
 
+@pytest.fixture
+def mcp_query(client, monkeypatch):
+    """Exercise the actual MCP client and route without FastMCP or a network."""
+    server = Mock()
+    server.return_value.tool.return_value = lambda func: func
+    monkeypatch.setitem(sys.modules, "fastmcp", SimpleNamespace(FastMCP=server))
+    monkeypatch.setenv("HOME_HUB_API_KEY", settings.HOME_HUB_API_KEY)
+    monkeypatch.setenv("HOME_HUB_URL", "http://testserver")
+    transport = httpx.ASGITransport(app=client.app, client=("192.168.86.30", 12345))
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport))
+    return runpy.run_module("backend.mcp_server")["query_db"]
+
+
+class TestEventWindows:
+    start = "2026-05-29T23:30:00.123456Z"
+    stop = "2026-05-29T23:30:01+00:00"
+
+    async def test_mcp_half_open_windows(self, mcp_query, diagnostic_db):
+        stamps = ["00.123455", "00.123456", "00.123457", "01", "01.000000", "01.000001"]
+        with sqlite3.connect(diagnostic_db) as db:
+            db.executemany(
+                "INSERT INTO activity_events VALUES (?, ?)",
+                [(s, "2026-05-29 23:30:" + s) for s in stamps],
+            )
+        sql = ("SELECT mode FROM activity_events "
+               "WHERE timestamp >= :start_db AND timestamp < :stop_db ORDER BY timestamp")
+        assert await mcp_query(sql, self.start, self.stop) == [
+            {"mode": "00.123456"}, {"mode": "00.123457"},
+        ]
+        # A legacy seconds-only timestamp and its ORM equivalent are the same instant.
+        assert await mcp_query(sql, self.stop, "2026-05-29T23:30:01.000001Z") == [
+            {"mode": "01"}, {"mode": "01.000000"},
+        ]
+        assert await mcp_query("SELECT 1 AS one") == [{"one": 1}]
+
+    @pytest.mark.parametrize("model", [LightAdjustment, SonosPlaybackEvent])
+    def test_mcp_schema_hints_match_model(self, mcp_query, model):
+        columns = re.search(rf"\b{model.__tablename__}\s+(\w+(?:,\s*\w+)*)", mcp_query.__doc__)
+        assert columns
+        assert set(re.findall(r"\w+", columns[1])) == set(model.__table__.columns.keys())
+
+    @pytest.mark.parametrize("lo, hi, detail", [
+        (None, stop, "together"),
+        (start, None, "together"),
+        (start, start, "precede"),
+        (stop, start, "precede"),
+        ("2026-05-29T23:30:00", stop, "UTC"),
+        ("2026-05-29T19:30:00-04:00", stop, "UTC"),
+        ("2026-05-29T23:30:00.1234567Z", stop, "UTC"),
+        (start, "2026-02-30T23:30:00Z", "UTC"),
+    ])
+    def test_invalid_bounds(self, client, lo, hi, detail):
+        bounds = {"start_utc": lo, "stop_utc": hi}
+        params = {key: value for key, value in bounds.items() if value is not None}
+        params["sql"] = "SELECT :start_db, :stop_db"
+        resp = client.get("/api/debug/query", params=params)
+        assert resp.status_code == 400
+        assert detail in resp.json()["detail"]
+
+    @pytest.mark.parametrize("sql", ["SELECT ':start_db', :stop_db", "SELECT :start_db /* :stop_db */"])
+    def test_ignored_bindings(self, client, sql):
+        params = {"sql": sql, "start_utc": self.start, "stop_utc": self.stop}
+        resp = client.get("/api/debug/query", params=params)
+        assert resp.status_code == 400
+        assert "both" in resp.json()["detail"]
+
+
 class TestEngineLevelReadOnly:
     """If the validator were bypassed, the engine would still refuse writes.
 
@@ -280,6 +356,21 @@ class TestRowCap:
 
 class TestEventSummaryStillWorks:
     """Regression: /api/debug/event-summary uses the new RO connection."""
+
+    def test_summary_includes_legacy_second_at_cutoff(self, client, diagnostic_db, monkeypatch):
+        clock = Mock(wraps=datetime)
+        clock.now.return_value = datetime(2026, 6, 5, 23, 30, tzinfo=timezone.utc)
+        monkeypatch.setattr(debug, "datetime", clock)
+        with sqlite3.connect(diagnostic_db) as db:
+            db.executemany("INSERT INTO activity_events VALUES ('work', ?)", [
+                ("2026-05-29 23:29:59.999999",),
+                ("2026-05-29 23:30:00",),
+                ("2026-05-29 23:30:00.000000",),
+            ])
+
+        resp = client.get("/api/debug/event-summary", params={"days": 7})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["mode_transitions"] == {"work": 2}
 
     def test_event_summary_returns_200(self, client):
         resp = client.get("/api/debug/event-summary", params={"days": 7})

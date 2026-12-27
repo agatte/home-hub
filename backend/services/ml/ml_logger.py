@@ -42,9 +42,8 @@ def _count_fusion_batch(rows, totals, correct, *, compare: bool) -> None:
 
         if not isinstance(factors, dict):
             continue
-        details = factors.get("signal_details") or {}
-        # Tuning skips malformed details. Comparison still surfaces a bad read.
-        if not compare and not isinstance(details, dict):
+        details = factors.get("signal_details")
+        if not isinstance(details, dict):
             continue
         for source in sources:
             signal = details.get(source)
@@ -653,7 +652,7 @@ class MLDecisionLogger:
         decisions with backfilled ``actual_mode``. For each row, we
         read the per-signal votes from ``factors.signal_details`` and
         compare each signal's mode vote to the eventual ``actual_mode``.
-        Stale or missing signals are skipped for that row only.
+        Stale, missing or malformed signal details are skipped for that row only.
 
         Returns a dict keyed by strategy with ``total``, ``correct``,
         and ``accuracy`` fields.
@@ -682,19 +681,20 @@ class MLDecisionLogger:
     async def compute_override_rate(
         self, days: int = 7, window_minutes: int = 5,
     ) -> dict:
-        """Count user overrides vs cold manual switches.
+        """Count overrides and cold switches among events tagged ``manual``.
 
         An *override* is a ``source='manual'`` activity event whose mode
         differs from the nearest preceding event (any source) within
         ``window_minutes``. A *cold switch* is any other manual event —
         either no prior event in the window, or the prior event already
-        agreed with the user's choice.
+        matched the new mode.
 
-        Phase 3's autonomy gate is <2 overrides/day sustained 30 days
-        (docs/CONFIDENCE_FUSION.md). This is the primary tracking metric.
+        This historical series preserves the source tag. It cannot identify
+        every user choice or establish who made each change.
         """
         try:
-            cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+            now = datetime.now(timezone.utc)
+            cutoff = now - timedelta(days=days)
             window = timedelta(minutes=window_minutes)
 
             async with async_session() as session:
@@ -704,35 +704,34 @@ class MLDecisionLogger:
                         ActivityEvent.mode,
                         ActivityEvent.source,
                     )
-                    .where(ActivityEvent.timestamp >= cutoff)
-                    .order_by(ActivityEvent.timestamp.asc())
+                    .where(ActivityEvent.timestamp.between(cutoff - window, now))
+                    .order_by(ActivityEvent.timestamp.asc(), ActivityEvent.id.asc())
                 )
                 rows = result.all()
 
             overrides = 0
             cold = 0
             total_manual = 0
-            # Two-pointer walk: for each manual row, look back for the
-            # nearest prior event still within the window.
+            # The lookback supplies context for the first manual event. Its
+            # rows never count toward the reporting window themselves.
             for i, row in enumerate(rows):
                 if row.source != "manual":
                     continue
-                total_manual += 1
-                # SQLite returns naive datetimes; normalize.
                 row_ts = row.timestamp
                 if row_ts.tzinfo is None:
                     row_ts = row_ts.replace(tzinfo=timezone.utc)
+                if row_ts < cutoff:
+                    continue
+                total_manual += 1
 
                 prior_mode = None
-                for j in range(i - 1, -1, -1):
-                    prior = rows[j]
+                if i:
+                    prior = rows[i - 1]
                     prior_ts = prior.timestamp
                     if prior_ts.tzinfo is None:
                         prior_ts = prior_ts.replace(tzinfo=timezone.utc)
-                    if row_ts - prior_ts > window:
-                        break
-                    prior_mode = prior.mode
-                    break
+                    if row_ts - prior_ts <= window:
+                        prior_mode = prior.mode
 
                 if prior_mode is not None and prior_mode != row.mode:
                     overrides += 1
