@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { render, fireEvent } from '@testing-library/svelte'
+import { render, fireEvent, waitFor } from '@testing-library/svelte'
 import { get } from 'svelte/store'
 import { tick } from 'svelte'
 import Toast from '$lib/components/ModeSuggestionToast.svelte'
@@ -53,9 +53,13 @@ it('ignores clicks on the old button during and after a replacement render', asy
   old.click()
   expect(fetch).not.toHaveBeenCalled()
   expect(get(modeSuggestion)).toEqual(next)
-  vi.mocked(fetch).mockResolvedValue(Response.json({ status: 'ok', applied_mode: 'watching' }))
+  const receipt = Response.json({ status: 'ok', applied_mode: 'watching' })
+  const read = vi.spyOn(receipt, 'json')
+  vi.mocked(fetch).mockResolvedValue(receipt)
   await fireEvent.click(view.getByRole('button', { name: 'Switch' }))
   expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/rules/suggestion/accept/18', { method: 'POST' })
+  expect(read).toHaveBeenCalledOnce()
+  await read.mock.results[0].value
   expect(addError).not.toHaveBeenCalled()
 })
 
@@ -68,7 +72,7 @@ it.each([
   else vi.mocked(fetch).mockRejectedValue(new Error('offline'))
   const view = render(Toast)
   await fireEvent.click(view.getByRole('button', { name: 'Switch' }))
-  expect(addError).toHaveBeenCalledWith(expect.stringMatching(message))
+  await waitFor(() => expect(addError).toHaveBeenCalledWith(expect.stringMatching(message)))
   modeSuggestion.set({ ...first })
   await tick()
   expect(view.queryByRole('button', { name: 'Switch' })).toBeNull()
