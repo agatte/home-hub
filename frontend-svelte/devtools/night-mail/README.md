@@ -6,7 +6,7 @@ In Home, choose More tools → Night Mail → Listening Post. Try **See a sample
 
 The HomeHub page reads its own `chart.gz`. The app never submits a search, a card or a book. There is no account store here. **Save book** writes a local JSON file. **Receive** checks the whole file before offering to add the cards. A volume holds 500 distinct postmarks. A book, code, image or signal can disclose the place and date. Treat all four as private.
 
-From `frontend-svelte`, `npm run build` makes the site and then runs `pack.mjs`. It bundles the same drawing and decoding code, the chart, styles and icons into `build/night-mail/post/field-edition.html`. Only the built page offers **Pack for travel**. The saved file opens offline in a current browser with Canvas 2D and gzip DecompressionStream.
+From `frontend-svelte`, `npm run build` makes the site and then runs `pack.mjs`. It bundles the same drawing and decoding code, the chart, styles, both scores and the island game into `build/night-mail/post/field-edition.html`. Only the built page offers **Pack for travel**. The saved file opens offline in a current browser with Canvas 2D and gzip DecompressionStream.
 
 In the travel copy, **Signal library → Fetch sky readings** asks for a worldwide 24-hour ISS track ending at the current UTC minute and recent GOES readings. NASA and NOAA see the connection's IP address. The requests omit credentials and referrers and reject redirects. A failed channel keeps its old readings. Refreshes and station file imports last for this tab. Existing cards keep their original values. The hosted build has no sky fetcher. The reference links in both editions open public sites only when followed.
 
@@ -26,8 +26,18 @@ This edition ships a fixed snapshot. Trip dates control the almanac. The indepen
 
 The chart is gzipped UTF-8 JSON. Its SHA-256 is `8f3c7db3bba42cbd0a21af8367cd77a381c009b1dbbfed964d4b387d7b071298`. Keep old site and transmitter IDs readable if replacing it. No build step contacts a data provider.
 
+## Sailing a postmark
+
+From More tools, open **Two Knocks** for the story. The atlas includes two towns named Home. The letters and the sisters who send them are fictional. **Today’s crossing** pairs two places with a shared name using the local calendar day. From the Listening Post choose **Sail this card** on a postcard or **Sail route** in the book. The same postmark always sets the same five lights.
+
+Each light is the midpoint between the two boats. After the first send each boat can move one berth at a time. A send has to leave a way to finish. Ask Fig for help, even after taking the wrong turn. Your route decides which of four sights appears at the far shore. The wake book lets you seek a different one. The story works in still mode and with sound off.
+
+Only the hosted edition tries to remember progress on this browser. `night-mail.v1` keeps the original islands and `night-mail.knocks.v1` holds a chapter count and four sight bits. The portable edition can switch between the islands and the post office without losing either session. Closing that tab forgets both. Save travel books explicitly.
+
 ## Checking a letter
 
 The picture is sent through a Robot36 audio encoder and recovered from PCM. The 32 × 5 lit windows carry the LP1 postmark with a checksum. The receiver uses the pixels, so the signal needs no file metadata. A valid checksum catches mistakes but can't establish who sent a recording. A normal microphone cannot tune a radio carrier. A suitable receiver can supply a WAV, or try an [ARISS practice file](https://ariss-usa.org/ARISS_SSTV/Fram2Test/).
 
-Run `npx --no-install vitest run tests/unit/listeningPost.test.js tests/unit/nightMail.test.js` in the frontend. In the built site, make a card, save its WAV, open it in the travel copy and compare the recovered code. Also test a disconnected start and a canceled import. The regular Night Mail journey stays separate.
+At the end of a postcard crossing, **Picture → Save crossing as radio WAV** adds one row above the original windows. The left boat's five ternary positions fit in one byte. Subtract them from the five light sums to recover the other boat's positions. The receiver checks this row against the postmark and legal routes. If just that row is damaged the card is still usable. A book stores postmarks, so keep the WAV if you want the exact voyage. The radio sound is data and doesn't need to be played through speakers.
+
+Run `npx --no-install vitest run tests/unit/listeningPost.test.js tests/unit/nightMail.test.js tests/unit/nightMailRack.test.js tests/unit/twoKnocks*.test.js` in the frontend. In the built site, make a card, save its WAV, open it in the travel copy and compare the recovered code. Also test a disconnected start and a canceled import. Watch a received crossing, take the helm, then return to the original islands. Test the ending twice, with and without motion.

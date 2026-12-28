@@ -68,7 +68,20 @@ export function soundtrack(audio, onError) {
     const at = context.currentTime
     const gain = context.createGain()
     gain.connect(master)
-    if (kind === 'star' || kind === 'dock') {
+    if (kind === 'knock' || kind === 'reply') {
+      // A short noise impulse through a resonant wooden panel.
+      const tap = context.createBufferSource(), body = context.createBiquadFilter()
+      tap.buffer = noise
+      body.type = 'bandpass'
+      body.frequency.value = kind === 'knock' ? 425 : 640
+      body.Q.value = 5
+      tap.connect(body).connect(gain)
+      gain.gain.setValueAtTime(.001, at)
+      gain.gain.exponentialRampToValueAtTime(3, at + .003)
+      gain.gain.exponentialRampToValueAtTime(.001, at + .14)
+      tap.start(at, kind === 'knock' ? 0 : 1)
+      tap.stop(at + .17)
+    } else if (kind === 'star' || kind === 'dock') {
       const ping = context.createOscillator()
       ping.frequency.value = kind === 'dock' ? 387 : 1120
       ping.frequency.exponentialRampToValueAtTime(kind === 'dock' ? 382 : 1530, at + .094)

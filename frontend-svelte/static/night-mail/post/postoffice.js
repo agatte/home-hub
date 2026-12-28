@@ -1,3 +1,4 @@
+import { readCourse } from '../ferry/dispatch.js'
 import { addRecords, byJourney, calendar, channels, details, openBook, saveBook, totals } from './directory.js'
 import { encode, readWindows } from './code.js'
 import { receive36 } from './radio.js'
@@ -48,6 +49,11 @@ export function postOffice(index, panel, desk) {
       }else{
         say('reveal','Open postcard')
         on('reveal',()=>card(r,origin))
+        const course=readCourse(pixels,r)
+        if(course) {
+          say('radio-note','Six rows of light. The top row carries both boats’ moves.')
+          el('radio-note').after(button('Watch crossing',()=>desk.sail([r],()=>card(r,origin),course),'raised'))
+        }
         if(auto)timer=setTimeout(()=>{if(active())card(r,origin)},520)
       }
     }
@@ -103,6 +109,7 @@ export function postOffice(index, panel, desk) {
     el('flip').onanimationend=()=>el('flip').classList.remove('turn')
     on('flip',flip)
     on('turn',flip)
+    on('sail-card',()=>desk.sail([r],()=>card(r,origin)))
     face()
     const printed=el('print-code', HTMLInputElement)
     printed.value=code
@@ -222,10 +229,11 @@ export function postOffice(index, panel, desk) {
     const howMany=(n,unit)=>n+' '+unit+(n===1?'':'s')
     say('summary',states+' of 50 states'+(dc?' + DC':'')+'  ·  '+howMany(places,'town')+'  ·  '+howMany(count,'card'))
     on('load',()=>importBook(current))
-    for(const id of ['store','map-print','play-route'])control(id).disabled=!count
+    for(const id of ['store','map-print','play-route','sail-route'])control(id).disabled=!count
     on('store',downloadBook)
     on('map-print',()=>saveImage(contactSheet(index,list),'Night Mail route'))
     on('play-route',()=>{hide(); desk.play(list,false)})
+    on('sail-route',()=>desk.sail(list,()=>book(page)))
     const wrap=el('sheets')
     if(!count) {
       wrap.append(node('p','Your first light is waiting. Choose a place on the map, tune a channel and keep the postcard.'))

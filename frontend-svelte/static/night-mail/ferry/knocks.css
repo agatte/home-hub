@@ -1,0 +1,338 @@
+/* The postal desk and the water share a document, type and inks. */
+#open-crossing {
+  font:inherit; padding:0; line-height:1.55; min-height:0;
+  display:inline; color:var(--brass); border:0; text-underline-offset:.2em;
+}
+#open-crossing:hover { background:none; text-decoration:underline }
+#ferry {
+  --cream:#fff3cd; --teal:#a1e3dd; --cord:#542636;
+  --blue:#162942; --copper:#ffa756;
+  position:fixed; inset:0; width:100%; height:100%; max-width:none; max-height:none;
+  font-family:var(--type); color:var(--cream); background:#041325;
+  border:0; margin:0; padding:0; box-shadow:none; border-radius:0;
+  overflow:hidden; text-align:center; isolation:isolate;
+}
+#ferry::backdrop { background:#051329 }
+#ferry :is(h2,p) { margin:0 }
+#ferry .spoken {
+  position:absolute; width:1px; height:1px; padding:0; overflow:hidden;
+  clip-path:inset(50%); white-space:nowrap;
+}
+#harbour { position:absolute; inset:0; width:min(100%,350dvh); margin:auto }
+#bay { display:block; width:100%; height:100%; border:0 }
+#quays,#deck { position:absolute; inset:0; pointer-events:none }
+#quays > div { display:contents }
+#ferry button { pointer-events:auto }
+#ferry .hit {
+  position:absolute; transform:translate(-50%,-50%); min-height:0;
+  touch-action:none; cursor:grab; pointer-events:auto;
+  background:transparent; border:0; outline-offset:-4px;
+}
+#ferry .hit:active:not([disabled]) { cursor:grabbing }
+#ferry .hit:disabled { cursor:default }
+#ferry .hit:hover:enabled {
+  background:radial-gradient(closest-side,#ffee9826,#9ce5ff0a,transparent);
+}
+#ferry #gold-ring, #ferry #tap-wall {
+  left:50%; border-radius:50%; width:clamp(44px,12dvh,99px); aspect-ratio:1;
+  padding:0; cursor:pointer;
+}
+#ferry #gold-ring:disabled { pointer-events:none }
+#ferry button:focus-visible { outline:3px solid #ffe18e; outline-offset:3px }
+#ferry #leaf-page button:focus-visible { outline-color:#b32d24 }
+#ferry #leaf-page:focus { outline:none }
+#deck .tools {
+  position:absolute; z-index:1; left:0; right:0; top:0;
+  display:flex; align-items:center; justify-content:space-between;
+  padding:max(env(safe-area-inset-top),2.2dvh) max(env(safe-area-inset-right),2.7vw) 0 max(env(safe-area-inset-left),2.7vw);
+}
+#deck .tools div { display:flex; gap:clamp(2px,.95vw,14px) }
+#deck .tools button {
+  border-color:transparent; padding:6px 11px; min-width:42px; min-height:42px;
+  text-shadow:0 1px 3px #041029; font-size:.94rem; line-height:1; color:var(--cream);
+}
+#deck .tools button:hover { background:#cbe6ff19; color:white }
+#deck .tools svg, #deck .rudder svg { width:20px; height:20px; color:var(--brass) }
+#record[aria-pressed=true] .no, #record[aria-pressed=false] .yes { display:none }
+#ferry #record[aria-pressed=true] { color:var(--teal) }
+#ferry #record[aria-pressed=true] svg { color:var(--teal) }
+
+#ferry .brass {
+  padding:9px 25px; min-height:48px; min-width:min(188px,100%);
+  color:#392117; font:bold 1.009rem/1.15 var(--type); letter-spacing:.016em;
+  text-shadow:0 1px #fff0bb; border-radius:9px; border:1px solid #73361e;
+  background:linear-gradient(157deg,#fff2b7,#ffd488 48%,#eda252);
+  box-shadow:inset 0 0 0 2px #ffedb6,inset 0 0 0 3px #b16a3d,0 3px 0 #884021,0 4px 12px #36111a7a;
+}
+#ferry button.brass:not([aria-disabled=true]):hover {
+  color:#331818; background:linear-gradient(168deg,#fff8cd,#ffda96 75%,#ffc55e);
+  box-shadow:inset 0 0 0 2px #ffe5a2,inset 0 0 0 3px #b1612a,0 3px 0 #904525,0 5px 15px #e5a14347;
+}
+#ferry .brass[aria-disabled=true] {
+  color:#e5decd; text-shadow:none; background:#1a283f; border:1px solid #afa182;
+  box-shadow:inset 0 0 0 2px #1a283f, inset 0 0 0 3px #a1a6a84f; cursor:default;
+}
+#ferry .masthead {
+  position:absolute; left:50%; transform:translateX(-50%); top:10.9%;
+  width:min(96vw,940px);
+  text-shadow:0 3px 1px #301f3c,0 5px 14px #150d27a3,0 2px 25px #120d30;
+}
+#ferry .imprint {
+  display:flex; align-items:center; justify-content:center; gap:1.28em;
+  color:#ffda8d; font:700 clamp(.74rem,1.55dvh,1.05rem)/1.15 var(--type); letter-spacing:.38em;
+  text-indent:.38em; text-transform:uppercase;
+}
+#ferry .imprint::before,#ferry .imprint::after {
+  content:'✦'; font:bold .83em/1 var(--book); height:1.08em; width:clamp(45px,7vw,118px);
+  background:linear-gradient(90deg,transparent,currentColor) no-repeat center left/74% 1px;
+  text-align:right; text-indent:0; letter-spacing:0;
+}
+#ferry .imprint::after { transform:scaleX(-1) }
+#ferry #knocks-title {
+  font:normal min(11.7dvh,10.4vw,147px)/1.04 var(--book); letter-spacing:-.055em;
+  color:#fff4d3; margin:.06em 0 .073em; white-space:nowrap;
+}
+#ferry #knocks-title i { font-weight:normal; padding-right:.09em; color:#ffe7af }
+#ferry .premise {
+  font:italic clamp(1.1rem,min(2.9dvh,2.5vw),2.1rem)/1.17 var(--book);
+  color:#fff9e9; text-shadow:0 1px 3px #2c172e,0 0 12px #250e2d,0 0 25px #361628;
+}
+#ferry .sailings {
+  position:absolute; width:100%; inset:auto 0 max(3.5dvh,env(safe-area-inset-bottom));
+  display:flex; flex-direction:column; align-items:center; gap:clamp(8px,2.4dvh,34px);
+}
+#ferry #letter-start {
+  min-width:min(86vw,250px); min-height:clamp(44px,6.1dvh,72px);
+  font-size:clamp(1rem,1.98dvh,1.34rem); gap:14px;
+}
+#other-routes { display:flex; width:min(93vw,630px); align-items:center }
+#other-routes button {
+  width:50%; color:var(--cream); border-color:transparent; border-radius:3px; min-width:0;
+  flex-direction:column; padding:4px 7px; gap:6px; line-height:1.24;
+  font:normal clamp(1rem,2.35dvh,1.42rem)/1.15 var(--book);
+}
+#other-routes button:hover { background:#37698a25 }
+#other-routes button + button { border-left:1px solid #b4cad466 }
+#other-routes small {
+  text-transform:uppercase; font:bold .71rem/1.36 var(--type);
+  letter-spacing:.15em; color:var(--teal);
+}
+#other-routes span { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#ferry .call {
+  position:absolute; left:50%; transform:translateX(-50%); top:calc(2.2dvh + 9px);
+  max-width:min(36vw,680px); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  color:var(--cream); font:normal clamp(1.18rem,2.7dvh,1.96rem)/1.25 var(--book);
+  letter-spacing:-.012em; text-shadow:0 2px 5px #061123;
+}
+#ferry .keel {
+  position:absolute; width:100%; bottom:max(env(safe-area-inset-bottom),4.55dvh);
+  display:flex; flex-direction:column; gap:clamp(9px,1.85dvh,23px); align-items:center;
+}
+#ferry .keel p {
+  width:min(740px,95%); color:var(--cream);font:normal clamp(1.16rem,min(2.8dvh,2.45vw),1.88rem)/1.2 var(--book);
+  text-shadow:0 1px 3px #040721,0 0 9px #061321; text-wrap:balance;
+}
+#ferry #sighting { font-size:clamp(1.51rem,4.36dvh,3.8rem); letter-spacing:-.019em }
+#ferry .rudder {
+  width:min(595px,97vw); display:grid; grid-template-columns:1fr auto 1fr; align-items:center;
+  grid-template-areas:"left center right"; gap:clamp(4px,1.4vw,20px);
+}
+#ferry .rudder button:first-child { grid-area:left }
+#ferry .rudder button.brass { grid-area:center; min-height:50px; font-size:1.1rem }
+#ferry .rudder button:last-child { grid-area:right }
+#ferry .rudder button:not(.brass) {
+  width:100%; padding:7px 5px; background:#12233e92; font-size:.97rem; color:var(--cream); border-color:#c6d5e142;
+}
+#ferry .rudder button:not(.brass):enabled:hover { background:#263a54 }
+#ferry #together .keel { bottom:max(3dvh,env(safe-area-inset-bottom)); gap:1.4dvh }
+#ferry #together .call i { color:var(--brass) }
+#ferry #together .call { text-shadow:0 2px 5px #061123,0 0 15px #031021 }
+#ferry #awake { width:min(950px,94vw); font-style:italic }
+#hush {
+  position:absolute; left:50%; top:17%; transform:translateX(-50%); pointer-events:none;
+  width:min(90%,380px); background:#08172d; color:var(--cream); padding:12px; border:1px solid var(--brass);
+}
+
+/* Stationery on the table. When a sheet is up, nothing else takes input. */
+#leaf {
+  position:absolute; inset:0; z-index:3; background:#03122d9c; color:var(--blue);
+  display:flex; flex-direction:column; overflow:auto; overscroll-behavior:contain;
+  padding:max(22px,env(safe-area-inset-top)) 12px max(22px,env(safe-area-inset-bottom));
+  touch-action:pan-y pinch-zoom; color-scheme:light;
+}
+#leaf-page {
+  position:relative; margin:auto; width:min(96%,670px); box-sizing:border-box;
+  padding:clamp(24px,4.15dvh,43px) clamp(26px,4.1vw,48px); text-align:center;
+  border:7px solid transparent; border-image:repeating-linear-gradient(127deg,#9d3029 0 14px,#ffefc5 14px 26px,#203555 26px 40px,#ffefc5 40px 52px) 7;
+  border-radius:3px; box-shadow:0 21px 77px #04112bc7,inset 0 0 0 4px #fff1cd,inset 0 0 0 5px #a47a4aab;
+  background:radial-gradient(ellipse at 22% 42%,#fff8df,#f5dfb2 87%);
+}
+#leaf-page h2 {
+  color:#172945; font:normal clamp(1.75rem,min(4.85dvh,6.9vw),3.68rem)/1.12 var(--book);
+  letter-spacing:-.035em; margin:0 22px .38em;
+}
+#leaf-page .corner {
+  position:absolute; top:9px; right:9px; min-height:41px; width:41px;
+  padding:0; color:#402336; background:none; border:none;
+}
+#leaf-page .corner:hover,#leaf-page .soft:hover { background:#862e2210; color:#761f1e }
+#leaf-page .note {
+  text-wrap:pretty; color:#192741; font:normal clamp(1.09rem,2.48dvh,1.4rem)/1.44 var(--book);
+  white-space:pre-line; margin:.61em auto;
+}
+#leaf-page .address {
+  font:bold .87rem/1.37 var(--type); color:#85362b; margin:.6em auto 1em;
+  overflow-wrap:anywhere; text-wrap:balance;
+}
+#leaf-page .lines { text-align:left; width:min(100%,458px); margin:1.6em auto 1.55em }
+#leaf-page .signature {
+  font:italic clamp(1rem,2.18dvh,1.28rem)/1.35 var(--book); color:#284b5c;
+  margin-top:.95em; text-align:right;
+}
+#leaf-page .dispatch {
+  display:grid; grid-template-columns:42% auto; gap:clamp(12px,2.1vw,27px);
+  text-align:left; align-items:center; margin:1.65em 0 1.5em;
+}
+#leaf-page .dispatch .lines { width:auto; margin:0 }
+#leaf-page .dispatch .note { margin:0 }
+#leaf-page .dispatch .signature { text-align:left }
+#leaf-page .miniature {
+  padding:5px 5px 0; background:#fff5d7; border:1px solid #cdab78;
+  box-shadow:0 3px 3px #a3734c40; transform:rotate(-3.15deg);
+}
+#leaf-page .miniature canvas,#leaf-page .souvenir { display:block; width:100%; height:auto }
+#leaf-page .miniature .address { text-align:center; margin:.55em 0; color:#1f435a }
+#leaf-page .choices { display:flex; flex-wrap:wrap; gap:9px; justify-content:center; align-items:center; margin-top:15px }
+#leaf-page .soft { color:#193955; border-color:transparent; text-underline-offset:.24em; text-decoration:underline; padding:9px }
+#leaf-page .choices+.soft { margin-top:7px }
+#leaf-page .diagram {
+  display:grid;grid-template:repeat(5,1fr)/repeat(3,1fr); position:relative;
+  width:min(73%,330px); height:min(21dvh,197px); min-height:104px; margin:15px auto 19px;
+  border:2px solid #e3c396; background:linear-gradient(145deg,#293f5a,#15263c);
+  padding:10px; justify-items:center; align-items:center; border-radius:6px;
+}
+#leaf-page .diagram::before, #leaf-page .diagram::after {
+  content:''; position:absolute; inset:12% auto 12% 18%;
+  width:1px; background:#dbf4ff4f;
+}
+#leaf-page .diagram::after { left:auto; right:18% }
+.diagram i { background:#f7c065; width:13px; height:13px; border:2px solid #fff7d0; border-radius:50% }
+.diagram i:nth-child(2) { width:25px; height:25px; display:grid; place-items:center; border:0; border-radius:0; background:transparent }
+.diagram i:nth-child(2) svg { color:var(--cream) }
+.diagram i:nth-child(3) { background:var(--teal) }
+#leaf-page .specimens { display:grid; grid-template-columns:1fr 1fr; gap:9px; margin:13px 0; }
+#leaf-page .specimen {
+  color:var(--blue); background:#ffefd2; padding:8px; display:grid;
+  grid-template-columns:36% auto; text-align:left; border:1px solid #b9986c; gap:7px 10px;
+}
+#leaf-page .specimen:enabled:hover { background:#fff9e3; color:#411928; border-color:#753f26 }
+#leaf-page .specimen:disabled { opacity:.81 }
+#leaf-page .specimen span { font-size:.88rem; line-height:1.3 }
+#leaf-page .specimen b { display:block; font:normal 1.19rem/1.1 var(--book); margin-bottom:.2em }
+#leaf-page .specimen canvas { width:100%; height:auto; aspect-ratio:1.55; object-fit:cover }
+#leaf-page .specimen small { grid-column:1/-1; color:#7c3822; font-weight:bold; text-align:center }
+#leaf-page .chapters { border-top:1px solid #bd976c; padding-top:3px }
+#leaf-page .chapters button { font-size:.88rem; padding:4px 7px; min-height:40px }
+
+@media (max-width:1030px) {
+  #deck .tools button span { display:none }
+  #deck .tools button { padding:6px }
+  #ferry .call { max-width:50vw }
+}
+@media (max-width:720px) {
+  #ferry .masthead { top:14.5% }
+  #ferry #knocks-title { font-size:min(12dvh,13.2vw) }
+  #ferry .imprint { font-size:.73rem }
+  #ferry .premise { font-size:clamp(1rem,4.65vw,1.37rem); margin-top:1.1dvh }
+  #ferry .call { max-width:75%; top:max(63px,8.6dvh); font-size:1.22rem }
+  #ferry .sailings { bottom:max(3.6dvh,env(safe-area-inset-bottom)); gap:2.55dvh }
+  #other-routes small { font-size:.63rem; letter-spacing:.072em }
+  #other-routes span { font-size:clamp(.99rem,4.8vw,1.25rem) }
+  #ferry .rudder { width:min(94%,513px); grid-template-columns:1fr 41% 1fr; gap:6px }
+  #ferry .rudder button:not(.brass) { flex-direction:column; min-height:46px; gap:4px; font-size:.8rem }
+  #ferry .rudder button.brass { padding:8px; min-width:0; width:100%; font-size:1rem }
+  #ferry .keel { bottom:max(env(safe-area-inset-bottom),4dvh) }
+  #ferry .keel p { font-size:clamp(1rem,4.78vw,1.33rem) }
+  #ferry #sighting { font-size:clamp(1.35rem,7.67vw,2rem) }
+  #leaf-page .specimens { grid-template-columns:1fr }
+  #leaf-page .specimen { grid-template-columns:33% auto }
+  #leaf-page .specimen canvas { grid-row:1/3; aspect-ratio:1.58 }
+  #leaf-page .specimen small { grid-column:2; text-align:left }
+}
+@media (max-width:575px) {
+  #leaf-page { width:100%; padding:25px 16px 22px }
+  #leaf-page h2 { margin-inline:19px }
+  #leaf-page .dispatch { display:flex; flex-direction:column; margin:.8em 0; gap:18px }
+  #leaf-page .miniature { width:min(183px,54vw); transform:rotate(-1.5deg) }
+  #leaf-page .miniature .address { font-size:.71rem }
+  #leaf-page .lines { margin:1em auto 1.35em }
+  #leaf-page .dispatch .signature { margin-top:.6em }
+  #leaf-page .note { line-height:1.3 }
+  #leaf-page .choices { margin-top:9px; gap:5px }
+  #leaf-page .corner { top:5px; right:3px }
+  #leaf-page .brass { min-width:min(140px,100%); padding:8px 17px }
+}
+@media (max-height:690px) {
+  #ferry .sailings { bottom:max(1.7dvh,env(safe-area-inset-bottom)); gap:1.5dvh }
+  #ferry .masthead { top:13% }
+  #ferry .keel { bottom:max(env(safe-area-inset-bottom),2.1dvh); gap:1.3dvh }
+  #ferry .keel p { line-height:1.14; font-size:1rem }
+  #ferry .rudder button.brass, #ferry .brass { min-height:44px; padding-block:7px }
+  #ferry .rudder button:not(.brass) { gap:3px; padding:4px; min-height:42px }
+  #ferry #together .keel { bottom:2dvh }
+}
+@media (max-height:640px) and (max-width:720px) {
+  #ferry .call { top:51px; font-size:1.02rem }
+  #deck .tools { padding-top:max(4px,env(safe-area-inset-top)) }
+}
+@media (max-height:520px) and (orientation:landscape) {
+  #deck .tools { padding-top:1px }
+  #deck .tools button span { display:none }
+  #ferry .masthead { top:4% }
+  #ferry #knocks-title { font-size:min(9.65vw,13.5dvh); margin-block:0 2px }
+  #ferry .premise { font-size:clamp(.84rem,4.25dvh,1.12rem); margin-top:0 }
+  #ferry .imprint { font-size:.61rem }
+  #ferry .sailings {
+    flex-direction:row; width:min(96%,810px); left:50%; transform:translateX(-50%);
+    bottom:2.8dvh; justify-content:center; gap:12px;
+  }
+  #other-routes { display:contents }
+  #other-routes button { width:29%; padding:3px; gap:2px }
+  #other-routes span { font-size:1rem }
+  #other-routes button#twins { order:-1 }
+  #other-routes button+button { border:none }
+  #ferry #letter-start { min-width:auto; padding:5px 15px; font-size:.91rem; max-width:38% }
+  #ferry #letter-start svg { display:none }
+  #ferry .call { font-size:1.03rem; max-width:41vw; top:11px }
+  #ferry .keel { bottom:max(env(safe-area-inset-bottom),3.7dvh); }
+  #ferry[data-stage=steer] .keel,#ferry[data-stage=sight] .keel {
+    display:grid; grid-template-columns:39% auto; gap:2%; width:min(94vw,910px);
+    left:50%; transform:translateX(-50%); text-align:left;
+  }
+  #ferry .rudder { width:100%; grid-template-columns:1fr 42% 1fr; gap:5px }
+  #ferry .rudder button.brass { padding:3px 6px; min-width:0; font-size:.92rem }
+  #ferry .rudder button:not(.brass) { flex-direction:column; font-size:.76rem }
+  #ferry .rudder button svg { display:none }
+  #ferry .keel p { font-size:1rem }
+  #ferry #sighting { font-size:1.41rem; text-align:center }
+  #ferry #together .keel {
+    flex-direction:row; bottom:1dvh; width:95%; left:2.5%; text-align:left; justify-content:space-between;
+  }
+  #ferry #awake { width:auto; font-size:.94rem }
+  #ferry #knock { min-width:min(25%,180px); padding:4px 12px; font-size:.88rem }
+}
+@media (max-height:515px) and (orientation:portrait) {
+  #ferry .masthead { top:12% }
+  #ferry .premise { font-size:.86rem }
+  #ferry .sailings { gap:2px }
+  #other-routes small { display:none }
+  #ferry .call { font-size:.91rem; top:41px }
+  #ferry .keel, #ferry .sailings { bottom:1.9dvh }
+  #ferry .rudder button svg { display:none }
+}
+
+@media (max-aspect-ratio:5/6) {
+  #ferry #together .call { top:max(48px,6.8dvh,calc(env(safe-area-inset-top) + 45px)); font-size:1.03rem }
+  #ferry #together .keel { background:linear-gradient(to bottom,transparent,#071426d9); padding-top:2dvh }
+  #ferry #awake { text-shadow:0 2px 6px #030f20,0 1px 1px #030f20 }
+}

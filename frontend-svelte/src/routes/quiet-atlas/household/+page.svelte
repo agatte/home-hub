@@ -1,4 +1,7 @@
 <script>
+  import { onMount } from 'svelte'
+  import FigHarbour from './FigHarbour.svelte'
+  import { letterRack, readLetterRack } from './nightMailRack.js'
   import { connected, deviceStatus } from '$lib/stores/connection.js'
   import ApartmentViz from '$lib/components/ApartmentViz.svelte'
   import PlantWidget from '$lib/components/PlantWidget.svelte'
@@ -8,7 +11,15 @@
   import AmbientSoundWidget from '$lib/components/AmbientSoundWidget.svelte'
   import PiholeCard from '$lib/components/PiholeCard.svelte'
   import { CONTROL_SCENES_HREF } from '$lib/quietAtlas/navigation.js'
+
+  let mail = letterRack(null)
+  onMount(() => { mail = readLetterRack() })
+  function restoreMail(event) {
+    if (event.persisted) mail = readLetterRack()
+  }
 </script>
+
+<svelte:window on:pageshow={restoreMail} />
 
 <svelte:head>
   <title>Household | HomeHub</title>
@@ -16,23 +27,49 @@
 </svelte:head>
 
 <main class="household" aria-label="HomeHub household">
-  <header class="heading">
-    <p class="eyebrow">HOMEHUB / HOUSEHOLD</p>
-    <h1>Household</h1>
-    <p>Care for your space, set the atmosphere, and welcome guests.</p>
+  <header class="welcome">
+    <div class="heading">
+      <p class="eyebrow">HOMEHUB / HOUSEHOLD</p>
+      <h1>Household</h1>
+      <p>Care for your space, set the atmosphere, and welcome guests.</p>
+    </div>
+
+    <nav class="mail" aria-label="Night Mail and travel games">
+      <a href="/night-mail/index.html" data-sveltekit-reload>
+        <FigHarbour delivered={mail.delivered} perfect={mail.perfect} />
+        <span class="invitation">
+          <strong>Night Mail</strong>
+          <span>{mail.caption}</span>
+          <span class="seals" aria-hidden="true">
+            {#each [0, 1, 2, 3, 4] as number}
+              <i class:inked={number < mail.kept}></i>
+            {/each}
+          </span>
+          {#if mail.kept}
+            <span class="sr-only">{mail.kept} of 5 stamps collected.{mail.perfect ? ' Fig’s postcard unlocked.' : ''}</span>
+          {/if}
+        </span>
+      </a>
+      <a href="/night-mail/post/index.html#two-knocks" data-sveltekit-reload>
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <path d="M8 7a4 4 0 1 1 8 0v2H8zM10 9v2a2 2 0 0 0 4 0V9M7 10a7 7 0 1 0 10 0M4 5 2 3m18 2 2-2"/>
+        </svg>
+        Two Knocks
+      </a>
+      <a href="/night-mail/post/index.html" data-sveltekit-reload>
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <circle cx="12" cy="9" r="1.6"/>
+          <path d="m7 21 5-10 5 10m-8-3h6M7.8 5a6 6 0 0 0 0 8m8.4-8a6 6 0 0 1 0 8M5 2a10 10 0 0 0 0 14M19 2a10 10 0 0 1 0 14"/>
+        </svg>
+        Listening Post
+      </a>
+    </nav>
   </header>
   <nav class="jump" aria-label="Household sections">
     <a href="#household-care">Plants &amp; bar</a>
     <a href="#household-routines">Routines &amp; ambient</a>
     <a href="#household-guests">Guests &amp; network</a>
     <a href="#household-apartment">Apartment</a>
-    <a class="night-mail" href="/night-mail/index.html" data-sveltekit-reload>
-      <svg aria-hidden="true" width="20" height="18" viewBox="0 0 24 22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
-        <path d="M2 7h16v12H2zM2 7l8 7 8-7M2 19l6-7m4 0 6 7"/>
-        <path d="M20 1q0 4 4 4-4 0-4 4 0-4-4-4 4 0 4-4" fill="currentColor" stroke="none"/>
-      </svg>
-      Night Mail
-    </a>
   </nav>
 
   <section class="household-section" id="household-care" aria-labelledby="care-heading">
@@ -111,6 +148,52 @@
     --bg-card-hover:var(--hh-control-hover);--text-primary:var(--hh-ink);--text-secondary:var(--hh-muted);--text-muted:var(--hh-muted);
     --accent:var(--hh-accent);--border:var(--hh-line);--radius:var(--hh-radius-panel);--radius-sm:var(--hh-radius-control);--font-body:var(--hh-font);
   }
+  .welcome {display:flex;flex-wrap:wrap;align-items:center;gap:16px 24px;min-width:0;}
+  .heading {flex:1 1 286px;min-width:0;}
+  .mail {
+    flex:1.2 1 418px;min-width:0;max-width:680px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+    border-radius:var(--hh-radius-panel);overflow:hidden;border:1px solid #495361;
+    color:#fff0d3;background:#101e36;container-type:inline-size;
+  }
+  .mail a {display:flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;color:inherit;min-height:44px;}
+  .mail a:first-child {
+    position:relative;isolation:isolate;grid-column:1/-1;justify-content:flex-start;
+    min-height:108px;background:#0d1a34;
+  }
+  .mail a:first-child::after {
+    content:"";position:absolute;inset:0;pointer-events:none;
+    background:linear-gradient(90deg,#0d1a34fe,#0d1a34d8 36%,#0d1a3480 49%,#0d1a3400 58%);
+  }
+  .invitation {
+    z-index:1;position:relative;display:grid;gap:5px;margin:12px 0 12px clamp(14px,4.5cqi,26px);
+    max-width:45%;color:#f9ddbc;font:500 13px/1.35 var(--hh-font);
+  }
+  .invitation strong {color:#fff0ce;font:italic 600 clamp(23px,7.6cqi,34px)/1.07 var(--hh-display);letter-spacing:-.04em;word-spacing:.07em;}
+  .seals {display:flex;gap:5px;margin-top:4px;}
+  .seals i {display:block;width:13px;height:8px;border:1px solid #ae99a0;border-radius:1px;}
+  .seals i.inked {
+    border-color:#fff0c9;background:linear-gradient(33deg,transparent 46%,#844635 48% 52%,transparent 54%) left / 50% 100% no-repeat,
+    linear-gradient(-33deg,transparent 46%,#844635 48% 52%,transparent 54%) right / 50% 100% no-repeat,#ffcf89;
+  }
+  .mail a + a {padding:6px;font-size:13px;font-weight:600;line-height:1.25;border-top:1px solid #454960;text-align:center;}
+  .mail a:last-child {border-left:1px solid #454960;}
+  .mail a + a svg {flex:none;width:18px;height:18px;fill:none;stroke:#ffc474;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round;}
+  .mail a + a:is(:hover,:focus-visible) {background:#233354;}
+  .mail a:focus-visible {outline:3px solid #ffdf9a;outline-offset:-4px;border-radius:inherit;z-index:1;}
+  .mail a:first-child:focus-visible::after {outline:3px solid #ffdf9a;outline-offset:-4px;border-radius:var(--hh-radius-panel) var(--hh-radius-panel) 0 0;}
+  .mail a:nth-child(2):focus-visible {border-radius:0 0 0 var(--hh-radius-panel);}
+  .mail a:last-child:focus-visible {border-radius:0 0 var(--hh-radius-panel) 0;}
+  .mail a:first-child:is(:hover,:focus-visible) strong {text-decoration:underline;text-underline-offset:.12em;text-decoration-thickness:1px;}
+  .sr-only {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0;}
+  @container (max-width:335px) {
+    .mail a + a {font-size:12px;gap:6px;}
+    .invitation {font-size:12px;}
+  }
+  @container (max-width:275px) {
+    .mail a + a svg {display:none;}
+    .mail a:first-child::after {background:linear-gradient(90deg,#0d1a34 20%,#0d1a34d9 52%,transparent 90%);}
+    .invitation {max-width:66%;}
+  }
   .heading,.section-heading {display:grid;gap:7px;}
   .eyebrow {font-size:11px;font-weight:750;letter-spacing:.14em;color:var(--hh-accent);}
   h1 {font:500 clamp(36px,5vw,60px)/1.1 var(--hh-display);letter-spacing:-.04em;}
@@ -126,7 +209,6 @@
   .apartment :global(.apartment-viz) {max-width:560px;width:100%;margin:0 auto;}
   .jump {display:flex;flex-wrap:wrap;gap:8px;min-width:0;}
   .jump a {display:inline-flex;align-items:center;min-height:44px;padding:8px 14px;border:1px solid var(--hh-line);border-radius:var(--hh-radius-control);color:var(--hh-ink);background:var(--hh-control);font-size:13px;text-decoration:none;}
-  .jump .night-mail {gap:8px;color:var(--hh-accent);border-color:currentColor;}
   .jump a:hover {background:var(--hh-control-hover);}
   .jump a:focus-visible {outline:3px solid var(--hh-focus);outline-offset:3px;}
   .house-card :global(button) {min-height:44px;}

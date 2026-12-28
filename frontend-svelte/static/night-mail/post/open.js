@@ -1,3 +1,4 @@
+import { loadFinds, keepFinds } from '../ferry/shelf.js'
 import { launch } from './listening.js'
 
-launch()
+launch(null,{loadFinds,keepFinds})

@@ -1,3 +1,4 @@
+import { openCrossing } from '../ferry/knocks.js'
 import { chart } from './atlas.js'
 import { illustration } from './illuminations.js'
 import { byJourney, calendar, channels, details, saveBook, totals } from './directory.js'
@@ -8,7 +9,6 @@ import { readChart } from './sheets.js'
 
 const stops = Object.keys(channels)
 const reduce = matchMedia('(prefers-reduced-motion: reduce)')
-const packed = Boolean(document.getElementById('edition'))
 
 // All six places are examples. A tour never changes the book.
 const route=[
@@ -16,7 +16,7 @@ const route=[
   ['Chicago IL','rail'],['Charleston SC','sun'],['Portland ME','station']
 ]
 
-function start(index, skyReader){
+function start(index, skyReader, edition){
   const map=drawing('map',{alpha:false})
   const surface=map.canvas
   const scene=drawing('scene',{alpha:false})
@@ -69,7 +69,27 @@ function start(index, skyReader){
     status.scrollIntoView({block:'nearest'})
   }
 
+  let ferry
+  function sail(list=[],returnTo=null,received=null){
+    try {
+      // Prepare the water before dismissing a postcard the player hasn't kept.
+      if(!ferry)ferry=openCrossing(index,states,edition,{
+        changed:animate, sample:practice, cards:()=>ordered, book:()=>post.book(), choose:()=>tools.choose()
+      })
+      end()
+      panel.hide()
+      ferry.open(list,returnTo,paused,received)
+    }catch {
+      const area=isOpen()?'notice':'loading'
+      say(area,'Two Knocks couldn’t open here. Your book is still available.')
+      el(area).hidden=false
+      return
+    }
+    el('loading').hidden=true
+  }
+
   const desk={
+    sail,
     get cards(){return cards}, get date(){return date},
     practice, play, change, kept, moving:moves,
     search:()=>tools.choose(),
@@ -192,10 +212,11 @@ function start(index, skyReader){
   function animate(){
     cancelAnimationFrame(request)
     lastPaint=0
-    if(!document.hidden && !paused && !isOpen())request=requestAnimationFrame(frame)
+    if(!edition.away?.() && !document.hidden && !paused && !isOpen())request=requestAnimationFrame(frame)
   }
   function setMotion(off){
     paused=off
+    if(edition.away?.())return
     tourControl()
     const desc=paused?'Play animation':'Pause animation'
     el('motion').replaceChildren(symbol(paused?'play':'pause'))
@@ -339,19 +360,24 @@ function start(index, skyReader){
   tune()
   setMotion(paused)
   el('loading').hidden=true
+  on('open-crossing',()=>sail())
+  control('open-crossing').disabled=false
+  edition.desk?.({
+    sail,
+    suspend(){ cancelAnimationFrame(request); resetKey() },
+    resume(){ setMotion(paused) }
+  })
+  if(location.hash==='#two-knocks' || document.getElementById('first-crossing'))sail()
 }
 
 /** @param {((signal: AbortSignal) => Promise<object>) | null} [skyReader] */
-export function launch(skyReader = null) {
-  if(packed){
-    el('night-mail').hidden=true
-    el('offline').hidden=false
-  }
-
-  readChart().then(index => start(index, skyReader)).catch(()=>{
+export function launch(skyReader = null, edition={}) {
+  readChart().then(index => start(index, skyReader, edition)).catch(()=>{
     el('desk').hidden=true
     el('under').hidden=true
     say('loading','The chart couldn’t open. Try a current browser and a fresh copy of the field edition.')
     el('loading').hidden=false
+    for(const id of ['receive','shelf','guide','motion'])control(id).disabled=true
+    edition.noChart?.()
   })
 }

@@ -1,4 +1,4 @@
-// Make a single HTML file from the same map and drawing code as the hosted desk.
+// Make a single HTML file from the hosted pages and their original art.
 // No external requests, input books, credentials or personal data at build time.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -9,8 +9,10 @@ import { build } from 'vite'
 const post = new URL('../../build/night-mail/post/', import.meta.url)
 const read = async name => (await readFile(new URL(name, post), 'utf8')).replaceAll('\r\n', '\n')
 const data = name => readFile(new URL(name, post), 'base64')
-const [source, css, chart, mark] = await Promise.all([
-  read('index.html'), read('post.css'), data('chart.gz'), data('../mark.svg')
+const [source, css, crossing, voyage, paper, chart, mark, logo, score, answer] = await Promise.all([
+  read('index.html'), read('post.css'), read('../ferry/knocks.css'),
+  read('../index.html'), read('../stationery.css'), data('chart.gz'),
+  data('../mark.svg'), data('../wordmark.svg'), data('../crossing.mp3'), data('../ferry/knocks.mp3')
 ])
 
 const output = await build({
@@ -33,27 +35,50 @@ assert.equal(chunks[0].type, 'chunk')
 const js = chunks[0].code.replaceAll('\r\n', '\n').replace(/<\/script/gi, '<\\/script')
 const hash = createHash('sha256').update(js).digest('base64')
 const policy = [
-  "default-src 'none'", "base-uri 'none'", "form-action 'none'", "img-src data:",
+  "default-src 'none'", "base-uri 'none'", "form-action 'none'", "img-src data:", "media-src data:",
   "style-src 'unsafe-inline'", "script-src 'sha256-" + hash + "'",
   'connect-src https://sscweb.gsfc.nasa.gov/WS/sscr/2/locations/iss/ https://services.swpc.noaa.gov/json/goes/primary/magnetometers-6-hour.json'
 ].join('; ')
 
+// Move this template into the document only while the captain is in
+// the islands. In the field, Home goes back to the very same open book.
+const isles = voyage.slice(voyage.indexOf('<body>')+6, voyage.indexOf('<script type="module"'))
+  .replace('href="/quiet-atlas/household" aria-label="HomeHub"', 'href="#desk" aria-label="Listening Post"')
+  .replace('<span>HomeHub</span>', '<span>Listening Post</span>')
+  .replace('href="./post/index.html"', 'href="#two-knocks"')
+  .replace('href="./post/index.html#two-knocks"', 'href="#two-knocks"')
+  .replace('        Listening Post\n', '        Two Knocks\n')
+  .replace('The game saves in this browser at each dock.', 'The postbook lasts until you close this tab.')
+  .replace('./crossing.mp3', 'data:audio/mpeg;base64,' + score)
+  .replace('./wordmark.svg', 'data:image/svg+xml;base64,' + logo)
+assert(isles.includes('id="view"') && isles.includes('id="score"') && !isles.includes('HomeHub'))
+assert(!isles.includes('<script') && !isles.includes('saves in this browser'))
+
 const standalone = source
   .replace('<title>', '<meta http-equiv="Content-Security-Policy" content="' + policy + '">\n  <title>')
-  .replace(/<a id="night-mail".*?<\/a>/, '<span hidden id="night-mail"></span>')
+  .replace('href="../index.html" aria-label="Night Mail"', 'href="#isles" aria-label="Lantern Isles" hidden')
+  .replace('<span>Night Mail</span>', '<span>Lantern Isles</span>')
   .replace(/<a id="kit".*?<\/a>/, '')
   .replace('../mark.svg', 'data:image/svg+xml;base64,' + mark)
-  .replace('<link rel="stylesheet" href="./post.css">', () => '<style>\n' + css + '\n</style>')
+  .replace('../ferry/knocks.mp3', 'data:audio/mpeg;base64,' + answer)
+  .replace('<link rel="stylesheet" href="./post.css">', () =>
+    '<style id="desk-sheet">\n' + css + '\n' + crossing + '\n</style>')
+  .replace('<link rel="stylesheet" href="../ferry/knocks.css">', () =>
+    '<style id="island-sheet" media="not all">\n' + paper + '\n</style>')
   .replace('<script type="module" src="./open.js"></script>', () =>
+    '<template id="island-page">' + isles + '</template>\n' +
     '<script type="application/octet-stream" id="edition">' + chart + '</script>\n<script>' + js + '</script>')
 
 assert(standalone.includes(policy) && standalone.includes('id="edition"'))
 assert(!standalone.includes('type="module"') && !/(src|href)="\.{1,2}\//.test(standalone))
-assert(standalone.includes('<style>') && standalone.includes('data:image/svg+xml;base64,'))
+assert(standalone.includes('id="desk-sheet"') && standalone.includes('id="island-sheet"'))
+assert.equal(standalone.match(/data:audio\/mpeg;base64,/g)?.length, 2)
+assert.equal(standalone.match(/data:image\/svg\+xml;base64,/g)?.length, 2)
+assert(!/\b(?:src|href)="\//.test(standalone))
 assert(!/localStorage|sessionStorage|indexedDB|getUserMedia|geolocation|sendBeacon/.test(js))
 
 // Only the built site offers this download. The development page has no broken link.
-const anchor = 'download="The Listening Post.html"'
+const anchor = 'download="Night Mail - Field Edition.html"'
 assert(source.includes(anchor))
 const linked = source.replace(anchor + ' hidden', anchor)
 await writeFile(new URL('field-edition.html', post), standalone)

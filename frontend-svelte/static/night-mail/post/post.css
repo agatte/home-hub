@@ -353,7 +353,6 @@ summary { margin-top:19px; color:var(--brass); cursor:pointer; padding:7px 0 }
 @media (max-width:370px) {
   .top #night-mail span { display:none }
   .top #night-mail { width:34px }
-  .top #offline { max-width:62px; font-size:.54rem }
   .top nav { gap:0 }
   .top button { white-space:nowrap; padding-inline:4px }
   .tuning button { font-size:.66rem }
