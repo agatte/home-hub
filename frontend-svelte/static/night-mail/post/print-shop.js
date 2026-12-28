@@ -10,7 +10,7 @@ function align(item,x,y,width,height) {
 
 // Sail only the data recovered from the exported PNG. The outlined flat
 // is at the same address in the saved city as in the game.
-function visit(index,records,pos,depart) {
+function visit(index,records,pos,depart,board) {
   const picker=el('flat-number',HTMLSelectElement)
   const n=floors(records.length)
   function select(i) {
@@ -49,11 +49,18 @@ function visit(index,records,pos,depart) {
     el('city').append(b)
   }
   on('sail-window',()=>depart(records[pos],pos))
+  const ride=()=>board(records[pos])
+  const train=button('',ride,'visit-house take-train')
+  train.tabIndex=-1
+  train.setAttribute('aria-hidden','true')
+  train.title='Ride the Midnight Local'
+  el('city').append(train)
+  on('ride-window',ride)
   select(pos)
   el('try-window').hidden=false
 }
 
-export function printShop(index,panel,desk,back,confirm,position=0) {
+export function printShop(index,panel,desk,back,confirm,position=0,rideNow=false) {
   const demo=!desk.cards.length
   const records=[...(demo?desk.samples:desk.cards)]
   const source=saveBook(records)
@@ -80,9 +87,29 @@ export function printShop(index,panel,desk,back,confirm,position=0) {
       if(!active())return
       if(saveBook(cards)!==source)throw new Error()
       say('press-state',cards.length+(cards.length===1?' card':' cards')+' read back from the windows')
-      visit(index,cards,Math.min(position,cards.length-1),(card,i)=>{
+      async function board(first){
+        const restore=i=>printShop(index,panel,desk,back,confirm,i)
+        let boarding=false
+        try{
+          const {midnightLocal}=await import('./local.js')
+          if(!active())return
+          boarding=true
+          midnightLocal(index,panel,desk,cards,first,restore)
+        }catch{
+          // A failed canvas allocation can happen after the dialog changed.
+          // A late import, on the other hand, must never reopen a closed book.
+          if(!active()){
+            if(!boarding)return
+            restore(cards.indexOf(first))
+          }
+          say('notice','The train couldn’t open. Your picture book is still here.')
+        }
+      }
+      const pos=Math.min(position,cards.length-1)
+      visit(index,cards,pos,(card,i)=>{
         desk.sail([card],()=>printShop(index,panel,desk,back,confirm,i))
-      })
+      },board)
+      if(rideNow)void board(cards[pos])
       collect.disabled=false
       collect.onclick=()=>{
         if(!active()||(!demo && saveBook(desk.cards)!==source))return

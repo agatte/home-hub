@@ -212,13 +212,53 @@
             <span id="stamp-trip"></span>
             <span id="stamp-detail"></span>
           </div>
-          <button id="sail-window" class="raised">Sail this card</button>
+          <div class="departures">
+            <button id="sail-window" class="raised">Sail this card</button>
+            <button id="ride-window">Ride the train</button>
+          </div>
         </div>
         <p class="small" id="ink-warning"></p>
         <button id="collect-print" disabled class="main-btn">Save picture book</button>
         <button id="to-book" class="link">Back to book</button>
       </div>
     </div>
+  </template>
+
+  <template id="midnight-local">
+    <section id="on-the-line" aria-labelledby="heading">
+      <div id="service-strip">
+        <div id="destination" aria-live="polite" aria-atomic="true">
+          <strong id="next-town"></strong>
+          <span id="station-date"></span>
+        </div>
+        <button id="rail-motion">Pause</button>
+        <button id="take-seat" title="Ride the rest of the route with Fig at the switches">Window seat</button>
+      </div>
+      <canvas id="panorama" width="1600" height="800" role="img" aria-label="The night train waits at a signal"></canvas>
+      <div id="signal-box">
+        <div id="signal-line">
+          <span id="route-advice"></span><strong id="right-count"></strong>
+        </div>
+        <div id="board" role="group" aria-label="Four paths across a railway signal box">
+          <canvas id="wires" aria-hidden="true"></canvas>
+          <div id="levers"></div>
+        </div>
+        <div id="where-mail" class="spoken" role="status" aria-atomic="true"></div>
+      </div>
+      <div id="stub" hidden>
+        <div>
+          <strong id="line-stamp"></strong>
+          <span id="line-reading"></span>
+        </div>
+        <div id="from-fig"></div>
+      </div>
+      <div id="rail-tools">
+        <button id="print-return" class="link">Picture book</button>
+        <button id="switch-hint" title="Show the next switch on the shortest route">Ask Fig</button>
+        <button id="capture-line" hidden>Save sky</button>
+        <button id="depart" class="main-btn" disabled>Send train</button>
+      </div>
+    </section>
   </template>
 
   <template id="library">

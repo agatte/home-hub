@@ -387,7 +387,8 @@ function start(index, skyReader, edition){
     suspend(){ cancelAnimationFrame(request); resetKey() },
     resume(){ setMotion(paused) }
   })
-  if(location.hash==='#night-watch' || document.getElementById('first-watch'))watch()
+  if(location.hash==='#midnight-local' || document.getElementById('first-local'))post.train()
+  else if(location.hash==='#night-watch' || document.getElementById('first-watch'))watch()
   else if(location.hash==='#two-knocks' || document.getElementById('first-crossing'))sail()
 }
 

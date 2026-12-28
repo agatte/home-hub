@@ -52,10 +52,18 @@ The 2400 × 2400 image carries up to 500 cards in its pixels. The fixed strip be
 
 When opening a PNG, the reader checks file size, dimensions, chunk order and checksums, strips ancillary data and reads just the band with the lights. It shows the decoded places for confirmation without displaying the incoming image. The checks can catch damage. They offer no secrecy or proof of travel. The JSON option still works without PNG decoding.
 
+## The Midnight Local
+
+In More tools, choose **Midnight Local** for six sample stops. In your own picture book, pick a building or select a card, then tap the train or **Ride the train**. The line begins at the selected card and continues in trip date order, undated cards last. Returning to the picture selects the right building even if you added the cards out of order.
+
+Each letter starts at a seal on the left. Tap a seal to follow its route, then flip numbered switches to match all four seals on the right. Each switch exchanges two neighbouring paths. **Ask Fig** points out one move on a shortest route from the current board. **Send train** takes you through the landscape. **Window seat** leaves the switches to Fig until you take them back. Rides last eleven seconds per stop. Pause the picture to step through at your own pace. With reduced motion, use **Next stop** to advance.
+
+The signal on a postcard chooses one of six imaginary landscapes. At the last stop, the whole route appears in the sky using the atlas coordinates and insets. **Save sky** keeps the illustration without names, dates or codes. Its shape can still suggest where you have been. Keep the original book to play again. Switch positions and scores last only for this ride.
+
 ## Checking a letter
 
 The picture is sent through a Robot36 audio encoder and recovered from PCM. The 32 × 5 lit windows carry the LP1 postmark with a checksum. The receiver uses the pixels, so the signal needs no file metadata. A valid checksum catches mistakes but can't establish who sent a recording. A normal microphone cannot tune a radio carrier. A suitable receiver can supply a WAV, or try an [ARISS practice file](https://ariss-usa.org/ARISS_SSTV/Fram2Test/).
 
 At the end of a postcard crossing, **Picture → Save crossing as radio WAV** adds one row above the original windows. The left boat's five ternary positions fit in one byte. Subtract them from the five light sums to recover the other boat's positions. The receiver checks this row against the postmark and legal routes. If just that row is damaged the card is still usable. A book stores postmarks, so keep the WAV if you want the exact voyage. The radio sound is data and doesn't need to be played through speakers.
 
-Run `npx --no-install vitest run tests/unit/listeningPost.test.js tests/unit/pictureBook.test.js tests/unit/nightMail.test.js tests/unit/nightMailRack.test.js tests/unit/twoKnocks*.test.js tests/unit/nightWatch.test.js` in the frontend. In the built site, make a card, save its WAV, open it in the travel copy and compare the recovered code. Also test a disconnected start and a canceled import. Watch a received crossing, take the helm, then return to the original islands. Test the ending twice, with and without motion.
+Run `npx --no-install vitest run tests/unit/listeningPost.test.js tests/unit/pictureBook.test.js tests/unit/nightMail.test.js tests/unit/nightMailRack.test.js tests/unit/twoKnocks*.test.js tests/unit/nightWatch.test.js tests/unit/midnightLocal.test.js` in the frontend. In the built site, make a card, save its WAV, open it in the travel copy and compare the recovered code. Also test a disconnected start and a canceled import. Watch a received crossing, take the helm, then return to the original islands. Test the ending twice, with and without motion.
