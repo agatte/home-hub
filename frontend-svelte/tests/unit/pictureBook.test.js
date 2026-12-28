@@ -121,7 +121,7 @@ function officeFor(list) {
   vi.stubGlobal('cancelAnimationFrame',vi.fn())
   const panel=panels(()=>{})
   const change=vi.fn()
-  const office=postOffice(index,panel,{cards:list,change})
+  const office=postOffice(index,panel,{cards:list,samples:cards.slice(0,6),change})
   const pic={width:2400,height:2400,close:vi.fn()}
   vi.stubGlobal('createImageBitmap',vi.fn().mockResolvedValue(pic))
   const context={drawImage:vi.fn(),getImageData:()=>({data:pixels(cards.slice(0,2))})}
@@ -144,6 +144,25 @@ function officeFor(list) {
 }
 
 describe('Receiving pictures',()=>{
+  it('offers the JSON fallback only when there are cards to save',async()=>{
+    const art=await import('../../static/night-mail/post/picture-book.js')
+    vi.spyOn(art,'pictureBook').mockImplementation(()=>document.createElement('canvas'))
+    vi.spyOn(HTMLCanvasElement.prototype,'toBlob').mockImplementation(done=>done(null))
+    for(const list of [[],[sample]]){
+      const {office,change}=officeFor(list)
+      const frame=vi.fn()
+      vi.stubGlobal('requestAnimationFrame',frame)
+      office.book()
+      el('open-shop').click()
+      await frame.mock.calls.at(-1)?.[0]()
+      expect(el('collect-print').hidden).toBe(true)
+      expect(el('press-state').textContent?.includes('Save book')).toBe(!!list.length)
+      el('to-book').click()
+      expect(el('store',HTMLButtonElement).disabled).toBe(!list.length)
+      expect(change).not.toHaveBeenCalled()
+    }
+  })
+
   it('previews and asks before adding cards, keeping overlapping trips unsaved',async()=>{
     const {office,load,change,pic}=officeFor([cards[1]])
     office.book()

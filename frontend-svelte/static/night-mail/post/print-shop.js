@@ -91,12 +91,14 @@ export function printShop(index,panel,desk,back,confirm,position=0) {
           if(demo)say('notice','Check Downloads for your sample picture book.')
           else confirm(source,'picture book')
         }catch{
-          say('notice','The picture could not be saved. Try Save book for a JSON copy.')
+          say('notice',demo?'The sample couldn’t be saved. Your book is still empty.':
+            'The picture could not be saved. Try Save book for a JSON copy.')
         }
       }
     }catch{
       if(active()){
-        say('press-state','The windows couldn’t be checked in this browser. Go back to use Save book for a JSON copy.')
+        say('press-state',demo?'The sample couldn’t be checked here. You can still go back and choose a place.':
+          'The windows couldn’t be checked here. Go back to use Save book for a JSON copy.')
         el('ink-warning').hidden=true
         collect.hidden=true
       }
