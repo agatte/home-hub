@@ -64,6 +64,8 @@ desktop.ini
 *.jpeg
 # Allow art / texture assets that ship with the frontend
 !frontend-svelte/static/backgrounds/**/*.png
+!frontend-svelte/static/homehub-192.png
+!frontend-svelte/static/homehub-512.png
 !frontend-svelte/static/3d/**/*.jpg
 .playwright-mcp/
 
