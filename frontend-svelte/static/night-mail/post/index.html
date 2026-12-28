@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="../watch/keeper.css">
   <link rel="stylesheet" href="../flight/starling.css">
   <link rel="stylesheet" href="../album/album.css">
+  <link rel="stylesheet" href="../harbor/wharf.css">
 </head>
 <body>
   <svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -33,6 +34,8 @@
     <symbol id="air" viewBox="0 0 24 24"><path d="m10 9 1-6q1-3 2 0l1 6 8 5v2l-8-2-1 5 3 2v1l-4-1-4 1v-1l3-2-1-5-8 2v-2Z" transform="rotate(32 12 12)"/></symbol>
     <symbol id="water" viewBox="0 0 24 24"><path d="m3 13 9-3 9 3-4 5H7Zm3-1V6h12v6M12 6V2m0 9v6M2 21q3-2 6 0t6 0 7 0"/></symbol>
     <symbol id="rail" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="16" rx="3"/><path d="M5 11h14M5 6h14M12 6v5M8 18l-4 4m12-4 4 4M8 15h1m6 0h1"/></symbol>
+    <symbol id="wh-night" viewBox="0 0 24 24"><path d="M21 14A9 9 0 0 1 10 3a9.5 9.5 0 1 0 11 11ZM17 3v6m-3-3h6"/></symbol>
+    <symbol id="wh-dusk" viewBox="0 0 24 24"><path d="M2 15h20M5 19h14M9 22h6M6 15a6 6 0 1 1 12 0M12 2v4M4 6l2 2m12 0 2-2M1 11l2 1m18 0 2-1"/></symbol>
     <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></symbol>
   </defs></svg>
 
@@ -96,6 +99,7 @@
       <p id="explain"></p>
       <div id="status" role="status"></div>
       <div class="options">
+        <button id="open-harbor" disabled><svg aria-hidden="true"><use href="#water"/></svg>Gannet Harbour</button>
         <button id="open-album" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path stroke-dasharray="2 3" d="M3 2h18v20H3Z"/><path d="M6 6h12v12H6zM7 15l4-4 5 5"/></svg>Stamp album</button>
         <button id="open-starling" disabled><svg aria-hidden="true"><use href="#mail"/></svg>The Starling</button>
         <button id="open-watch" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>Night Watch</button>
@@ -300,6 +304,7 @@
     <p>The picture contains your whole book in plain sight, including places, dates and readings. Keep it private. To bring it home, open the original PNG in <b>Receive → Travel book</b>. A screenshot, a crop or a compressed copy can lose the lights. Save book makes a separate JSON file. Save map makes an ordinary image.</p>
     <h3>The lights in the signal</h3>
     <p>We turn a picture into a 36.91-second sound file, then read it back line by line. The 160 windows below the picture carry your postmark. Save the WAV and bring it to Receive on another computer. You can also type the code.</p>
+    <p>In <b>Gannet Harbour</b>, visit a place in the picture or help Fig balance the mail boat. Tap the place name beside the load number to send your own travel cards. Six deliveries earn a print of the harbour and its stamps.</p>
     <p>Open <b>Stamp album</b> to spot Fig on a print from every state and Washington, D.C. Choose <b>Find Fig</b> on a postcard to see its stamp. Touch the picture to zoom in and drag to look around. With the keyboard, press Enter to zoom and use arrows to explore. Enter again finds Fig in a detail with a purring clue.</p>
     <p><b>Browse stamps</b> shows the whole set, one print for each state or district in your book, or just the ones where you found Fig in this tab. Save sheet makes a picture showing those states. It leaves out the town, dates and codes. Playing never adds a trip.</p>
     <p>To keep your finds between visits, open <b>My pass</b> and choose <b>Save pass</b>. Keep the original PNG. <b>Open pass</b> adds the finds marked by its gold stars. The pass has no towns or dates. You can collect all 51 without a book.</p>
@@ -498,6 +503,120 @@
       <div id="print-rack"></div>
     </dialog>
   </dialog>
+  <dialog id="harbor" aria-labelledby="wh-name">
+    <div class="wh-page">
+      <div class="wh-top">
+        <div class="wh-top-start">
+          <button id="wh-exit" title="Listening Post" aria-label="Back to Listening Post">
+            <svg aria-hidden="true"><use href="#back"/></svg><span>Map</span>
+          </button>
+          <button id="wh-phase"><svg aria-hidden="true"><use href="#sun"/></svg><span></span></button>
+        </div>
+        <h2 id="wh-name">Gannet Harbour</h2>
+        <div class="wh-top-end">
+          <button id="wh-sound" aria-label="Harbour sound" aria-pressed="false" title="Turn sound on">
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M3 9h4l6-5v16l-6-5H3Z"/>
+              <path class="wh-quiet" d="m17 10 5 5m-5 0 5-5"/>
+              <path class="wh-loud" d="M17 8q4 4 0 8m3-11q6 7 0 14"/>
+            </svg>
+          </button>
+          <button id="wh-motion" aria-label="Pause animation"><svg aria-hidden="true"><use href="#pause"/></svg></button>
+          <button id="wh-index" aria-label="Destinations" title="Destinations" aria-haspopup="dialog">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h12l4 3-4 3H3ZM21 14H8l-4 3 4 3h13M11 3v2m0 6v3m0 6v2"/></svg>
+            <span>Destinations</span>
+          </button>
+        </div>
+      </div>
+      <div id="wh-view">
+        <div id="wh-frame">
+          <canvas id="wh-picture" role="img" width="1" height="1" aria-label="Fig, a black cat in a red scarf, waits on a little mail boat beneath the railway bridge."></canvas>
+          <div id="wh-sites" role="group" aria-label="Visit a place in the picture"></div>
+          <div id="wh-tip" hidden></div>
+          <button id="wh-reveal" hidden>Show controls</button>
+        </div>
+      </div>
+      <div class="wh-desk">
+        <div class="wh-despatch">
+          <div class="wh-headline">
+            <span id="wh-round"></span>
+            <button id="wh-slip" aria-haspopup="dialog"><span></span><svg aria-hidden="true"><use href="#down"/></svg></button>
+          </div>
+          <h3 id="wh-heading"></h3>
+          <p id="wh-message" role="status"></p>
+        </div>
+        <div id="wh-work">
+          <div class="wh-sums">
+            <b id="wh-left"></b>
+            <span aria-hidden="true"><i id="wh-scale"></i></span>
+            <b id="wh-right"></b>
+          </div>
+          <div id="wh-bags" role="group" aria-label="Tap a parcel to switch sides"></div>
+        </div>
+        <div id="wh-mail" role="group" aria-label="Deliveries in this run" hidden></div>
+        <div class="wh-actions">
+          <button id="wh-help" aria-label="How to play" title="How to play" aria-haspopup="dialog">?</button>
+          <button id="wh-hint">Hint</button>
+          <button id="wh-ring" class="wh-go" disabled>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 17c5-3 0-12 9-12s4 9 9 12ZM10 20q2 3 4 0M12 3V2"/></svg>Ring bell
+          </button>
+          <button id="wh-replay" aria-label="Replay delivery" title="Replay delivery" hidden><svg aria-hidden="true"><use href="#sync"/></svg></button>
+          <button id="wh-visit" hidden>Visit</button>
+          <button id="wh-print" hidden><svg aria-hidden="true"><use href="#download"/></svg>Save print</button>
+          <button id="wh-next" class="wh-go" hidden></button>
+        </div>
+        <p id="wh-status" role="status"></p>
+      </div>
+    </div>
+    <dialog id="wh-table" aria-labelledby="wh-label">
+      <div class="wh-pad">
+        <div class="wh-cap">
+          <h3 id="wh-label"></h3>
+          <button id="wh-close" aria-label="Close" title="Close"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+        </div>
+        <section id="wh-destinations">
+          <p>Tap a place here or in the picture. Your parcels stay on deck while you’re away.</p>
+          <div id="wh-route"></div>
+          <div class="wh-bar">
+            <button id="wh-isles">Lantern Isles</button>
+            <button id="wh-vista">Hide controls</button>
+          </div>
+        </section>
+        <section id="wh-rules">
+          <p>“Everyone remembered to weigh the mail,” Fig says. “Nobody thought to weigh <em>me.</em>”</p>
+          <ol>
+            <li>Tap a parcel on the boat or below it to move it across. The numbers are weights.</li>
+            <li>Leave a difference of <b>one</b>. Ring the bell. Fig weighs one and jumps to the lighter side.</li>
+            <li>The seal on that side picks the destination. Try a different parcel to send the letter elsewhere.</li>
+          </ol>
+          <p>Make all six deliveries for the Lantern Run and a print to keep. Your run lasts until you close or reload this tab.</p>
+          <button id="wh-understood" class="wh-go">Back to the boat</button>
+        </section>
+        <section id="wh-source">
+          <p id="wh-about"></p>
+          <div class="wh-paper">
+            <strong id="wh-place"></strong>
+            <span id="wh-reading"></span>
+            <span id="wh-detail"></span>
+            <div id="wh-five"></div>
+          </div>
+          <p>These five lights come from the postcard. Sail it in Two Knocks to steer the same course.</p>
+          <div class="wh-bar">
+            <button id="wh-crossing" class="wh-go">Sail this card</button>
+            <button id="wh-travel">Travel book</button>
+          </div>
+          <div id="wh-pick">
+            <p id="wh-private">The print shows your state stamps in order. Removing a card replaces them with samples and keeps your progress.</p>
+            <div class="wh-bar">
+              <button id="wh-choose"></button>
+              <button id="wh-skip">Next card</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </dialog>
+  </dialog>
+
   <dialog id="starling" aria-label="The Starling">
     <div id="st-page">
       <div id="st-bar">

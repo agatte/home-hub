@@ -53,7 +53,7 @@ export function keepWatch(index,samples,change,options) {
   const life=new AbortController()
   const listen=(item,name,fn)=>item.addEventListener(name,fn,{signal:life.signal})
   const press=(id,fn)=>listen(control(id),'click',fn)
-  let room, current, lastTime='', pos=route||cards.length?0:3
+  let room, current, lastTime='', pos=route||cards.length?0:options.position??3
   let width=0,height=0,t=9,phase=5,flight=0,touch=0,first=false
   let inFlight=false
   let still=options.paused || media.matches

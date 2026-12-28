@@ -1,0 +1,265 @@
+/* Night Mail  ·  Gannet Harbour */
+#harbor {
+  width:100%; height:100vh; height:100dvh; max-height:none; overflow:auto;
+  border:0; border-radius:0; margin:0; background:#061524;
+  --edge:clamp(10px,2.1vw,34px);
+  --vpad:clamp(10px,1.8vh,26px);
+  --night:#0a2035;
+}
+#harbor::backdrop { background:#061524 }
+#harbor :is(p, h2, h3) { margin:0 }
+#harbor button { font-size:.94rem; border-radius:7px; gap:7px; padding:7px 13px; min-height:42px }
+#harbor button:disabled { opacity:.56 }
+#harbor button:focus-visible { outline:3px solid #ffdf8b; outline-offset:2px; z-index:1 }
+#harbor button.wh-go {
+  font-weight:bold; color:#13263b;
+  border-color:#ffdc97; background:linear-gradient(177deg,#ffe5a9,#ffbc63);
+  box-shadow:0 2px 0 #854126, inset 0 1px 1px #fff9da;
+}
+#harbor button.wh-go:enabled:hover { color:#162b43; background:#ffe4a9 }
+#harbor button.wh-go:disabled { box-shadow:none; opacity:.58; background:#ffd688 }
+#harbor button.wh-go svg { stroke-width:2.3 }
+.wh-page {
+  height:100%; min-height:380px;
+  display:grid; grid-template-rows:auto minmax(154px,1fr) auto;
+  background:linear-gradient(#0b2237,#102d43,#0b2138);
+}
+.wh-top,.wh-top-start,.wh-top-end,.wh-actions,.wh-sums,.wh-headline,
+.wh-cap,.wh-bar,#wh-bags,#wh-mail { display:flex; align-items:center; gap:8px }
+.wh-top {
+  justify-content:space-between;
+  padding:max(8px,env(safe-area-inset-top)) max(var(--edge),env(safe-area-inset-right)) 8px max(var(--edge),env(safe-area-inset-left));
+  border-bottom:1px solid #d3a45f88;
+}
+.wh-top-start,.wh-top-end { flex:1; min-width:0 }
+.wh-top-end { justify-content:flex-end }
+#harbor .wh-top button { color:var(--brass); border-color:transparent }
+#harbor :is(#wh-sound,#wh-motion,#wh-close) { width:42px; padding:6px; flex:none }
+#harbor #wh-index { border-color:#edbb717d }
+#harbor #wh-exit { padding-inline:6px }
+#wh-sound[aria-pressed=false] .wh-loud,#wh-sound[aria-pressed=true] .wh-quiet { display:none }
+#wh-name {
+  font:700 clamp(1.47rem,2.4vw,2rem)/1.1 var(--book);
+  text-align:center; letter-spacing:-.025em; text-wrap:balance;
+}
+#wh-name::before, #wh-name::after {
+  content:'✦'; display:inline-block; margin:0 13px;
+  font:1rem/1 var(--book); color:var(--brass); vertical-align:middle;
+}
+#wh-view { position:relative; min-width:0; min-height:0; background:#061729; overflow:hidden }
+#wh-frame {
+  position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+  isolation:isolate; width:100%; height:100%;
+}
+#wh-picture { display:block; width:100%; height:100%; touch-action:manipulation }
+#harbor #wh-sites button {
+  position:absolute; transform:translate(-50%,-50%); opacity:0;
+  min-width:32px; padding:0; min-height:32px; cursor:pointer; -webkit-user-select:none;
+}
+#harbor #wh-sites button:focus-visible { opacity:1; background:#ffefab14; outline-offset:-2px }
+#wh-tip, #harbor #wh-reveal {
+  position:absolute; color:var(--paper); background:#091b32f2;
+  padding:5px 12px; border:1px solid var(--brass); border-radius:6px;
+  font:700 1rem/1.21 var(--book); white-space:nowrap;
+}
+#wh-tip { pointer-events:none; transform:translate(-50%,-50%); z-index:2 }
+#harbor #wh-reveal { bottom:max(10px, env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); opacity:.72 }
+#harbor #wh-reveal:is(:hover,:focus-visible) { opacity:1 }
+#harbor.wh-full .wh-page { display:block; min-height:0 }
+#harbor.wh-full :is(.wh-top,.wh-desk,#wh-sites) { display:none }
+#harbor.wh-full #wh-view { width:100%; height:100% }
+
+/* The boat balances when either end has one unit to spare. Use a stable
+   slot for each parcel, even when it moves between holds. */
+.wh-desk {
+  border-top:1px solid #d8aa63b3;
+  padding:var(--vpad) max(var(--edge),env(safe-area-inset-right)) max(var(--vpad),env(safe-area-inset-bottom)) max(var(--edge),env(safe-area-inset-left));
+  display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:5px clamp(15px,2.8vw,54px);
+  background:radial-gradient(ellipse at 49% 0,#16405a96,transparent 64%),#0a2034;
+}
+.wh-headline { color:var(--brass); font-size:.84rem; line-height:1.2; gap:7px; margin-bottom:3px }
+#wh-round { flex:none; font-size:.75rem; letter-spacing:.09em; text-transform:uppercase; font-weight:bold }
+#harbor #wh-slip {
+  color:var(--brass); font-size:inherit; border:0; gap:5px; min-height:32px;
+  margin-block:-4px; padding:6px 4px; min-width:0;
+}
+#wh-slip span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+#wh-slip svg { width:1em; height:1em }
+#wh-heading { font:700 clamp(1.41rem,2.1vw,2.17rem)/1.09 var(--book); text-wrap:balance }
+#wh-message { color:#d2e1e7; max-width:38ch; font-size:.94rem; line-height:1.29; min-height:2.58em; text-wrap:pretty; padding-top:3px }
+#wh-status { grid-column:1/-1; color:var(--brass); text-align:center; font-size:.94rem; line-height:1.24 }
+#wh-status:empty { display:none }
+#wh-work { min-width:0; justify-self:center }
+.wh-sums { justify-content:center; font-size:1.06rem; gap:10px; margin-bottom:9px; font-variant-numeric:tabular-nums }
+.wh-sums b { width:5.35em; white-space:nowrap }
+#wh-left { text-align:right }
+.wh-sums span { position:relative; width:clamp(50px,6.1vw,98px); height:15px }
+.wh-sums span::before {
+  content:''; position:absolute; top:5px; left:calc(50% - 8px);
+  border-inline:8px solid transparent; border-bottom:10px solid #d99b4e;
+}
+#wh-scale { display:block; position:relative; top:3px; height:2px; background:#ffd187 }
+#wh-scale::before,#wh-scale::after {
+  content:''; position:absolute; width:6px; height:6px; background:#ffe5a9; top:-2px; border-radius:50%;
+}
+#wh-scale::after { right:0 }
+#wh-work.ready .wh-sums { color:var(--ice) }
+#wh-bags { justify-content:center; gap:clamp(5px,.72vw,12px) }
+#harbor #wh-bags button {
+  flex:1 1 68px; min-width:0; gap:2px; flex-direction:column;
+  width:clamp(66px,5.15vw,85px); min-height:62px; padding:4px;
+  border:1px solid #ffdf9999; background:#112e46; color:#fff2d7;
+  box-shadow:inset 0 -3px 0 #a5dfd522;
+}
+#wh-bags b { display:flex; align-items:center; justify-content:center; gap:4px; font:700 1.47rem/1 var(--book) }
+#wh-bags svg { display:block; width:23px; height:23px; flex:none; color:var(--brass); stroke-width:3 }
+#wh-bags span { font:700 .76rem/1.16 var(--type); color:#cce6ef }
+#harbor #wh-bags button:is(:hover,:focus-visible,.wh-hint) { background:#294e5a; border-color:var(--brass) }
+#harbor #wh-bags button.wh-hint { background:#834212; border-color:var(--paper); box-shadow:0 0 10px #ffb64a80 }
+.wh-actions {
+  justify-self:end; justify-content:flex-end; flex-wrap:wrap; gap:9px;
+}
+#harbor #wh-help { width:42px; font:bold 1.23rem var(--book); border-radius:50%; padding:4px }
+#harbor #wh-replay { width:42px; padding:7px }
+#wh-mail { flex-wrap:wrap; justify-content:center; gap:6px }
+#harbor #wh-mail button,#wh-mail i {
+  width:42px; height:42px; min-height:0; border-radius:50%;
+  color:var(--brass); padding:0; border:1px dashed var(--rim);
+}
+#harbor #wh-mail button { border:1px solid #ffdd8bbf }
+#harbor #wh-mail svg { width:30px; height:30px; stroke-width:2.4 }
+#harbor #wh-mail button:last-child { background:#ffcc78; color:#162a3e; border-color:var(--paper) }
+
+/* The route sheet doubles as a keyboard-accessible index to the picture. */
+#wh-table { width:min(34rem,calc(100% - 24px)); max-height:91dvh }
+.wh-pad { padding:0 clamp(12px,3.5vw,24px) 20px }
+.wh-cap {
+  position:sticky; top:0; z-index:1; background:#112d43; margin:0 0 10px;
+  padding:12px 0; justify-content:space-between; border-bottom:1px solid var(--rim);
+}
+.wh-cap h3 { font:700 1.72rem/1.15 var(--book) }
+#wh-table :is(li,p) { color:#d6e4e9; line-height:1.41; margin:10px 0 }
+#wh-table ol { padding-left:24px }
+#wh-table li::marker { font-weight:bold; color:var(--brass) }
+#wh-table button:not(.wh-go):hover { background:#2e5160 }
+.wh-bar { justify-content:space-between; flex-wrap:wrap; margin-top:16px }
+#harbor #wh-route button {
+  display:flex; align-items:center; width:100%; justify-content:start; text-align:left;
+  gap:13px; padding:11px 5px; min-height:55px; border:0; border-top:1px solid var(--rim); border-radius:0;
+}
+#wh-route svg { color:var(--brass); width:34px; height:34px; stroke-width:2.3 }
+#wh-route strong { display:block; font:700 1.15rem var(--book); color:var(--paper); margin-bottom:3px }
+#wh-route span { color:#d6e4e9 }
+#wh-destinations .wh-bar { border-top:1px solid var(--rim); margin-top:0; padding-top:16px }
+.wh-paper { padding:18px; background:#0a2034; border:1px solid #a3c6cc66; border-radius:8px }
+.wh-paper :is(span,strong) { display:block }
+#wh-place { font:bold 1.42rem/1.14 var(--book) }
+#wh-reading { color:var(--brass); margin:7px 0 2px }
+#wh-detail { color:#cce4e6; font-size:.94rem }
+#wh-five { display:flex; gap:10px; justify-content:center; align-items:flex-end; margin-top:12px; border-bottom:1px solid var(--rim) }
+#wh-five i {
+  display:block; width:10px; height:10px; border-radius:50%; background:#ffcf83;
+  box-shadow:0 1px 6px #ffaa48aa; margin-inline:6px;
+}
+#wh-pick { margin-top:18px; padding-top:5px; border-top:1px solid var(--rim) }
+#wh-pick .wh-bar { margin-top:12px }
+
+.options:has(#open-harbor) { flex:0 1 auto; flex-wrap:wrap; justify-content:center }
+@media (max-width:1180px) {
+  .wh-desk { gap:6px 16px }
+  #wh-heading { font-size:1.37rem }
+  #wh-message { font-size:.88rem }
+  #harbor .wh-actions button { padding-inline:10px }
+}
+@media (max-width:960px) {
+  #wh-name::before,#wh-name::after { content:none }
+  .wh-top,.wh-top-start,.wh-top-end { gap:4px }
+  .wh-desk { grid-template-columns:1fr auto; gap:6px 12px }
+  .wh-actions { align-self:start; justify-content:flex-start; justify-self:start }
+  #wh-work,#wh-mail { grid-row:1/3; grid-column:2 }
+  #wh-mail { max-width:178px }
+  #wh-message { min-height:2.6em }
+  #harbor #wh-bags button { width:60px }
+}
+@media (max-width:758px) {
+  #harbor #wh-index { padding:7px; border-color:transparent }
+  #wh-index span,#wh-exit span,#wh-phase span { display:none }
+  #harbor .wh-top button { width:42px; padding:5px; flex:none }
+  #harbor #wh-name { font-size:1.38rem }
+  .wh-top { padding-inline:6px }
+  .wh-top-start,.wh-top-end { gap:1px; flex:auto }
+  #wh-message { max-width:none }
+  .wh-headline { gap:4px }
+}
+@media (max-width:670px) {
+  #harbor { --vpad:9px }
+  .wh-desk { display:flex; flex-direction:column; align-items:stretch; gap:9px }
+  .wh-actions { align-self:center; width:100%; justify-content:center; gap:8px }
+  #harbor .wh-actions button:not(#wh-help,#wh-replay) { flex:auto }
+  .wh-despatch { min-width:0 }
+  #wh-round,#wh-slip { font-size:.78rem }
+  #wh-heading { font-size:1.26rem }
+  .wh-headline { margin-bottom:1px; justify-content:space-between }
+  #wh-message { text-wrap:initial; line-height:1.23; min-height:calc(2.46em + 3px) }
+  #wh-mail { align-self:center; max-width:100%; min-height:76px }
+  #wh-work { align-self:center; width:min(100%,420px) }
+  .wh-sums { font-size:.94rem; margin-bottom:6px; line-height:1.18 }
+  .wh-sums span { width:22% }
+  #wh-bags { gap:6px }
+  #harbor #wh-bags button { width:auto; min-height:52px; max-width:100px }
+  #wh-bags b { font-size:1.32rem; gap:3px }
+  #wh-bags svg { width:21px; height:21px }
+  #wh-status { font-size:.83rem }
+}
+@media (max-width:435px) {
+  #harbor #wh-name { font-size:1.09rem; max-width:8.9em }
+  #harbor .wh-top :is(button,#wh-sound,#wh-motion) { width:36px; min-height:39px }
+  .wh-top { padding-block:max(4px,env(safe-area-inset-top)) 4px; gap:1px }
+  #harbor #wh-mail button,#wh-mail i { width:39px; height:39px }
+  #harbor .wh-actions button { padding:6px 8px; font-size:.86rem }
+  #wh-table .wh-bar { gap:6px }
+  #harbor #wh-table button { font-size:.9rem; padding-inline:10px }
+}
+@media (max-width:369px) {
+  #harbor #wh-name { font-size:1rem; line-height:1 }
+  #harbor .wh-top :is(button,#wh-sound,#wh-motion) { width:34px }
+  #wh-heading { font-size:1.2rem }
+  #wh-bags { gap:4px }
+  #wh-bags b { gap:2px }
+}
+@media (max-height:660px) and (max-width:670px) {
+  .wh-desk { gap:6px; padding-block:6px max(6px, env(safe-area-inset-bottom)) }
+  #wh-message { font-size:.83rem }
+  #wh-heading { font-size:1.05rem }
+}
+@media (max-height:480px) and (min-width:540px) {
+  #harbor { --edge:7px }
+  .wh-page { grid-template-columns:1fr clamp(254px,36%,361px); grid-template-rows:auto minmax(237px,1fr); min-height:282px }
+  .wh-top { grid-column:1/-1; padding-block:max(2px,env(safe-area-inset-top)) 2px }
+  #harbor #wh-name { font-size:1.25rem }
+  #harbor #wh-reveal { bottom:7px; left:8px; transform:none; font-size:.85rem; padding:4px 9px }
+  #harbor .wh-top button { min-height:39px }
+  #wh-view { grid-row:2; grid-column:1 }
+  .wh-desk {
+    border-top:0; border-left:1px solid #edbb7194;
+    display:flex; flex-direction:column; align-items:stretch; justify-content:center;
+    padding-block:6px max(6px,env(safe-area-inset-bottom)); gap:clamp(5px,2.5vh,13px);
+    overflow:auto; justify-content:safe center;
+  }
+  .wh-headline { justify-content:space-between; gap:4px; margin-bottom:4px }
+  #wh-message { max-width:none; font-size:.86rem; text-wrap:initial }
+  #wh-heading { font-size:1.22rem }
+  .wh-sums { font-size:.91rem; margin-bottom:4px }
+  #wh-bags { gap:4px }
+  #harbor #wh-bags button { min-height:51px; padding-inline:0 }
+  #wh-bags svg { width:18px; height:18px }
+  #wh-bags b { font-size:1.14rem; gap:1px }
+  .wh-actions { align-self:center; justify-content:center; gap:6px }
+  #harbor .wh-actions button { font-size:.83rem; padding-inline:8px }
+  #harbor #wh-mail button,#wh-mail i { width:34px; height:34px }
+  #wh-mail { max-width:none; gap:5px; min-height:71px }
+  #wh-status { font-size:.81rem }
+}
+@media (prefers-reduced-motion:reduce) {
+  #harbor * { transition:none }
+}
