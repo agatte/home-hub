@@ -10,12 +10,25 @@ export function postOffice(index, panel, desk) {
   const { open, hide, dispose }=panel
   const player=tones()
   const notice=text=>say('notice',text)
+  const pageSize=6
+  let lastPage=0
+
+  function pageOf(code) {
+    const i=byJourney(desk.cards).findIndex(item=>encode(item)===code)
+    return Math.max(0,Math.floor(i/pageSize))
+  }
 
   function downloadBook() {
     const raw=saveBook(desk.cards)
     save(new Blob([raw],{type:'application/json'}),'Night Mail - Travel book.json')
-    desk.downloaded()
-    say(isOpen()?'notice':'status','Save requested. Check the JSON file in Downloads before leaving.')
+    // A click cannot tell us whether the browser wrote the file.
+    const area=isOpen()?'notice':'status'
+    const confirm=button('I have my copy',()=>{
+      if(raw!==saveBook(desk.cards))return
+      desk.downloaded(raw)
+      say(area,'This copy is up to date.')
+    },'link')
+    el(area).replaceChildren('Check Downloads for your travel book before closing. ',confirm)
   }
 
   function showPicture(pixels, r, auto, origin) {
@@ -126,15 +139,16 @@ export function postOffice(index, panel, desk) {
       player.stop()
     })
     if(kept) {
+      const page=pageOf(code)
       say('keep','View book')
-      on('keep',()=>book())
+      on('keep',()=>book(page))
       el('unfile').hidden=false
       on('unfile',()=>{
         const original=desk.cards
         desk.change(original.filter(item=>encode(item)!==code))
-        book()
+        book(page)
         notice('Unpinned from this tab. Saved files stay the same. ')
-        el('notice').append(button('Undo',()=>{desk.change(original); book()},'link'))
+        el('notice').append(button('Undo',()=>{desk.change(original); book(page)},'link'))
       })
     }else {
       on('keep',()=>{
@@ -142,7 +156,7 @@ export function postOffice(index, panel, desk) {
         try { next=addRecords(desk.cards,[r]) }catch(err){ notice(err instanceof Error ? err.message : 'Unable to add these cards.');return }
         desk.change(next,r)
         hide()
-        desk.kept(place.label,downloadBook,()=>book())
+        desk.kept(place.label,downloadBook,()=>book(pageOf(code)))
       })
     }
   }
@@ -198,10 +212,13 @@ export function postOffice(index, panel, desk) {
     el('entry').focus()
   }
 
-  function book(page=0) {
+  function book(page=lastPage) {
     const current=open('Travel book','book-page',true)
     const list=byJourney(desk.cards)
     const {states,dc,count,places}=totals(list,index)
+    const pages=Math.max(1,Math.ceil(count/pageSize))
+    page=Math.max(0,Math.min(page,pages-1))
+    lastPage=page
     const howMany=(n,unit)=>n+' '+unit+(n===1?'':'s')
     say('summary',states+' of 50 states'+(dc?' + DC':'')+'  ·  '+howMany(places,'town')+'  ·  '+howMany(count,'card'))
     on('load',()=>importBook(current))
@@ -215,7 +232,7 @@ export function postOffice(index, panel, desk) {
       wrap.append(button('Choose a place',()=>{hide(); desk.search()},'raised'))
       return
     }
-    const visible=list.slice(page*6,page*6+6)
+    const visible=list.slice(page*pageSize,(page+1)*pageSize)
     const arts=[]
     for(const r of visible){
       const b=button('',()=>card(r))
@@ -232,11 +249,11 @@ export function postOffice(index, panel, desk) {
         illustration(r)(ctx,2.25)
       })
     }
-    if(count>6){
+    if(pages>1){
       const before=button('Earlier',()=>book(page-1)),after=button('Later',()=>book(page+1))
       before.disabled=page===0
-      after.disabled=(page+1)*6>=count
-      el('pages').append(before,node('span',(page+1)+' / '+Math.ceil(count/6)),after)
+      after.disabled=page===pages-1
+      el('pages').append(before,node('span',(page+1)+' / '+pages),after)
     }
     function paint(){
       if(!current())return

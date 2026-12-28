@@ -12,6 +12,8 @@ import { nearest, parseReports } from '../../static/night-mail/post/earth.js'
 import { pass } from '../../static/night-mail/post/orbit.js'
 import { skyAt } from '../../static/night-mail/post/overleaf.js'
 import { encode36, receive36 } from '../../static/night-mail/post/radio.js'
+import { panels } from '../../static/night-mail/post/controls.js'
+import { postOffice } from '../../static/night-mail/post/postoffice.js'
 import { limited } from '../../static/night-mail/post/sheets.js'
 
 // The browser project has no Node type package. Only the fixture reader needs these three methods.
@@ -76,6 +78,11 @@ describe('Listening Post', () => {
     expect(place('Portland OR').state.ab).toBe('OR')
     expect(place('Washington, DC').region).toBeFalsy()
     expect(place('DC').region).toBe(true)
+    expect(place('New York').region).toBe(true)
+    for (const name of ['New York, NY', 'New York, New York', 'NYC', 'New York City']) {
+      expect(place(name).label).toBe('New York, NY')
+    }
+    expect(index.search('NYC', 'AL')).toEqual([])
     const cards = index.search('').map(p => index.tune(p.site, 'station'))
     expect(totals(cards, index)).toEqual({states: 50, dc: true, places: 0, count: 51})
     for (const r of cards) {
@@ -86,6 +93,39 @@ describe('Listening Post', () => {
     }
     expect(index.tune(place('Tucson AZ').site, 'water')).toBeNull()
     expect(index.tune(place('Seattle WA').site, 'water').id).toBe('WPOW1')
+  })
+
+  it('keeps the current book page and waits for confirmation of a local copy', () => {
+    const doc = new DOMParser().parseFromString(page, 'text/html')
+    const dialog = doc.querySelector('dialog')
+    if (!dialog) throw new Error('Missing dialog')
+    dialog.showModal = () => { dialog.open = true }
+    vi.stubGlobal('document', doc)
+    vi.stubGlobal('requestAnimationFrame', vi.fn())
+    vi.stubGlobal('URL', {createObjectURL: () => 'blob:test', revokeObjectURL: vi.fn()})
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const cards = index.places.slice(0, 13).map(p => index.tune(p.site, 'rail'))
+    const downloaded = vi.fn()
+    const office = postOffice(index, panels(() => {}), {cards, downloaded})
+    office.book()
+    const press = selector => {
+      const item = doc.querySelector(selector)
+      if (!(item instanceof HTMLButtonElement)) throw new Error('Missing button')
+      item.click()
+    }
+    press('#pages button:last-child')
+    press('#pages button:last-child')
+    expect(doc.querySelector('#pages span')?.textContent).toBe('3 / 3')
+    office.book()
+    expect(doc.querySelectorAll('#sheets button')).toHaveLength(1)
+    cards.pop()
+    office.book()
+    expect(doc.querySelector('#pages span')?.textContent).toBe('2 / 2')
+    press('#store')
+    expect(click).toHaveBeenCalledOnce()
+    expect(downloaded).not.toHaveBeenCalled()
+    press('#notice button')
+    expect(downloaded).toHaveBeenCalledWith(saveBook(cards))
   })
 
   it('survives every propeller angle through the second stop of the tour', () => {
@@ -122,6 +162,7 @@ describe('Listening Post', () => {
     expect(new Set(all.map(r => r.kind))).toEqual(new Set(Object.keys(channels)))
     const tapped = index.tune(place('Chicago IL').site, 'rail', '', '...---..')
     expect(tapped).toMatchObject({tapped: true, beats: '...---..'})
+    expect(details(index, decode(encode(tapped))).line).toBe('Tapped rhythm')
     const early = {...denver, date: '1970-01-01'}
     const merged = addRecords([tapped, denver], openBook(index, saveBook([...all, early])))
     expect(byJourney(merged)).toEqual([early, denver, ...all.filter(r => r.kind !== 'orbit'), tapped])

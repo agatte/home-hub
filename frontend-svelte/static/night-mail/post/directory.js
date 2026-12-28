@@ -66,12 +66,18 @@ export function atlas(db) {
         q = q.slice(0,-name.length-1)
       }
     }
+    // A city/state query names the place even when the state shares its name.
+    if (q === 'nyc' || q === 'new york city') {
+      if (ab && ab !== 'NY') return []
+      ab = 'NY'
+      q = 'new york'
+    }
     const matches = []
     for (const p of places) {
       if (ab && p.state.ab !== ab) continue
       let n = 0
       if (p.region && (q === p.key || q === p.state.ab.toLowerCase() || !q)) n = 50
-      else if (p.key === q) n = 45
+      else if (p.key === q) n = ab ? 55 : 45
       else if (p.key.startsWith(q)) n = p.region ? 34 : 27
       else if (p.key.includes(' ' + q)) n = 22
       else if (p.key.includes(q)) n = 10
@@ -152,8 +158,8 @@ export function details(index, r) {
   if (r.kind === 'rail') {
     return {
       title: r.beats.split('').map(b => b === '-' ? '━' : '•').join(' '),
-      line: r.tapped ? 'Your rhythm' : 'U.S. crossing pattern',
-      note: r.tapped ? 'A rhythm you tapped. No sound was recorded.' :
+      line: r.tapped ? 'Tapped rhythm' : 'U.S. crossing pattern',
+      note: r.tapped ? 'A rhythm entered on the brass key. No sound was recorded.' :
         'Two long, one short, one long. Hold the brass key to tap your own.'
     }
   }
@@ -161,7 +167,7 @@ export function details(index, r) {
     return {
       title:'ISS  ·  ' + r.elevation.toFixed(1) + '° ' + direction(r.azimuth) + '  ·  ' + mi(r.range),
       line:timestamp(r.time),
-      note:source + 'Highest one-minute sample in a NASA orbital track. A calculated pass, with no visibility or reception guarantee.'
+      note:source + 'Highest one-minute sample in the orbital track. Visibility and radio reception depend on conditions.'
     }
   }
   if (r.kind === 'sun') {

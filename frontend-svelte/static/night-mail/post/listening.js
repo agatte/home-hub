@@ -73,7 +73,7 @@ function start(index, skyReader){
     get cards(){return cards}, get date(){return date},
     practice, play, change, kept, moving:moves,
     search:()=>tools.choose(),
-    downloaded(){lastSaved=saveBook(cards)},
+    downloaded(copy){lastSaved=copy},
     locate(p){
       place=p
       date=''
