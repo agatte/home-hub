@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="../ferry/knocks.css">
   <link rel="stylesheet" href="../watch/keeper.css">
   <link rel="stylesheet" href="../flight/starling.css">
+  <link rel="stylesheet" href="../album/album.css">
 </head>
 <body>
   <svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -95,6 +96,7 @@
       <p id="explain"></p>
       <div id="status" role="status"></div>
       <div class="options">
+        <button id="open-album" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path stroke-dasharray="2 3" d="M3 2h18v20H3Z"/><path d="M6 6h12v12H6zM7 15l4-4 5 5"/></svg>Stamp album</button>
         <button id="open-starling" disabled><svg aria-hidden="true"><use href="#mail"/></svg>The Starling</button>
         <button id="open-watch" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>Night Watch</button>
         <button id="almanacs"><svg aria-hidden="true"><use href="#sync"/></svg>Signal library</button>
@@ -171,6 +173,7 @@
       <button id="keep" class="main-btn">Keep in book</button>
       <button id="sail-card">Sail this card</button>
       <button id="fly-card">Fly this card</button>
+      <button id="album-card">Find Fig</button>
       <button id="watch-card">Night Watch</button>
       <button id="print">Save front · PNG</button>
       <button id="out-wave">Save WAV</button>
@@ -189,6 +192,7 @@
       <button id="store" class="main-btn">Save book</button>
       <button id="load">Open book</button>
       <button id="map-print">Save map</button>
+      <button id="album-route" class="raised">Stamp album</button>
       <button id="open-shop" class="raised">Picture book</button>
       <button id="play-route">Replay route</button>
       <button id="sail-route">Sail route</button>
@@ -296,6 +300,9 @@
     <p>The picture contains your whole book in plain sight, including places, dates and readings. Keep it private. To bring it home, open the original PNG in <b>Receive → Travel book</b>. A screenshot, a crop or a compressed copy can lose the lights. Save book makes a separate JSON file. Save map makes an ordinary image.</p>
     <h3>The lights in the signal</h3>
     <p>We turn a picture into a 36.91-second sound file, then read it back line by line. The 160 windows below the picture carry your postmark. Save the WAV and bring it to Receive on another computer. You can also type the code.</p>
+    <p>Open <b>Stamp album</b> to spot Fig on a print from every state and Washington, D.C. Choose <b>Find Fig</b> on a postcard to see its stamp. Touch the picture to zoom in and drag to look around. With the keyboard, press Enter to zoom and use arrows to explore. Enter again finds Fig in a detail with a purring clue.</p>
+    <p><b>Browse stamps</b> shows the whole set, one print for each state or district in your book, or just the ones where you found Fig in this tab. Save sheet makes a picture showing those states. It leaves out the town, dates and codes. Playing never adds a trip.</p>
+    <p>To keep your finds between visits, open <b>My pass</b> and choose <b>Save pass</b>. Keep the original PNG. <b>Open pass</b> adds the finds marked by its gold stars. The pass has no towns or dates. You can collect all 51 without a book.</p>
     <p>In <b>The Starling</b>, line up the airship with a sun or moon, then bend the wind to send a letter. Fly a postcard or your whole book. On the main map, the flight visits six sample stops.</p>
     <p>Open <b>Night Watch</b> from a postcard or your book to see its lights in the lighthouse window. Try the clock, the envelope and the cat. The watch on the main map uses six examples.</p>
     <p>Choose <b>Sail this card</b> to make a paper boat. The postcard sets five lights on the water. After you arrive, Picture can save a radio WAV with your postmark and the course you sailed. To watch a crossing, open the WAV in Receive.</p>
@@ -413,6 +420,82 @@
       <p id="log-guide"></p>
       <p id="read-note">The clock tells your device’s time. The sky and visitors are illustrations. Knock twice on the clock to call the post. In Just the view, tap anywhere to bring the controls back.</p>
       <div><button id="shut-log">Back to the window</button><button id="repeat-watch">See it again</button><button id="clear-watch">Just the view</button></div>
+    </dialog>
+  </dialog>
+  <dialog id="album" aria-labelledby="album-name">
+    <div class="collector">
+      <div class="binder-top">
+        <button id="album-back" aria-label="Back"><svg aria-hidden="true"><use href="#back"/></svg><span>Back</span></button>
+        <h2 id="album-name"><canvas id="album-seal" width="380" height="283" aria-hidden="true"></canvas>Fig’s Stamp Album</h2>
+        <div>
+          <button id="album-motion" disabled aria-label="Pause animation"></button>
+          <button id="stamp-save" disabled aria-label="Save stamp as PNG" title="Save stamp as PNG"><svg aria-hidden="true"><use href="#download"/></svg><span>Save stamp</span></button>
+        </div>
+      </div>
+      <p id="album-load" role="status">Opening the album…</p>
+      <div id="binder-body" hidden>
+        <div class="mount">
+          <div class="mount-paper">
+            <button id="stamp-face" aria-describedby="stamp-keys">
+              <canvas width="900" height="780" id="stamp-paint" aria-hidden="true"></canvas>
+            </button>
+          </div>
+          <div class="slide-stamps">
+            <button id="prior-stamp" aria-label="Previous stamp"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+            <button id="stamp-wide" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6"/></svg>Zoom out</button>
+            <div id="stamp-caption" aria-live="polite"><span id="stamp-no"></span><h3 id="stamp-name"></h3></div>
+            <button id="later-stamp" aria-label="Next stamp"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+          </div>
+        </div>
+        <div class="notes-slip">
+          <div id="stationery">
+            <canvas id="paw-symbol" width="165" height="165" aria-hidden="true"></canvas>
+            <div id="stamp-clue" role="status">
+              <h3 id="album-question">Where’s Fig?</h3>
+              <p id="album-message"></p>
+            </div>
+            <div class="paws-help">
+              <button id="album-hint"><svg aria-hidden="true"><use href="#find"/></svg><span id="hint-name">Clue</span></button>
+              <button id="album-direct">Show me</button>
+              <button id="album-next" hidden></button>
+            </div>
+          </div>
+          <div class="other-stamps">
+            <div class="under-rule"><button id="collector-pass" aria-label="Collector’s pass"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v5a3 3 0 0 0 0 6v5H3v-5a3 3 0 0 0 0-6Z"/><path d="M9 9h6M9 13h3"/></svg><span id="album-found"></span></button><button id="browse-stamps">Browse stamps<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h6v6H3zm12 0h6v6h-6zM3 15h6v6H3zm12 0h6v6h-6z"/></svg></button></div>
+            <div id="album-samples"></div>
+          </div>
+        </div>
+      </div>
+      <span id="stamp-keys" class="album-sr">Press Enter to look closer. Use the arrow keys to search. When a detail says “Soft purring”, press Enter again. Escape zooms out.</span>
+      <div id="album-outcome" role="status"></div>
+    </div>
+    <dialog id="print-drawer" aria-labelledby="drawer-title">
+      <div class="drawer-tools">
+        <button id="drawer-back" aria-label="Back to stamp"><svg aria-hidden="true"><use href="#back"/></svg></button>
+        <h3 id="drawer-title">The collection</h3>
+        <button id="album-poster"><svg aria-hidden="true"><use href="#download"/></svg><span>Save sheet</span></button>
+      </div>
+      <div class="drawer-tabs">
+        <button id="see-all" aria-pressed="true">All 51</button>
+        <button id="see-book" aria-pressed="false">From my book</button>
+        <button id="see-found" aria-pressed="false">Found</button>
+        <button id="see-pass" aria-pressed="false">My pass</button>
+      </div>
+      <div class="drawer-note">
+        <p id="drawer-explain"></p>
+        <div id="drawer-outcome" role="status"></div>
+      </div>
+      <div id="pass-slip" hidden>
+        <div class="stub">
+          <p id="pass-progress"></p>
+          <div class="pass-buttons">
+            <button id="pass-open">Open pass</button>
+            <button id="pass-play">Find Fig</button>
+          </div>
+        </div>
+        <div id="punch-card" role="img"></div>
+      </div>
+      <div id="print-rack"></div>
     </dialog>
   </dialog>
   <dialog id="starling" aria-label="The Starling">

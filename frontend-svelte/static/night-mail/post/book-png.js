@@ -7,7 +7,7 @@ const signature = [137,80,78,71,13,10,26,10]
 const check = ok => { if (!ok) throw new Error('Choose an original Night Mail picture book PNG or your JSON book.') }
 const maximum = 24*1024*1024
 
-export function pngImage(bytes) {
+export function pngImage(bytes, width=square, height=square) {
   check(bytes.length<=maximum && signature.every((b,i)=>bytes[i]===b))
   const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength)
   const parts=[bytes.subarray(0,8)]
@@ -20,7 +20,7 @@ export function pngImage(bytes) {
     check(/^[A-Za-z]{4}$/.test(tag))
     check(crc32(bytes.subarray(at+4,end-4))===view.getUint32(end-4))
     if(at===8){
-      check(tag==='IHDR' && len===13 && view.getUint32(16)===square && view.getUint32(20)===square)
+      check(tag==='IHDR' && len===13 && view.getUint32(16)===width && view.getUint32(20)===height)
       check(bytes[24]===8 && [2,6].includes(bytes[25]) && !bytes[26] && !bytes[27] && !bytes[28])
     }else if(tag==='IDAT'){
       check(!tail)

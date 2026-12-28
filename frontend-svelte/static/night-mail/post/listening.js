@@ -1,3 +1,4 @@
+import { openAlbum } from '../album/album.js'
 import { board } from '../flight/pilot.js'
 import { keepWatch } from '../watch/keeper.js'
 import { openCrossing } from '../ferry/knocks.js'
@@ -124,8 +125,31 @@ function start(index, skyReader, edition){
     catch{covered(true)}
   }
 
+  const finds = new Set()
+  let lastStamp = ''
+  function album(preferred = '', fromBook = false) {
+    const area=isOpen()?'notice':'loading'
+    const failure='The stamp album couldn’t open here. Your book is still available.'
+    function covered(failed){
+      animate()
+      if(failed) {
+        say(area,failure)
+        el(area).hidden=false
+      }else if(el(area).textContent===failure) {
+        say(area,'')
+        if(area!=='notice')el(area).hidden=true
+      }
+    }
+    try {
+      openAlbum({
+        index, cards, finds, preferred, fromBook, paused, covered,
+        last:lastStamp, remember:ab=>{lastStamp=ab}
+      })
+    } catch { covered(true) }
+  }
+
   const desk={
-    sail, watch, fly,
+    sail, watch, fly, album,
     get cards(){return cards}, get date(){return date},
     practice, play, change, kept, moving:moves, samples:records,
     search:()=>tools.choose(),
@@ -396,6 +420,8 @@ function start(index, skyReader, edition){
   tune()
   setMotion(paused)
   el('loading').hidden=true
+  on('open-album',()=>{end();album()})
+  control('open-album').disabled=false
   on('open-starling',()=>{end();fly()})
   control('open-starling').disabled=false
   on('open-watch',()=>watch())
@@ -407,7 +433,8 @@ function start(index, skyReader, edition){
     suspend(){ cancelAnimationFrame(request); resetKey() },
     resume(){ setMotion(paused) }
   })
-  if(location.hash==='#starling' || document.getElementById('first-starling'))fly()
+  if(location.hash==='#stamp-album' || document.getElementById('first-album'))album()
+  else if(location.hash==='#starling' || document.getElementById('first-starling'))fly()
   else if(location.hash==='#midnight-local' || document.getElementById('first-local'))post.train()
   else if(location.hash==='#night-watch' || document.getElementById('first-watch'))watch()
   else if(location.hash==='#two-knocks' || document.getElementById('first-crossing'))sail()
