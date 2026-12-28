@@ -72,13 +72,18 @@ function start(index, skyReader, edition){
 
   let ferry
   function watch(cards=[],route=null,play=null,stopped=paused) {
+    const area=el('ferry',HTMLDialogElement).open?'hush':isOpen()?'notice':'loading'
+    const failure='The lighthouse window couldn’t open. Try another browser.'
     function covered(failed) {
       animate()
       ferry?.sync()
-      if(!failed)return
-      const area=el('ferry',HTMLDialogElement).open?'hush':isOpen()?'notice':'loading'
-      say(area,'The lighthouse window couldn’t open. Try another browser.')
-      el(area).hidden=false
+      if(failed) {
+        say(area,failure)
+        el(area).hidden=false
+      }else if(el(area).textContent===failure){
+        say(area,'')
+        if(area!=='notice')el(area).hidden=true
+      }
     }
     try{keepWatch(index,records,covered,{cards,route,play,paused:stopped})}
     catch{covered(true)}
