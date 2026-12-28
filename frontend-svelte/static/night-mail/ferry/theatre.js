@@ -107,7 +107,7 @@ export function theatre(canvas,sound,anchor,reply,tick) {
   function sync(){
     cancelAnimationFrame(request)
     last=0
-    const awake=visible && !document.hidden
+    const awake=visible && !document.hidden && !document.getElementById('watch')?.hasAttribute('open')
     sound.setAwake(awake)
     if(!awake)return
     set()

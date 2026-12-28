@@ -9,10 +9,11 @@ import { build } from 'vite'
 const post = new URL('../../build/night-mail/post/', import.meta.url)
 const read = async name => (await readFile(new URL(name, post), 'utf8')).replaceAll('\r\n', '\n')
 const data = name => readFile(new URL(name, post), 'base64')
-const [source, css, crossing, voyage, paper, chart, mark, logo, score, answer] = await Promise.all([
+const [source, css, crossing, voyage, paper, chart, mark, logo, score, answer, watch] = await Promise.all([
   read('index.html'), read('post.css'), read('../ferry/knocks.css'),
   read('../index.html'), read('../stationery.css'), data('chart.gz'),
-  data('../mark.svg'), data('../wordmark.svg'), data('../crossing.mp3'), data('../ferry/knocks.mp3')
+  data('../mark.svg'), data('../wordmark.svg'), data('../crossing.mp3'), data('../ferry/knocks.mp3'),
+  read('../watch/keeper.css')
 ])
 
 const output = await build({
@@ -62,7 +63,8 @@ const standalone = source
   .replace('../mark.svg', 'data:image/svg+xml;base64,' + mark)
   .replace('../ferry/knocks.mp3', 'data:audio/mpeg;base64,' + answer)
   .replace('<link rel="stylesheet" href="./post.css">', () =>
-    '<style id="desk-sheet">\n' + css + '\n' + crossing + '\n</style>')
+    '<style id="desk-sheet">\n' + css + '\n' + crossing + '\n' + watch + '\n</style>')
+  .replace('<link rel="stylesheet" href="../watch/keeper.css">', '')
   .replace('<link rel="stylesheet" href="../ferry/knocks.css">', () =>
     '<style id="island-sheet" media="not all">\n' + paper + '\n</style>')
   .replace('<script type="module" src="./open.js"></script>', () =>

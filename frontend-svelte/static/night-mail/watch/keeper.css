@@ -1,0 +1,77 @@
+#watch {
+  --edge:clamp(9px,2.8vmin,28px);
+  padding:0; margin:0; width:100%; height:100%; height:100dvh; max-width:none; max-height:none;
+  overflow:hidden; border:none; border-radius:0; box-shadow:none; background:#08152c;
+}
+#watch::backdrop { background:#08152c; backdrop-filter:none }
+#seaview { display:block; width:100%; height:100% }
+#watch .touch {
+  position:absolute; padding:0; border:none; box-shadow:none; background:transparent;
+  min-width:40px; min-height:40px; border-radius:50%; touch-action:manipulation;
+}
+#watch #wake-watch {
+  position:absolute; inset:0; padding:0; width:100%; height:100%; border:none; border-radius:0;
+  background:transparent; box-shadow:none; transform:none;
+}
+@media (hover:hover) {
+  #watch .touch:hover { box-shadow:0 0 24px #ffc25645, inset 0 0 40px #ffca7830 }
+}
+#watch .touch:focus-visible { outline:4px solid #89ffed }
+#watch #wax { border-radius:6px }
+#watch button { -webkit-user-select:none; touch-action:manipulation }
+#watch button:focus-visible { outline:3px solid #9cfff1; outline-offset:-4px }
+#leave-watch, #still-watch, #watch-chain, #chimes {
+  position:absolute; z-index:1; color:#fff0c4; border:1px solid #e9be7d9c;
+  box-shadow:0 2px 12px #110d23a1, inset 0 1px 8px #fbcc9221;
+  border-radius:32px; background:#081a32e8;
+}
+#leave-watch, #still-watch {
+  width:44px; height:44px; padding:0;
+  top:max(var(--edge),env(safe-area-inset-top));
+}
+#leave-watch { left:max(var(--edge),env(safe-area-inset-left)) }
+#still-watch { right:max(var(--edge),env(safe-area-inset-right)) }
+#chimes {
+  pointer-events:none; left:50%; transform:translateX(-50%);
+  top:max(var(--edge),env(safe-area-inset-top)); width:max-content; max-width:calc(100% - 135px);
+  padding:10px 18px; font:italic 19px/1.2 var(--book); text-align:center; text-wrap:balance;
+}
+#chimes:empty { display:none }
+#watch-chain {
+  bottom:max(env(safe-area-inset-bottom),clamp(5px,1.44vh,18px)); left:50%; transform:translateX(-50%);
+  display:flex; align-items:center; max-width:calc(100% - 12px);
+}
+#watch-chain button { font-size:.91rem; gap:9px; min-width:44px; height:44px; padding:0; border:none; border-radius:36px }
+#watch-chain #watch-time { padding-inline:11px; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap }
+#watch-time::before,#watch-time::after { content:''; position:absolute; width:1px; height:48%; background:#b8976980 }
+#watch-time::before { left:0 }
+#watch-time::after { right:0 }
+#watch-time svg { color:var(--brass) }
+#watch-log {
+  margin:auto; width:min(440px,calc(100% - 26px)); max-height:90dvh;
+  padding:clamp(18px,4vw,32px); border:4px double #955e38;
+  background:linear-gradient(173deg,#fff8df,#f6dfae); color:#342033;
+  border-radius:6px; box-shadow:0 20px 80px #02071399;
+}
+#watch-log::backdrop { background:#06132273; backdrop-filter:blur(3px) }
+#watch-log h2 { color:#332139; font:normal clamp(26px,4vmin,34px)/1.12 var(--book); margin:.34em 0 .5em }
+#log-source { font:700 .79rem/1.35 var(--type); color:#804323; letter-spacing:.12em; text-transform:uppercase }
+#log-words { font:italic 1.33rem/1.32 var(--book); border-bottom:1px solid #835e4559; padding-bottom:.85em }
+#log-guide, #read-note { margin-top:.8em; font-size:.91rem; line-height:1.42 }
+#watch-log div { display:flex; flex-wrap:wrap; gap:6px; margin-top:1.05em }
+#watch-log button { font-size:.91rem; font-weight:600; color:#342033; border-color:#7e4f37 }
+#watch-log button:hover { background:#c9915738 }
+#watch-log #shut-log { background:#142948; color:var(--paper); border-color:transparent }
+#watch-log #shut-log:hover { background:#234672 }
+#watch #watch-log button:focus-visible { outline-offset:1px; outline-color:#783417 }
+@media (max-width:460px), (max-height:530px) {
+  #chimes { font-size:16px; padding:9px 12px }
+  #watch-chain button { font-size:.85rem; gap:6px; height:40px; min-height:40px }
+}
+@media (max-height:610px) and (min-aspect-ratio:6/5) {
+  #watch-chain { left:auto; right:max(14px,env(safe-area-inset-right)); transform:none }
+}
+@media (max-width:300px) {
+  #watch-time svg { display:none }
+  #watch-chain button { min-width:35px }
+}

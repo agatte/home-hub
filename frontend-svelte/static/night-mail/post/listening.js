@@ -1,3 +1,4 @@
+import { keepWatch } from '../watch/keeper.js'
 import { openCrossing } from '../ferry/knocks.js'
 import { chart } from './atlas.js'
 import { illustration } from './illuminations.js'
@@ -70,11 +71,28 @@ function start(index, skyReader, edition){
   }
 
   let ferry
+  function watch(cards=[],route=null,play=null,stopped=paused) {
+    const area=el('ferry',HTMLDialogElement).open?'hush':isOpen()?'notice':'loading'
+    const failure='The lighthouse window couldn’t open. Try another browser.'
+    function covered(failed) {
+      animate()
+      ferry?.sync()
+      if(failed) {
+        say(area,failure)
+        el(area).hidden=false
+      }else if(el(area).textContent===failure){
+        say(area,'')
+        if(area!=='notice')el(area).hidden=true
+      }
+    }
+    try{keepWatch(index,records,covered,{cards,route,play,paused:stopped})}
+    catch{covered(true)}
+  }
   function sail(list=[],returnTo=null,received=null){
     try {
       // Prepare the water before dismissing a postcard the player hasn't kept.
       if(!ferry)ferry=openCrossing(index,states,edition,{
-        changed:animate, sample:practice, cards:()=>ordered, book:()=>post.book(), choose:()=>tools.choose()
+        changed:animate, watch, sample:practice, cards:()=>ordered, book:()=>post.book(), choose:()=>tools.choose()
       })
       end()
       panel.hide()
@@ -89,7 +107,7 @@ function start(index, skyReader, edition){
   }
 
   const desk={
-    sail,
+    sail, watch,
     get cards(){return cards}, get date(){return date},
     practice, play, change, kept, moving:moves,
     search:()=>tools.choose(),
@@ -360,6 +378,8 @@ function start(index, skyReader, edition){
   tune()
   setMotion(paused)
   el('loading').hidden=true
+  on('open-watch',()=>watch())
+  control('open-watch').disabled=false
   on('open-crossing',()=>sail())
   control('open-crossing').disabled=false
   edition.desk?.({
@@ -367,7 +387,8 @@ function start(index, skyReader, edition){
     suspend(){ cancelAnimationFrame(request); resetKey() },
     resume(){ setMotion(paused) }
   })
-  if(location.hash==='#two-knocks' || document.getElementById('first-crossing'))sail()
+  if(location.hash==='#night-watch' || document.getElementById('first-watch'))watch()
+  else if(location.hash==='#two-knocks' || document.getElementById('first-crossing'))sail()
 }
 
 /** @param {((signal: AbortSignal) => Promise<object>) | null} [skyReader] */
