@@ -299,8 +299,9 @@ export function postOffice(index, panel, desk) {
     requestAnimationFrame(paint)
   }
 
-  function train(){
-    printShop(index,panel,desk,()=>book(),confirmCopy,0,true)
+  function train(position=0,samplesOnly=false){
+    const source=samplesOnly?{...desk,cards:[]}:desk
+    printShop(index,panel,source,()=>book(),confirmCopy,position,true)
   }
 
   return { receive, book, card, transmit, train }

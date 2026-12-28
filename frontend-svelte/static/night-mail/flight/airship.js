@@ -443,7 +443,7 @@ function lantern(c,lamp) {
  * All times are in seconds. Hold drive steady to stop the propeller.
  * lamp and wind are gains in [0,1]. Freeze time as well for a still.
  */
-export function airship(density=1) {
+export function airship(density=1, crewed=true) {
   const z=clamp(density,.5,2)
   const p=paper(800,440,z)
   const rotor=paper(136,136,z)
@@ -452,9 +452,10 @@ export function airship(density=1) {
   envelope(p)
   seal(p)
   cabin(p)
-  captain(p)
+  // At Gannet Harbour the pilot has gone down to the mail launch.
+  if(crewed)captain(p)
   keel(p)
-  paws(p)
+  if(crewed)paws(p)
   return (c,time=0,{drive=time,lamp=1,wind=1}={})=>{
     lamp=clamp(lamp)
     wind=clamp(wind)
@@ -465,9 +466,9 @@ export function airship(density=1) {
     rig(c,time,wind)
     c.drawImage(p.canvas,0,0,800,440)
     screw(c,drive,rotor.canvas)
-    ribbon(c,576,319,90,time,wind,true)
+    if(crewed)ribbon(c,576,319,90,time,wind,true)
     const blink=1-smooth(Math.abs(mod(time,7.6)-5.9)*6)
-    if(blink>0)for(const x of [600,639]){
+    if(crewed && blink>0)for(const x of [600,639]){
       c.save()
       c.translate(x,285)
       c.beginPath()

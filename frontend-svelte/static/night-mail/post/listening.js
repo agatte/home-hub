@@ -1,3 +1,5 @@
+import { harbor, harborSession } from '../harbor/wharf.js'
+import { refile } from '../harbor/shift.js'
 import { openAlbum } from '../album/album.js'
 import { board } from '../flight/pilot.js'
 import { keepWatch } from '../watch/keeper.js'
@@ -25,11 +27,14 @@ function start(index, skyReader, edition){
   const scene=drawing('scene',{alpha:false})
   const states=chart(index)
   const panel=panels(animate)
+  const quay=harborSession()
+  let port=null
   const dial=el('channels')
   const cabinet=el('receiver')
   const records=route.map(([q,k],i)=>index.tune(index.search(q)[0].site,k,'2026-12-'+(22+i)))
   const practice=records[2]
-  const moves=()=>!paused
+  const resting=()=>port?quay.paused??paused:paused
+  const moves=()=>!resting()
   let place=index.get(practice.site)
   let kind='orbit', date='', beats=''
   let cards=[], trail=[], ordered=[], selected=null, hovered=null
@@ -50,7 +55,9 @@ function start(index, skyReader, edition){
   }
 
   function change(next,focus,saved=false){
+    refile(quay.shift,index,records,cards,next)
     cards=next
+    port?.update()
     say('status','')
     ordered=byJourney(next)
     trail=ordered.map(r=>index.get(r.site))
@@ -67,14 +74,18 @@ function start(index, skyReader, edition){
   }
 
   function kept(label,saveFile,openBook) {
+    port?.leave()
     const status=el('status')
     status.replaceChildren('Pinned '+label+' in this tab only. ',button('Save book',saveFile),button('View book',openBook))
     status.scrollIntoView({block:'nearest'})
   }
 
+  function feedback(){
+    return isOpen()?'notice':port?'wh-status':'loading'
+  }
   let ferry
-  function watch(cards=[],route=null,play=null,stopped=paused) {
-    const area=el('ferry',HTMLDialogElement).open?'hush':isOpen()?'notice':'loading'
+  function watch(cards=[],route=null,play=null,stopped=resting(),position=3) {
+    const area=el('ferry',HTMLDialogElement).open?'hush':feedback()
     const failure='The lighthouse window couldn’t open. Try another browser.'
     function covered(failed) {
       animate()
@@ -84,23 +95,24 @@ function start(index, skyReader, edition){
         el(area).hidden=false
       }else if(el(area).textContent===failure){
         say(area,'')
-        if(area!=='notice')el(area).hidden=true
+        if(area!=='notice'&&area!=='wh-status')el(area).hidden=true
       }
     }
-    try{keepWatch(index,records,covered,{cards,route,play,paused:stopped})}
+    try{keepWatch(index,records,covered,{cards,route,play,paused:stopped,position})}
     catch{covered(true)}
   }
+  /** @param {(() => void) | null} [returnTo] */
   function sail(list=[],returnTo=null,received=null){
     try {
       // Prepare the water before dismissing a postcard the player hasn't kept.
       if(!ferry)ferry=openCrossing(index,states,edition,{
-        changed:animate, watch, sample:practice, cards:()=>ordered, book:()=>post.book(), choose:()=>tools.choose()
+        changed:animate, watch, sample:practice, cards:()=>ordered, book:()=>post.book(), choose:()=>{port?.leave();tools.choose()}
       })
       end()
       panel.hide()
-      ferry.open(list,returnTo,paused,received)
+      ferry.open(list,returnTo,resting(),received)
     }catch {
-      const area=isOpen()?'notice':'loading'
+      const area=feedback()
       say(area,'Two Knocks couldn’t open here. Your book is still available.')
       el(area).hidden=false
       return
@@ -108,8 +120,9 @@ function start(index, skyReader, edition){
     el('loading').hidden=true
   }
 
-  function fly(list=[]) {
-    const area=isOpen()?'notice':'loading'
+  function fly(list=[],samples=records,stopped=resting()) {
+    airReturn()
+    const area=feedback()
     const failure='The airship couldn’t open. Your book is still here.'
     function covered(failed){
       animate()
@@ -118,17 +131,17 @@ function start(index, skyReader, edition){
         el(area).hidden=false
       }else if(el(area).textContent===failure) {
         say(area,'')
-        if(area!=='notice')el(area).hidden=true
+        if(area!=='notice'&&area!=='wh-status')el(area).hidden=true
       }
     }
-    try{board(index,states,records,list,paused,covered)}
+    try{board(index,states,samples,list,stopped,covered)}
     catch{covered(true)}
   }
 
   const finds = new Set()
   let lastStamp = ''
   function album(preferred = '', fromBook = false) {
-    const area=isOpen()?'notice':'loading'
+    const area=feedback()
     const failure='The stamp album couldn’t open here. Your book is still available.'
     function covered(failed){
       animate()
@@ -137,12 +150,12 @@ function start(index, skyReader, edition){
         el(area).hidden=false
       }else if(el(area).textContent===failure) {
         say(area,'')
-        if(area!=='notice')el(area).hidden=true
+        if(area!=='notice'&&area!=='wh-status')el(area).hidden=true
       }
     }
     try {
       openAlbum({
-        index, cards, finds, preferred, fromBook, paused, covered,
+        index, cards, finds, preferred, fromBook, paused:resting(), covered,
         last:lastStamp, remember:ab=>{lastStamp=ab}
       })
     } catch { covered(true) }
@@ -152,9 +165,10 @@ function start(index, skyReader, edition){
     sail, watch, fly, album,
     get cards(){return cards}, get date(){return date},
     practice, play, change, kept, moving:moves, samples:records,
-    search:()=>tools.choose(),
+    search:()=>{port?.leave();tools.choose()},
     downloaded(copy){lastSaved=copy},
     locate(p){
+      port?.leave()
       place=p
       date=''
       beats=''
@@ -166,6 +180,73 @@ function start(index, skyReader, edition){
   }
   const tools=logbook(index,panel,desk,skyReader)
   const post=postOffice(index,panel,desk)
+
+  // The quay sits above the bare map and below the existing activities.
+  // All the original launch paths keep their normal origin and callbacks.
+  function airReturn() {
+    const back=control('st-exit')
+    const overlay=isOpen()
+    const label=overlay?'Back':port?'Back to Gannet Harbour':'Back to Listening Post'
+    back.title=label
+    back.setAttribute('aria-label',label)
+    const span=back.querySelector('span')
+    if(span)span.textContent=overlay||port?'Back':'Post'
+  }
+  function landing() {
+    if(port || isOpen())return
+    end()
+    resetKey()
+    const failure='The harbour couldn’t open. Your book is still here.'
+    if(el('loading').textContent===failure){
+      say('loading','')
+      el('loading').hidden=true
+    }
+    function exit(failed) {
+      port=null
+      if(failed){
+        say('loading',failure)
+        el('loading').hidden=false
+      }
+      animate()
+    }
+    function depart(key,load) {
+      const card=load.record || records[load.pos]
+      const list=load.own?[card]:[]
+      const stopped=resting()
+      switch(key){
+        case 'air': {
+          const route=records.slice(load.pos).concat(records.slice(0,load.pos))
+          fly(list,route,stopped)
+          break
+        }
+        case 'watch': watch(list,null,null,stopped,load.pos);break
+        case 'album': album(load.ab);break
+        case 'rail': post.train(load.own?cards.indexOf(card):load.pos,!load.own);break
+        case 'ferry': sail([card],()=>port?.returnFocus());break
+        case 'book': port.leave();post.book();break
+        case 'post': post.card(card,load.own?'':'Sample card');break
+        case 'isles': {
+          const island=el('night-mail',HTMLAnchorElement)
+          if(edition.desk){
+            port.leave()
+            island.click()
+          }else{
+            const link=node('a')
+            link.href=island.href
+            link.target='_blank'
+            link.rel='noopener'
+            link.click()
+          }
+          break
+        }
+      }
+    }
+    try{
+      port=harbor({index,session:quay,samples:records,cards:()=>cards,paused,depart,exit})
+      port.open()
+      animate()
+    }catch{if(port)port.leave(true);else exit(true)}
+  }
 
   function plot(){
     const track=tour ? tour.list.slice(0,tour.i+1).map(r=>index.get(r.site)):trail
@@ -232,6 +313,7 @@ function start(index, skyReader, edition){
   }
   function play(list,sample){
     if(!list.length)return
+    port?.leave()
     tour={list,sample,i:0,elapsed:0}
     el('replay').hidden=false
     el('under').hidden=true
@@ -272,6 +354,7 @@ function start(index, skyReader, edition){
   function animate(){
     cancelAnimationFrame(request)
     lastPaint=0
+    if(port){port.sync();return}
     if(!edition.away?.() && !document.hidden && !paused && !isOpen())request=requestAnimationFrame(frame)
   }
   function setMotion(off){
@@ -382,7 +465,7 @@ function start(index, skyReader, edition){
     if(down===null)return
     const duration=performance.now()-down
     resetKey()
-    if(tour||kind!=='rail'||isOpen()||document.hidden)return
+    if(port||tour||kind!=='rail'||isOpen()||document.hidden)return
     if(beats.length>=8)beats=''
     beats+=duration>=320?'-':'.'
     tune()
@@ -420,6 +503,8 @@ function start(index, skyReader, edition){
   tune()
   setMotion(paused)
   el('loading').hidden=true
+  on('open-harbor',landing)
+  control('open-harbor').disabled=false
   on('open-album',()=>{end();album()})
   control('open-album').disabled=false
   on('open-starling',()=>{end();fly()})
@@ -433,7 +518,8 @@ function start(index, skyReader, edition){
     suspend(){ cancelAnimationFrame(request); resetKey() },
     resume(){ setMotion(paused) }
   })
-  if(location.hash==='#stamp-album' || document.getElementById('first-album'))album()
+  if(location.hash==='#harbor' || document.getElementById('first-harbor'))landing()
+  else if(location.hash==='#stamp-album' || document.getElementById('first-album'))album()
   else if(location.hash==='#starling' || document.getElementById('first-starling'))fly()
   else if(location.hash==='#midnight-local' || document.getElementById('first-local'))post.train()
   else if(location.hash==='#night-watch' || document.getElementById('first-watch'))watch()

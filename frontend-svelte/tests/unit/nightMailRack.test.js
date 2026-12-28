@@ -6,16 +6,16 @@ import { checkpoint, letters, readBook, saveKey } from '../../static/night-mail/
 afterEach(() => vi.unstubAllGlobals())
 
 describe('Household Night Mail welcome', () => {
-  it('uses six fixed document links and keeps the household shortcuts', () => {
+  it('uses seven fixed document links and keeps the household shortcuts', () => {
     const doc = new DOMParser().parseFromString(page, 'text/html')
     const links = [...doc.querySelectorAll('nav.mail a')]
     expect(links.map(a => a.getAttribute('href'))).toEqual([
       '/night-mail/index.html', '/night-mail/post/index.html#two-knocks', '/night-mail/post/index.html',
       '/night-mail/post/index.html#night-watch', '/night-mail/post/index.html#midnight-local',
-      '/night-mail/post/index.html#starling'
+      '/night-mail/post/index.html#starling', '/night-mail/post/index.html#harbor'
     ])
     for (const a of links) expect(a.hasAttribute('data-sveltekit-reload')).toBe(true)
-    expect(links.map(a => a.textContent.trim().split(/\s{2,}/)[0])).toEqual(['Night Mail', 'Two Knocks', 'Listening Post', 'Night Watch', 'Midnight Local', 'The Starling'])
+    expect(links.map(a => a.textContent.trim().split(/\s{2,}/)[0])).toEqual(['Night Mail', 'Two Knocks', 'Listening Post', 'Night Watch', 'Midnight Local', 'The Starling', 'Gannet Harbour'])
     expect(doc.querySelectorAll('nav.jump a[href^="#household-"]')).toHaveLength(4)
   })
 

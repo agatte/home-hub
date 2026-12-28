@@ -83,6 +83,12 @@
         </svg>
         The Starling
       </a>
+      <a href="/night-mail/post/index.html#harbor" data-sveltekit-reload>
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <path d="M2 11l10 3 10-3-4 7H6ZM4 11l2-4h3V4h6v3h3l2 4M12 7v4M3 21q2-2 4 0 2-2 5 0 3-2 5 0 2-2 4 0"/>
+        </svg>
+        Gannet Harbour
+      </a>
     </nav>
   </header>
   <nav class="jump" aria-label="Household sections">
@@ -195,7 +201,7 @@
     border-color:#fff0c9;background:linear-gradient(33deg,transparent 46%,#844635 48% 52%,transparent 54%) left / 50% 100% no-repeat,
     linear-gradient(-33deg,transparent 46%,#844635 48% 52%,transparent 54%) right / 50% 100% no-repeat,#ffcf89;
   }
-  .mail a + a {flex:1 0 20%;box-sizing:border-box;min-width:0;padding:6px;font-size:13px;font-weight:600;line-height:1.25;border-top:1px solid #454960;text-align:center;}
+  .mail a + a {flex:1 0 16.66%;box-sizing:border-box;min-width:0;padding:6px;font-size:13px;font-weight:600;line-height:1.25;border-top:1px solid #454960;text-align:center;}
   .mail a + a + a {border-left:1px solid #454960;}
   .mail a + a svg {flex:none;width:18px;height:18px;fill:none;stroke:#ffc474;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round;}
   .mail a + a:is(:hover,:focus-visible) {background:#233354;}
@@ -205,13 +211,12 @@
   .mail a:last-child:focus-visible {border-radius:0 0 var(--hh-radius-panel) 0;}
   .mail a:first-child:is(:hover,:focus-visible) strong {text-decoration:underline;text-underline-offset:.12em;text-decoration-thickness:1px;}
   .sr-only {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0;}
-  @container (max-width:650px) {
+  @container (max-width:780px) {
     .mail a + a {flex-direction:column;gap:4px;padding:8px 3px;font-size:12px;text-wrap:balance;overflow-wrap:anywhere;}
   }
-  @container (max-width:420px) {
+  @container (max-width:510px) {
     .mail a + a {flex-basis:33%;}
     .mail a:nth-child(5) {border-left:none;}
-    .mail a:nth-child(5),.mail a:nth-child(6) {flex-basis:50%;flex-direction:row;min-height:48px;}
     .invitation {font-size:12px;}
   }
   @container (max-width:275px) {
