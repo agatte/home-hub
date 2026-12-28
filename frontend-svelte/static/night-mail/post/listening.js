@@ -1,3 +1,4 @@
+import { openSky } from '../same-sky/game.js'
 import { harbor, harborSession } from '../harbor/wharf.js'
 import { refile } from '../harbor/shift.js'
 import { openAlbum } from '../album/album.js'
@@ -6,7 +7,7 @@ import { keepWatch } from '../watch/keeper.js'
 import { openCrossing } from '../ferry/knocks.js'
 import { chart } from './atlas.js'
 import { illustration } from './illuminations.js'
-import { byJourney, calendar, channels, details, saveBook, totals } from './directory.js'
+import { byJourney, calendar, channels, details, lostCards, saveBook, totals } from './directory.js'
 import { el, button, control, drawing, isOpen, node, on, say, panels, symbol } from './controls.js'
 import { logbook } from './library.js'
 import { postOffice } from './postoffice.js'
@@ -28,6 +29,8 @@ function start(index, skyReader, edition){
   const states=chart(index)
   const panel=panels(animate)
   const quay=harborSession()
+  /** @type {{last:any}} */
+  const cloth={last:null}
   let port=null
   const dial=el('channels')
   const cabinet=el('receiver')
@@ -55,6 +58,7 @@ function start(index, skyReader, edition){
   }
 
   function change(next,focus,saved=false){
+    if(cloth.last?.book && lostCards(cards,next))cloth.last=null
     refile(quay.shift,index,records,cards,next)
     cards=next
     port?.update()
@@ -192,6 +196,31 @@ function start(index, skyReader, edition){
     const span=back.querySelector('span')
     if(span)span.textContent=overlay||port?'Back':'Post'
   }
+  function sameSky() {
+    if(isOpen())return
+    end()
+    const area=feedback()
+    const failure='Same Sky couldn’t open here. Your travel book is still available.'
+    if(el(area).textContent===failure) {
+      say(area,'')
+      if(area==='loading')el(area).hidden=true
+    }
+    function exit(failed) {
+      animate()
+      port?.returnFocus()
+      if(failed) {
+        say(area,failure)
+        el(area).hidden=false
+      }
+    }
+    try{
+      const samples=[records[0],records[records.length-1]].map(r=>index.get(r.site))
+      openSky({index,samples,session:cloth,cards:()=>cards,paused:resting(),exit,
+        origin:port?'Gannet Harbour':'Listening Post'})
+      animate()
+    }catch{exit(true)}
+  }
+
   function landing() {
     if(port || isOpen())return
     end()
@@ -220,6 +249,7 @@ function start(index, skyReader, edition){
           break
         }
         case 'watch': watch(list,null,null,stopped,load.pos);break
+        case 'sky': sameSky();break
         case 'album': album(load.ab);break
         case 'rail': post.train(load.own?cards.indexOf(card):load.pos,!load.own);break
         case 'ferry': sail([card],()=>port?.returnFocus());break
@@ -505,6 +535,8 @@ function start(index, skyReader, edition){
   el('loading').hidden=true
   on('open-harbor',landing)
   control('open-harbor').disabled=false
+  on('open-sky',sameSky)
+  control('open-sky').disabled=false
   on('open-album',()=>{end();album()})
   control('open-album').disabled=false
   on('open-starling',()=>{end();fly()})
@@ -519,6 +551,7 @@ function start(index, skyReader, edition){
     resume(){ setMotion(paused) }
   })
   if(location.hash==='#harbor' || document.getElementById('first-harbor'))landing()
+  else if(location.hash==='#same-sky' || document.getElementById('first-sky'))sameSky()
   else if(location.hash==='#stamp-album' || document.getElementById('first-album'))album()
   else if(location.hash==='#starling' || document.getElementById('first-starling'))fly()
   else if(location.hash==='#midnight-local' || document.getElementById('first-local'))post.train()

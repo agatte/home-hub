@@ -30,6 +30,11 @@ export function parcelAt(L,t,bags,x,y) {
 }
 
 function position(frame,L) {
+  const moon=control('wh-to-sky')
+  moon.style.left=L.sunX/L.w*100+'%'
+  moon.style.top=L.sunY/L.h*100+'%'
+  moon.style.width=moon.style.height=2*L.r/L.w*frame.clientWidth+'px'
+  moon.style.borderRadius='50%'
   for(const key of stops){
     const target=control('wh-to-'+key)
     const [x,y]=L.anchors[key]

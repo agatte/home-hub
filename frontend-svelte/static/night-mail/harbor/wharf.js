@@ -216,6 +216,8 @@ export function harbor({index,session,samples,cards,paused,depart,exit}) {
     })
     press('travel',()=>visit('book'))
     press('crossing',()=>visit('ferry'))
+    press('sky',()=>visit('sky'))
+    press('to-sky',()=>visit('sky'))
     press('isles',()=>visit('isles'))
     press('hint',()=>{
       const i=hint(shift.bags)
