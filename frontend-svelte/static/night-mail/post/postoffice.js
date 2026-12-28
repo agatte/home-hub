@@ -1,3 +1,5 @@
+import { openPicture } from './book-png.js'
+import { printShop } from './print-shop.js'
 import { readCourse } from '../ferry/dispatch.js'
 import { addRecords, byJourney, calendar, channels, details, openBook, saveBook, totals } from './directory.js'
 import { encode, readWindows } from './code.js'
@@ -22,6 +24,10 @@ export function postOffice(index, panel, desk) {
   function downloadBook() {
     const raw=saveBook(desk.cards)
     save(new Blob([raw],{type:'application/json'}),'Night Mail - Travel book.json')
+    confirmCopy(raw,'travel book')
+  }
+
+  function confirmCopy(raw,name) {
     // A click cannot tell us whether the browser wrote the file.
     const area=isOpen()?'notice':'status'
     const confirm=button('I have my copy',()=>{
@@ -29,7 +35,7 @@ export function postOffice(index, panel, desk) {
       desk.downloaded(raw)
       say(area,'This copy is up to date.')
     },'link')
-    el(area).replaceChildren('Check Downloads for your travel book before closing. ',confirm)
+    el(area).replaceChildren('Check Downloads for your '+name+' before closing. ',confirm)
   }
 
   function showPicture(pixels, r, auto, origin) {
@@ -169,11 +175,12 @@ export function postOffice(index, panel, desk) {
     }
   }
 
-  function merge(list) {
+  function merge(list,picture=false) {
     const next=addRecords(desk.cards,list)
     const added=next.length-desk.cards.length
-    open('Incoming book')
+    open(picture?'Incoming picture book':'Incoming book')
     const pages=el('content')
+    if(picture)pages.append(node('p','These are the cards read from the window lights. Check the stops before adding them.'))
     const places=new Set(list.map(r=>index.get(r.site).label))
     pages.append(node('p',[...places].slice(0,8).join(' · ')+(places.size>8?' and '+(places.size-8)+' more':'')))
     pages.append(node('p',list.length+(list.length===1?' card':' cards')+' · '+added+' new. Matching cards are kept once.'))
@@ -186,12 +193,24 @@ export function postOffice(index, panel, desk) {
   }
 
   function importBook(current) {
-    chooseFile('.json,application/json',async file=>{
-      if(file.size>48000){notice('This travel book is too large.'); return}
-      const value=await file.text()
-      if(!current())return
-      try { merge(openBook(index,value)) }
-      catch (err) { notice(err instanceof Error ? err.message : 'Unable to add these cards.') }
+    chooseFile('.json,application/json,.png,image/png',async file=>{
+      const load=control('load')
+      if(load.disabled)return
+      const picture=file.type==='image/png'||/\.png$/i.test(file.name)
+      if(!picture && file.size>48000){notice('This travel book is too large.'); return}
+      load.disabled=true
+      try {
+        let rows
+        if(picture){
+          notice('Reading the lights in your picture book…')
+          rows=await openPicture(index,file)
+        }else rows=openBook(index,await file.text())
+        if(current())merge(rows,picture)
+      }catch(err) {
+        if(current())notice(err instanceof Error ? err.message : 'Unable to add these cards.')
+      }finally{
+        if(current())load.disabled=false
+      }
     },current)
   }
 
@@ -231,6 +250,9 @@ export function postOffice(index, panel, desk) {
     say('summary',states+' of 50 states'+(dc?' + DC':'')+'  ·  '+howMany(places,'town')+'  ·  '+howMany(count,'card'))
     on('load',()=>importBook(current))
     for(const id of ['store','map-print','play-route','sail-route','watch-route'])control(id).disabled=!count
+    el('book-tools').classList.toggle('empty',!count)
+    on('open-shop',()=>printShop(index,panel,desk,()=>book(page),confirmCopy))
+    if(!count)say('open-shop','Try a picture book')
     on('store',downloadBook)
     on('map-print',()=>saveImage(contactSheet(index,list),'Night Mail route'))
     on('play-route',()=>{hide(); desk.play(list,false)})

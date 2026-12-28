@@ -109,7 +109,7 @@ function start(index, skyReader, edition){
   const desk={
     sail, watch,
     get cards(){return cards}, get date(){return date},
-    practice, play, change, kept, moving:moves,
+    practice, play, change, kept, moving:moves, samples:records,
     search:()=>tools.choose(),
     downloaded(copy){lastSaved=copy},
     locate(p){
