@@ -173,7 +173,7 @@
 #album #pass-play {background:var(--page);color:var(--green)}
 #punch-card {
   display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:0 auto;
-  max-width:clamp(640px,calc((100svh - 308px)*1.714),1080px);
+  max-width:clamp(570px,calc((91svh - 292px)*1.714),1080px);
   filter:drop-shadow(0 10px 11px #0004);
 }
 #punch-card canvas {display:block;width:100%;height:auto}
@@ -185,7 +185,7 @@
 @media(hover:hover){
   #album .binder-top button:hover,#album .slide-stamps button:hover,#album .drawer-tabs button:hover {background:#b4e0d318}
   #album #album-hint:hover,#album #album-next:hover {background:#1d605f}
-  #album #album-direct:hover {background:#926d3722}
+  #album #album-direct:hover {background:#926d3722;color:#11334a}
   #album #collector-pass:hover,#album #browse-stamps:hover {text-decoration:underline;text-underline-offset:4px}
   #album .miniature:hover {transform:translateY(-4px)}
 }

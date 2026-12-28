@@ -36,12 +36,18 @@ export function counter({ signal, finds, more, changed }) {
     say('pass-progress','')
   }
   function show() {
-    open.disabled=false
-    try{ draw() }catch{
+    const supported=typeof createImageBitmap==='function'
+    open.disabled=!supported
+    try{
+      draw()
+      if(!supported)say('drawer-outcome','This browser can’t open or save a pass. You can still play.')
+    }catch{
       image=null
+      card.replaceChildren()
+      card.removeAttribute('aria-label')
       say('drawer-outcome','The portrait couldn’t be printed here. You can still play.')
     }
-    return !!image
+    return !!image && supported
   }
   function receive(){
     const id=++actor
@@ -56,8 +62,9 @@ export function counter({ signal, finds, more, changed }) {
         for(const ab of codes)finds.add(ab)
         const added=finds.size-before
         if(added){
-          changed()
-          if(!show())return
+          const ready=show()
+          changed(ready)
+          if(!ready)return
         }
         say('drawer-outcome',added?'Added '+added+(added===1?' find.':' finds.'):'You have every find on this pass.')
       }catch{

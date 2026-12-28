@@ -8,6 +8,8 @@ import { foil, height, ivory, navy, places, readCard, readPunches, spot, station
 import { download } from '../../static/night-mail/album/drawer.js'
 import * as press from '../../static/night-mail/album/press.js'
 import * as print from '../../static/night-mail/album/pass.js'
+import * as punch from '../../static/night-mail/album/punch.js'
+import * as controls from '../../static/night-mail/post/controls.js'
 
 const index={
   states: places.map(ab=>({ab,name:ab})),
@@ -249,6 +251,69 @@ describe('On the desk',()=>{
     hit('album-back')
     expect(frames.size).toBe(0)
     expect(el('stamp-paint',HTMLCanvasElement).width).toBe(1)
+  })
+
+  it('pauses on a motion preference change even if the drawer is open',async()=>{
+    const setting=Object.assign(new EventTarget(),{matches:false})
+    vi.stubGlobal('matchMedia',()=>setting)
+    const {frames}=await launch('AK')
+    expect(frames.size).toBe(1)
+    hit('browse-stamps')
+    setting.matches=true
+    setting.dispatchEvent(new Event('change'))
+    escape('print-drawer')
+    expect(frames.size).toBe(0)
+    expect(el('album-motion').getAttribute('aria-label')).toBe('Play stamp animations')
+    hit('album-back')
+  })
+
+  it('clears a stationary hint when the lens is dragged',async()=>{
+    await launch('AK')
+    const face=control('stamp-face')
+    face.setPointerCapture=vi.fn()
+    vi.spyOn(el('stamp-paint'),'getBoundingClientRect').mockReturnValue(new DOMRect(0,0,296,256))
+    hit('album-direct')
+    expect(text('album-message')).toContain('There he is')
+    for(const [kind,clientX] of [['pointerdown',16],['pointermove',280],['pointerup',280]]){
+      face.dispatchEvent(Object.assign(new Event(String(kind)),{pointerId:1,button:0,isPrimary:true,clientX,clientY:94}))
+    }
+    expect(text('album-message')).toContain('Drag to explore')
+    hit('album-back')
+  })
+
+  it('disables only the pass actions on a browser without a picture reader',async()=>{
+    vi.stubGlobal('createImageBitmap',undefined)
+    await launch()
+    hit('collector-pass')
+    expect(control('pass-open').disabled).toBe(true)
+    expect(control('album-poster').disabled).toBe(true)
+    expect(text('drawer-outcome')).toContain('You can still play')
+    hit('see-all')
+    expect(control('album-poster').disabled).toBe(false)
+    escape('print-drawer')
+    hit('album-back')
+  })
+
+  it('drops an out-of-date preview when redrawing a correctly merged pass fails',async()=>{
+    vi.stubGlobal('createImageBitmap',vi.fn())
+    const {finds}=await launch('IN',new Set(['IA']))
+    vi.spyOn(punch,'readCard').mockResolvedValue(['IA','CO','IN'])
+    vi.spyOn(controls,'chooseFile').mockImplementation((_accept,fn)=>fn(new Blob()))
+    hit('collector-pass')
+    expect(el('punch-card').children).toHaveLength(2)
+    vi.spyOn(print,'pass').mockImplementationOnce(()=>{throw Error('Canvas unavailable')})
+    hit('pass-open')
+    await vi.waitFor(()=>expect(finds.size).toBe(3),{interval:5})
+    expect(el('punch-card').children).toHaveLength(0)
+    expect(control('album-poster').disabled).toBe(true)
+    expect(text('see-found')).toBe('Found 3')
+    hit('see-all')
+    hit('see-pass')
+    expect(el('punch-card').children).toHaveLength(2)
+    expect(control('album-poster').disabled).toBe(false)
+    escape('print-drawer')
+    expect(text('album-found')).toBe('3 of 51 found')
+    hit('album-back')
   })
 
   it('rewards the last find and never changes a postcard',async()=>{

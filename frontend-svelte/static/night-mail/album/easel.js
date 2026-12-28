@@ -151,8 +151,12 @@ export function easel({ signal, update, fail }) {
     if(!press || e.pointerId!==press.id)return
     const pos=position(e)
     const dx=press.x-pos.x,dy=press.y-pos.y
-    if(!press.drag && Math.hypot(dx,dy)*pos.width/900<=5)return
-    press.drag=true
+    if(!press.drag){
+      if(Math.hypot(dx,dy)*pos.width/900<=5)return
+      press.drag=true
+      // A cue from Show me or an arrow key describes the previous detail.
+      if(press.view)update({detail:true})
+    }
     if(press.view){
       view=focus(press.view.x+dx/magnification,press.view.y+dy/magnification)
       if(!moving || !print.live)draw()

@@ -50,9 +50,9 @@ export function drawer({ signal, groups, finds, select, rest, unmarked, changed 
   const rack=el('print-rack')
   const passTab=control('see-pass'), slip=el('pass-slip')
   let filter='all', request=0, task=0, generation=0
-  const passbook=counter({signal,finds,changed(){
+  const passbook=counter({signal,finds,changed(ready){
     generation++
-    saveSheet.disabled=false
+    saveSheet.disabled=!ready
     counts()
     changed()
   },more(){

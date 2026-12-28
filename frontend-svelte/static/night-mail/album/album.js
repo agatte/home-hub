@@ -154,6 +154,10 @@ function bind(options, session, catalog, close) {
   control('collector-pass').addEventListener('click',()=>browse('pass'),{signal})
   back.addEventListener('click',()=>shift(-1),{signal})
   forward.addEventListener('click',()=>shift(1),{signal})
+  const reduce=window.matchMedia?.('(prefers-reduced-motion: reduce)')
+  reduce?.addEventListener('change',()=>{
+    if(!signal.aborted && reduce.matches){ paused=true; style() }
+  },{signal})
   motion.addEventListener('click',()=>{paused=!paused; style()},{signal})
   snapshot.addEventListener('click',print,{signal})
   signal.addEventListener('abort',()=>examples.replaceChildren(),{once:true})
