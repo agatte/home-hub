@@ -142,7 +142,7 @@
     <h3>Open a file</h3>
     <div class="row">
       <button id="wave" class="raised">Radio signal · WAV</button>
-      <button id="load" class="raised">Travel book · JSON</button>
+      <button id="load" class="raised">Travel book · JSON or PNG</button>
     </div>
     <p class="small">One Robot36 signal in 16-bit PCM WAV, 44.1 or 48 kHz, up to 45 seconds and 9 MiB. Pictures from other senders can appear here. Only a Night Mail postmark adds a place.</p>
     <button class="link" id="practice">Try a practice signal</button>
@@ -182,17 +182,43 @@
 
   <template id="book-page">
     <p id="summary"></p>
-    <div class="row">
+    <div id="book-tools">
       <button id="store" class="main-btn">Save book</button>
+      <button id="load">Open book</button>
       <button id="map-print">Save map</button>
+      <button id="open-shop" class="raised">Picture book</button>
       <button id="play-route">Replay route</button>
       <button id="sail-route">Sail route</button>
       <button id="watch-route">Night Watch</button>
-      <button id="load">Open book</button>
     </div>
-    <p class="small" id="lifetime">This book stays in this tab. Save a private JSON copy before you leave, then open it on your next trip.</p>
+    <p class="small" id="lifetime">This book stays in this tab. Save a private JSON or picture book before closing this tab. Bring the original file on your next trip.</p>
     <div id="sheets"></div>
     <div class="row center" id="pages"></div>
+  </template>
+
+  <template id="picture-proof">
+    <div class="print-room">
+      <div id="city">
+        <span id="choose-flat" hidden></span>
+      </div>
+      <div class="proof-tools">
+        <p role="status" id="press-state">Lighting the windows…</p>
+        <div id="try-window" hidden>
+          <label>Pick a building or a card
+            <select id="flat-number"></select>
+          </label>
+          <div aria-live="polite" aria-atomic="true" id="rail-ticket">
+            <strong id="stamp-number"></strong>
+            <span id="stamp-trip"></span>
+            <span id="stamp-detail"></span>
+          </div>
+          <button id="sail-window" class="raised">Sail this card</button>
+        </div>
+        <p class="small" id="ink-warning"></p>
+        <button id="collect-print" disabled class="main-btn">Save picture book</button>
+        <button id="to-book" class="link">Back to book</button>
+      </div>
+    </div>
   </template>
 
   <template id="library">
@@ -221,6 +247,9 @@
     <p>Pick <b>Sail this card</b> on a postcard or <b>Sail route</b> in your book. Each postmark chooses a five-light crossing. The boats, visitors and the stories they tell are imaginary. Each night, two real places that share a name get a new crossing, too.</p>
     <p>Gold marks places you kept. Select a gold pin to revisit its latest card. Teal marks the current selection. The dotted lights are 32,041 Census places. Lines connect your stops in date order, then undated stops in book order. They’re drawn between points, including Alaska and Hawaii insets.</p>
     <p>The book stays in memory. Save a copy before leaving. You can open it later through Receive. Check the downloaded file before confirming you have a copy. Files and codes can reveal place and date. There’s no GPS or microphone access.</p>
+    <h3>A city you can open</h3>
+    <p>Choose <b>Travel book → Picture book</b>. Each set of 160 windows holds a postcard, just like the radio signal. Tap a building to sail one of its cards. An empty book shows an example.</p>
+    <p>The picture contains your whole book in plain sight, including places, dates and readings. Keep it private. To bring it home, open the original PNG in <b>Receive → Travel book</b>. A screenshot, a crop or a compressed copy can lose the lights. Save book makes a separate JSON file. Save map makes an ordinary image.</p>
     <h3>The lights in the signal</h3>
     <p>We turn a picture into a 36.91-second sound file, then read it back line by line. The 160 windows below the picture carry your postmark. Save the WAV and bring it to Receive on another computer. You can also type the code.</p>
     <p>Open <b>Night Watch</b> from a postcard or your book to see its lights in the lighthouse window. Try the clock, the envelope and the cat. The watch on the main map uses six examples.</p>

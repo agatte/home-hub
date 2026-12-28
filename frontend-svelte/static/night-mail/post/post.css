@@ -231,7 +231,49 @@ summary { margin-top:19px; color:var(--brass); cursor:pointer; padding:7px 0 }
 #inventory { font-size:.9rem; display:grid; grid-template-columns:auto 1fr; gap:9px 14px; align-items:baseline; border-block:1px solid var(--rim); padding-block:13px }
 #inventory dt { font-weight:bold; color:var(--ice) }
 #inventory dd { color:var(--mist) }
+
+#book-tools { display:flex; flex-wrap:wrap; align-items:center; gap:10px }
+#book-tools.empty :disabled:not(#load) { display:none }
+#open-shop { color:var(--brass) }
+.print-room { display:grid; grid-template-columns:minmax(0,1.58fr) minmax(244px,1fr); align-items:center; gap:clamp(15px,2vw,24px) }
+#city {
+  position:relative; width:100%; min-width:0; margin:auto; aspect-ratio:1; isolation:isolate;
+  background:#081629; box-shadow:0 9px 18px #02132388;
+}
+#city canvas { width:100%; height:auto; display:block }
+#city .visit-house { position:absolute; padding:0; margin:0; min-height:0; border:0; border-radius:2px; background:transparent }
+#city .visit-house:focus-visible { outline:2px solid var(--ice); outline-offset:0 }
+#choose-flat {
+  position:absolute; pointer-events:none; z-index:1;
+  border:2px solid #ffebb0; box-shadow:0 0 0 1px #87461d,0 0 13px #ff922f88; border-radius:1px;
+}
+#choose-flat:before {
+  content:""; position:absolute; width:8px; height:8px; left:50%; top:-10px;
+  transform:translateX(-50%) rotate(45deg); background:#ffe09a; box-shadow:0 1px 3px #2d1b11aa;
+}
+.proof-tools { min-width:0 }
+#press-state { margin:0 0 10px; color:var(--ice); font-size:.93rem }
+#rail-ticket {
+  display:grid; margin:12px 0; padding:10px 16px; gap:2px; color:#172e43; overflow-wrap:anywhere;
+  border-radius:3px; background:
+    radial-gradient(circle at 0 50%,#0e283e 6px,transparent 6.5px),
+    radial-gradient(circle at 100% 50%,#0d263b 6px,transparent 6.5px),
+    linear-gradient(130deg,#fff3d0,#edc78a);
+}
+#stamp-number { font:italic bold 1.23rem/1.25 var(--book) }
+#stamp-trip { font-size:.84rem; color:#703715; padding-bottom:4px; margin-bottom:1px; border-bottom:1px dashed #7e582567 }
+#stamp-detail { font-size:.88rem; white-space:pre-line }
+#ink-warning { margin:14px 0 10px; line-height:1.4 }
+#sail-window, #collect-print, #to-book { width:100% }
+#to-book { margin-top:6px }
+@media (max-width:680px) {
+  .print-room { grid-template-columns:1fr }
+  #city { max-width:412px }
+  #book-tools { gap:8px }
+  #book-tools button { padding-inline:9px; font-size:.88rem }
+}
 @media (hover:hover) {
+  #city button.visit-house:enabled:hover { background-color:#ffd8802b; box-shadow:0 0 0 1px #ffde973d inset }
   button:not(:disabled,.main-btn,#flip,[aria-pressed=true]):hover, .top a:hover, .options a:hover { background-color:#9bcce31c; color:#fff6dd }
   button.main-btn:not(:disabled):hover { background:linear-gradient(145deg,#fff1bd,#ffd394); box-shadow:0 4px #8a4e2d,0 0 18px #e39e3833 }
   .tuning button[aria-pressed=false]:hover { background:linear-gradient(#456975,#223f4c) }

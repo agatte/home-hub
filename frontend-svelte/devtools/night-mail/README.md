@@ -42,10 +42,20 @@ The clock shows the device's local time. Gannet Light has an illustrated day and
 
 The watch opens over the current page, uses no storage or device controls, and has no network or audio path. It pauses under a letter or when the tab is hidden. Closing it releases the canvas. To check the return trip, open it over an unsaved card, read the note, dismiss both layers and verify the original card is still there.
 
+## A picture you can reopen
+
+Choose **Travel book → Picture book**. With an empty book, **Try a picture book** draws six example stops. Pick a lit building, then **Sail this card**. Tap a building again to step through the rest of its cards. The menu lists every card in the original order.
+
+Both **Save book** (JSON) and **Save private PNG** hold all the postmarks. Keep the original file private. Sending a screenshot or a resized image can destroy some of the lights while still revealing personal details. To reopen, choose **Receive → Travel book** or **Travel book → Open book**, check the preview and add the cards to this tab. **Save map** makes an ordinary route illustration. Keep a crossing WAV for the actual boat moves.
+
+The 2400 × 2400 image carries up to 500 cards in its pixels. The fixed strip below eight buildings says LPB1, the count and a CRC-32 of the ordered JSON, followed by their bitwise inverse. Each card uses the same 160 bits as one radio postcard, here in a 10-column, 16-row apartment. Fill the same apartment on each building before advancing across and down. The route above is drawn in travel date order. The app reads its own completed PNG and compares every card before enabling play or download.
+
+When opening a PNG, the reader checks file size, dimensions, chunk order and checksums, strips ancillary data and reads just the band with the lights. It shows the decoded places for confirmation without displaying the incoming image. The checks can catch damage. They offer no secrecy or proof of travel. The JSON option still works without PNG decoding.
+
 ## Checking a letter
 
 The picture is sent through a Robot36 audio encoder and recovered from PCM. The 32 × 5 lit windows carry the LP1 postmark with a checksum. The receiver uses the pixels, so the signal needs no file metadata. A valid checksum catches mistakes but can't establish who sent a recording. A normal microphone cannot tune a radio carrier. A suitable receiver can supply a WAV, or try an [ARISS practice file](https://ariss-usa.org/ARISS_SSTV/Fram2Test/).
 
 At the end of a postcard crossing, **Picture → Save crossing as radio WAV** adds one row above the original windows. The left boat's five ternary positions fit in one byte. Subtract them from the five light sums to recover the other boat's positions. The receiver checks this row against the postmark and legal routes. If just that row is damaged the card is still usable. A book stores postmarks, so keep the WAV if you want the exact voyage. The radio sound is data and doesn't need to be played through speakers.
 
-Run `npx --no-install vitest run tests/unit/listeningPost.test.js tests/unit/nightMail.test.js tests/unit/nightMailRack.test.js tests/unit/twoKnocks*.test.js tests/unit/nightWatch.test.js` in the frontend. In the built site, make a card, save its WAV, open it in the travel copy and compare the recovered code. Also test a disconnected start and a canceled import. Watch a received crossing, take the helm, then return to the original islands. Test the ending twice, with and without motion.
+Run `npx --no-install vitest run tests/unit/listeningPost.test.js tests/unit/pictureBook.test.js tests/unit/nightMail.test.js tests/unit/nightMailRack.test.js tests/unit/twoKnocks*.test.js tests/unit/nightWatch.test.js` in the frontend. In the built site, make a card, save its WAV, open it in the travel copy and compare the recovered code. Also test a disconnected start and a canceled import. Watch a received crossing, take the helm, then return to the original islands. Test the ending twice, with and without motion.

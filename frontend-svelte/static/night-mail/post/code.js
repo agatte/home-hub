@@ -163,8 +163,19 @@ function scan(rgba, y) {
   return bits
 }
 
+// These are the same 160 panes in a radio picture and a picture book.
+export function windowBits(code) {
+  return magic + compact(code).padEnd(150,'0')
+}
+
+export function fromWindows(bits) {
+  if(bits.length!==160 || !bits.startsWith(magic))return null
+  try { return unpack(bits.slice(magic.length),true) }
+  catch { return null }
+}
+
 export function paintWindows(c,code) {
-  const bits=magic+compact(code).padEnd(150,'0')
+  const bits=windowBits(code)
   c.fillStyle='#0d2033'
   c.fillRect(0,196,320,44)
   for(let i=0;i<5;i++)row(c,bits.slice(i*32),199+i*8,'#ffe7a6')
@@ -174,9 +185,7 @@ export function readWindows(rgba) {
   if (rgba?.length !== 320 * 240 * 4) return null
   let bits=''
   for(let i=0;i<5;i++)bits+=scan(rgba,202+i*8)
-  if(!bits.startsWith(magic))return null
-  try { return unpack(bits.slice(magic.length),true) }
-  catch { return null }
+  return fromWindows(bits)
 }
 
 // Optional sixth row, above LP1 so a previous receiver can still open
