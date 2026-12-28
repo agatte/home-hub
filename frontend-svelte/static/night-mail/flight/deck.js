@@ -78,6 +78,7 @@ function deck(r,still) {
   }else if(r.stage==='wind'||r.stage==='send'){
     const ok=lit(r).every(Boolean)
     const lock=r.stage==='send'
+    const focused=document.activeElement
     control('st-send').disabled=!ok||lock
     control('st-guide').disabled=ok||lock
     for(const [i,name] of ['left','right'].entries()){
@@ -89,6 +90,16 @@ function deck(r,still) {
       up.parentElement?.classList.toggle('st-current',i===r.handle)
       up.parentElement?.setAttribute('aria-label',name+' wind, '+(
         ok||Math.abs(v-r.letter.goal[i])<=28?'in place':v>r.letter.goal[i]?'raise':'lower'))
+    }
+    // Disabling the focused button returns focus to the page in Chromium.
+    // Keep the next arrow press inside the puzzle without triggering the
+    // opposite action when someone holds Enter.
+    if(!lock&&focused&&el('st-wind').contains(focused)){
+      const group=control(r.handle?'st-right-up':'st-left-up').parentElement
+      if(group&&(focused.matches(':disabled')||focused.closest('.st-wave')&&!group.contains(focused))){
+        group.tabIndex=-1
+        group.focus({preventScroll:true})
+      }
     }
   }
 }

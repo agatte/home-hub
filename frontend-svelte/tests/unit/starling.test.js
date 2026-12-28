@@ -150,13 +150,16 @@ describe('Mail by air',()=>{
 })
 
 afterEach(()=>{
+  document.body.replaceChildren()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
 function launch(still=false,cards=trip.slice(0,1)){
-  const doc=new DOMParser().parseFromString(page,'text/html')
-  vi.stubGlobal('document',doc)
+  // A detached DOMParser page has no browsing context for keyboard focus.
+  const doc=document
+  const parsed=new DOMParser().parseFromString(page,'text/html')
+  doc.body.replaceChildren(...parsed.body.children)
   const air=el('st-air',HTMLCanvasElement)
   class Ctx {canvas=air; setTransform(){} clearRect(){} scale(){} }
   vi.stubGlobal('CanvasRenderingContext2D',Ctx)
@@ -170,7 +173,7 @@ function launch(still=false,cards=trip.slice(0,1)){
   const theatre=el('st-theatre')
   Object.defineProperties(theatre,{clientHeight:{value:680},clientWidth:{value:390}})
   let hidden=false,serial=0,now=1450
-  Object.defineProperty(doc,'hidden',{get:()=>hidden})
+  vi.spyOn(doc,'hidden','get').mockImplementation(()=>hidden)
   const frames=new Map()
   vi.stubGlobal('requestAnimationFrame',fn=>{frames.set(++serial,fn);return serial})
   vi.stubGlobal('cancelAnimationFrame',token=>frames.delete(token))
@@ -270,6 +273,35 @@ describe('The Starling',()=>{
     hit('exit')
     expect(read('insert')).toBe('')
     expect(frames.size).toBe(0)
+  })
+
+  it('keeps arrow keys working at either knot limit and when Send becomes unavailable',()=>{
+    const {doc}=launch(true)
+    hit('begin')
+    for(let i=0;i<4;i++)el('st-levels').getElementsByClassName('st-lit')[0].dispatchEvent(new MouseEvent('click'))
+    const left=control('st-left-up'),right=control('st-right-down')
+    const arrows=(key,n=1)=>{
+      for(let i=0;i<n;i++)doc.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}))
+    }
+    left.focus()
+    expect(doc.activeElement).toBe(left)
+    arrows('ArrowUp',10)
+    expect(left.disabled).toBe(true)
+    expect(doc.activeElement).toBe(left.parentElement)
+    arrows('ArrowRight')
+    expect(doc.activeElement).toBe(right.parentElement)
+    arrows('ArrowDown',11)
+    expect(right.disabled).toBe(true)
+    arrows('ArrowUp')
+    expect(right.disabled).toBe(false)
+    hit('guide')
+    expect(doc.activeElement).toBe(control('st-send'))
+    arrows('ArrowUp',4)
+    expect(control('st-send').disabled).toBe(true)
+    expect(doc.activeElement).toBe(right.parentElement)
+    arrows('ArrowLeft')
+    expect(doc.activeElement).toBe(left.parentElement)
+    hit('exit')
   })
 
   it('abandons a broken drawing without running a hidden flight',()=>{
