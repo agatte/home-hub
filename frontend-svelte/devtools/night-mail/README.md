@@ -60,10 +60,22 @@ Each letter starts at a seal on the left. Tap a seal to follow its route, then f
 
 The signal on a postcard chooses one of six imaginary landscapes. At the last stop, the whole route appears in the sky using the atlas coordinates and insets. **Save sky** keeps the illustration without names, dates or codes. Its shape can still suggest where you have been. Keep the original book to play again. Switch positions and scores last only for this ride.
 
+## The Starling
+
+From More tools or the Listening Post, open **The Starling**. Fly six sample stops from Seattle to Portland, Maine, or let Fig take the controls. To fly your own mail, choose **Fly this card** on a postcard or **Fly route** in your travel book. The airship follows the book's trip order, with undated stops last. The flight plan can start or replay any leg.
+
+- Pick up four letters. Select High, Middle or Low with a button, the approaching seal or the 1, 2 and 3 keys. Fig waits for a match. At a fork, either choice works. The first chooses a visitor and the second changes the sky.
+- In **Auto**, Fig manages the line. Cycle it with **L** to try a short line for the sun or a long one for the moon.
+- Drag the two knots to bend the wind through the three stars. Use Left and Right to choose a knot, Up and Down to move it, or the two pairs of buttons. **Ask Fig** sets both knots. **Send** delivers the mail.
+- **Still turns** starts on for reduced motion. In this mode, picking the right height and line takes the letter. There is no timer.
+- Visit every stop to collect the ticket home. The flight log keeps your latest reply from each stop until you leave the airship. Reopen it from **Flight plan**. The ticket is the same keepsake for everyone. **Save sky** makes a picture without names, codes or dates. Recognizable scenery may still give a place away.
+
+Each LP1 postmark determines the order of the pickups and the shape of the wind. The first sample always teaches the same sequence. The landscape samples the great circle between stops, using the chart for coastlines and nearby place counts. Mountain ranges, towns, visitors and weather are illustrations. A visit date sets the Moon. The flight is silent and works offline in the travel copy. It uses no device sensors.
+
 ## Checking a letter
 
 The picture is sent through a Robot36 audio encoder and recovered from PCM. The 32 × 5 lit windows carry the LP1 postmark with a checksum. The receiver uses the pixels, so the signal needs no file metadata. A valid checksum catches mistakes but can't establish who sent a recording. A normal microphone cannot tune a radio carrier. A suitable receiver can supply a WAV, or try an [ARISS practice file](https://ariss-usa.org/ARISS_SSTV/Fram2Test/).
 
 At the end of a postcard crossing, **Picture → Save crossing as radio WAV** adds one row above the original windows. The left boat's five ternary positions fit in one byte. Subtract them from the five light sums to recover the other boat's positions. The receiver checks this row against the postmark and legal routes. If just that row is damaged the card is still usable. A book stores postmarks, so keep the WAV if you want the exact voyage. The radio sound is data and doesn't need to be played through speakers.
 
-Run `npx --no-install vitest run tests/unit/listeningPost.test.js tests/unit/pictureBook.test.js tests/unit/nightMail.test.js tests/unit/nightMailRack.test.js tests/unit/twoKnocks*.test.js tests/unit/nightWatch.test.js tests/unit/midnightLocal.test.js` in the frontend. In the built site, make a card, save its WAV, open it in the travel copy and compare the recovered code. Also test a disconnected start and a canceled import. Watch a received crossing, take the helm, then return to the original islands. Test the ending twice, with and without motion.
+Run `npx --no-install vitest run tests/unit/listeningPost.test.js tests/unit/pictureBook.test.js tests/unit/nightMail.test.js tests/unit/nightMailRack.test.js tests/unit/twoKnocks*.test.js tests/unit/nightWatch.test.js tests/unit/midnightLocal.test.js tests/unit/starling.test.js` in the frontend. In the built site, make a card, save its WAV, open it in the travel copy and compare the recovered code. Also test a disconnected start and a canceled import. Watch a received crossing, take the helm, then return to the original islands. Test the ending twice, with and without motion.

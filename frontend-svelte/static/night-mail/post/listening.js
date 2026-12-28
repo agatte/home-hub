@@ -1,3 +1,4 @@
+import { board } from '../flight/pilot.js'
 import { keepWatch } from '../watch/keeper.js'
 import { openCrossing } from '../ferry/knocks.js'
 import { chart } from './atlas.js'
@@ -106,8 +107,25 @@ function start(index, skyReader, edition){
     el('loading').hidden=true
   }
 
+  function fly(list=[]) {
+    const area=isOpen()?'notice':'loading'
+    const failure='The airship couldn’t open. Your book is still here.'
+    function covered(failed){
+      animate()
+      if(failed) {
+        say(area,failure)
+        el(area).hidden=false
+      }else if(el(area).textContent===failure) {
+        say(area,'')
+        if(area!=='notice')el(area).hidden=true
+      }
+    }
+    try{board(index,states,records,list,paused,covered)}
+    catch{covered(true)}
+  }
+
   const desk={
-    sail, watch,
+    sail, watch, fly,
     get cards(){return cards}, get date(){return date},
     practice, play, change, kept, moving:moves, samples:records,
     search:()=>tools.choose(),
@@ -378,6 +396,8 @@ function start(index, skyReader, edition){
   tune()
   setMotion(paused)
   el('loading').hidden=true
+  on('open-starling',()=>{end();fly()})
+  control('open-starling').disabled=false
   on('open-watch',()=>watch())
   control('open-watch').disabled=false
   on('open-crossing',()=>sail())
@@ -387,7 +407,8 @@ function start(index, skyReader, edition){
     suspend(){ cancelAnimationFrame(request); resetKey() },
     resume(){ setMotion(paused) }
   })
-  if(location.hash==='#midnight-local' || document.getElementById('first-local'))post.train()
+  if(location.hash==='#starling' || document.getElementById('first-starling'))fly()
+  else if(location.hash==='#midnight-local' || document.getElementById('first-local'))post.train()
   else if(location.hash==='#night-watch' || document.getElementById('first-watch'))watch()
   else if(location.hash==='#two-knocks' || document.getElementById('first-crossing'))sail()
 }

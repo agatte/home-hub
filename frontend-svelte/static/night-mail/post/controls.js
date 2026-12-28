@@ -10,7 +10,8 @@ export function el(name, type) {
 }
 
 export const control = name => el(name, HTMLButtonElement)
-export const isOpen = () => el('window', HTMLDialogElement).open || el('ferry', HTMLDialogElement).open || !!document.getElementById('watch')?.hasAttribute('open')
+export const isOpen = () => el('window', HTMLDialogElement).open || el('ferry', HTMLDialogElement).open
+  || !!document.getElementById('watch')?.hasAttribute('open') || !!document.getElementById('starling')?.hasAttribute('open')
 /** @param {CanvasRenderingContext2DSettings} [options] */
 export function drawing(name, options = {}) {
   const ctx = el(name, HTMLCanvasElement).getContext('2d', options)
