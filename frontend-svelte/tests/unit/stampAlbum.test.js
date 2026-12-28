@@ -267,6 +267,19 @@ describe('On the desk',()=>{
     hit('album-back')
   })
 
+  it('uses the current motion setting on the first frame after artwork loads',async()=>{
+    const setting=Object.assign(new EventTarget(),{matches:false})
+    vi.stubGlobal('matchMedia',()=>setting)
+    const pending=launch('AK')
+    setting.matches=true
+    const {frames}=await pending
+    expect(frames.size).toBe(0)
+    expect(el('album-motion').getAttribute('aria-label')).toBe('Play stamp animations')
+    hit('album-motion')
+    expect(frames.size).toBe(1)
+    hit('album-back')
+  })
+
   it('clears a stationary hint when the lens is dragged',async()=>{
     await launch('AK')
     const face=control('stamp-face')

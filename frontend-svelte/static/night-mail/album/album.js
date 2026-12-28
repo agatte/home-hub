@@ -155,6 +155,8 @@ function bind(options, session, catalog, close) {
   back.addEventListener('click',()=>shift(-1),{signal})
   forward.addEventListener('click',()=>shift(1),{signal})
   const reduce=window.matchMedia?.('(prefers-reduced-motion: reduce)')
+  // Artwork can finish loading after the player has requested less motion.
+  if(reduce?.matches)paused=true
   reduce?.addEventListener('change',()=>{
     if(!signal.aborted && reduce.matches){ paused=true; style() }
   },{signal})
