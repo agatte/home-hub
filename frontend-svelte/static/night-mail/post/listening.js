@@ -33,7 +33,8 @@ function start(index, skyReader, edition){
   const cabinet=el('receiver')
   const records=route.map(([q,k],i)=>index.tune(index.search(q)[0].site,k,'2026-12-'+(22+i)))
   const practice=records[2]
-  const moves=()=>!paused
+  const resting=()=>port?quay.paused??paused:paused
+  const moves=()=>!resting()
   let place=index.get(practice.site)
   let kind='orbit', date='', beats=''
   let cards=[], trail=[], ordered=[], selected=null, hovered=null
@@ -83,7 +84,7 @@ function start(index, skyReader, edition){
     return isOpen()?'notice':port?'wh-status':'loading'
   }
   let ferry
-  function watch(cards=[],route=null,play=null,stopped=paused,position=3) {
+  function watch(cards=[],route=null,play=null,stopped=resting(),position=3) {
     const area=el('ferry',HTMLDialogElement).open?'hush':feedback()
     const failure='The lighthouse window couldn’t open. Try another browser.'
     function covered(failed) {
@@ -109,7 +110,7 @@ function start(index, skyReader, edition){
       })
       end()
       panel.hide()
-      ferry.open(list,returnTo,port?quay.paused:paused,received)
+      ferry.open(list,returnTo,resting(),received)
     }catch {
       const area=feedback()
       say(area,'Two Knocks couldn’t open here. Your book is still available.')
@@ -119,7 +120,8 @@ function start(index, skyReader, edition){
     el('loading').hidden=true
   }
 
-  function fly(list=[],samples=records,stopped=paused) {
+  function fly(list=[],samples=records,stopped=resting()) {
+    airReturn()
     const area=feedback()
     const failure='The airship couldn’t open. Your book is still here.'
     function covered(failed){
@@ -153,7 +155,7 @@ function start(index, skyReader, edition){
     }
     try {
       openAlbum({
-        index, cards, finds, preferred, fromBook, paused:port?quay.paused:paused, covered,
+        index, cards, finds, preferred, fromBook, paused:resting(), covered,
         last:lastStamp, remember:ab=>{lastStamp=ab}
       })
     } catch { covered(true) }
@@ -181,23 +183,28 @@ function start(index, skyReader, edition){
 
   // The quay sits above the bare map and below the existing activities.
   // All the original launch paths keep their normal origin and callbacks.
-  function airReturn(inside) {
+  function airReturn() {
     const back=control('st-exit')
-    const label=inside?'Back to Gannet Harbour':'Back to Listening Post'
+    const overlay=isOpen()
+    const label=overlay?'Back':port?'Back to Gannet Harbour':'Back to Listening Post'
     back.title=label
     back.setAttribute('aria-label',label)
     const span=back.querySelector('span')
-    if(span)span.textContent=inside?'Back':'Post'
+    if(span)span.textContent=overlay||port?'Back':'Post'
   }
   function landing() {
     if(port || isOpen())return
     end()
     resetKey()
+    const failure='The harbour couldn’t open. Your book is still here.'
+    if(el('loading').textContent===failure){
+      say('loading','')
+      el('loading').hidden=true
+    }
     function exit(failed) {
       port=null
-      airReturn(false)
       if(failed){
-        say('loading','The harbour couldn’t open. Your book is still here.')
+        say('loading',failure)
         el('loading').hidden=false
       }
       animate()
@@ -205,7 +212,7 @@ function start(index, skyReader, edition){
     function depart(key,load) {
       const card=load.record || records[load.pos]
       const list=load.own?[card]:[]
-      const stopped=quay.paused ?? paused
+      const stopped=resting()
       switch(key){
         case 'air': {
           const route=records.slice(load.pos).concat(records.slice(0,load.pos))
@@ -236,7 +243,6 @@ function start(index, skyReader, edition){
     }
     try{
       port=harbor({index,session:quay,samples:records,cards:()=>cards,paused,depart,exit})
-      airReturn(true)
       port.open()
       animate()
     }catch{if(port)port.leave(true);else exit(true)}

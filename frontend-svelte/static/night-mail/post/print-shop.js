@@ -68,7 +68,7 @@ export function printShop(index,panel,desk,back,confirm,position=0,rideNow=false
   const collect=control('collect-print')
   on('to-book',back)
   say('collect-print',demo?'Save example PNG':'Save private PNG')
-  say('ink-warning',demo?'A sample trip. Your book stays empty. To add these cards, open the original PNG in Receive.':
+  say('ink-warning',demo?'A sample trip. Your travel book stays separate. To add these cards, open the original PNG in Receive.':
     'Keep this PNG private. Its windows hold every place, date and reading. Reopen the original file in Receive.')
   async function prepare(){
     try {
@@ -118,7 +118,7 @@ export function printShop(index,panel,desk,back,confirm,position=0,rideNow=false
           if(demo)say('notice','Check Downloads for your sample picture book.')
           else confirm(source,'picture book')
         }catch{
-          say('notice',demo?'The sample couldn’t be saved. Your book is still empty.':
+          say('notice',demo?'The sample couldn’t be saved. Your travel book is unchanged.':
             'The picture could not be saved. Try Save book for a JSON copy.')
         }
       }
