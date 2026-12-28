@@ -140,31 +140,64 @@ function unpack(bits, picture) {
 
 export const decode = text => unpack(compact(text), false)
 
-export function paintWindows(c, code) {
-  const bits = magic + compact(code).padEnd(150, '0')
-  c.fillStyle = '#0d2033'
-  c.fillRect(0, 196, 320, 44)
-  for (let i = 0; i < 160; i++) {
-    c.fillStyle = bits[i] === '1' ? '#ffe7a6' : '#274358'
-    c.fillRect(17 + i % 32 * 9, 199 + Math.floor(i / 32) * 8, 7, 6)
+function row(c, bits, y, on) {
+  for(let i=0;i<32;i++) {
+    c.fillStyle=bits[i]==='1'?on:'#274358'
+    c.fillRect(17+i*9,y,7,6)
   }
+}
+
+function scan(rgba, y) {
+  let bits=''
+  for(let i=0;i<32;i++) {
+    const x=20+i*9
+    let sum=0
+    for(let r=y-1;r<=y+1;r++) {
+      for(let col=x-1;col<=x+1;col++) {
+        const p=4*(320*r+col)
+        sum+=rgba[p]+2*rgba[p+1]+rgba[p+2]
+      }
+    }
+    bits+=sum>140*36?'1':'0'
+  }
+  return bits
+}
+
+export function paintWindows(c,code) {
+  const bits=magic+compact(code).padEnd(150,'0')
+  c.fillStyle='#0d2033'
+  c.fillRect(0,196,320,44)
+  for(let i=0;i<5;i++)row(c,bits.slice(i*32),199+i*8,'#ffe7a6')
 }
 
 export function readWindows(rgba) {
   if (rgba?.length !== 320 * 240 * 4) return null
-  let bits = ''
-  for (let i = 0; i < 160; i++) {
-    const x = 20 + i % 32 * 9, y = 202 + Math.floor(i / 32) * 8
-    let ySum = 0
-    for (let row = y - 1; row <= y + 1; row++) {
-      for (let col = x - 1; col <= x + 1; col++) {
-        const p = 4 * (320 * row + col)
-        ySum += rgba[p] + 2 * rgba[p + 1] + rgba[p + 2]
-      }
-    }
-    bits += ySum > 140 * 36 ? '1' : '0'
-  }
-  if (!bits.startsWith(magic)) return null
-  try { return unpack(bits.slice(magic.length), true) }
+  let bits=''
+  for(let i=0;i<5;i++)bits+=scan(rgba,202+i*8)
+  if(!bits.startsWith(magic))return null
+  try { return unpack(bits.slice(magic.length),true) }
   catch { return null }
+}
+
+// Optional sixth row, above LP1 so a previous receiver can still open
+// the postcard. Its check covers the matching card as well as the course.
+function thread(code,id) {
+  const bits='10110100'+id.toString(2).padStart(8,'0')
+  // Exclude the old CRC. Appending it to its own payload already
+  // brings the register to zero, losing all influence from the place.
+  return bits+checksum(compact(code).slice(0,-16)+bits).toString(2).padStart(16,'0')
+}
+
+export function paintThread(c,code,id) {
+  valid(Number.isInteger(id) && id>=0 && id<243)
+  c.fillStyle='#09283c'
+  c.fillRect(0,182,320,14)
+  row(c,thread(code,id),186,'#afffed')
+}
+
+export function readThread(rgba,code) {
+  if(rgba?.length!==320*240*4)return null
+  const bits=scan(rgba,189)
+  const id=parseInt(bits.slice(8,16),2)
+  return id<243 && bits===thread(code,id)?id:null
 }
