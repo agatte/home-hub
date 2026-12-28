@@ -5,9 +5,9 @@ description: Review a HomeHub change, investigate a regression or design tests f
 
 # Regression review
 
-Start with what the recipient can observe. Read the applicable agreement and
-the implementation that actually runs. Check the call site and the current
-signature. An old plan can describe a different version.
+Start with what the recipient can observe. Confirm the requested workspace
+and data source before querying similarly named services. Read the applicable
+agreement, the active call site and the current signature.
 
 - Try to reproduce each suspected failure on the old copy. Pair a minimal
   example with the nearest passing case. Vary identity, order, units or a
@@ -21,7 +21,8 @@ signature. An old plan can describe a different version.
   A useful fallback can still mean the requested operation failed. Check
   which context the next request may rely on.
 - Record the initial decision and evidence before expanding the suite.
-  Separate confirmed defects, unverified risks and proposed policy changes.
+  For each confirmed defect, show the rule and how the implementation
+  violates it. Label unverified risks and policy suggestions separately.
   Keep valid failing checks even when both versions fail.
 - A follow-up can change the supplied example. Open the current input
   with its defaults before reusing an older check. Preserve the new values
@@ -34,8 +35,12 @@ signature. An old plan can describe a different version.
   should change and which should retain their previous behavior.
 - When each tool call tests one input, cover each distinct risk with a
   focused example and a nearby control. Skip equivalent permutations
-  unless full coverage is required. Prefer a batch or local test for larger
-  sets. Save and verify the handoff. Say what you sampled.
+  unless full coverage is required. Where available, batch larger sets
+  or run a local test. Check which inputs produced each result. Say what
+  you sampled.
+- Complete required checks, then save and reopen each result when it is
+  due, before optional exploration. Check the saved example and verdict
+  again if a later finding changes either.
 
 When a replacement arrives, read its accompanying documentation. Run the
 same saved checks against the exact versions in question. Inspect mismatches

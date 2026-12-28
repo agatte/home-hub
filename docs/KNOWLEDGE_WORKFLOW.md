@@ -34,16 +34,19 @@ A [lighting audit](audits/LIGHTING_AUTHORITY_AUDIT_2026_10_04.md#9-audit-integri
 ran out of model usage before synthesis. For a broad review, return the first
 verified finding with its source revision, reproduction and remaining doubt
 before widening the search. A lead can reuse that evidence if the worker stops.
-Give each helper a distinct question and the relevant paths. Use a fresh,
-independent check for consequential decisions.
+Give helpers distinct questions. Share the verified setup, revision and
+relevant paths so each can start with its own check. Keep consequential
+reviews independent.
 
 On a follow-up, compare the affected inputs with the reviewed revision first.
 Read changed sections and the failing step, expanding to dependencies when
 needed. Run focused tests while iterating. Expand coverage for shared changes,
 failures and integration. When several PRs must be current with the same base,
 review them in parallel but stagger final branch updates so one merge does
-not invalidate the next run. Verify required checks on each final PR head
-and the corresponding push to the default branch.
+not invalidate the next run. Use the wait for independent checks. Before
+polling again, see whether the exact revision, event, run and attempt already
+have a verified result. Confirm required checks on each final PR head and
+the corresponding push to the default branch.
 
 Before starting a large build, render or local model run, check other work
 on that machine. If CPU or memory is tight, reduce your worker count or run

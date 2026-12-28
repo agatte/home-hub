@@ -67,8 +67,10 @@ used as the executable guardrail.
 - `venv/` and `frontend-svelte/node_modules/` for the active development setup
 - `.claude/` settings, hooks, and worktrees
 - Tracked PWA icons, 3D assets, backgrounds, and ambient audio
-- `frontend-svelte/static/icon-192.png` and `icon-512.png`, which are ignored
-  locally but referenced by the app manifest and HTML
+- The local `icon-192.png` and `icon-512.png` files referenced in July.
+  [#825](https://github.com/agatte/home-hub/pull/825) later switched the
+  manifest and Apple touch link to tracked HomeHub icons. Clean builds
+  include both sizes without copying the old files.
 - `docs/GUEST_APP_BRAINSTORM.md`, which remains an intentional local brain-vault
 - `start.txt`, a small personal helper
 
