@@ -40,6 +40,12 @@ export function buildIndex() {
     link.append(icon(k),label)
     route.append(link)
   }
+  // A free destination, independent of the six parcel seals.
+  const moon=node('button')
+  moon.id='wh-to-sky'
+  moon.title='Same Sky'
+  moon.setAttribute('aria-label','Same Sky')
+  sites.append(moon)
 }
 
 export function fillSlip(index,load,record,sent,available) {

@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="../flight/starling.css">
   <link rel="stylesheet" href="../album/album.css">
   <link rel="stylesheet" href="../harbor/wharf.css">
+  <link rel="stylesheet" href="../same-sky/sky.css">
 </head>
 <body>
   <svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -100,6 +101,7 @@
       <div id="status" role="status"></div>
       <div class="options">
         <button id="open-harbor" disabled><svg aria-hidden="true"><use href="#water"/></svg>Gannet Harbour</button>
+        <button id="open-sky" disabled><svg aria-hidden="true"><use href="#wh-night"/></svg>Same Sky</button>
         <button id="open-album" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path stroke-dasharray="2 3" d="M3 2h18v20H3Z"/><path d="M6 6h12v12H6zM7 15l4-4 5 5"/></svg>Stamp album</button>
         <button id="open-starling" disabled><svg aria-hidden="true"><use href="#mail"/></svg>The Starling</button>
         <button id="open-watch" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>Night Watch</button>
@@ -427,6 +429,93 @@
       <div><button id="shut-log">Back to the window</button><button id="repeat-watch">See it again</button><button id="clear-watch">Just the view</button></div>
     </dialog>
   </dialog>
+  <dialog id="same-sky" aria-labelledby="ss-name">
+    <div class="ss-room">
+      <header class="ss-head">
+        <div><button id="ss-back"><svg aria-hidden="true"><use href="#back"/></svg><span>Map</span></button></div>
+        <h2 id="ss-name">Same Sky</h2>
+        <div>
+          <button id="ss-places" aria-haspopup="dialog" aria-label="Choose towns and time" title="Choose towns and time">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 6l6-3 8 3 6-3v15l-6 3-8-3-6 3zM8 3v15m8-12v15"/></svg>
+            <span>Towns &amp; time</span>
+          </button>
+          <button id="ss-pause" aria-label="Pause animation"></button>
+          <button id="ss-help" aria-label="How to play" title="How to play" aria-haspopup="dialog">?</button>
+        </div>
+      </header>
+      <div id="ss-holder">
+        <canvas width="1" height="1" id="ss-view" role="img" aria-label="Two embroidered towns and their stars"></canvas>
+      </div>
+      <section id="ss-tray" aria-label="Sewing table">
+        <div class="ss-orders">
+          <div class="ss-stitch"><span id="ss-round"></span><button id="ss-time" aria-haspopup="dialog" title="Choose towns and time"></button></div>
+          <h3 id="ss-order"></h3>
+          <p id="ss-hint" role="status"></p>
+        </div>
+        <div id="ss-options" role="group" aria-label="Choose a star"></div>
+        <div class="ss-actions">
+          <button id="ss-pair" aria-haspopup="dialog">Choose towns</button>
+          <button id="ss-next" class="ss-brass" hidden>Next stitch</button>
+          <button id="ss-print" class="ss-brass" aria-haspopup="dialog" hidden>Preview print</button>
+        </div>
+        <div id="ss-winder" hidden>
+          <button id="ss-zero" aria-label="Return to the stitched time" title="Return to the stitched time"><svg aria-hidden="true"><use href="#sync"/></svg></button>
+          <input type="range" id="ss-step" aria-label="Time after the stitch in ten-minute steps" min="0" max="144" step="1" value="0">
+          <button id="ss-wind">Play a day</button>
+          <button id="ss-dark" title="Find this star after dusk in both towns">Find dusk</button>
+        </div>
+      </section>
+    </div>
+    <dialog id="ss-panel" aria-labelledby="ss-caption">
+      <div class="ss-cap">
+        <h3 id="ss-caption"></h3>
+        <button id="ss-close" aria-label="Close" title="Close"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+      </div>
+      <div id="ss-guide" hidden>
+        <p>“Find me a star we can both lean back for.”</p>
+        <p>The same star has the same badge in each town. Read the heights left to right and check both against the gold seam. Pick a star below the picture or pull one badge to its twin. If it slips, Fig catches the letter.</p>
+        <p>Three stitches open the sky clock. Wind it forward a day, ten minutes at a time. Pick a star to follow its thread. North is at the top, east on the left as you look up. The center is overhead. A star disappears below the rim.</p>
+        <p><strong>Find dusk</strong> looks for the first ten-minute mark when your star is at least 15° up and the Sun is 6° or more below the horizon in both places.</p>
+        <p>These are calculated positions from 58 navigation stars. The small sparks and towns on the cloth are illustrations. Daylight, weather and local hills can hide a star. The clock uses UTC for both towns.</p>
+        <p>Keys 1–3 choose a star. Arrow keys move the time slider. Escape goes back. Your game stays in this tab.</p>
+        <button id="ss-understood">Back to the sky</button>
+      </div>
+      <div id="ss-setup" hidden>
+        <p>Two places, one moment. Try a town on the road and one you miss.</p>
+        <div class="ss-sides">
+          <button id="ss-left"><small>Left page</small><span></span></button>
+          <button id="ss-right"><small>Right page</small><span></span></button>
+        </div>
+        <div class="ss-buttons">
+          <button id="ss-original">Sample pair</button>
+          <button id="ss-book">Use first and last cards</button>
+        </div>
+        <div class="ss-instant">
+          <label>UTC date<input id="ss-day" type="date" min="1800-01-01" max="2199-12-31" autocomplete="off"></label>
+          <label>UTC time<input id="ss-hour" type="time" step="60" autocomplete="off"></label>
+          <button id="ss-now">Now</button>
+        </div>
+        <p id="ss-note" role="status"></p>
+        <button id="ss-start" class="ss-brass">Start a new sky</button>
+      </div>
+      <div id="ss-find" hidden>
+        <label for="ss-query">US town or state</label>
+        <input id="ss-query" type="search" placeholder="Town, state" maxlength="96" autocomplete="off" autocapitalize="words" spellcheck="false">
+        <div class="ss-buttons">
+          <button id="ss-browse" aria-pressed="true">All towns</button>
+          <button id="ss-cards" aria-pressed="false">My book</button>
+          <button id="ss-over">Back</button>
+        </div>
+        <div id="ss-results" aria-label="Places to choose"></div>
+      </div>
+      <div id="ss-proof" hidden>
+        <div id="ss-proof-paper"></div>
+        <p id="ss-disclose"></p>
+        <button id="ss-save" class="ss-brass"><svg aria-hidden="true"><use href="#download"/></svg>Save PNG</button>
+        <p id="ss-save-note" role="status"></p>
+      </div>
+    </dialog>
+  </dialog>
   <dialog id="album" aria-labelledby="album-name">
     <div class="collector">
       <div class="binder-top">
@@ -578,6 +667,7 @@
           <p>Tap a place here or in the picture. Your parcels stay on deck while you’re away.</p>
           <div id="wh-route"></div>
           <div class="wh-bar">
+            <button id="wh-sky"><svg aria-hidden="true"><use href="#wh-night"/></svg>Same Sky</button>
             <button id="wh-isles">Lantern Isles</button>
             <button id="wh-vista">Hide controls</button>
           </div>

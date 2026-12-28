@@ -42,6 +42,23 @@ function lunar(days) {
   return { phase, fraction }
 }
 
+function sunshine(d, hour, north, equator) {
+  const { mean, lon } = solar(d)
+  const tilt = 23.439 - 0.00000036 * d
+  const meridian = mean + hour
+  const projection = cos(meridian) * cos(lon) + sin(meridian) * sin(lon) * cos(tilt)
+  return north * sin(lon) * sin(tilt) + equator * projection
+}
+
+// A common instant for the paired sky. The center of the Sun relative
+// to a flat horizon, without the sunrise allowance used in almanac().
+export function solarHeight(time, {lat,lon}) {
+  const ms = time - epoch
+  const angle = (ms % 86400000) / 240000 + lon
+  const up = sunshine(ms / 86400000, angle, sin(lat), cos(lat))
+  return Math.asin(Math.max(-1,Math.min(1,up))) / rad
+}
+
 export function almanac(date, latDeg, lonDeg) {
   if (typeof date !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(date) ||
       !Number.isFinite(latDeg) || Math.abs(latDeg) > 90 ||
@@ -57,11 +74,7 @@ export function almanac(date, latDeg, lonDeg) {
   // midnight-to-midnight also handles polar days with just one crossing.
   function above(minute) {
     const d = days + (minute - 720) / 1440
-    const { mean, lon } = solar(d)
-    const tilt = 23.439 - 0.00000036 * d
-    const meridian = mean + (minute - 720) / 4
-    const projection = cos(meridian) * cos(lon) + sin(meridian) * sin(lon) * cos(tilt)
-    return north * sin(lon) * sin(tilt) + equator * projection - horizon
+    return sunshine(d, (minute - 720) / 4, north, equator) - horizon
   }
 
   let prev = above(0)

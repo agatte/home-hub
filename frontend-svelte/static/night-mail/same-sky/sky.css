@@ -1,0 +1,210 @@
+/* The sewing room */
+#same-sky {
+  --rim:#accecd50; --b:clamp(12px,2vw,28px);
+  margin:0; width:100%; max-width:none; height:100vh; height:100dvh; max-height:none;
+  border:0; border-radius:0; background:#091a31; overflow:auto;
+}
+#same-sky::backdrop { background:#08182b }
+#same-sky :is(h2,h3,p) { margin:0 }
+#same-sky button {
+  min-height:42px; gap:7px; padding:8px 13px;
+  font:bold .94rem/1.2 var(--type); border-color:var(--rim);
+}
+#same-sky button:hover:enabled { background:#f5c97116; border-color:#f9c97b }
+#same-sky button[aria-pressed=true] { border-color:#ffd283; background:#f0bc601f }
+#same-sky button.ss-brass {
+  background:linear-gradient(#ffe5ad,#ffc776); color:#2a1822;
+  border-color:#ffe6ad; box-shadow:0 2px 0 #825036;
+}
+#same-sky button.ss-brass:hover { background:#ffe9bc; border-color:#ffc067 }
+#same-sky :focus-visible { outline:3px solid #ffdf8b; outline-offset:2px }
+.ss-room {
+  display:grid; height:100%; min-height:424px;
+  grid-template-rows:auto minmax(196px,1fr) auto;
+  padding-inline:max(6px,env(safe-area-inset-left)) max(6px,env(safe-area-inset-right));
+  background:radial-gradient(ellipse at 50% 35%,#253c5b 5%,#111b37 74%,#0a162d);
+}
+.ss-head,.ss-head>div,.ss-cap,.ss-stitch,.ss-buttons,.ss-instant,.ss-sides,#ss-winder {
+  display:flex; gap:8px; align-items:center;
+}
+.ss-head {
+  width:min(100%,1480px); margin:auto; justify-content:space-between;
+  padding:max(9px,env(safe-area-inset-top)) var(--b) 10px;
+}
+.ss-head>div { flex:1; min-width:0 }
+.ss-head>div:last-child { justify-content:flex-end }
+#same-sky .ss-head button { color:var(--brass); border-color:transparent; flex:none }
+#same-sky #ss-places { border-color:#e6b87a72 }
+#same-sky #ss-pause,#same-sky #ss-help { width:42px; padding:6px }
+#same-sky #ss-help { font:bold 1.25rem var(--book) }
+#ss-name { font:italic normal clamp(1.6rem,2.6vw,2.35rem)/1 var(--book); text-align:center }
+#ss-holder {
+  display:grid; place-items:center; min-width:0; min-height:0;
+  grid-template: minmax(0,1fr) / minmax(0,1fr);
+}
+#ss-view {
+  display:block; touch-action:none; user-select:none; -webkit-touch-callout:none;
+  box-shadow:0 10px 45px #01071777, 0 0 0 1px #ddb67340;
+}
+#ss-tray {
+  margin:0 auto; display:grid; align-items:center;
+  width:min(100%,1380px); grid-template-columns:minmax(350px,1.1fr) minmax(405px,1.4fr) auto;
+  column-gap:clamp(12px,2vw,28px); row-gap:9px;
+  padding:clamp(12px,2.1vh,26px) var(--b) max(18px,env(safe-area-inset-bottom));
+}
+.ss-stitch { gap:12px }
+#ss-round,#same-sky #ss-time,.ss-sides small {
+  line-height:1.2; font-size:.77rem; color:var(--brass);
+}
+#ss-round,.ss-sides small { text-transform:uppercase; letter-spacing:.09em; font-weight:bold }
+#same-sky #ss-time {
+  font-weight:normal; border:0; color:#ccdbe0; padding:3px; min-height:26px;
+  text-underline-offset:4px; text-decoration:underline; text-decoration-color:#b3c3cc5c;
+}
+#same-sky #ss-order { font:normal clamp(1.52rem,2vw,2.1rem)/1.2 var(--book); padding:1px 0 5px }
+#ss-hint { color:#d9dee3; font-size:.92rem; line-height:1.35; min-height:2.7em }
+#ss-options { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px }
+#ss-options button {
+  display:grid; grid-template-columns:38px 1fr; grid-template-rows:1fr 1fr;
+  justify-items:start; min-height:73px; row-gap:0; text-align:left;
+  padding:8px; background:linear-gradient(#36506a59,#29325c2b); border-radius:11px;
+}
+#ss-options canvas { grid-row:1/-1; width:38px; height:38px }
+#ss-options strong { font:normal 1.08rem/1.12 var(--book); overflow-wrap:anywhere }
+#ss-options small { color:#d4e9e8; font-size:.81rem; line-height:1.1; font-variant-numeric:tabular-nums }
+#ss-options button[aria-pressed=true] { opacity:1; color:#ffe3ad }
+#ss-options button:disabled { opacity:.66 }
+#ss-options button[aria-pressed=true]:disabled { opacity:1 }
+.ss-actions { justify-self:end }
+.ss-actions button { width:139px }
+#ss-winder { grid-column:1/-1; border-top:1px dashed var(--rim); padding-top:10px }
+#ss-step { flex:1; margin:0 12px; width:60px; min-width:65px; cursor:ew-resize; height:34px }
+#same-sky #ss-wind { min-width:110px }
+#ss-panel {
+  padding:17px 22px 23px; background:linear-gradient(158deg,#182d48,#0a1b33);
+  width:min(565px,100% - 24px); max-height:93dvh;
+}
+#ss-panel:has(#ss-proof:not([hidden])) { width:min(710px,100% - 20px) }
+#ss-panel::backdrop { background:#041325cc }
+.ss-cap { justify-content:space-between; gap:14px; padding-bottom:12px; border-bottom:1px solid var(--rim) }
+.ss-cap h3 { font:italic normal 1.8rem/1.13 var(--book); color:var(--brass) }
+#ss-panel :is(#ss-setup,#ss-find,#ss-guide,#ss-proof) { display:grid; gap:14px; margin-top:16px }
+#ss-panel :is(p,label) { font-size:.94rem; line-height:1.4 }
+#ss-panel p { color:#e1e4df }
+#ss-panel #ss-guide p:first-child { font:italic 1.33rem/1.25 var(--book); color:#ffd39d }
+#ss-panel #ss-close { flex:none; width:42px; padding:6px }
+#ss-panel .ss-sides button {
+  flex:1; min-width:0; display:grid; justify-items:start; gap:3px; text-align:left;
+  align-content:center; justify-content:stretch; background-color:#ffffff07;
+  min-height:80px; align-self:stretch;
+}
+.ss-sides span { font:normal 1.16rem/1.25 var(--book); overflow-wrap:anywhere }
+.ss-buttons { flex-wrap:wrap }
+#ss-panel .ss-buttons button { color:var(--brass); font-size:.89rem }
+#ss-panel input {
+  width:100%; margin:0; min-width:0; height:46px; border-radius:6px; padding:7px;
+  background:#06142397; border:1px solid #b8dcdd6e; color:var(--paper); font-size:1rem;
+}
+#ss-panel #ss-query { margin-top:-8px }
+.ss-instant { flex-wrap:wrap; align-items:end; gap:10px }
+.ss-instant label { flex:1; display:grid; gap:5px; min-width:145px }
+#ss-panel .ss-instant button { height:46px }
+#ss-results {
+  display:grid; overflow:auto; gap:5px; padding:4px;
+  max-height:min(45dvh,410px); overscroll-behavior:contain;
+}
+#ss-panel #ss-results button { text-align:left; justify-content:flex-start; font-weight:normal }
+#ss-proof-paper canvas { display:block; width:min(100%,57dvh); height:auto; margin:auto }
+#ss-proof { text-align:center }
+#ss-save-note:empty { display:none }
+
+@media (max-width:1150px) {
+  #ss-options button {
+    padding:6px 3px; grid-template:32px auto auto / 1fr; justify-items:center; gap:3px; text-align:center;
+  }
+  #ss-options canvas { width:33px; height:33px; grid-row:auto }
+  #ss-tray { grid-template-columns:minmax(304px,1fr) minmax(336px,1.2fr) auto }
+}
+@media (max-width:894px) {
+  #same-sky .ss-head button { padding:7px; width:40px }
+  .ss-head span { display:none }
+  .ss-head,.ss-head>div { gap:2px }
+  .ss-room { min-height:448px }
+  #ss-tray {
+    padding-top:10px; grid-template-columns:minmax(0,1fr) auto; column-gap:10px;
+    row-gap:8px; max-width:660px;
+  }
+  .ss-stitch { gap:5px }
+  #ss-options { grid-column:1/-1; grid-row:2 }
+  #ss-winder { grid-row:3 }
+  #ss-hint { font-size:.88rem }
+  .ss-actions button { width:128px }
+  #ss-options button { grid-template:1fr 1fr / 36px 1fr; padding:6px; text-align:left; justify-items:start; min-height:64px }
+  #ss-options canvas { grid-row:1/-1 }
+}
+@media (max-width:580px) {
+  .ss-head { padding:max(5px,env(safe-area-inset-top)) 4px 4px }
+  #ss-name { font-size:1.39rem }
+  #same-sky .ss-head button,#same-sky #ss-pause,#same-sky #ss-help {
+    width:36px; min-height:39px; padding:5px;
+  }
+  .ss-room { padding-block:max(0px,calc(50dvh - 55vw - 171px)) }
+  #ss-hint { min-height:2.7em; text-wrap:balance }
+  #ss-tray { max-width:500px; padding:7px 6px max(10px,env(safe-area-inset-bottom)); row-gap:5px }
+  .ss-orders { grid-column:1/-1 }
+  .ss-actions { grid-row:3; grid-column:1/-1; justify-self:stretch }
+  .ss-actions button { width:100% }
+  #ss-options { gap:5px }
+  #ss-options button {
+    padding:4px 2px 6px; grid-template:31px auto auto / 1fr; justify-items:center; text-align:center; gap:2px;
+  }
+  #ss-options canvas { grid-row:auto; height:31px; width:31px }
+  #ss-options strong { font-size:1rem }
+  #ss-options small { font-size:.76rem }
+  #ss-winder { grid-row:4; gap:4px; padding-top:4px }
+  #ss-winder button,#same-sky #ss-wind { min-width:auto; padding:5px 7px; font-size:.85rem }
+  #ss-step { margin:0 3px }
+  #same-sky #ss-order { font-size:1.43rem; padding-bottom:1px }
+  #ss-round,#same-sky #ss-time { font-size:.7rem }
+  #ss-panel { padding:12px 13px 15px }
+  #ss-panel #ss-setup button { padding:7px }
+  #ss-panel .ss-buttons button { padding:6px 8px }
+  #ss-panel :is(#ss-setup,#ss-find) { gap:10px; margin-top:10px }
+}
+@media (max-width:370px) {
+  #ss-name { font-size:1.19rem }
+  .ss-head>div:first-child { flex:.76 }
+  #ss-round { letter-spacing:.02em }
+  #ss-hint { font-size:.8rem }
+  #ss-options strong { font-size:.94rem }
+  #same-sky #ss-order { font-size:1.28rem }
+}
+@media (max-height:490px) and (min-width:540px) {
+  .ss-room { min-height:318px; grid-template-rows:auto minmax(225px,1fr); grid-template-columns:1.7fr minmax(241px,1fr) }
+  .ss-head { grid-column:1/-1; padding:2px 7px }
+  #same-sky .ss-head button { min-height:36px }
+  #ss-name { font-size:1.33rem }
+  #ss-tray {
+    display:flex; flex-direction:column; justify-content:safe center; align-items:stretch;
+    padding:4px 7px; gap:4px; height:100%; min-height:0; overflow:auto;
+  }
+  #ss-options { gap:3px }
+  #ss-options button {
+    min-height:53px; grid-template:25px auto auto / 1fr; justify-items:center;
+    gap:2px; padding:3px; text-align:center;
+  }
+  #ss-options canvas { grid-row:auto; width:25px; height:25px }
+  #ss-options strong,#ss-options small { font-size:.81rem }
+  #same-sky .ss-actions button { width:100%; min-height:35px; padding:4px 9px }
+  #ss-hint { font-size:.78rem; min-height:0 }
+  .ss-stitch { gap:4px }
+  #ss-round,#same-sky #ss-time { font-size:.65rem; letter-spacing:normal }
+  #same-sky #ss-order { font-size:1.2rem; padding:0 }
+  #ss-winder { display:grid; grid-template-columns:auto 1fr auto; gap:2px; padding:3px 0 }
+  #ss-step { grid-row:1; grid-column:2; width:100%; margin:0; height:24px }
+  #ss-winder button,#same-sky #ss-wind { font-size:.75rem; min-width:0; padding:0 4px; min-height:28px }
+  #ss-dark { grid-column:1/-1 }
+}
+@media (prefers-reduced-motion:reduce) {
+  #same-sky button { transition:none }
+}
