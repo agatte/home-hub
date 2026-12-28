@@ -1,0 +1,42 @@
+import { arch, bridge, flakes, canoe, ripples } from './beacon-woods.js'
+import { whale, carnival, lights, shorebird } from './beacon-deep.js'
+import { maine, lantern, regatta, spray, packet } from './beacon-tide.js'
+
+export const beacon = {
+  ME: { draw:maine, live:lantern, x:686, y:276, name:'Last Light In',
+    alt:'A red-banded lighthouse shines across a copper moon and the breaking Atlantic.',
+    hint:'Who left a light on under the red roof?',
+    note:'I promised the keeper I would stay awake until the tide came back.' },
+  RI: { draw:regatta, live:spray, x:521, y:370, name:'Balloon Sails',
+    alt:'Racing yachts in a stiff breeze, a striped spinnaker full and bright over turquoise water.',
+    hint:'Look aboard the boat with the biggest sail.',
+    note:'I leaned over the rail and caught a whole pawful of sea.' },
+  CT: { draw:packet, x:144, y:453, name:'The Morning Packet',
+    alt:'A square-rigger unfurls golden sails beyond the rope coils and pilings of a Connecticut wharf.',
+    hint:'A sailor left a round window on the dock.',
+    note:'I found a ball of string so big it took three sailors to wind it.' },
+  MA: { draw:whale, x:524, y:490, name:'A Mighty Leap',
+    alt:'A humpback breaks through foaming blue rollers against a vermilion Cape Cod sun.',
+    hint:'Look inside the curl of the nearest wave.',
+    note:'I saw a mountain take a running jump.' },
+  NJ: { draw:carnival, live:lights, x:670, y:168, name:'One More Turn',
+    alt:'A wheel of lights glows above the Jersey boardwalk and a striped saltwater taffy stand.',
+    hint:'Check the high seats on the ocean side.',
+    note:'I went round twice before I noticed the moon was following me.' },
+  DE: { draw:shorebird, x:237, y:467, name:'The Oyster Patrol',
+    alt:'A black-and-white oystercatcher steps into the shallows between the dunes of Delaware Bay.',
+    hint:'Search the stretch of sand between two seashells.',
+    note:'I offered to patrol the beach while my friend took a lunch break.' },
+  WV: { draw:arch, x:112, y:333, name:'Rosebay Overlook',
+    alt:'The steel arch of New River Gorge Bridge spans green slopes above a ribbon of river and pink rhododendrons.',
+    hint:'Check the sunny ledge above the pink flowers.',
+    note:'I got to seven beams before a butterfly interrupted my count.' },
+  VT: { draw:bridge, live:flakes, x:357, y:272, name:'Snow on Scarlet',
+    alt:'Light shines through a red covered bridge over a winding stream in a snowy Vermont valley.',
+    hint:'Which bridge window is missing its wooden cross?',
+    note:'I waited under cover for two snowflakes that looked alike.' },
+  NH: { draw:canoe, live:ripples, x:544, y:380, name:'Maple Paddle',
+    alt:'A red canoe drifts past two loons beneath scarlet maples and New Hampshire’s White Mountains.',
+    hint:'Check the seat nearest the bow.',
+    note:'I tried to answer a loon and made the other one laugh.' }
+}

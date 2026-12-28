@@ -1,0 +1,328 @@
+/* An open album on a midnight-blue cloth desk. */
+#album {
+  --gilt:#ffda8c;
+  --gold:#efbb69;
+  --page:#fff2d2;
+  --ruling:#cfdfd847;
+  --green:#124951;
+  --apad:clamp(18px,4.2vw,90px);
+  overflow:auto;
+  width:100%; max-width:100%; height:100%; max-height:100%; margin:0;
+  border:0; border-radius:0;
+  color:var(--page);
+  background:
+    radial-gradient(ellipse at 20% 0%,#2572795e,transparent 55%),
+    radial-gradient(ellipse at 92% 100%,#451d364e,transparent 44%),
+    repeating-linear-gradient(42deg,#071b2707 0 1px,#fff2d004 1px 2px,transparent 2px 4px),
+    linear-gradient(143deg,#0c3244,#091c30 72%,#071927);
+}
+#album::backdrop { background:#071927 }
+#album:has(#print-drawer[open]) {overflow:hidden}
+#album button {font-weight:500;border:1px solid transparent;color:var(--page);padding:8px 12px;min-height:44px}
+#album button:focus-visible {outline:3px solid var(--gilt);outline-offset:3px}
+#album svg {width:20px;height:20px}
+#album button:focus:not(:focus-visible) {outline:none}
+#album button:not(:disabled) {cursor:pointer}
+#album button:disabled {opacity:.44}
+.album-sr {clip-path:inset(50%);position:absolute;overflow:hidden;width:1px;height:1px;white-space:nowrap}
+.collector {
+  display:flex; align-items:stretch; flex-direction:column;
+  min-height:100%; max-width:1770px; margin:auto;
+  padding:max(8px,env(safe-area-inset-top)) max(var(--apad),env(safe-area-inset-right))
+    max(10px,env(safe-area-inset-bottom)) max(var(--apad),env(safe-area-inset-left));
+}
+.binder-top {
+  display:grid; grid-template-columns:1fr auto 1fr;align-items:center;min-height:clamp(70px,10svh,100px);
+  border-bottom:1px solid var(--ruling);padding:5px 0 12px;
+}
+#album .binder-top button {color:var(--gilt);border-radius:24px;white-space:nowrap}
+#album .binder-top #stamp-save {border-color:#e3bc7b70;padding-inline:17px}
+#album .binder-top #album-back {justify-self:start;padding-left:3px}
+#album .binder-top>div {display:flex;gap:12px;justify-self:end;align-items:center}
+#album-name {display:flex;align-items:center;gap:10px;letter-spacing:-.04em;
+  font:italic clamp(1.62rem,2.64vw,2.78rem)/1.12 var(--book)}
+#album-seal {width:clamp(73px,7vw,106px);height:auto;display:block}
+#album-load {margin:auto;text-align:center;letter-spacing:.04em}
+#binder-body {
+  width:100%;max-width:1390px;margin:auto;display:grid;justify-content:center;
+  grid-template-columns:minmax(0,min(60%,calc((100svh - 210px)*1.1),835px))
+    minmax(304px,min(34%,465px));align-items:center;
+  gap:min(5.6vw,90px);padding:clamp(19px,4.5svh,56px) 0 17px;
+}
+.mount {min-width:0}
+.mount-paper {position:relative}
+#album #stamp-face {
+  display:block;isolation:isolate;width:100%;aspect-ratio:15/13;overflow:visible;
+  border-radius:0;touch-action:pinch-zoom;cursor:zoom-in;user-select:none;
+  min-height:0;padding:0;border:none;
+  transition:none;transform:none;
+}
+#stamp-paint {
+  display:block;position:absolute;inset:0;width:100%;height:100%;
+  filter:drop-shadow(1px 3px 2px #0004) drop-shadow(0 21px 19px #0004)
+}
+#album #stamp-face.closer {cursor:grab;box-shadow:0 0 0 5px var(--page)}
+#album #stamp-face.closer:active {cursor:grabbing}
+#album #stamp-wide {
+  justify-self:center;width:auto;padding:9px 18px;background:#071e2ef5;min-height:43px;font-size:.95rem;
+  color:var(--page);border:1px solid #ffe5b4;border-radius:25px;
+  box-shadow:0 3px 10px #08142042;
+}
+#stamp-wide:not([hidden]) + #stamp-caption {display:none}
+.slide-stamps {
+  display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:12px;
+  margin:clamp(13px,2.6svh,28px) auto 0;min-height:58px;text-align:center;
+}
+.slide-stamps>div {min-width:0}
+#album .slide-stamps button {border-radius:50%;border-color:var(--ruling);color:var(--gilt);width:46px}
+#stamp-no {font:bold .73rem/1.38 var(--type);letter-spacing:.16em;color:var(--gilt);text-transform:uppercase;display:block;white-space:pre-wrap}
+#stamp-name {font:italic clamp(1.19rem,2vw,1.8rem)/1.18 var(--book);margin:3px 0 0;color:var(--page)}
+.notes-slip {display:grid;gap:clamp(25px,4vh,42px);padding-bottom:25px;min-width:0}
+#stationery {
+  color:#112b42;position:relative;isolation:isolate;padding:clamp(24px,2.7vw,40px);
+  border-radius:3px;box-shadow:0 3px 4px #0002,0 12px 29px #04142680;
+  background:
+    repeating-linear-gradient(135deg,transparent 3px 11px,#ba5244 11px 24px,transparent 24px 34px,#246577 34px 48px,transparent 48px 55px) top/100% 5px no-repeat,
+    linear-gradient(140deg,#fff6dc,#f7e2b7);
+}
+#paw-symbol {
+  position:absolute;pointer-events:none;right:15px;top:17px;width:clamp(50px,5.25vw,75px);
+  border:5px double #9b382a;border-radius:50%;opacity:.84;
+}
+#stationery:not(.found-fig) #paw-symbol {opacity:.24}
+#stamp-clue h3 {
+  margin:0 0 .46em;color:#173042;letter-spacing:-.03em;
+  font:bold clamp(1.64rem,2.57vw,2.52rem)/1.08 var(--book);
+  max-width:calc(100% - 44px);
+}
+#stamp-clue p {
+  font:normal clamp(1.06rem,1.15vw,1.29rem)/1.45 var(--type);
+  text-wrap:pretty;color:#364251;min-height:3em;
+}
+.found-fig #stamp-clue p {font:italic clamp(1.22rem,1.65vw,1.51rem)/1.4 var(--book);color:#342937}
+.paws-help {display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:clamp(16px,2.45vh,26px)}
+#stationery button:focus-visible {outline-color:#6e241d}
+#stationery button {color:#11334a;border-radius:5px;border:1px solid #8d693f8f;padding-inline:16px}
+#stationery #album-hint,#stationery #album-next {
+  color:#fff9df;background:var(--green);box-shadow:0 2px #192635;border:1px solid var(--green)
+}
+#album #album-direct {white-space:nowrap}
+.under-rule {
+  display:flex;align-items:center;justify-content:space-between;
+  color:#cbd9d6;font-variant-numeric:tabular-nums;
+  font-size:.96rem;gap:5px;
+  border-bottom:1px solid var(--ruling);padding-bottom:4px;
+}
+#album #browse-stamps {color:var(--gilt);font-size:1rem;padding-inline:4px}
+#album #collector-pass {color:#cbd9d6;padding-inline:0;font-size:inherit;gap:6px}
+#album #collector-pass svg {color:var(--gilt)}
+#album-samples {display:flex;gap:clamp(5px,1.1vw,15px);align-items:center;justify-content:space-between;margin-top:clamp(14px,3.4vh,24px)}
+#album button.miniature {
+  display:flex;flex-direction:column;gap:9px;background:none;border:0;padding:0;
+  font-size:1rem;font-family:var(--book);min-height:0;
+}
+.sample-print {
+  display:block;position:relative;width:100%;aspect-ratio:15/13;
+  filter:drop-shadow(0 3px 7px #0004);
+}
+.miniature canvas {display:block;position:absolute;top:0;left:0;width:100%;height:100%}
+#album-samples button {width:31%;transform:rotate(-5deg)}
+#album-samples button:nth-child(2){transform:rotate(3deg)}
+#album-samples button:nth-child(3){transform:rotate(-2deg)}
+.pawed .sample-print::after {
+  content:'';position:absolute;right:-.23rem;top:-.3rem;
+  width:clamp(19px,2vw,30px);aspect-ratio:1;border-radius:100%;
+  border:1px solid #1c3c49;box-shadow:0 1px 4px #02172b49;
+  background:radial-gradient(ellipse at 50% 64%,var(--green) 0 21%,transparent 23%),
+    radial-gradient(ellipse 8% 11% at 24% 41%,var(--green) 90%,transparent),
+    radial-gradient(ellipse 8% 11% at 41% 28%,var(--green) 90%,transparent),
+    radial-gradient(ellipse 8% 11% at 59% 28%,var(--green) 90%,transparent),
+    radial-gradient(ellipse 8% 11% at 76% 41%,var(--green) 90%,transparent),
+    var(--gilt);transform:rotate(15deg);
+}
+#album-outcome:not(:empty) {
+  position:fixed;bottom:14px;left:50%;transform:translateX(-50%);
+  width:max-content;max-width:93%;padding:8px 14px;box-shadow:0 7px 15px #0003;
+  color:var(--gilt);background:#071828;border-radius:7px;pointer-events:none;
+}
+#print-drawer {
+  width:min(calc(100% - 48px),1300px);max-height:91svh;
+  padding:0 clamp(15px,3.5vw,42px) 22px;overflow:auto;
+}
+.drawer-tools {
+  display:flex;align-items:center;justify-content:space-between;min-height:75px;
+  gap:12px;position:sticky;top:0;z-index:2;background:#123148;
+  border-bottom:1px solid var(--ruling);
+}
+.drawer-tools h3 {margin:0;font:italic clamp(1.45rem,2.6vw,2.14rem)/1 var(--book)}
+#album #drawer-back {padding-left:3px;color:var(--gilt)}
+#album #album-poster {color:#091c2d;background:var(--gilt);border-radius:6px}
+.drawer-tabs {display:flex;gap:6px;align-items:center;margin:1em 0 .75em}
+#album .drawer-tabs button {flex:0 0 auto;border-radius:24px;min-height:42px}
+#album .drawer-tabs [aria-pressed=true]{background:#fbdca822;border-color:#fbdca894;color:var(--gilt)}
+.drawer-note {color:var(--mist);font-size:.94rem}
+#drawer-outcome:not(:empty) {color:var(--gilt);margin-top:8px}
+#album #see-pass {margin-left:auto;border-color:#fbdca87f;color:var(--gilt)}
+.stub {
+  display:flex;justify-content:space-between;gap:16px;align-items:center;
+  margin:14px auto 18px;padding-top:14px;border-top:1px solid var(--ruling)
+}
+#pass-progress {color:var(--page);font:italic 1.22rem/1.32 var(--book);text-wrap:pretty}
+.pass-buttons {display:flex;gap:8px;flex-shrink:0}
+#album .pass-buttons button {border-radius:6px;border-color:var(--ruling);white-space:nowrap}
+#album #pass-play {background:var(--page);color:var(--green)}
+#punch-card {
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:0 auto;
+  max-width:clamp(640px,calc((100svh - 308px)*1.714),1080px);
+  filter:drop-shadow(0 10px 11px #0004);
+}
+#punch-card canvas {display:block;width:100%;height:auto}
+#print-rack {
+  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));align-items:start;
+  gap:clamp(19px,2vw,36px);margin:31px 0;
+}
+#album #print-rack button {scroll-margin-top:100px}
+@media(hover:hover){
+  #album .binder-top button:hover,#album .slide-stamps button:hover,#album .drawer-tabs button:hover {background:#b4e0d318}
+  #album #album-hint:hover,#album #album-next:hover {background:#1d605f}
+  #album #album-direct:hover {background:#926d3722}
+  #album #collector-pass:hover,#album #browse-stamps:hover {text-decoration:underline;text-underline-offset:4px}
+  #album .miniature:hover {transform:translateY(-4px)}
+}
+@media(max-height:680px) and (min-width:770px){
+  #album .binder-top {min-height:60px;padding-block:0 5px}
+  #album-name {font-size:1.63rem}
+  #album-seal {width:67px}
+  #binder-body {grid-template-columns:minmax(362px,min(50%,calc((100svh - 160px)*1.09))) minmax(300px,37%);padding-top:15px}
+  .notes-slip {gap:13px;padding-bottom:5px}
+  #stationery {padding:22px 24px}
+  #stamp-clue h3 {font-size:1.65rem}
+  #stamp-clue p {font-size:1rem}
+  #paw-symbol {width:54px;right:12px;top:12px}
+  #album-samples {margin:13px auto 0;max-width:320px}
+  .slide-stamps {margin-top:11px}
+}
+@media(max-width:1100px){
+  #print-rack {grid-template-columns:repeat(4,minmax(0,1fr))}
+  #album .binder-top>div {gap:0}
+  #album .binder-top #stamp-save {padding-inline:12px}
+  #album .binder-top #album-motion {padding-inline:8px}
+}
+@media(max-width:900px){
+  #album {--apad:21px}
+  #album .binder-top #stamp-save span {display:none}
+  #album .binder-top #stamp-save {border-color:transparent}
+  #album .binder-top #stamp-save svg {width:22px;height:22px}
+  #binder-body {gap:3.7vw}
+  #print-rack {grid-template-columns:repeat(3,minmax(0,1fr))}
+  #stationery {padding:22px}
+  #stamp-clue h3 {font-size:1.55rem}
+  #paw-symbol {width:47px;top:13px;right:12px}
+}
+@media(max-width:769px){
+  #binder-body {display:flex;flex-direction:column;max-width:524px;gap:15px;padding:16px 0}
+  #album-name {font-size:clamp(1.33rem,4.1vw,1.9rem)}
+  #album-seal {width:60px}
+  .mount,.notes-slip {width:100%}
+  #album .binder-top {min-height:49px;padding:2px 0 7px}
+  .slide-stamps {margin-top:10px;min-height:48px;gap:9px}
+  #stamp-name {font-size:clamp(1.14rem,4.3vw,1.53rem)}
+  #stamp-no {font-size:.68rem;letter-spacing:.115em}
+  #album .slide-stamps button {width:43px;padding:6px}
+  .notes-slip {gap:8px;padding-bottom:0}
+  #stationery {padding:20px 95px 19px 20px}
+  #stamp-clue h3 {font-size:1.64rem;margin-bottom:6px;max-width:none}
+  #stamp-clue p {font-size:1.03rem;line-height:1.36;min-height:0}
+  #paw-symbol {width:67px;right:17px;top:20px}
+  .paws-help {margin-top:11px}
+  #print-drawer {width:calc(100% - 22px);max-height:96svh}
+}
+@media(max-width:550px){
+  #album {--apad:14px}
+  #album .binder-top>div {gap:0}
+  #album .binder-top {grid-template-columns:auto 1fr auto;gap:6px}
+  #album .binder-top #album-back {padding:6px 10px 6px 3px}
+  #album .binder-top #album-back span {display:none}
+  #album-name {gap:5px;justify-content:center;font-size:clamp(1.2rem,5.45vw,1.7rem)}
+  #album-seal {display:none}
+  #album .binder-top #stamp-save,#album .binder-top #album-motion {width:39px;padding:6px}
+  #stamp-clue h3 {font-size:1.39rem}
+  #stationery {padding:18px 17px 14px}
+  #stationery button {min-height:42px;padding:7px 11px}
+  #stamp-clue p {font-size:1rem;padding-right:24px}
+  #paw-symbol {width:42px;right:11px;top:10px}
+  #album-samples {margin-top:12px}
+  #album #stamp-wide {font-size:.86rem;min-height:41px;padding:6px 11px}
+  .drawer-tools {min-height:64px;gap:6px}
+  #album #album-poster {padding:7px;min-height:39px}
+  #album #album-poster span {display:none}
+  #print-rack {grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+  #album .drawer-tabs {gap:3px;flex-wrap:wrap;margin:10px -5px}
+  #album .drawer-tabs button {font-size:.85rem;padding-inline:8px;min-height:37px}
+  .stub {flex-direction:column;align-items:stretch;gap:10px;margin-bottom:12px}
+  #pass-progress {font-size:1.12rem}
+  .pass-buttons button {flex:1}
+  .drawer-note {font-size:.85rem}
+}
+@media(max-width:700px){
+  #punch-card {grid-template-columns:1fr;max-width:404px}
+  #album .drawer-tabs {flex-wrap:wrap}
+}
+@media(max-width:420px){
+  #album .drawer-tabs {display:grid;grid-template-columns:1fr 1fr;gap:4px}
+  #album #see-pass {margin:0}
+  #album .drawer-tools h3 {font-size:1.19rem}
+  #album #album-poster span {display:inline}
+  #album #album-poster svg {display:none}
+  #album #album-poster {font-size:.87rem;padding:5px 10px}
+}
+@media(max-width:370px){
+  #album {--apad:11px}
+  #album-name {font-size:1.12rem}
+  #binder-body {padding-top:10px;gap:8px}
+  #album #stamp-name {font-size:1.07rem}
+  #stamp-no {font-size:.63rem}
+  #stamp-clue p {font-size:.94rem;padding-right:0}
+  #stationery {padding:14px 13px 11px}
+  #paw-symbol {width:34px}
+  #stamp-clue h3 {font-size:1.26rem;max-width:calc(100% - 30px)}
+  .under-rule {font-size:.84rem}
+  #album #collector-pass {gap:4px}
+  #album #collector-pass svg {width:16px}
+  #album #browse-stamps {font-size:.92rem}
+  .paws-help {gap:5px;margin-top:7px}
+  #album .drawer-tabs button {font-size:.79rem;padding-inline:6px}
+}
+@media(min-width:740px) and (max-aspect-ratio:5/6){
+  #binder-body {display:flex;flex-direction:column;max-width:880px;gap:32px;padding-top:30px}
+  .mount {width:min(91%,60svh)}
+  .notes-slip {width:100%;grid-template-columns:1.1fr 1fr;gap:29px;align-items:center}
+  #stationery {padding:24px}
+  #paw-symbol {width:48px;right:12px;top:12px}
+}
+@media(min-width:600px) and (max-height:510px){
+  #album {--apad:15px}
+  #album .binder-top {min-height:48px;padding:0 0 4px}
+  #album-name {font-size:1.3rem}
+  #album-seal {width:52px}
+  #binder-body {
+    display:grid;gap:4vw;padding:12px 0 2px;max-width:none;
+    grid-template-columns:minmax(0,min(46%,max(215px,calc((100svh - 143px)*1.12)))) minmax(0,min(48%,380px));
+  }
+  .slide-stamps {margin-top:7px;gap:6px;min-height:45px}
+  #album .slide-stamps button {width:41px;padding:6px}
+  #stamp-name {font-size:1.02rem}
+  #stamp-no {font-size:.63rem;letter-spacing:.05em}
+  .notes-slip {gap:5px;padding-bottom:0}
+  #stationery {padding:15px 17px}
+  #stamp-clue h3 {font-size:1.33rem;margin-bottom:6px}
+  #stamp-clue p {font-size:.96rem;line-height:1.32;min-height:0}
+  #paw-symbol {width:37px;right:12px;top:9px}
+  #album #album-samples {display:none}
+  #album #browse-stamps,.under-rule {font-size:.89rem}
+  .paws-help {margin-top:10px}
+  #stationery button {min-height:41px;padding:6px 10px}
+}
+@media(prefers-reduced-motion:reduce){
+  #album * {transition:none}
+}
