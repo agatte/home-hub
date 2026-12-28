@@ -54,6 +54,19 @@
   <circle cx="476" cy="23" r="12" fill="#ffe9b3"/>
   <path d="M474 13q5-2 9 3l-5-1-2 2-3-2zM466 25l4-1 4 4-3 3zm16-3 5 2-4 4-2-3z" fill="#f1bd73" opacity=".52"/>
   </g>
+  <!-- The little mail ship approaches Gannet Light when its passage has focus. -->
+  <g transform="translate(444 18)">
+    <g class="starling" stroke="#111831" stroke-width="1.35" stroke-linejoin="round">
+      <path d="M-12 3v9l18 2 9-11" fill="none"/>
+      <path d="M-14 10L12 8Q7 19-9 16Z" fill="#e65432"/>
+      <path d="M-15 0Q-11-8 7-8C15-8 24-5 24-1Q23 6 1 7Q-13 7-15 0Z" fill="#3db9b7"/>
+      <path d="M-14 2Q-1 6 24-2M-11 11L11 9" fill="none" stroke="#ffe4ae"/>
+      <path d="M-20-8Q-8-7-9 0Q-9 6-19 8L-15 0Z" fill="#e84c2d"/>
+      <path d="M-2-4H8V2H-2Z" fill="#fff3bd" stroke-width=".65"/>
+      <path d="M-2-4L3 0L8-4" fill="none" stroke="#bb472c" stroke-width=".7"/>
+      <circle cx="23.5" cy="-.9" r="1.6" fill="#ffe6b4" stroke-width=".7"/>
+    </g>
+  </g>
   <path d="m367 66 41-18 8 4 17-13 16 12 11-3 16 10 10-6 10 2 21-13 19 11 13-6 15 7 21-12 8 4 13-8 20 17v28H367Z" fill="#704e70"/>
   <path d="m504 53 13-12 7 6-6-2-3 3-1-2Z" fill="#e0968f"/>
   <path d="M326 68q33-8 68-3l26-7 17 5 17-6 23 8 24-5 24 3 17-9 10 1 25 7 17-9 26-9v34H326" fill="#383b60"/>
@@ -163,6 +176,8 @@
 <style>
   .harbour {position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}
   @media (prefers-reduced-motion:no-preference) {
+    .starling {transition:transform 1.15s ease-in-out;}
+    :global(.mail:has(a.air-service:is(:hover,:focus-visible))) .starling {transform:translate(85px,9px) rotate(-5deg);}
     :global(a:is(:hover,:focus-visible)) > .harbour .eyes {animation:blink .9s ease-out;transform-origin:10px -35px;}
     :global(a:is(:hover,:focus-visible)) > .harbour .tail {animation:swish .8s ease-in-out;}
   }

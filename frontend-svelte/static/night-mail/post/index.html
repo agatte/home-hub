@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="./post.css">
   <link rel="stylesheet" href="../ferry/knocks.css">
   <link rel="stylesheet" href="../watch/keeper.css">
+  <link rel="stylesheet" href="../flight/starling.css">
 </head>
 <body>
   <svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -94,6 +95,7 @@
       <p id="explain"></p>
       <div id="status" role="status"></div>
       <div class="options">
+        <button id="open-starling" disabled><svg aria-hidden="true"><use href="#mail"/></svg>The Starling</button>
         <button id="open-watch" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>Night Watch</button>
         <button id="almanacs"><svg aria-hidden="true"><use href="#sync"/></svg>Signal library</button>
         <a id="kit" href="./field-edition.html" download="Night Mail - Field Edition.html" hidden><svg aria-hidden="true"><use href="#download"/></svg>Pack for travel</a>
@@ -168,6 +170,7 @@
     <div class="row" id="actions">
       <button id="keep" class="main-btn">Keep in book</button>
       <button id="sail-card">Sail this card</button>
+      <button id="fly-card">Fly this card</button>
       <button id="watch-card">Night Watch</button>
       <button id="print">Save front · PNG</button>
       <button id="out-wave">Save WAV</button>
@@ -189,6 +192,7 @@
       <button id="open-shop" class="raised">Picture book</button>
       <button id="play-route">Replay route</button>
       <button id="sail-route">Sail route</button>
+      <button id="fly-route">Fly route</button>
       <button id="watch-route">Night Watch</button>
     </div>
     <p class="small" id="lifetime">This book stays in this tab. Save a private JSON or picture book before closing this tab. Bring the original file on your next trip.</p>
@@ -292,6 +296,7 @@
     <p>The picture contains your whole book in plain sight, including places, dates and readings. Keep it private. To bring it home, open the original PNG in <b>Receive → Travel book</b>. A screenshot, a crop or a compressed copy can lose the lights. Save book makes a separate JSON file. Save map makes an ordinary image.</p>
     <h3>The lights in the signal</h3>
     <p>We turn a picture into a 36.91-second sound file, then read it back line by line. The 160 windows below the picture carry your postmark. Save the WAV and bring it to Receive on another computer. You can also type the code.</p>
+    <p>In <b>The Starling</b>, line up the airship with a sun or moon, then bend the wind to send a letter. Fly a postcard or your whole book. On the main map, the flight visits six sample stops.</p>
     <p>Open <b>Night Watch</b> from a postcard or your book to see its lights in the lighthouse window. Try the clock, the envelope and the cat. The watch on the main map uses six examples.</p>
     <p>Choose <b>Sail this card</b> to make a paper boat. The postcard sets five lights on the water. After you arrive, Picture can save a radio WAV with your postmark and the course you sailed. To watch a crossing, open the WAV in Receive.</p>
     <p>Receive can open other Robot36 WAVs too, including <a href="https://ariss-usa.org/ARISS_SSTV/Fram2Test/" target="_blank" rel="noreferrer">ARISS practice recordings</a>. A real over-the-air catch takes a tuned radio, an antenna and a suitable transmission. A file or code can’t establish who sent it or verify its readings.</p>
@@ -408,6 +413,82 @@
       <p id="log-guide"></p>
       <p id="read-note">The clock tells your device’s time. The sky and visitors are illustrations. Knock twice on the clock to call the post. In Just the view, tap anywhere to bring the controls back.</p>
       <div><button id="shut-log">Back to the window</button><button id="repeat-watch">See it again</button><button id="clear-watch">Just the view</button></div>
+    </dialog>
+  </dialog>
+  <dialog id="starling" aria-label="The Starling">
+    <div id="st-page">
+      <div id="st-bar">
+        <button id="st-exit" aria-label="Back to Listening Post" title="Back to Listening Post"><svg aria-hidden="true"><use href="#back"/></svg><span>Post</span></button>
+        <span id="st-office">Night Mail <i aria-hidden="true">✦</i> Air Service</span>
+        <button id="st-plan" aria-label="Flight plan"><svg aria-hidden="true"><use href="#book"/></svg><span>Flight plan</span></button>
+        <button id="st-motion" aria-pressed="false">Still turns</button>
+        <button id="st-help" aria-label="Flying lessons" title="Flying lessons"><svg aria-hidden="true"><use href="#info"/></svg></button>
+      </div>
+      <div id="st-theatre">
+        <div id="st-receiver" aria-hidden="true">
+          <p id="st-channel"></p>
+          <p id="st-reading"></p>
+        </div>
+        <div id="st-frame">
+          <canvas id="st-air" width="2" height="2" role="img" aria-label="The Starling above the town"></canvas>
+          <div id="st-title">
+            <p><span>Night Mail</span></p>
+            <h2>The Starling</h2>
+            <p>Four letters. One impossible address.</p>
+          </div>
+        </div>
+        <div id="st-bag" aria-hidden="true">
+          <i></i><i></i><i></i><i></i>
+        </div>
+      </div>
+      <div id="st-strip">
+        <div id="st-words" role="status" aria-atomic="true">
+          <p id="st-station"></p>
+          <p id="st-note"></p>
+        </div>
+        <div id="st-cover" class="st-panel">
+          <button id="st-begin" class="st-brass">Fly the mail</button>
+          <button id="st-ride"><svg aria-hidden="true"><use href="#play"/></svg>Ride with Fig</button>
+        </div>
+        <div id="st-crew" class="st-panel" hidden>
+          <button id="st-helm">Take the controls</button>
+          <button id="st-alone" class="st-free">Just the sky</button>
+        </div>
+        <div id="st-jib" class="st-panel" hidden>
+          <div id="st-levels" role="group" aria-label="Airship height">
+            <button id="st-h0"><b>High</b><span></span></button>
+            <button id="st-h1"><b>Middle</b><span></span></button>
+            <button id="st-h2"><b>Low</b><span></span></button>
+          </div>
+          <button id="st-line" title="Cycle the line between Auto, short and long">Line · Auto</button>
+        </div>
+        <div id="st-wind" class="st-panel" hidden>
+          <div role="group" aria-label="Left wind" class="st-wave">
+            <button id="st-left-up" aria-label="Raise left knot">↑</button><span>Left</span><button id="st-left-down" aria-label="Lower left knot">↓</button>
+          </div>
+          <div role="group" aria-label="Right wind" class="st-wave">
+            <button id="st-right-up" aria-label="Raise right knot">↑</button><span>Right</span><button id="st-right-down" aria-label="Lower right knot">↓</button>
+          </div>
+          <button id="st-guide">Ask Fig</button>
+          <button id="st-send" class="st-brass">Send</button>
+        </div>
+        <div id="st-finish" class="st-panel" hidden>
+          <button id="st-reply"><svg aria-hidden="true"><use href="#mail"/></svg>Open reply</button>
+          <button id="st-view">Just the sky</button>
+          <button id="st-next" class="st-brass">Next stop</button>
+        </div>
+      </div>
+      <button id="st-wake" aria-label="Show flight controls" hidden></button>
+    </div>
+    <dialog id="st-log" aria-labelledby="st-headline">
+      <div>
+        <div id="st-fold">
+          <h2 id="st-headline"></h2>
+          <button id="st-close" aria-label="Back to flight"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+        </div>
+        <div id="st-insert"></div>
+        <p id="st-message" role="status"></p>
+      </div>
     </dialog>
   </dialog>
   <script type="module" src="./open.js"></script>

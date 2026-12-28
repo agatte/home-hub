@@ -115,6 +115,7 @@ export function postOffice(index, panel, desk) {
     el('flip').onanimationend=()=>el('flip').classList.remove('turn')
     on('flip',flip)
     on('turn',flip)
+    on('fly-card',()=>{quiet();desk.fly([r])})
     on('watch-card',()=>{quiet();desk.watch([r])})
     on('sail-card',()=>desk.sail([r],()=>card(r,origin)))
     face()
@@ -249,13 +250,14 @@ export function postOffice(index, panel, desk) {
     const howMany=(n,unit)=>n+' '+unit+(n===1?'':'s')
     say('summary',states+' of 50 states'+(dc?' + DC':'')+'  ·  '+howMany(places,'town')+'  ·  '+howMany(count,'card'))
     on('load',()=>importBook(current))
-    for(const id of ['store','map-print','play-route','sail-route','watch-route'])control(id).disabled=!count
+    for(const id of ['store','map-print','play-route','sail-route','watch-route','fly-route'])control(id).disabled=!count
     el('book-tools').classList.toggle('empty',!count)
     on('open-shop',()=>printShop(index,panel,desk,()=>book(page),confirmCopy))
     if(!count)say('open-shop','Try a picture book')
     on('store',downloadBook)
     on('map-print',()=>saveImage(contactSheet(index,list),'Night Mail route'))
     on('play-route',()=>{hide(); desk.play(list,false)})
+    on('fly-route',()=>desk.fly(list))
     on('watch-route',()=>desk.watch(list))
     on('sail-route',()=>desk.sail(list,()=>book(page)))
     const wrap=el('sheets')

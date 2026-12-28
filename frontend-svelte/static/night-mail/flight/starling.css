@@ -1,0 +1,272 @@
+/* The flight is its own page inside a native dialog. Only the art canvas
+   changes size during play. All controls remain reachable outside the sky. */
+#starling {
+  inset:0; width:100%; height:100%; height:100dvh; max-height:none;
+  border:0; border-radius:0; color:var(--paper); margin:0;
+  background:#040d1b; overscroll-behavior:contain;
+}
+#starling::backdrop { background:#040d1b; backdrop-filter:none }
+#st-page {
+  --margin:clamp(14px,3.1vw,68px);
+  position:relative; display:flex; flex-direction:column;
+  min-height:100%; height:100%;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background:radial-gradient(ellipse at 50% 66%,#0f3145,#06152b 68%,#040d1b);
+}
+#starling button { font-size:.95rem; line-height:1.24; letter-spacing:.012em; min-height:44px; border-radius:10px }
+#starling button svg { color:var(--brass) }
+#starling button:disabled { opacity:.5 }
+#starling button[aria-disabled=true] { cursor:default }
+#starling button:focus-visible { outline-offset:2px }
+#starling button[aria-pressed=true] { border-color:var(--ice); background:#123b47; color:#befff7 }
+#starling .st-brass {
+  background:linear-gradient(#ffeab4,#ffce77); color:#25131b; border:1px solid #fff0bb;
+  font-weight:700; box-shadow:inset 0 -3px #b56631,0 3px 14px #020a1660; padding:11px 21px 13px;
+}
+#starling .st-brass svg { color:inherit }
+#st-bar,#st-strip {
+  display:flex; align-items:center; width:100%; max-width:2100px; margin:0 auto;
+  padding-left:var(--margin); padding-right:var(--margin); z-index:1;
+}
+#st-bar {
+  gap:10px; min-height:58px; padding-block:6px; border-bottom:1px solid #66b4c430;
+}
+#starling #st-bar button { padding:6px 9px; min-width:44px; border-color:transparent }
+#starling #st-bar #st-exit { margin-left:-9px }
+#st-bar #st-help { margin-right:-8px }
+#starling #st-bar #st-motion { border:1px solid var(--rim); padding-inline:14px; border-radius:24px }
+#starling #st-bar #st-motion[aria-pressed=true] { border-color:var(--ice) }
+#st-office {
+  margin-right:auto; margin-left:clamp(2px,1.2vw,16px);
+  font:italic 1.12rem/1.18 var(--book); letter-spacing:.04em; color:#edd7a9;
+}
+#st-office i { color:#d99757; font:normal 1rem/1 var(--book); padding-inline:6px }
+#st-theatre {
+  display:grid; position:relative; place-items:center; min-height:220px;
+  width:100%; flex:1 0 220px; overflow:hidden; contain:size;
+  background:radial-gradient(ellipse at 50% 60%,#21465c,#020d1e 77%);
+}
+#st-frame {
+  position:relative; width:100%; height:100%; overflow:hidden; container-type:size;
+  box-shadow:0 0 80px #031127a6;
+}
+#st-receiver,#st-bag { display:none; pointer-events:none }
+#st-theatre.st-tall #st-receiver,#st-theatre.st-tall #st-bag {
+  height:var(--space); position:absolute; left:0; right:0; z-index:1;
+  display:flex; justify-content:center; align-items:center;
+}
+#st-receiver { top:0; flex-direction:column; gap:3px; text-align:center }
+#st-receiver #st-channel {
+  display:flex; align-items:center; gap:.65em;
+  font:600 .72rem/1.35 var(--type); text-transform:uppercase; letter-spacing:.13em; color:var(--ice);
+}
+#st-channel svg { color:var(--brass); width:1.5em; height:1.5em }
+#st-reading { font:1.13rem/1.2 var(--book); font-variant-numeric:tabular-nums; color:#fff3cf }
+#st-bag { gap:22px; bottom:0 }
+#st-bag::before,#st-bag::after {
+  content:""; width:12%; height:1px; background:linear-gradient(90deg,transparent,#d8a357ae);
+}
+#st-bag::after { transform:rotate(180deg) }
+#st-bag i {
+  position:relative; width:34px; height:22px; border:1px solid #90a6b779; border-radius:3px;
+  background:#071a30; overflow:hidden;
+}
+#st-bag i::before {
+  content:""; position:absolute; width:30px; height:30px; top:-25px; left:1px;
+  transform:scaleY(.68) rotate(45deg); border:1px solid #90a6b779;
+}
+#st-bag i.st-gold,#st-bag i.st-blue {
+  background:linear-gradient(170deg,#fffce4,#ffcc80 90%); box-shadow:0 0 14px #e7894b5e;
+  border-color:#ffe4aa; transform:rotate(-6deg);
+}
+#st-bag i.st-blue { transform:rotate(6deg); background:linear-gradient(170deg,#dcffff,#7de1df) }
+#st-bag i.st-gold::before,#st-bag i.st-blue::before { background:#fff8ce; border-color:#973e1c }
+#st-bag i.st-gold::after,#st-bag i.st-blue::after {
+  content:""; position:absolute; top:8px; left:12px; width:8px; height:8px; border-radius:50%; background:#b62f20;
+}
+#st-bag i.st-blue::after { background:#077776 }
+#st-page.st-solo #st-theatre #st-bag,#st-page.st-solo #st-theatre #st-receiver { display:none }
+#st-air { position:absolute; inset:0; width:100%; height:100%; display:block; user-select:none }
+#st-air.st-pull { touch-action:none; cursor:grab }
+#st-air.st-pull:active { cursor:grabbing }
+#st-air.st-aim { cursor:pointer; touch-action:manipulation }
+#st-title {
+  position:absolute; inset:0 auto 0 0; width:65%; pointer-events:none;
+  background:linear-gradient(100deg,#030d22d9 0%,#021a329c 19%,transparent 72%);
+  padding:0 0 0 5.1cqw; padding-top:11cqh; color:var(--paper);
+  text-shadow:0 2px 15px #020b22,0 2px 2px #071a2f;
+}
+#st-title h2 {
+  margin:.13em 0; line-height:1; font-size:6.05cqw;
+  font-family:var(--book); font-style:italic; font-weight:normal;
+  letter-spacing:-.048em; color:#fff3cd;
+}
+#st-title h2::first-letter { font-size:1.16em }
+#st-title p:first-child {
+  overflow:hidden; letter-spacing:.3em; font:700 clamp(11px,1.08cqw,22px)/1.4 var(--type);
+  text-transform:uppercase; color:#ffda8c; display:flex; align-items:center; gap:1.02em;
+}
+#st-title p:first-child::before,#st-title p:first-child::after { content:""; flex:none; background:currentColor }
+#st-title p:first-child::before { width:.56em; height:.56em; transform:rotate(45deg); margin-left:.26em }
+#st-title p:first-child::after { width:6.1em; height:1px; opacity:.84 }
+#st-title p:last-child { font:normal clamp(14px,1.47cqw,32px)/1.4 var(--book); color:#fff6d5 }
+#st-strip {
+  min-height:119px; gap:clamp(10px,2.7vw,52px); justify-content:space-between; padding-block:16px;
+  border-top:1px solid #9db7c12e;
+}
+#st-words { min-width:0; overflow-wrap:anywhere; text-wrap:pretty }
+#st-station { font:600 .79rem/1.3 var(--type); color:var(--brass); letter-spacing:.12em; text-transform:uppercase }
+#st-note { margin-top:.25em; font:normal clamp(1.08rem,1.45vw,1.5rem)/1.2 var(--book) }
+.st-panel,#st-levels,.st-wave { display:flex; align-items:center; gap:10px }
+.st-panel { flex:none }
+#starling .st-panel button { min-height:48px; white-space:nowrap; padding-left:16px; padding-right:16px }
+#starling #st-cover button { font-size:1.06rem; min-height:54px; padding-inline:23px }
+#starling #st-levels button {
+  display:flex; flex-direction:column; min-width:105px; gap:1px; padding:10px 8px;
+  font-size:1rem; background:#061a2d; color:#b2cbd5;
+}
+#st-levels span { font-size:.81rem; min-height:1.26em }
+#starling #st-levels .st-lit {
+  background:linear-gradient(146deg,#234357,#122b3b); border-color:#c6995e; color:var(--paper)
+}
+#starling #st-levels .st-lit span { color:#ffd785 }
+#starling #st-levels .st-lit[aria-pressed=true] { box-shadow:0 0 0 2px var(--ice); background:#17555f }
+#starling #st-jib #st-line { width:121px; min-height:62px; font-size:.9rem }
+#starling #st-jib #st-line,#starling #st-wind #st-guide { color:var(--ice) }
+.st-wave { gap:1px; background:#081e30; border:1px solid var(--rim); border-radius:12px }
+.st-wave.st-current { border-color:#bd955d }
+#starling .st-wave button { font-size:1.38rem; border:none; padding:5px 12px; min-width:42px }
+.st-wave span { font-size:.8rem; color:var(--mist) }
+#st-page.st-solo #st-strip,#st-page.st-solo #st-bar { display:none }
+#starling #st-wake {
+  position:absolute; inset:0; width:100%; height:100%; display:block; z-index:2;
+  background:none; border:0; outline-offset:-4px; padding:0;
+}
+#st-log { width:min(590px,calc(100% - 20px)); color:var(--paper) }
+#st-log>div { padding:clamp(18px,4vw,36px) }
+#st-fold {
+  display:flex; justify-content:space-between; align-items:center; gap:15px;
+  border-bottom:1px solid var(--rim); padding-bottom:12px; margin-bottom:18px;
+}
+#st-log canvas { width:100%; height:auto; display:block; border-radius:10px }
+#st-insert > button + canvas { margin-top:16px }
+#st-log h2 { color:var(--brass); font:italic normal 2rem/1.1 var(--book) }
+#st-log h3 { color:var(--ice); font:bold 1rem/1.32 var(--type); margin:18px 0 7px }
+#st-log p { margin:8px 0 }
+#st-log .st-small { color:var(--mist); font-size:.92rem }
+#st-message { color:var(--brass) }
+#st-message:empty { display:none }
+.st-letters details { padding:8px 0; border-top:1px solid var(--rim) }
+.st-letters summary { cursor:pointer; font-size:.93rem; color:var(--brass); padding-block:7px }
+.st-letters p { font:1.2rem/1.4 var(--book) }
+#st-log .st-panel { margin-top:18px; flex-wrap:wrap }
+#st-log blockquote { margin:1em 0 .5em; font:normal 1.39rem/1.36 var(--book) }
+.st-sender { color:var(--brass); font:italic 1.2rem var(--book) }
+#st-stops {
+  display:grid; gap:4px; position:relative; padding:6px 5px; margin:0 -4px;
+  max-height:36svh; overflow:auto;
+}
+#starling #st-stops button { text-align:left; justify-content:flex-start; overflow-wrap:anywhere; padding-inline:10px }
+#starling #st-stops span { margin-left:auto; text-align:right; font-size:.85rem; color:var(--mist) }
+#st-stops [aria-current] { border-color:var(--ice); background:#194051 }
+
+@media (hover:hover) {
+  #starling .st-brass:enabled:hover { background:#fff0b9; color:#091b30 }
+  #starling #st-page .st-panel button:not(.st-brass):enabled:hover { border-color:var(--ice) }
+}
+@container (aspect-ratio < 1.42) {
+  #st-title { padding:5cqh 0 0; width:100%; text-align:center; background:linear-gradient(#020e24bd,transparent 40%) }
+  #st-title p:first-child { justify-content:center }
+  #st-title p:first-child::after { display:none }
+  #st-title h2 { font-size:8.35cqw; margin:.04em auto }
+  #st-title p:last-child { display:none }
+}
+@media (max-height:710px) {
+  #st-bar { min-height:50px; padding-block:2px }
+  #st-strip { min-height:90px; padding-block:10px }
+}
+@media (max-width:930px) {
+  #st-office { font-size:1rem }
+  #st-bar { gap:4px }
+  #st-strip { flex-direction:column; text-align:center; justify-content:center; padding-block:13px; min-height:154px; gap:13px }
+  #st-note { font-size:1.19rem }
+}
+@media (max-width:680px) {
+  #st-page { --margin:12px }
+  #st-bar #st-exit span,#st-bar #st-plan span { display:none }
+  #st-office { font-size:0 }
+  #st-office::before { content:"The Starling"; font:italic 1.04rem var(--book); letter-spacing:normal }
+  #st-office i { display:none }
+  #starling #st-bar button { padding:4px; min-width:40px }
+  #starling #st-bar #st-motion { font-size:.85rem; padding-inline:10px; min-height:40px }
+  #starling #st-cover button { padding-inline:13px; font-size:.95rem }
+  #st-strip { min-height:210px; gap:12px; padding-block:11px }
+  #st-strip #st-wind { display:grid; grid-template-columns:repeat(2,1fr); justify-items:stretch }
+  #st-wind .st-wave { justify-content:space-between; gap:2px }
+  #starling #st-wind .st-wave button { min-width:44px; min-height:46px; font-size:1.25rem }
+  #starling #st-finish button { min-height:46px; padding-inline:10px; font-size:.86rem }
+  #starling #st-finish button svg { display:none }
+  #st-wind .st-wave span { font-size:.76rem; padding-inline:5px }
+  #st-words { display:grid; align-content:center; min-height:62px }
+  #st-jib,#st-finish,#st-cover,#st-crew { min-height:110px; align-content:center }
+  #st-jib,#st-wind,#st-finish { flex-wrap:wrap; justify-content:center }
+  #starling #st-levels button { min-width:0; width:clamp(88px,26.5vw,114px) }
+  #starling #st-jib #st-line { min-height:40px }
+  #starling .st-wave button { padding-inline:7px; width:38px }
+  #st-words { text-align:center }
+  #st-station { letter-spacing:.08em; font-size:.73rem }
+  #st-note { font-size:1.09rem }
+  .st-panel { gap:7px; max-width:100%; justify-content:center; flex-wrap:wrap }
+  #st-levels { width:100%; justify-content:center; gap:5px }
+}
+/* Use the phone as a viewfinder, with the controls to one side. Keep
+   the canvas size fixed even when the wind report gains a second line. */
+@media (orientation:landscape) and (max-height:510px) and (min-width:515px) {
+  #st-page:not(.st-solo) {
+    --margin:8px; display:grid;
+    grid-template:"sky bar" 48px "sky strip" minmax(0,1fr) / minmax(0,1fr) clamp(233px,32vw,296px);
+  }
+  #st-theatre { grid-area:sky; min-width:0; min-height:0 }
+  #st-office,#st-bar #st-exit span,#st-bar #st-plan span { display:none }
+  #st-bar { grid-area:bar; justify-content:space-evenly; min-height:44px; gap:1px; padding:1px 5px }
+  #starling #st-bar button { min-width:40px; padding:5px }
+  #starling #st-bar #st-exit,#st-bar #st-help { margin:0 }
+  #starling #st-bar #st-motion { padding-inline:7px; font-size:.8rem; min-height:40px }
+  #st-strip {
+    grid-area:strip; overflow-y:auto; flex-direction:column; padding-block:7px; min-height:0; text-align:center;
+    justify-content:safe center; gap:13px; border-left:1px solid var(--rim); border-top:0; align-self:stretch;
+  }
+  #st-words { flex:none; text-align:center; min-height:0 }
+  #st-station { font-size:.66rem; letter-spacing:.07em }
+  #st-note { font-size:1rem; line-height:1.15 }
+  #starling .st-panel button { min-height:44px; font-size:.86rem; padding:8px 10px }
+  #starling #st-levels button { min-width:0; width:calc((100% - 8px) / 3); padding:5px 0; font-size:.89rem }
+  #st-levels span { font-size:.7rem }
+  #st-levels { width:100%; gap:4px }
+  #starling #st-jib #st-line { width:116px; min-height:44px; font-size:.86rem }
+  #starling #st-cover button { min-height:46px; font-size:.95rem; padding-inline:15px }
+  #starling #st-finish button { min-height:43px; font-size:.8rem; padding-inline:5px }
+  #starling #st-finish button svg { display:none }
+  .st-panel { width:100%; max-width:100%; flex-wrap:wrap; justify-content:center; gap:7px }
+  #st-jib,#st-crew,#st-cover,#st-finish { min-height:0 }
+  #st-crew,#st-cover { flex-direction:column }
+  #st-strip #st-wind { display:grid; grid-template-columns:repeat(2,1fr); gap:6px }
+  #st-wind .st-wave { display:grid; grid-template-columns:1fr 1fr; gap:0; align-items:center; text-align:center }
+  #st-wind .st-wave span { grid-row:1; grid-column:1/-1; padding:2px 0 0 }
+  #starling #st-wind .st-wave button { width:100%; padding:1px; min-width:38px; min-height:41px; font-size:1.18rem }
+  #st-log>div { padding:16px }
+  #st-log #st-fold { margin-bottom:9px; padding-bottom:8px }
+  #st-log #st-fold h2 { font-size:1.48rem }
+}
+@media (max-width:365px) {
+  #st-office { margin:0 }
+  #st-office::before { font-size:.92rem }
+  #starling #st-cover button { padding-inline:10px; font-size:.9rem }
+  #st-fold { gap:8px }
+  #st-log blockquote { font-size:1.16rem }
+  #st-log .st-small { font-size:.82rem }
+  #st-fold h2 { font-size:1.68rem }
+}
+@media (prefers-reduced-motion:reduce) {
+  #starling button { transition:none }
+}

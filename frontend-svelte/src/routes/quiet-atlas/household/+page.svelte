@@ -77,6 +77,12 @@
         </svg>
         Midnight Local
       </a>
+      <a class="air-service" href="/night-mail/post/index.html#starling" data-sveltekit-reload>
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <path d="M4 10C7 1 22 4 22 10s-15 9-18 0ZM4 10 2 6h5M4 10l-2 4h5m1 0 1 5h6l2-5M5 10h17"/>
+        </svg>
+        The Starling
+      </a>
     </nav>
   </header>
   <nav class="jump" aria-label="Household sections">
@@ -165,13 +171,13 @@
   .welcome {display:flex;flex-wrap:wrap;align-items:center;gap:16px 24px;min-width:0;}
   .heading {flex:1 1 286px;min-width:0;}
   .mail {
-    flex:1.2 1 418px;min-width:0;max-width:680px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+    flex:1.2 1 418px;min-width:0;max-width:680px;display:flex;flex-wrap:wrap;
     border-radius:var(--hh-radius-panel);overflow:hidden;border:1px solid #495361;
     color:#fff0d3;background:#101e36;container-type:inline-size;
   }
   .mail a {display:flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;color:inherit;min-height:44px;}
   .mail a:first-child {
-    position:relative;isolation:isolate;grid-column:1/-1;justify-content:flex-start;
+    position:relative;isolation:isolate;flex:0 0 100%;justify-content:flex-start;
     min-height:108px;background:#0d1a34;
   }
   .mail a:first-child::after {
@@ -189,7 +195,7 @@
     border-color:#fff0c9;background:linear-gradient(33deg,transparent 46%,#844635 48% 52%,transparent 54%) left / 50% 100% no-repeat,
     linear-gradient(-33deg,transparent 46%,#844635 48% 52%,transparent 54%) right / 50% 100% no-repeat,#ffcf89;
   }
-  .mail a + a {padding:6px;font-size:13px;font-weight:600;line-height:1.25;border-top:1px solid #454960;text-align:center;}
+  .mail a + a {flex:1 0 20%;box-sizing:border-box;min-width:0;padding:6px;font-size:13px;font-weight:600;line-height:1.25;border-top:1px solid #454960;text-align:center;}
   .mail a + a + a {border-left:1px solid #454960;}
   .mail a + a svg {flex:none;width:18px;height:18px;fill:none;stroke:#ffc474;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round;}
   .mail a + a:is(:hover,:focus-visible) {background:#233354;}
@@ -199,12 +205,13 @@
   .mail a:last-child:focus-visible {border-radius:0 0 var(--hh-radius-panel) 0;}
   .mail a:first-child:is(:hover,:focus-visible) strong {text-decoration:underline;text-underline-offset:.12em;text-decoration-thickness:1px;}
   .sr-only {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0;}
-  @container (max-width:550px) {
+  @container (max-width:650px) {
     .mail a + a {flex-direction:column;gap:4px;padding:8px 3px;font-size:12px;text-wrap:balance;overflow-wrap:anywhere;}
   }
-  @container (max-width:335px) {
-    .mail a + a {grid-column:span 2;flex-direction:row;}
-    .mail a:nth-child(4) {border-left:none;}
+  @container (max-width:420px) {
+    .mail a + a {flex-basis:33%;}
+    .mail a:nth-child(5) {border-left:none;}
+    .mail a:nth-child(5),.mail a:nth-child(6) {flex-basis:50%;flex-direction:row;min-height:48px;}
     .invitation {font-size:12px;}
   }
   @container (max-width:275px) {
