@@ -45,7 +45,8 @@ export function buildIndex() {
   moon.id='wh-to-sky'
   moon.title='Same Sky'
   moon.setAttribute('aria-label','Same Sky')
-  sites.append(moon)
+  // Where the sun sets behind the railway, the carriage is in front.
+  sites.prepend(moon)
 }
 
 export function fillSlip(index,load,record,sent,available) {

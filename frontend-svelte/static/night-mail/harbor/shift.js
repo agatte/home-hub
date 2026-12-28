@@ -1,6 +1,6 @@
 import { encode } from '../post/code.js'
 import { cardPattern } from '../ferry/passages.js'
-import { byJourney } from '../post/directory.js'
+import { byJourney, lostCards } from '../post/directory.js'
 import { manifest, move, stops, weigh } from './shipment.js'
 
 // The quay keeps a tiny tally in the page. It deliberately doesn't own a
@@ -65,8 +65,7 @@ export function choose(shift,cards,own) {
 // puzzles, but never exhibit a removed state on an old launch or print.
 export function refile(shift,index,samples,oldCards,nextCards) {
   if(!oldCards.length || (!shift.carry && !shift.seals.length))return
-  const ids=new Set(nextCards.map(encode))
-  if(oldCards.some(r=>!ids.has(encode(r)))) {
+  if(lostCards(oldCards,nextCards)) {
     shift.carry=false
     shift.offset=0
     shift.seals.forEach((s,i)=>{s.ab=index.get(samples[i].site).state.ab})

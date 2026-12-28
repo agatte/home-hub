@@ -102,6 +102,9 @@ export function mount({active,signal,listen,fail,choose,advance,state:s}) {
     sync()
   }
   function play() {
+    // A key or second finger can commit while the first is still held.
+    release()
+    s.over=-1
     elapsed=s.paused?Infinity:0
     paint()
   }

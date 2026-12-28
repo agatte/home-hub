@@ -46,7 +46,11 @@ export function tailor({index,state,cards,present,press,listen,begin,samples}) {
   }
   function results() {
     const q=query.value.trim()
-    const all=index.search(q)
+    let all=index.search(q)
+    const state=all[0]?.region?all[0].state:null
+    if(state && q && [state.name,state.ab].some(name=>name.toLowerCase()===q.toLowerCase())) {
+      all=index.search('',state.ab)
+    }
     const matches=book?new Set(cardTowns(index,cards()).map(p=>p.site)):null
     const from=book&&!q?Array.from(matches??[]).map(site=>index.get(site)):all
     const rows=new Map()

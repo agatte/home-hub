@@ -7,7 +7,7 @@ import { keepWatch } from '../watch/keeper.js'
 import { openCrossing } from '../ferry/knocks.js'
 import { chart } from './atlas.js'
 import { illustration } from './illuminations.js'
-import { byJourney, calendar, channels, details, saveBook, totals } from './directory.js'
+import { byJourney, calendar, channels, details, lostCards, saveBook, totals } from './directory.js'
 import { el, button, control, drawing, isOpen, node, on, say, panels, symbol } from './controls.js'
 import { logbook } from './library.js'
 import { postOffice } from './postoffice.js'
@@ -58,7 +58,7 @@ function start(index, skyReader, edition){
   }
 
   function change(next,focus,saved=false){
-    if(cloth.last?.book)cloth.last=null
+    if(cloth.last?.book && lostCards(cards,next))cloth.last=null
     refile(quay.shift,index,records,cards,next)
     cards=next
     port?.update()

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import page from '../../static/night-mail/post/index.html?raw'
 import * as download from '../../static/night-mail/album/drawer.js'
+import { buildIndex } from '../../static/night-mail/harbor/deck.js'
+import { lostCards } from '../../static/night-mail/post/directory.js'
 import { solarHeight } from '../../static/night-mail/post/almanac.js'
 import { control, el } from '../../static/night-mail/post/controls.js'
 import { bearing, hourglass, instant, light, sample, skies, stamp } from '../../static/night-mail/same-sky/clock.js'
@@ -24,7 +26,13 @@ const towns=[
   {site:7,lat:39.784,lon:-86.11,label:'Near city, IN'}
 ]
 const directory=[...towns,{site:8,region:true,state:{capital:6}}]
-const index={get:i=>directory.find(p=>p.site===i),search:q=>towns.filter(p=>p.label.includes(q))}
+const index={
+  get:i=>directory.find(p=>p.site===i),
+  search(q,ab='') {
+    if(['WA','Washington'].includes(q))return [{region:true,state:{ab:'WA',name:'Washington',capital:9}}]
+    return towns.filter(p=>p.label.includes(q)&&p.label.endsWith(ab))
+  }
+}
 const book=Object.freeze([
   Object.freeze({site:4,date:'2026-11-10'}),Object.freeze({site:8,date:'2026-11-09'})
 ])
@@ -185,7 +193,7 @@ describe('The sewing table',()=>{
 
   it('maps region cards to named capitals without changing the original journey or appending cards',()=>{
     expect(cardTowns(index,book)).toEqual([towns[5],towns[3]])
-    const {session}=play(book)
+    const {session}=play([...book])
     tap('pair')
     tap('book')
     expect(el('ss-left').textContent).toContain('Indianapolis')
@@ -195,6 +203,36 @@ describe('The sewing table',()=>{
     expect(session.last).toMatchObject({book:true})
     expect(el('same-sky').textContent).not.toContain('Adak')
     expect(book.map(p=>p.site)).toEqual([4,8])
+  })
+
+  it('keeps the train target in front of the overlapping edge of the sun',()=>{
+    play()
+    buildIndex()
+    const order=[...el('wh-sites').children].map(b=>b.id)
+    expect(order).toContain('wh-to-sky')
+    expect(order.indexOf('wh-to-sky')).toBeLessThan(order.indexOf('wh-to-rail'))
+  })
+
+  it('keeps book progress on an insert or reorder and detects removal and replacement',()=>{
+    const cards=book.map(p=>({...p,kind:'rail',beats:'--.-',tapped:false}))
+    const more={...cards[0],site:5}
+    expect(lostCards(cards,[more,{...cards[1]},cards[0]])).toBe(false)
+    expect(lostCards(cards,[cards[1]])).toBe(true)
+    expect(lostCards(cards,[cards[0],more])).toBe(true)
+    expect(lostCards(cards,[cards[0],{...cards[1],beats:'...',tapped:true}])).toBe(true)
+  })
+
+  it('lets My book filter by a state even when its capital is not in the book',()=>{
+    play(samples)
+    tap('pair')
+    tap('left')
+    tap('cards')
+    for(const q of ['Washington','WA']) {
+      const input=el('ss-query',HTMLInputElement)
+      input.value=q
+      input.dispatchEvent(new Event('input'))
+      expect(el('ss-results').textContent).toBe('Seattle, WA')
+    }
   })
 
   it('keeps a cancelled pair out of the result and rejects two copies of one town',()=>{

@@ -204,6 +204,13 @@ export function byJourney(records) {
   return records.slice().sort((a,b) => (a.date || 'z').localeCompare(b.date || 'z','en'))
 }
 
+// A journey can be re-sorted and re-read from a different copy. Only
+// removal or replacement invalidates keepsakes made from the old book.
+export function lostCards(previous, next) {
+  const ids = new Set(next.map(encode))
+  return previous.some(r => !ids.has(encode(r)))
+}
+
 export function addRecords(records, incoming) {
   const marks = new Map(records.map(r => [encode(r),r]))
   for (const r of incoming) marks.set(encode(r),r)
