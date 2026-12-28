@@ -2,7 +2,7 @@ import { amber, halo, line, oval, path, random, rect, star, wash } from '../ink.
 
 // A pair of short clerestory cars, a coal tender and a ten-wheeler.
 // The rail is at 279. Stack lip (1900,10), headlamp (1992,92).
-export function express(c) {
+export function express(c, layer = 'poster') {
   c.save()
   c.lineJoin = c.lineCap = 'round'
   const k = '#080e1f', iron = '#29354a', rim = '#a5c3cf', rust = '#803131'
@@ -48,6 +48,13 @@ export function express(c) {
       dot(0,0,60,k)
       dot(0,0,57,tint(-58,58,rim,iron,'#68869a',ivory))
       dot(0,0,52,brass)
+      // Let the rotating spokes show through. The rim keeps its fixed reflections.
+      if(layer==='body') {
+        c.translate(-60,-60)
+        c.globalCompositeOperation='destination-out'
+        dot(60,60,49,k)
+        return
+      }
       dot(0,0,49,k)
       for(let j=0;j<16;j++){
         c.rotate(Math.PI/8)
@@ -62,10 +69,16 @@ export function express(c) {
       dot(0,0,6,ivory)
     })
   }
+  if(layer==='wheel') {
+    c.translate(0,-159)
+    wheel(60,60)
+    c.restore()
+    return
+  }
   function truck(x,span=64) {
     box(x-24,206,span+48,27,k)
     for(const a of [x,x+span]) wheel(a,span/2-3)
-    const y=278-span/2
+    const y=(layer==='body' ? 282 : 278)-span/2
     for(let j=0;j<4;j++)box(x+20,y-21+j*3,span-40,1.6,brass)
     pen(k,5,x,y,x+14,y-19,x+span-14,y-19,x+span,y)
     box(x-9,y-10,span+18,18,iron)
@@ -311,15 +324,17 @@ export function express(c) {
   box(1871,191,4,47,brass)
   for(const x of [1819,1884])box(x,192,7,48,gilt(192,48))
   // Main rod, coupling rod and brass crank pins.
-  pen(k,17,1491,239,1755,239)
-  pen(rim,9,1491,239,1755,239)
-  pen(k,15,1623,239,1806,217,1849,217)
-  pen('#c69268',9,1623,239,1806,217,1849,217)
-  pen(ivory,2,1623,235,1806,213,1849,213)
-  for(const x of [1491,1623,1755]){
-    dot(x,239,12,k)
-    dot(x,239,8,gold)
-    dot(x,239,4,iron)
+  if(layer!=='body') {
+    pen(k,17,1491,239,1755,239)
+    pen(rim,9,1491,239,1755,239)
+    pen(k,15,1623,239,1806,217,1849,217)
+    pen('#c69268',9,1623,239,1806,217,1849,217)
+    pen(ivory,2,1623,235,1806,213,1849,213)
+    for(const x of [1491,1623,1755]){
+      dot(x,239,12,k)
+      dot(x,239,8,gold)
+      dot(x,239,4,iron)
+    }
   }
   pen(k,6,1569,180,1587,209,1799,209,1816,196)
   pen(gold,2,1569,179,1587,208,1799,208,1816,195)

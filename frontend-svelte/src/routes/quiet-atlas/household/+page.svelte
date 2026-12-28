@@ -70,6 +70,13 @@
         </svg>
         Night Watch
       </a>
+      <a href="/night-mail/post/index.html#midnight-local" data-sveltekit-reload>
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <path d="M4 4h8v10H5V4m9 10V9h6v5M16 9V5h4v4M2 14h20m-2 0 2 5h-3M2 21h20M8 7v3"/>
+          <circle cx="8" cy="17" r="3"/><circle cx="15" cy="17" r="2"/>
+        </svg>
+        Midnight Local
+      </a>
     </nav>
   </header>
   <nav class="jump" aria-label="Household sections">
@@ -158,7 +165,7 @@
   .welcome {display:flex;flex-wrap:wrap;align-items:center;gap:16px 24px;min-width:0;}
   .heading {flex:1 1 286px;min-width:0;}
   .mail {
-    flex:1.2 1 418px;min-width:0;max-width:680px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
+    flex:1.2 1 418px;min-width:0;max-width:680px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
     border-radius:var(--hh-radius-panel);overflow:hidden;border:1px solid #495361;
     color:#fff0d3;background:#101e36;container-type:inline-size;
   }
@@ -192,10 +199,12 @@
   .mail a:last-child:focus-visible {border-radius:0 0 var(--hh-radius-panel) 0;}
   .mail a:first-child:is(:hover,:focus-visible) strong {text-decoration:underline;text-underline-offset:.12em;text-decoration-thickness:1px;}
   .sr-only {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0;}
-  @container (max-width:419px) {
+  @container (max-width:550px) {
     .mail a + a {flex-direction:column;gap:4px;padding:8px 3px;font-size:12px;text-wrap:balance;overflow-wrap:anywhere;}
   }
   @container (max-width:335px) {
+    .mail a + a {grid-column:span 2;flex-direction:row;}
+    .mail a:nth-child(4) {border-left:none;}
     .invitation {font-size:12px;}
   }
   @container (max-width:275px) {

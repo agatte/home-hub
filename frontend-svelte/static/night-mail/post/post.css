@@ -264,7 +264,7 @@ summary { margin-top:19px; color:var(--brass); cursor:pointer; padding:7px 0 }
 #stamp-trip { font-size:.84rem; color:#703715; padding-bottom:4px; margin-bottom:1px; border-bottom:1px dashed #7e582567 }
 #stamp-detail { font-size:.88rem; white-space:pre-line }
 #ink-warning { margin:14px 0 10px; line-height:1.4 }
-#sail-window, #collect-print, #to-book { width:100% }
+#collect-print, #to-book { width:100% }
 #to-book { margin-top:6px }
 @media (max-width:680px) {
   .print-room { grid-template-columns:1fr }
@@ -402,4 +402,97 @@ summary { margin-top:19px; color:var(--brass); cursor:pointer; padding:7px 0 }
 @media (prefers-reduced-motion:reduce) {
   *,*::before,*::after { animation:none !important; transition:none !important }
   #display.reading:before { display:none }
+}
+
+/* The Midnight Local */
+#try-window .departures { display:flex; flex-wrap:wrap; gap:7px }
+#try-window .departures button { flex:1 0 auto }
+#ride-window { color:var(--brass); border-color:#eabe7491 }
+#city .take-train { width:95%; top:70%; left:2.5%; height:20% }
+dialog:has(#on-the-line) {
+  width:min(974px,calc(100% - 18px),max(650px,137svh)); max-height:96svh;
+  border:1px solid #d8a46a9c; background:linear-gradient(169deg,#153348,#081829 64%,#102838);
+}
+dialog:has(#on-the-line) .sheet { padding:10px 14px 15px }
+dialog:has(#on-the-line) .pane-title { padding:0; border:0; margin:0 0 5px 4px; gap:6px }
+dialog:has(#on-the-line) #heading { color:var(--brass); font:italic bold 1.62rem/1.16 var(--book) }
+dialog:has(#on-the-line) #close { width:36px; height:36px; min-height:36px }
+#service-strip,#signal-line,#rail-tools { display:flex; align-items:center; flex-wrap:wrap; gap:7px }
+#service-strip { padding:0 0 9px 3px }
+#service-strip button { padding:7px 11px; min-height:37px; font-size:.89rem }
+#take-seat { color:var(--ice); background:#0422388c }
+#destination { flex:1 1 175px; display:flex; flex-wrap:wrap; align-items:baseline; column-gap:15px; min-width:0 }
+#next-town { font:normal 1.28rem/1.25 var(--book); overflow-wrap:anywhere }
+#station-date { color:var(--mist); font-size:.88rem }
+#panorama {
+  width:100%; height:auto; display:block; object-fit:cover; object-position:50% 54%;
+  aspect-ratio:3.7; background:#061322; border-radius:6px;
+  box-shadow:0 0 0 1px #ce9759,0 4px 14px #040e22b0;
+}
+#on-the-line.riding #panorama { aspect-ratio:2 }
+#signal-line { justify-content:space-between; flex-wrap:nowrap; padding:8px 3px; font-size:.974rem; line-height:1.23 }
+#route-advice { color:var(--paper) }
+#right-count { color:var(--ice); white-space:nowrap }
+#board {
+  position:relative; height:clamp(180px,26svh,234px); border-radius:6px;
+  box-shadow:0 0 0 1px #976c49,0 6px 16px #041321b0;
+}
+#wires { width:100%; height:100%; display:block; border-radius:6px }
+#levers button { position:absolute; margin:0; padding:0; min-height:1px; background:transparent; border:0 }
+#levers .lever { top:0; height:100% }
+#levers .lever:focus-visible { outline-offset:-1px }
+#levers button:enabled:hover { background-color:#aef9fd0c }
+#rail-tools { padding-top:10px }
+#rail-tools .link { margin-right:auto }
+#rail-tools .main-btn { min-width:145px; font-weight:bold }
+#on-the-line .spoken { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden; white-space:nowrap }
+#stub {
+  display:grid; grid-template-columns:1fr 1fr; gap:18px; align-items:center;
+  margin:12px 0 0; padding:10px 20px; background:#f9dfb2; color:#172c3c;
+  border-radius:4px; border-inline:4px double #9e6941;
+}
+#stub > div { overflow-wrap:anywhere; line-height:1.26 }
+#line-stamp { font-size:.95rem }
+#line-reading { display:block; font-size:.88rem; margin-top:3px }
+#from-fig { font:italic 1.09rem/1.28 var(--book); padding-left:19px; border-left:1px dashed #9b714d }
+@media (max-height:780px) and (min-width:681px) {
+  dialog:has(#on-the-line.riding) { width:min(104svh,100% - 18px) }
+}
+@media (max-width:680px) {
+  #panorama { aspect-ratio:2.7 }
+  #service-strip { gap:5px; flex-wrap:nowrap }
+  #destination { display:block; flex:1 1 auto }
+  #next-town { display:block }
+  #station-date { font-size:.76rem }
+  #service-strip button { flex:none; padding:7px; font-size:.84rem }
+  #stub { display:block; padding:10px 11px }
+  #from-fig { margin-top:8px; padding:7px 0 0; border-left:none; border-top:1px dashed #9b714d; font-size:1rem }
+  #rail-tools .main-btn { min-width:0 }
+}
+@media (max-width:470px) {
+  dialog:has(#on-the-line) .sheet { padding:8px 8px 15px }
+  dialog:has(#on-the-line) #heading { font-size:1.36rem }
+  #service-strip { flex-wrap:nowrap; padding:0 0 7px }
+  #service-strip button { padding:7px 6px; min-height:37px }
+  #destination { flex:1 1 auto; line-height:1.1 }
+  #next-town { font-size:1.05rem; padding-bottom:3px }
+  #signal-line { font-size:.9rem; line-height:1.3; gap:8px }
+  #panorama { aspect-ratio:2.1 }
+  #board { height:clamp(198px,30svh,280px) }
+  #rail-tools { gap:4px }
+  #rail-tools button { font-size:.87rem; padding:8px }
+  #rail-tools .link { padding-inline:2px }
+}
+@media (max-width:370px) and (max-height:625px) {
+  dialog:has(#on-the-line) .sheet { padding:5px 6px 9px }
+  #on-the-line:not(.riding) #panorama { aspect-ratio:2.63 }
+  #service-strip { gap:4px; padding-bottom:5px }
+  #destination { line-height:1.02 }
+  #next-town { font-size:1rem }
+  #station-date { font-size:.73rem }
+  #service-strip button { font-size:.81rem; padding-inline:5px }
+  #rail-tools { padding-top:7px }
+  #rail-tools button { padding:7px 6px; font-size:.83rem; min-height:38px }
+  #board { height:185px }
+  #signal-line { padding-block:5px; font-size:.87rem }
 }
