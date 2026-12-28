@@ -1,0 +1,267 @@
+import { addRecords, byJourney, calendar, channels, details, openBook, saveBook, totals } from './directory.js'
+import { encode, readWindows } from './code.js'
+import { receive36 } from './radio.js'
+import { contactSheet, impression, send } from './press.js'
+import { illustration } from './illuminations.js'
+import { reverse } from './overleaf.js'
+import { button, chooseFile, control, drawing, el, isOpen, node, on, save, saveImage, say, tones } from './controls.js'
+
+export function postOffice(index, panel, desk) {
+  const { open, hide, dispose }=panel
+  const player=tones()
+  const notice=text=>say('notice',text)
+  const pageSize=6
+  let lastPage=0
+
+  function pageOf(code) {
+    const i=byJourney(desk.cards).findIndex(item=>encode(item)===code)
+    return Math.max(0,Math.floor(i/pageSize))
+  }
+
+  function downloadBook() {
+    const raw=saveBook(desk.cards)
+    save(new Blob([raw],{type:'application/json'}),'Night Mail - Travel book.json')
+    // A click cannot tell us whether the browser wrote the file.
+    const area=isOpen()?'notice':'status'
+    const confirm=button('I have my copy',()=>{
+      if(raw!==saveBook(desk.cards))return
+      desk.downloaded(raw)
+      say(area,'This copy is up to date.')
+    },'link')
+    el(area).replaceChildren('Check Downloads for your travel book before closing. ',confirm)
+  }
+
+  function showPicture(pixels, r, auto, origin) {
+    const active=open('In the receiver','saving')
+    const display=el('display')
+    drawing('received').putImageData(new ImageData(pixels,320,240),0,0)
+    el('received').setAttribute('aria-label',r?'Radio picture of a Night Mail postmark':'Decoded Robot36 picture from an unverified source')
+    let timer
+    const next=()=>{
+      if(!active())return
+      display.classList.remove('reading')
+      say('progress-label', r ? 'Postmark recovered · '+index.get(r.site).label : 'Robot36 picture · source unverified')
+      say('radio-note',r ? 'The lit windows carry the place, optional date and reading.' : 'This picture has no readable Night Mail postmark.')
+      if(!r) {
+        say('reveal','Save picture')
+        on('reveal',()=>saveImage(el('received'),'Received picture'))
+      }else{
+        say('reveal','Open postcard')
+        on('reveal',()=>card(r,origin))
+        if(auto)timer=setTimeout(()=>{if(active())card(r,origin)},520)
+      }
+    }
+    if(desk.moving()) {
+      display.classList.add('reading')
+      timer=setTimeout(next,2560)
+      on('reveal',()=>{clearTimeout(timer); next()})
+    }else next()
+    dispose(()=>clearTimeout(timer))
+  }
+
+  function transmit(r, origin='', auto=true) {
+    const current=open('In the receiver')
+    el('content').append(node('p','Encoding a picture in sound…'))
+    // Give the browser a paint opportunity before demodulation.
+    const timer=setTimeout(()=>{
+      if(!current())return
+      try {
+        const {pixels,record}=send(r)
+        showPicture(pixels,record,auto,origin)
+      }catch{
+        card(r,origin)
+        notice('The radio preview is unavailable. You can still save this card and use its code.')
+      }
+    },32)
+    dispose(()=>clearTimeout(timer))
+  }
+
+  function card(r, origin='') {
+    const place=index.get(r.site)
+    const current=open(place.label,'mailpiece',true)
+    const code=encode(r)
+    const kept=desk.cards.some(item=>encode(item)===code)
+    const info=details(index,r)
+    const sheet=el('card', HTMLCanvasElement)
+    const ink=drawing('card')
+    const front=impression(index,r)
+    const back=reverse(index,r)
+    let turned=false, playing=false, wav
+    function face(){
+      const heading=turned ? 'Show front' : r.date?'See night sky':'Read Nell’s note'
+      say('turn',heading)
+      say('print',turned?'Save back · PNG':'Save front · PNG')
+      ink.drawImage(turned?back.canvas:front,0,0)
+      say('piece-about',turned ? back.description :
+        [origin,channels[r.kind].label+' · '+info.title,info.line,info.note].filter(Boolean).join('  ·  '))
+    }
+    function flip(){
+      turned=!turned
+      face()
+      if(desk.moving())el('flip').classList.add('turn')
+    }
+    el('flip').onanimationend=()=>el('flip').classList.remove('turn')
+    on('flip',flip)
+    on('turn',flip)
+    face()
+    const printed=el('print-code', HTMLInputElement)
+    printed.value=code
+    on('print-code',()=>printed.select())
+    function signal() {
+      if(!wav)wav=send(r).wav
+      return wav
+    }
+    on('print',()=>saveImage(sheet,turned?'Night Mail return':'Night Mail postcard'))
+    on('out-wave',()=>{
+      try { save(new Blob([signal()],{type:'audio/wav'}),'Night Mail signal.wav') }
+      catch { notice('Encoding failed. Use the postmark code instead.') }
+    })
+    on('signal-view',()=>transmit(r,origin,false))
+    function quiet(){
+      playing=false
+      player.stop()
+      if(current())say('preview-wave','Hear 2 seconds')
+    }
+    on('preview-wave',async()=>{
+      if(playing)return quiet()
+      playing=true
+      say('preview-wave','Stop preview')
+      try { await player.hear(signal(),quiet) }
+      catch {
+        quiet()
+        if(current())notice('Sound is unavailable here. You can still save the WAV.')
+      }
+    })
+    const away=()=>{if(document.hidden)quiet()}
+    document.addEventListener('visibilitychange',away)
+    dispose(()=>{
+      document.removeEventListener('visibilitychange',away)
+      player.stop()
+    })
+    if(kept) {
+      const page=pageOf(code)
+      say('keep','View book')
+      on('keep',()=>book(page))
+      el('unfile').hidden=false
+      on('unfile',()=>{
+        const original=desk.cards
+        desk.change(original.filter(item=>encode(item)!==code))
+        book(page)
+        notice('Unpinned from this tab. Saved files stay the same. ')
+        el('notice').append(button('Undo',()=>{desk.change(original); book(page)},'link'))
+      })
+    }else {
+      on('keep',()=>{
+        let next
+        try { next=addRecords(desk.cards,[r]) }catch(err){ notice(err instanceof Error ? err.message : 'Unable to add these cards.');return }
+        desk.change(next,r)
+        hide()
+        desk.kept(place.label,downloadBook,()=>book(pageOf(code)))
+      })
+    }
+  }
+
+  function merge(list) {
+    const next=addRecords(desk.cards,list)
+    const added=next.length-desk.cards.length
+    open('Incoming book')
+    const pages=el('content')
+    const places=new Set(list.map(r=>index.get(r.site).label))
+    pages.append(node('p',[...places].slice(0,8).join(' · ')+(places.size>8?' and '+(places.size-8)+' more':'')))
+    pages.append(node('p',list.length+(list.length===1?' card':' cards')+' · '+added+' new. Matching cards are kept once.'))
+    if(added)pages.append(button('Add to this tab',()=>{
+      const empty=!desk.cards.length
+      desk.change(next,next[next.length-1],empty && list.length===next.length)
+      book()
+    },'main-btn'))
+    else pages.append(button('View book',()=>book(),'raised'))
+  }
+
+  function importBook(current) {
+    chooseFile('.json,application/json',async file=>{
+      if(file.size>48000){notice('This travel book is too large.'); return}
+      const value=await file.text()
+      if(!current())return
+      try { merge(openBook(index,value)) }
+      catch (err) { notice(err instanceof Error ? err.message : 'Unable to add these cards.') }
+    },current)
+  }
+
+  function receive(){
+    const current=open('Receive mail','catch')
+    el('postmark').onsubmit=e=>{
+      e.preventDefault()
+      try {
+        const record=index.receive(el('entry', HTMLInputElement).value)
+        card(record,'From code')
+      }catch {notice('Check the LP1 code. It may be incomplete or from another edition.')}
+    }
+    on('wave',()=>chooseFile('.wav,audio/wav',async file=>{
+      if(file.size>9*1024*1024){ notice('This signal exceeds 9 MiB.'); return }
+      const value=await file.arrayBuffer()
+      if(!current())return
+      let pixels
+      try{ pixels=receive36(value) }
+      catch{ notice('No complete Robot36 frame found. Try one clean PCM WAV with up to five seconds of lead-in.'); return }
+      let record=null
+      try{record=index.verify(readWindows(pixels))}catch{ /* An ordinary SSTV picture is still viewable. */ }
+      showPicture(pixels,record,false,'From WAV')
+    },current))
+    on('load',()=>importBook(current))
+    on('practice',()=>transmit(desk.practice,'Practice card',false))
+    el('entry').focus()
+  }
+
+  function book(page=lastPage) {
+    const current=open('Travel book','book-page',true)
+    const list=byJourney(desk.cards)
+    const {states,dc,count,places}=totals(list,index)
+    const pages=Math.max(1,Math.ceil(count/pageSize))
+    page=Math.max(0,Math.min(page,pages-1))
+    lastPage=page
+    const howMany=(n,unit)=>n+' '+unit+(n===1?'':'s')
+    say('summary',states+' of 50 states'+(dc?' + DC':'')+'  ·  '+howMany(places,'town')+'  ·  '+howMany(count,'card'))
+    on('load',()=>importBook(current))
+    for(const id of ['store','map-print','play-route'])control(id).disabled=!count
+    on('store',downloadBook)
+    on('map-print',()=>saveImage(contactSheet(index,list),'Night Mail route'))
+    on('play-route',()=>{hide(); desk.play(list,false)})
+    const wrap=el('sheets')
+    if(!count) {
+      wrap.append(node('p','Your first light is waiting. Choose a place on the map, tune a channel and keep the postcard.'))
+      wrap.append(button('Choose a place',()=>{hide(); desk.search()},'raised'))
+      return
+    }
+    const visible=list.slice(page*pageSize,(page+1)*pageSize)
+    const arts=[]
+    for(const r of visible){
+      const b=button('',()=>card(r))
+      const pic=node('canvas')
+      pic.width=360
+      pic.height=221
+      pic.setAttribute('aria-hidden','true')
+      b.append(pic,node('b',index.get(r.site).label),node('span',channels[r.kind].title+' · '+(calendar(r.date)||'Undated')))
+      wrap.append(b)
+      arts.push(()=> {
+        const ctx=pic.getContext('2d')
+        if(!ctx)return
+        ctx.scale(pic.width/960,pic.height/588)
+        illustration(r)(ctx,2.25)
+      })
+    }
+    if(pages>1){
+      const before=button('Earlier',()=>book(page-1)),after=button('Later',()=>book(page+1))
+      before.disabled=page===0
+      after.disabled=page===pages-1
+      el('pages').append(before,node('span',(page+1)+' / '+pages),after)
+    }
+    function paint(){
+      if(!current())return
+      arts.shift()()
+      if(arts.length)requestAnimationFrame(paint)
+    }
+    requestAnimationFrame(paint)
+  }
+
+  return { receive, book, card, transmit }
+}

@@ -65,7 +65,23 @@ button:disabled { cursor: default; opacity: .52 }
 }
 .tools a,.tools button { pointer-events: auto; color: #fff4de }
 .tools a { text-shadow: 1px 1px 4px var(--navy); min-width: 44px; letter-spacing: .02em }
-.tools a svg { transform: rotate(180deg); width: 17px }
+#home svg { transform: rotate(180deg); width: 17px }
+#listening-post {
+  border-radius: 40px;
+  font-size: 13px;
+  padding: 0 17px;
+  color: #ffe0a1;
+  border: 1px solid #edbe7373;
+  background: #102543a8;
+}
+body[data-phase]:not([data-phase="cover"]) #listening-post { display: none }
+@media (max-width: 460px) {
+  #listening-post { font-size: 12px; padding: 0 10px; gap: 6px }
+  #listening-post svg { width: 16px }
+}
+@media (max-width: 370px) {
+  #listening-post svg { display: none }
+}
 .group { display: flex; gap: 10px; margin-left: auto }
 .tools button,.dismiss,#drift-tools button,#tuck {
   min-width: 44px;
