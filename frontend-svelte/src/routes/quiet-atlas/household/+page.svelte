@@ -63,6 +63,13 @@
         </svg>
         Listening Post
       </a>
+      <a href="/night-mail/post/index.html#night-watch" data-sveltekit-reload>
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9"/>
+          <path d="M12 6v6l4 2M4 21l2-2m12 0 2 2"/>
+        </svg>
+        Night Watch
+      </a>
     </nav>
   </header>
   <nav class="jump" aria-label="Household sections">
@@ -151,7 +158,7 @@
   .welcome {display:flex;flex-wrap:wrap;align-items:center;gap:16px 24px;min-width:0;}
   .heading {flex:1 1 286px;min-width:0;}
   .mail {
-    flex:1.2 1 418px;min-width:0;max-width:680px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+    flex:1.2 1 418px;min-width:0;max-width:680px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
     border-radius:var(--hh-radius-panel);overflow:hidden;border:1px solid #495361;
     color:#fff0d3;background:#101e36;container-type:inline-size;
   }
@@ -176,7 +183,7 @@
     linear-gradient(-33deg,transparent 46%,#844635 48% 52%,transparent 54%) right / 50% 100% no-repeat,#ffcf89;
   }
   .mail a + a {padding:6px;font-size:13px;font-weight:600;line-height:1.25;border-top:1px solid #454960;text-align:center;}
-  .mail a:last-child {border-left:1px solid #454960;}
+  .mail a + a + a {border-left:1px solid #454960;}
   .mail a + a svg {flex:none;width:18px;height:18px;fill:none;stroke:#ffc474;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round;}
   .mail a + a:is(:hover,:focus-visible) {background:#233354;}
   .mail a:focus-visible {outline:3px solid #ffdf9a;outline-offset:-4px;border-radius:inherit;z-index:1;}
@@ -185,8 +192,10 @@
   .mail a:last-child:focus-visible {border-radius:0 0 var(--hh-radius-panel) 0;}
   .mail a:first-child:is(:hover,:focus-visible) strong {text-decoration:underline;text-underline-offset:.12em;text-decoration-thickness:1px;}
   .sr-only {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0;}
+  @container (max-width:419px) {
+    .mail a + a {flex-direction:column;gap:4px;padding:8px 3px;font-size:12px;text-wrap:balance;overflow-wrap:anywhere;}
+  }
   @container (max-width:335px) {
-    .mail a + a {font-size:12px;gap:6px;}
     .invitation {font-size:12px;}
   }
   @container (max-width:275px) {

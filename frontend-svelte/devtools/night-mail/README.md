@@ -34,10 +34,18 @@ Each light is the midpoint between the two boats. After the first send each boat
 
 Only the hosted edition tries to remember progress on this browser. `night-mail.v1` keeps the original islands and `night-mail.knocks.v1` holds a chapter count and four sight bits. The portable edition can switch between the islands and the post office without losing either session. Closing that tab forgets both. Save travel books explicitly.
 
+## Night Watch
+
+Open **Night Watch** in More tools or below the atlas for the six sample signals. For your own trip, start it from a postcard or the travel book. After a story or postcard crossing, choose **Picture → Keep watch with this crossing** to hang the two paths you sailed in the sky. A single card shows the five lights. A book joins the stops in order on the atlas projection, including return visits. Repeated visits at one point use the five lights.
+
+The clock shows the device's local time. Gannet Light has an illustrated day and night. The passing craft come from the cards, with a new picture about once a minute while the watch is open. None of the visitors represent live traffic. Tap the envelope for a letter or **Just the view**. Tap the scene to get the buttons back. Try petting Fig, then knock on the clock twice. Motion is optional. Pausing the picture keeps the hands on time to the minute.
+
+The watch opens over the current page, uses no storage or device controls, and has no network or audio path. It pauses under a letter or when the tab is hidden. Closing it releases the canvas. To check the return trip, open it over an unsaved card, read the note, dismiss both layers and verify the original card is still there.
+
 ## Checking a letter
 
 The picture is sent through a Robot36 audio encoder and recovered from PCM. The 32 × 5 lit windows carry the LP1 postmark with a checksum. The receiver uses the pixels, so the signal needs no file metadata. A valid checksum catches mistakes but can't establish who sent a recording. A normal microphone cannot tune a radio carrier. A suitable receiver can supply a WAV, or try an [ARISS practice file](https://ariss-usa.org/ARISS_SSTV/Fram2Test/).
 
 At the end of a postcard crossing, **Picture → Save crossing as radio WAV** adds one row above the original windows. The left boat's five ternary positions fit in one byte. Subtract them from the five light sums to recover the other boat's positions. The receiver checks this row against the postmark and legal routes. If just that row is damaged the card is still usable. A book stores postmarks, so keep the WAV if you want the exact voyage. The radio sound is data and doesn't need to be played through speakers.
 
-Run `npx --no-install vitest run tests/unit/listeningPost.test.js tests/unit/nightMail.test.js tests/unit/nightMailRack.test.js tests/unit/twoKnocks*.test.js` in the frontend. In the built site, make a card, save its WAV, open it in the travel copy and compare the recovered code. Also test a disconnected start and a canceled import. Watch a received crossing, take the helm, then return to the original islands. Test the ending twice, with and without motion.
+Run `npx --no-install vitest run tests/unit/listeningPost.test.js tests/unit/nightMail.test.js tests/unit/nightMailRack.test.js tests/unit/twoKnocks*.test.js tests/unit/nightWatch.test.js` in the frontend. In the built site, make a card, save its WAV, open it in the travel copy and compare the recovered code. Also test a disconnected start and a canceled import. Watch a received crossing, take the helm, then return to the original islands. Test the ending twice, with and without motion.

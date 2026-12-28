@@ -9,6 +9,7 @@
   <link rel="icon" type="image/svg+xml" href="../mark.svg">
   <link rel="stylesheet" href="./post.css">
   <link rel="stylesheet" href="../ferry/knocks.css">
+  <link rel="stylesheet" href="../watch/keeper.css">
 </head>
 <body>
   <svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -93,6 +94,7 @@
       <p id="explain"></p>
       <div id="status" role="status"></div>
       <div class="options">
+        <button id="open-watch" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>Night Watch</button>
         <button id="almanacs"><svg aria-hidden="true"><use href="#sync"/></svg>Signal library</button>
         <a id="kit" href="./field-edition.html" download="Night Mail - Field Edition.html" hidden><svg aria-hidden="true"><use href="#download"/></svg>Pack for travel</a>
       </div>
@@ -166,6 +168,7 @@
     <div class="row" id="actions">
       <button id="keep" class="main-btn">Keep in book</button>
       <button id="sail-card">Sail this card</button>
+      <button id="watch-card">Night Watch</button>
       <button id="print">Save front · PNG</button>
       <button id="out-wave">Save WAV</button>
       <button id="unfile" hidden>Unpin</button>
@@ -184,6 +187,7 @@
       <button id="map-print">Save map</button>
       <button id="play-route">Replay route</button>
       <button id="sail-route">Sail route</button>
+      <button id="watch-route">Night Watch</button>
       <button id="load">Open book</button>
     </div>
     <p class="small" id="lifetime">This book stays in this tab. Save a private JSON copy before you leave, then open it on your next trip.</p>
@@ -219,6 +223,7 @@
     <p>The book stays in memory. Save a copy before leaving. You can open it later through Receive. Check the downloaded file before confirming you have a copy. Files and codes can reveal place and date. There’s no GPS or microphone access.</p>
     <h3>The lights in the signal</h3>
     <p>We turn a picture into a 36.91-second sound file, then read it back line by line. The 160 windows below the picture carry your postmark. Save the WAV and bring it to Receive on another computer. You can also type the code.</p>
+    <p>Open <b>Night Watch</b> from a postcard or your book to see its lights in the lighthouse window. Try the clock, the envelope and the cat. The watch on the main map uses six examples.</p>
     <p>Choose <b>Sail this card</b> to make a paper boat. The postcard sets five lights on the water. After you arrive, Picture can save a radio WAV with your postmark and the course you sailed. To watch a crossing, open the WAV in Receive.</p>
     <p>Receive can open other Robot36 WAVs too, including <a href="https://ariss-usa.org/ARISS_SSTV/Fram2Test/" target="_blank" rel="noreferrer">ARISS practice recordings</a>. A real over-the-air catch takes a tuned radio, an antenna and a suitable transmission. A file or code can’t establish who sent it or verify its readings.</p>
     <details><summary>What’s real on each channel?</summary>
@@ -310,6 +315,31 @@
     </div>
     <p id="hush" role="status" hidden></p>
     <audio id="knocks-score" preload="none" loop src="../ferry/knocks.mp3"></audio>
+  </dialog>
+  <dialog id="watch" aria-label="Night Watch at Gannet Light">
+    <canvas id="seaview" role="img" aria-label="Fig on the lighthouse sill, a clock, the sea and the stars"></canvas>
+    <div id="watch-tray">
+      <button id="leave-watch" aria-label="Back" title="Back"><svg aria-hidden="true"><use href="#back"/></svg></button>
+      <button id="still-watch" aria-label="Pause animation"></button>
+      <button class="touch" id="pet-fig" aria-label="Pet Fig" title="Pet Fig"></button>
+      <button class="touch" id="chime" aria-label="Knock on the clock" title="Knock on the clock"></button>
+      <button class="touch" id="wax" aria-label="Read Nell’s letter" title="Read Nell’s letter"></button>
+      <p id="chimes" role="status"></p>
+      <div id="watch-chain">
+        <button id="before-watch" aria-label="Previous signal"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button>
+        <button id="watch-time" title="About this signal" aria-describedby="read-note"></button>
+        <button id="after-watch" aria-label="Next signal"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+      </div>
+    </div>
+    <button id="wake-watch" aria-label="Show controls" hidden></button>
+    <dialog id="watch-log" aria-labelledby="log-title">
+      <p id="log-source"></p>
+      <h2 id="log-title"></h2>
+      <p id="log-words"></p>
+      <p id="log-guide"></p>
+      <p id="read-note">The clock tells your device’s time. The sky and visitors are illustrations. Knock twice on the clock to call the post. In Just the view, tap anywhere to bring the controls back.</p>
+      <div><button id="shut-log">Back to the window</button><button id="repeat-watch">See it again</button><button id="clear-watch">Just the view</button></div>
+    </dialog>
   </dialog>
   <script type="module" src="./open.js"></script>
 </body>

@@ -351,6 +351,7 @@ export function openCrossing(index,chart,edition,desk) {
     const items=[canvas,desc,row(action('Wide · PNG',()=>picture(1920,1080)),action('Phone · PNG',()=>picture(1080,1920)))]
     if(card)items.push(text('A radio WAV carries the picture, both boats’ moves and the unencrypted postcard, including the place and any date. Open it with Receive.'),
       subtle('Save crossing as radio WAV',sendSound))
+    if(spec.record)items.push(subtle('Keep watch with this crossing',()=>desk.watch([],spec,play,hidden)))
     items.push(subtle('Back to the water',dismiss))
     book.show('Keep the moment',dismiss,...items)
   })
@@ -398,6 +399,7 @@ export function openCrossing(index,chart,edition,desk) {
         text('For the record, Captain, it was chapter seven. I kept my paw on it.'),
         node('p','Fig, aboard Moth','signature'),
         row(action('Back to the harbour',cover),subtle('Stay a little longer',dismiss)),
+        subtle('Take the night watch',()=>desk.watch([],null,null,hidden)),
         subtle('Keep this page',()=>{
           const view=el('bay',HTMLCanvasElement)
           saveImage(keepsake(view.width/view.height<750/900),'Two Knocks - Good night')
@@ -431,5 +433,5 @@ export function openCrossing(index,chart,edition,desk) {
       throw err
     }
   }
-  return {open}
+  return {open,sync:stage.sync}
 }

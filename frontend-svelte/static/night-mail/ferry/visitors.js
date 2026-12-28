@@ -3,7 +3,7 @@
 import { amber, halo, honey, ink, lamp, line, oval, rect, shape } from '../ink.js'
 import { goes, plane, station } from '../post/carriers.js'
 
-function shortwave(c,t,channel) {
+export function shortwave(c,t,channel) {
   // Seven frequencies. Higher ones emit a more closely spaced pulse.
   const x = 0, top=-111
   line(c,ink,4,[-18,0,0,top,18,0])
@@ -35,6 +35,10 @@ function train(c,t,beats) {
   }
   // A short tap lights one compartment. A long one lights all three.
   c.translate((t*68+60)%1600-550,base)
+  express(c,t,beats)
+}
+
+export function express(c,t,beats){
   for(let i=0;i<beats.length;i++){
     const x=-103-i*53
     rect(c,'#822a28',x,-23,49,21)

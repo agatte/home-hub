@@ -152,7 +152,7 @@ function flukes(c, p, t) {
   c.restore()
 }
 
-function whaleBody(c, t) {
+function whaleBody(c, t, pattern = '') {
   c.save()
   const skin = paint(c,'M-294 -170C-293 -191 -211 -210 -173 -220Q-144 -229 -101 -231L-94 -235Q-84 -236 -77 -232C0 -235 77 -192 111 -166Q128 -154 148 -161Q153 -161 147 -154Q142 -143 149 -133Q196 -67 238 -57L246 -27Q202 -25 150 -45C81 -63 24 -54 -49 -68C-156 -77 -251 -99 -286 -139Q-301 -153 -294 -170Z',
     wash(c,-235,-29,'#68a4bd','#27547d','#10294f','#0b1c3b','#214668'),deep,2.5)
@@ -216,8 +216,14 @@ function whaleBody(c, t) {
   oval(c,'#f9c481',-135,-155,4.1)
   oval(c,deep,-136,-156,3)
   oval(c, ivory,-137,-157,1.55)
-  stars(c,[-121,-189, -86,-198, -64,-181, -36,-186, -11,-171, 18,-181, 48,-151, 86,-137, 111,-108, 143,-91],t)
-  stars(c,[-36,-186, -21,-210, 11,-205, 18,-181],t,.79)
+  if(pattern) {
+    // The flying post office wears the five lights of its current crossing.
+    const points = Array.from(pattern,(a,i)=>[-110+49*i,-189+(Number(a)-2)*10+i*i*2.98]).flat()
+    stars(c,points,t,1.42)
+  }else{
+    stars(c,[-121,-189, -86,-198, -64,-181, -36,-186, -11,-171, 18,-181, 48,-151, 86,-137, 111,-108, 143,-91],t)
+    stars(c,[-36,-186, -21,-210, 11,-205, 18,-181],t,.79)
+  }
   for (let j=0;j<48;j++) {
     const x=dots(-148,111), y= -215 + (x+45)**2 * .0029 + dots(3, 50)
     oval(c,j%3?'#b8e6e9bb':honey,x,y,dots(.43,1.5))
@@ -238,6 +244,19 @@ function flipper(c, a) {
     const y=58 + 21*sin((x-84)/46) + rand(-19,1)
     oval(c,i%3?'#163054a1':'#bce8dfbf',x,y,rand(1,4.6),rand(.7,2),.43)
   }
+  c.restore()
+}
+
+// Free-swimming pose, centred on the back rather than the surface.
+export function skyWhale(c,t,pattern) {
+  place(c,0,150)
+  place(c,-78,-101,.17+.14*cos(t*1.6),.93,.89)
+  paint(c,'M-9 13Q42 53 161 97Q66 111 8 62L-18 31Z','#396680',deep,2)
+  paint(c,'M16 55Q64 96 158 97Q90 117 15 66Z','#76b4b7')
+  c.restore()
+  whaleBody(c,t,pattern)
+  flukes(c,.79+.17*sin(t*1.37),t)
+  flipper(c,.12+.21*sin(t*1.62))
   c.restore()
 }
 
