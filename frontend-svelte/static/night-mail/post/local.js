@@ -25,7 +25,8 @@ export function midnightLocal(index,panel,desk,cards,start,back) {
   const room=el('on-the-line'), levers=el('levers')
   const board=el('board')
   const signal=drawing('wires'), scene=drawing('panorama')
-  const depart=control('depart'), ask=control('ask-fig'), seat=control('take-seat')
+  const depart=control('depart'), ask=control('switch-hint'), seat=control('take-seat')
+  const panorama=el('panorama'), souvenir=control('capture-line')
   let stop=stops.indexOf(start), round=0, solved=0, moves=0
   let box=switchbox(start,0), mask=box.start, hint=-1, trace=-1
   let ride=false, auto=false, over=false, paused=!desk.moving()||reduce.matches
@@ -39,7 +40,22 @@ export function midnightLocal(index,panel,desk,cards,start,back) {
   function paint() {
     const progress=over ? 1 : ride ? travel/duration : 0
     const reveal=over ? 1 : last() && ride ? Math.max(0,(progress-.78)/.22) : 0
-    render(scene,current(),time,progress,ride||(!over && !depart.disabled),points,reveal)
+    try {
+      render(scene,current(),time,progress,ride||(!over && !depart.disabled),points,reveal)
+      if(panorama.hidden){
+        panorama.hidden=souvenir.disabled=false
+        say('notice','')
+      }
+    }catch{
+      // A new landscape needs fresh drawing space. Never show the new
+      // place over the previous stop or let that picture be saved.
+      paused=true
+      cancelAnimationFrame(frame)
+      frame=0
+      panorama.hidden=souvenir.disabled=true
+      say('rail-motion','Resume')
+      say('notice','The view couldn’t be drawn. Choose Resume to try again or return to Picture book.')
+    }
   }
 
   // The atlas stops its own loop while a modal is open. Keep only one
@@ -60,7 +76,7 @@ export function midnightLocal(index,panel,desk,cards,start,back) {
       if(movingMail)arrange()
       paint()
     }
-    frame=requestAnimationFrame(frameAt)
+    if(!paused)frame=requestAnimationFrame(frameAt)
   }
 
   function wake() {
@@ -100,7 +116,7 @@ export function midnightLocal(index,panel,desk,cards,start,back) {
     signalBoard(signal,w,h,box,mask,hint,trace,(time-sentAt)/.86)
   }
 
-  function update(){
+  function update(repaint=true){
     const order=route(box.lines,mask)
     const n=order.filter((v,i)=>v===box.goal[i]).length
     depart.disabled=n<4
@@ -120,7 +136,7 @@ export function midnightLocal(index,panel,desk,cards,start,back) {
       b.setAttribute('aria-pressed',String(i<4?trace===i:!!(mask & (1<<(i-4)))))
     }
     arrange()
-    paint()
+    if(repaint)paint()
   }
 
   function install(){
@@ -169,16 +185,16 @@ export function midnightLocal(index,panel,desk,cards,start,back) {
     say('take-seat',auto?'Work switches':'Window seat')
     seat.title=auto?'Take over at this stop':'Ride the rest of the route with Fig at the switches'
     seat.setAttribute('aria-pressed',String(auto))
-    el('capture-line').hidden=!over
+    souvenir.hidden=!over
     say('depart',over?'Go again':ride?(last()?'See the stars':'Next stop'):'Send train')
     if(atStation){
       install()
-      update()
+      update(false)
     }else{
       depart.disabled=false
       if(over){
         say('line-stamp',count+(count===1?' stop':' stops')+' in the night sky')
-        say('line-reading','Save sky keeps the shape of the route without names or dates.')
+        say('line-reading','No names or dates are printed. The shape of your route may reveal stops.')
         say('from-fig',count===1?'A single light is plenty to find you by.  — Fig':
           'I put your stops up there in order. Now I can follow you home.  — Fig')
       }else{
@@ -245,7 +261,7 @@ export function midnightLocal(index,panel,desk,cards,start,back) {
   }
   on('print-return',()=>back(cards.indexOf(current())))
   on('rail-motion',()=>{paused=!paused;wake()})
-  on('capture-line',()=>{
+  souvenir.onclick=()=>{
     scene.canvas.toBlob(image=>{
       if(!active()||!over)return
       if(!image){say('notice','The scene could not be saved.');return}
@@ -256,7 +272,7 @@ export function midnightLocal(index,panel,desk,cards,start,back) {
         say('notice','The scene couldn’t be saved in this browser.')
       }
     },'image/png')
-  })
+  }
   function preference(){
     if(reduce.matches){paused=true;wake()}
   }

@@ -109,6 +109,43 @@ const read=id=>el(id).textContent
 const lever=n=>el('levers').getElementsByTagName('button')[n+4]
 
 describe('The Midnight Local',()=>{
+  it('keeps the train and ferry hints independent',()=>{
+    const {panel}=boardTrain()
+    const ids=Array.from(document.querySelectorAll('[id]'),node=>node.id)
+    expect(ids.filter((id,i)=>ids.indexOf(id)!==i)).toEqual([])
+    const ferry=control('ask-fig')
+    expect(el('on-the-line').contains(ferry)).toBe(false)
+    panel.hide()
+    expect(control('ask-fig')).toBe(ferry)
+  })
+
+  it.each([true,false])('pauses after a lost landscape and retries the right stop (timer %s)',timer=>{
+    const {panel,tick,frames,draw}=boardTrain(timer)
+    hit('take-seat')
+    let failed=false
+    draw.mockImplementation((_ctx,letter)=>{
+      if(!failed&&letter.site===second.site){
+        failed=true
+        throw new Error('Canvas unavailable')
+      }
+    })
+    if(timer)tick(120)
+    else hit('depart')
+    expect(failed).toBe(true)
+    expect(read('next-town')).toBe('Town 12346')
+    expect(read('notice')).toContain('Resume')
+    expect(el('panorama').hidden).toBe(true)
+    expect(control('capture-line').disabled).toBe(true)
+    expect(frames.size).toBe(0)
+    hit('rail-motion')
+    expect(frames.size).toBe(1)
+    expect(draw.mock.calls.at(-1)?.[1]).toBe(second)
+    expect(read('notice')).toBe('')
+    expect(el('panorama').hidden).toBe(false)
+    expect(control('capture-line').disabled).toBe(false)
+    panel.hide()
+  })
+
   it('plays in either direction through the controls with motion off',()=>{
     const {frames,back,panel}=boardTrain()
     expect(read('next-town')).toBe('Town 12345')
@@ -121,7 +158,7 @@ describe('The Midnight Local',()=>{
     hit('take-seat')
     expect(lever(0).getAttribute('aria-pressed')).not.toBe(before)
     for(let i=0;i<6&&control('depart').disabled;i++){
-      hit('ask-fig')
+      hit('switch-hint')
       const index=Number(read('route-advice')?.match(/switch (\d)/)?.[1])
       lever(index-1).click()
     }
