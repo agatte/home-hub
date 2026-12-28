@@ -1,0 +1,157 @@
+import { button, node } from '../post/controls.js'
+import { byJourney, calendar, channels, timestamp } from '../post/directory.js'
+import { town } from '../same-sky/picker.js'
+import { download } from '../album/drawer.js'
+import { address } from './postbag.js'
+import { keepsake } from './press.js'
+
+function item(title,sub,enter) {
+  const b=button('',enter,'lh-item')
+  b.append(node('strong',title),node('small',sub))
+  return b
+}
+
+const help=text=>node('p',text)
+const tools=(...items)=>{
+  const place=node('div','','lh-actions')
+  place.append(...items)
+  return place
+}
+
+export function timetable(show,visit) {
+  const list=node('div','','lh-choices')
+  for(const [id,name,copy] of [
+    ['post','Listening Post','Make a postcard from a signal.'],
+    ['book','Travel book','Open your saved postcards.'],
+    ['port','Gannet Harbour','Balance the mail on the deck.'],
+    ['sail','Two Knocks','Exchange letters across the water.'],
+    ['rail','Midnight Local','Send a train through the hills.'],
+    ['air','The Starling','Guide an airship through the night.'],
+    ['sky','Same Sky','Turn two skies on one clock.'],
+    ['watch','Night Watch','Rest at the lighthouse with Fig.'],
+    ['album','Stamp album','Find a cat in every state.'],
+    ['isles','Lantern Isles','Sail to five sleepy harbours.']
+  ])list.append(item(name,copy,()=>visit(id)))
+  show('All journeys',help('Play on your own. Return to A Letter Home from the map in this tab.'),list)
+}
+
+// Nothing changes until the final button. Incoming LP1s keep their exact
+// source and date. Hand-selected atlas towns send a new, local radio card.
+export function chooseAddress(index,cards,letter,show,note,commit) {
+  let sender=letter.record, target=letter.plan.pair[1], source=letter.source
+  const recorded=byJourney(cards)
+  const name=r=>index.get(r.site).label
+  const description=r=>channels[r.kind].title+(r.date?' · '+calendar(r.date):'')
+  const city=p=>town(index,p)
+  const book=p=>{
+    sender=p
+    source='book'
+    setup()
+  }
+  function list() {
+    const label=node('label','Postcard to carry')
+    const select=node('select')
+    for(const [i,r] of recorded.entries()){
+      select.append(node('option',(i+1)+'. '+name(r)+' · '+description(r)))
+    }
+    label.append(select)
+    show('Carry a postcard',label,tools(button('Back',setup),
+      button('Use card',()=>book(recorded[select.selectedIndex]),'main-btn')))
+    select.focus()
+  }
+  function browse(from) {
+    const label=node('label',from?'Start in':'Send to')
+    const input=node('input')
+    input.type='search'
+    input.autocomplete='off'
+    input.spellcheck=false
+    input.placeholder='Town, state'
+    input.maxLength=96
+    label.append(input)
+    const places=node('div','','lh-results')
+    const select=p=>{
+      if(from){
+        sender=index.tune(city(p).site,'station',source==='book'?'':sender.date)
+        source='atlas'
+      }else target=city(p)
+      setup()
+    }
+    function find() {
+      const results=index.search(input.value)
+      places.replaceChildren()
+      for(const p of results.slice(0,32)){
+        const n=p.region?p.label+' · '+city(p).label:p.label
+        places.append(button(n,()=>select(p)))
+      }
+      if(!results.length)places.append(help('No match. Try just the town or state.'))
+      places.scrollTop=0
+    }
+    input.oninput=find
+    input.onkeydown=e=>{
+      if(e.key==='ArrowDown'||e.key==='Enter'){
+        e.preventDefault()
+        places.querySelector('button')?.focus()
+      }
+    }
+    find()
+    show(from?'From':'To',label,help('Choose a US town. A state uses its capital.'),places,button('Back',setup))
+    input.focus()
+  }
+  function setup() {
+    const from=city(index.get(sender.site))
+    const day=node('input')
+    day.type='date'
+    day.min='1970-01-01'
+    day.max='2099-12-31'
+    day.autocomplete='off'
+    day.value=sender.date
+    day.oninput=()=>{
+      if(day.validity.valid){
+        sender=index.tune(sender.site,'station',day.value)
+        source='atlas'
+      }
+    }
+    function finish() {
+      if(!day.validity.valid){note('Choose a date from 1970 to 2099 or leave it blank.');return}
+      try{
+        const next=address(index,sender,target,source==='sample'?'atlas':source)
+        commit(next)
+      }catch(e){note(e instanceof Error?e.message:'Try a different pair.')}
+    }
+    const label=node('label','Trip date · optional')
+    label.append(day)
+    const info=source==='book'?'From your book · '+description(sender):'New radio postcard'
+    const extra=recorded.length?[button('Choose from my book',list)]:[]
+    const upper=item(from.label,'From · '+info,()=>browse(true))
+    const lower=item(target.label,'To · Find a station near here',()=>browse(false))
+    const caution=letter.progress||letter.session.last?'Starting over replaces your letter and its stamps. ':''
+    show('Address a letter',upper,lower,...extra,
+      ...(source==='book'?[]:[label]),
+      help('Sky at 03:15 UTC on the trip date or Dec 27, 2026 if undated.'),
+      help(caution+'Your travel book stays unchanged.'),
+      tools(button('Cancel',()=>commit(null)),button('Start new letter',finish,'main-btn')))
+  }
+  setup()
+}
+
+export function proof(letter,show,note) {
+  const image=keepsake(letter)
+  const label=letter.plan.pair.map(p=>p.label).join(' and ')+' · '+timestamp(letter.plan.time)
+  image.setAttribute('role','img')
+  image.setAttribute('aria-label','Fig on the radio and his letter. '+label)
+  const save=button('Save PNG',()=>{
+    if(!current()||save.disabled)return
+    save.disabled=true
+    try{
+      download(image,'A Letter Home',current,message=>{
+        note(message)
+        save.disabled=false
+      })
+    }catch{
+      note('The print could not be saved here.')
+      save.disabled=false
+    }
+  },'main-btn')
+  const current=show('Return post',image,help('This picture shows '+label+
+    ', the three stars and the station. No book data is embedded.'),save)
+}

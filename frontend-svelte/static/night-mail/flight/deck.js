@@ -22,6 +22,8 @@ function describe(r,book,still) {
   const total=places.length
   const leg=(sample?'Sample flight':'Your flight')+'  ·  '+n+' / '+total
   if(r.stage==='cover') {
+    if(book.from)return ['A Letter Home  ·  '+(sample?'Sample flight':'Airmail'),
+      book.from.label+'  →  '+where]
     const other=total>1?'First delivery':'Destination'
     return [leg+'  ·  '+channels[card.kind].title,
       (i===0?other:'Next delivery')+' in '+where+'.']
@@ -34,7 +36,8 @@ function describe(r,book,still) {
   if(r.stage==='send')return [where+'  ·  3 / 3 stars','Special delivery for the night porter.']
   if(r.stage==='arrival'){
     const header=where+'  ·  '+answer(r)
-    if(r.auto)return [header,letterFrom(card,r,i,sample)[1]]
+    if(r.auto)return [header,letterFrom(card,r,i,sample,!!book.from)[1]]
+    if(book.from)return [header,'Bea slipped a note under the string.']
     return [header,sample?['A letter in a pilot’s cap.','A gull with a good memory.','There are whiskers in the gum.','A most unusual ticket.','A red chair in an envelope.','For the one who keeps my place.'][i]:'The night porter has a reply for you.']
   }
   const catching=r.stage==='exchange'
@@ -106,11 +109,11 @@ function deck(r,still) {
 
 // On taller phones the spare room above and below the flight holds a
 // receiver and four gradually stamped letters. All readings are on the card.
-export function signal(index,card) {
+export function signal(index,card,addressed=false) {
   const {title}=details(index,card)
   say('st-reading',title)
   const channel=el('st-channel')
-  channel.replaceChildren(symbol(card.kind),channels[card.kind].label)
+  channel.replaceChildren(symbol(card.kind),(addressed?'Departure · ':'')+channels[card.kind].label)
 }
 
 export function instruments(r,book,still,old) {
@@ -119,7 +122,7 @@ export function instruments(r,book,still,old) {
   const [heading,words]=describe(r,book,still)
   same('st-station',heading)
   same('st-note',words)
-  same('st-next',book.delivered.size===cards.length?'Your ticket':i<cards.length-1?'Next stop':'Flight log')
+  same('st-next',book.from&&r.stage==='arrival'?'Stamp my letter':book.delivered.size===cards.length?'Your ticket':i<cards.length-1?'Next stop':'Flight log')
   const bag=el('st-bag')
   for(const [i,seal] of Array.from(bag.children).entries()){
     const mail=r.mail[i]
@@ -137,7 +140,8 @@ export function instruments(r,book,still,old) {
   scene.classList.toggle('st-pull',!r.auto&&wind)
   scene.classList.toggle('st-aim',!r.auto&&r.stage==='approach')
   const count=wind?stars.map((u,k)=>lit(r)[k]?'lit':thread(u,r.gust)>thread(u,r.letter.goal)?'above':'below').join(', '):''
-  scene.setAttribute('aria-label','The Starling above '+book.places[i].label+'. '+(wind?'Stars from left to right, '+count+'.':r.stage==='arrival'?answer(r)+'.':words))
+  const location=book.from&&r.stage!=='arrival'?'bound for ':'above '
+  scene.setAttribute('aria-label','The Starling '+location+book.places[i].label+'. '+(wind?'Stars from left to right, '+count+'.':r.stage==='arrival'?answer(r)+'.':words))
   pressed(control('st-motion'),still)
   control('st-motion').title=still?'Let the picture move':'Pause the picture and play a turn at a time'
   el('st-ride').hidden=still

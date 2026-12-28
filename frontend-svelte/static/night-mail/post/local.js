@@ -15,7 +15,7 @@ const letters = {
 
 // An unlimited number of puzzles, one copy of the player's book and no
 // new save state. Finishing the line draws the whole book in the sky.
-export function midnightLocal(index,panel,desk,cards,start,back) {
+export function midnightLocal(index,panel,desk,cards,start,back,letter=false) {
   const stops=byJourney(cards)
   const points=constellation(index,stops)
   const reduce=matchMedia('(prefers-reduced-motion: reduce)')
@@ -54,7 +54,7 @@ export function midnightLocal(index,panel,desk,cards,start,back) {
       frame=0
       panorama.hidden=souvenir.disabled=true
       say('rail-motion','Resume')
-      say('notice','The view couldn’t be drawn. Choose Resume to try again or return to Picture book.')
+      say('notice','The view couldn’t be drawn. Choose Resume to try again or return to '+(letter?'the letter.':'Picture book.'))
     }
   }
 
@@ -186,7 +186,8 @@ export function midnightLocal(index,panel,desk,cards,start,back) {
     seat.title=auto?'Take over at this stop':'Ride the rest of the route with Fig at the switches'
     seat.setAttribute('aria-pressed',String(auto))
     souvenir.hidden=!over
-    say('depart',over?'Go again':ride?(last()?'See the stars':'Next stop'):'Send train')
+    if(letter)say('print-return','Letter')
+    say('depart',over?(letter?'Stamp my letter':'Go again'):ride?(last()?'See the stars':'Next stop'):'Send train')
     if(atStation){
       install()
       update(false)
@@ -233,6 +234,7 @@ export function midnightLocal(index,panel,desk,cards,start,back) {
 
   depart.onclick=()=>{
     if(over){
+      if(letter){back(0,true);return}
       stop=solved=0
       over=false
       newBoard()
