@@ -1,0 +1,170 @@
+// LP1 is a portable postmark, not an account ID or a proof of reception.
+// The 32 × 5 windows visible under the harbor are the actual bits in the WAV.
+// A fixed layout per channel makes the text and the picture interchangeable.
+export const kinds = ['station', 'air', 'water', 'rail', 'orbit', 'sun']
+const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+const names = '_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+const magic = '1010001110'
+const day = 86400000
+const start = Date.UTC(2000, 0, 1)
+const valid = ok => { if (!ok) throw new Error('Check the Night Mail code and try again.') }
+
+function checksum(bits) {
+  // CRC-16 for mistyped characters and damaged pictures. This is not a signature.
+  let crc = 0xffff
+  for (const x of bits) {
+    const feedback = (crc >> 15) ^ Number(x)
+    crc = ((crc << 1) ^ (feedback ? 0x1021 : 0)) & 65535
+  }
+  return crc
+}
+
+function toDay(s) {
+  if (!s) return 0
+  const d = Date.parse(s + 'T00:00:00Z')
+  valid(d >= 0 && d < Date.UTC(2100, 0, 1) && new Date(d).toISOString().slice(0, 10) === s)
+  return d / day + 1
+}
+
+function compact(s) {
+  valid(typeof s === 'string' && s.length <= 60)
+  const value = s.toUpperCase().replace(/[\s-]/g, '')
+  valid(value.startsWith('LP1') && value.length <= 33)
+  const list = [...value.slice(3)].map(c => alphabet.indexOf(c))
+  valid(list.every(i => i >= 0))
+  return list.map(i => i.toString(2).padStart(5, '0')).join('')
+}
+
+function printable(bits) {
+  let s = ''
+  for (let i = 0; i < bits.length; i += 5) s += alphabet[parseInt(bits.slice(i, i + 5), 2)]
+  return 'LP1-' + s.replace(/(.{5})(?=.)/g, '$1-')
+}
+
+// Use a common schema in both directions. Times are UTC minutes, independent
+// of the optional local day of the visit. Only normalized scalar values enter a book.
+function transfer(take, record = {}) {
+  const k = take(3, kinds.indexOf(record.kind))
+  const kind = kinds[k]
+  valid(kind)
+  const site = take(23, record.site)
+  const d = take(16, toDay(record.date))
+  const date = d ? new Date((d - 1) * day).toISOString().slice(0, 10) : ''
+  valid(toDay(date) === d && site > 0)
+  const base = { kind, site, date }
+  const identifier = (width, value) => {
+    let n = 0
+    for (const letter of value ?? '') {
+      const i = names.indexOf(letter)
+      valid(i > 0)
+      n = n * 37 + i
+    }
+    let encoded = take(width, n), result = ''
+    while (encoded) {
+      result = names[encoded % 37] + result
+      encoded = Math.floor(encoded / 37)
+    }
+    valid(/^[A-Z0-9]+$/.test(result))
+    return result
+  }
+  if (kind === 'station') {
+    const id = identifier(32, record.id)
+    const channel = take(3, record.channel)
+    valid(id.length >= 4 && id.length <= 6 && channel <= 6)
+    return { ...base, id, channel }
+  }
+  if (kind === 'rail') {
+    const tapped = take(1, Number(!!record.tapped))
+    const length = take(3, record.beats?.length - 1) + 1
+    const beats = Array.from({length}, (_, i) => take(1, record.beats?.[i] === '-' ? 1 : 0) ? '-' : '.').join('')
+    valid(tapped || beats === '--.-')
+    return { ...base, tapped: !!tapped, beats }
+  }
+  const time = start + take(26, Math.floor((record.time - start) / 60000)) * 60000
+  valid(time < Date.UTC(2100, 0, 1))
+  if (kind === 'orbit') {
+    const elevation = take(10, Math.round(record.elevation * 10)) / 10
+    const azimuth = take(9, Math.round(record.azimuth) % 360)
+    const range = take(12, Math.round(record.range))
+    valid(elevation <= 90 && azimuth < 360 && range >= 150 && range <= 3600)
+    return { ...base, time, elevation, azimuth, range }
+  }
+  if (kind === 'sun') {
+    const satellite = take(6, record.satellite)
+    const total = take(13, Math.round(record.total * 10)) / 10
+    const trace = Array.from({length:8}, (_, i) => take(5, record.trace?.[i]))
+    valid(satellite >= 1 && total > 0)
+    return { ...base, time, satellite, total, trace }
+  }
+  const id = identifier(27, record.id)
+  const heat = take(11, record.temp == null ? 2047 : Math.round(record.temp * 10) + 950)
+  const wind = take(11, record.speed == null ? 2047 : Math.round(record.speed * 10))
+  const direction = take(9, record.dir == null ? 511 : Math.round(record.dir))
+  const km = take(8, Math.round(record.km))
+  const temp = heat === 2047 ? null : (heat - 950) / 10
+  const speed = wind === 2047 ? null : wind / 10
+  const dir = direction === 511 ? null : direction
+  valid(id.length === 4 || (kind === 'water' && id.length === 5))
+  valid(km <= 150 && (temp !== null || speed !== null))
+  valid(temp === null || (kind === 'water' ? temp >= -5 && temp <= 50 : temp >= -95 && temp <= 65))
+  valid((speed === null || speed <= 120) && (dir === null || (speed !== null && dir <= 360)))
+  return { ...base, time, id, temp, speed, dir, km }
+}
+
+export function encode(record) {
+  let bits = ''
+  function put(n, v) {
+    valid(Number.isInteger(v) && v >= 0 && v < 2 ** n)
+    bits += v.toString(2).padStart(n, '0')
+    return v
+  }
+  transfer(put, record)
+  while ((bits.length + 16) % 5) bits += '0'
+  put(16, checksum(magic + bits))
+  valid(bits.length <= 150)
+  return printable(bits)
+}
+
+function unpack(bits, picture) {
+  let offset = 0
+  const out = transfer(n => {
+    offset += n
+    valid(offset <= bits.length)
+    return parseInt(bits.slice(offset - n, offset), 2)
+  })
+  const code = encode(out)
+  const canonical = compact(code)
+  valid(bits === (picture ? canonical.padEnd(150, '0') : canonical))
+  return out
+}
+
+export const decode = text => unpack(compact(text), false)
+
+export function paintWindows(c, code) {
+  const bits = magic + compact(code).padEnd(150, '0')
+  c.fillStyle = '#0d2033'
+  c.fillRect(0, 196, 320, 44)
+  for (let i = 0; i < 160; i++) {
+    c.fillStyle = bits[i] === '1' ? '#ffe7a6' : '#274358'
+    c.fillRect(17 + i % 32 * 9, 199 + Math.floor(i / 32) * 8, 7, 6)
+  }
+}
+
+export function readWindows(rgba) {
+  if (rgba?.length !== 320 * 240 * 4) return null
+  let bits = ''
+  for (let i = 0; i < 160; i++) {
+    const x = 20 + i % 32 * 9, y = 202 + Math.floor(i / 32) * 8
+    let ySum = 0
+    for (let row = y - 1; row <= y + 1; row++) {
+      for (let col = x - 1; col <= x + 1; col++) {
+        const p = 4 * (320 * row + col)
+        ySum += rgba[p] + 2 * rgba[p + 1] + rgba[p + 2]
+      }
+    }
+    bits += ySum > 140 * 36 ? '1' : '0'
+  }
+  if (!bits.startsWith(magic)) return null
+  try { return unpack(bits.slice(magic.length), true) }
+  catch { return null }
+}

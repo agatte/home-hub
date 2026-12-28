@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#071827">
+  <meta name="referrer" content="no-referrer">
+  <title>The Listening Post · Night Mail</title>
+  <link rel="icon" type="image/svg+xml" href="../mark.svg">
+  <link rel="stylesheet" href="./post.css">
+</head>
+<body>
+  <svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+    <symbol id="back" viewBox="0 0 24 24"><path d="M3 12h18M10 5l-7 7 7 7"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M2 4c3-1 6-1 10 1 4-2 7-2 10-1v15c-4-1-7-1-10 1-3-2-6-2-10-1ZM12 5v15"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4l14 8-14 8Z" fill="currentColor"/></symbol>
+    <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 10.5h2.8v6M10 16.5h4.5M12 7h.1" stroke-width="2"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M3 16v4h18v-4M12 3v12M6 10l6 6 6-6"/></symbol>
+    <symbol id="inbox" viewBox="0 0 24 24"><path d="M2 13h6q1 5 4 5t4-5h6v8H2Zm0 0 3-8h1m12 0h1l3 8M12 1v10M8 7l4 4 4-4"/></symbol>
+    <symbol id="date" viewBox="0 0 24 24"><path d="M3 5h18v16H3zM3 10h18M8 2v6M16 2v6M9 15h6M12 12v6"/></symbol>
+    <symbol id="find" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="cross" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
+    <symbol id="mail" viewBox="0 0 24 24"><path d="M2 5h20v14H2zM2 6l10 7 10-7M2 19l7-8M22 19l-7-8"/></symbol>
+    <symbol id="sync" viewBox="0 0 24 24"><path d="M3 4v6h6m6 4h6v6M3 10a9 9 0 0 1 17-2M21 14a9 9 0 0 1-17 2"/></symbol>
+    <symbol id="orbit" viewBox="0 0 24 24"><path d="M4 4h4v13H2V4zm12 3h6v13h-6zM8 11h8v3H8zm4-5v12M2 9h6M2 13h6M16 11h6m-6 4h6" transform="rotate(-22 12 12)"/></symbol>
+    <symbol id="station" viewBox="0 0 24 24"><path d="m7 22 5-16 5 16M9 17h6M9 4q-3 3 0 6m6-6q3 3 0 6M6 1q-6 6 0 12M18 1q6 6 0 12"/><circle cx="12" cy="7" r="1.2" fill="currentColor"/></symbol>
+    <symbol id="air" viewBox="0 0 24 24"><path d="m10 9 1-6q1-3 2 0l1 6 8 5v2l-8-2-1 5 3 2v1l-4-1-4 1v-1l3-2-1-5-8 2v-2Z" transform="rotate(32 12 12)"/></symbol>
+    <symbol id="water" viewBox="0 0 24 24"><path d="m3 13 9-3 9 3-4 5H7Zm3-1V6h12v6M12 6V2m0 9v6M2 21q3-2 6 0t6 0 7 0"/></symbol>
+    <symbol id="rail" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="16" rx="3"/><path d="M5 11h14M5 6h14M12 6v5M8 18l-4 4m12-4 4 4M8 15h1m6 0h1"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></symbol>
+  </defs></svg>
+
+  <header class="top">
+    <a id="night-mail" href="../index.html" aria-label="Night Mail"><svg aria-hidden="true"><use href="#back"/></svg><span>Night Mail</span></a>
+    <span id="offline" class="kicker" hidden>Night Mail <b>✦</b> Field edition</span>
+    <nav aria-label="Postal tools">
+      <button id="receive"><svg aria-hidden="true"><use href="#inbox"/></svg>Receive</button>
+      <button id="shelf"><svg aria-hidden="true"><use href="#book"/></svg>Travel book <span id="counter">0</span></button>
+      <button id="guide" aria-label="Field guide" title="Field guide"><svg aria-hidden="true"><use href="#info"/></svg><span>Guide</span></button>
+      <button id="motion" aria-label="Pause animation" title="Pause animation"><svg aria-hidden="true"><use href="#pause"/></svg></button>
+    </nav>
+  </header>
+
+  <main>
+    <div class="head">
+      <div class="title"><i></i><h1>The Listening Post</h1><i></i></div>
+      <p>Choose a place, tune a signal and make a postcard for the journey home.</p>
+    </div>
+    <p class="loading" id="loading" role="status">Unfolding the map…</p>
+    <section id="desk" hidden aria-label="Travel desk">
+      <div class="folio">
+        <div class="finder">
+          <button id="place" aria-label="Choose a place">
+            <svg aria-hidden="true"><use href="#find"/></svg>
+            <span id="place-name"></span>
+            <svg aria-hidden="true"><use href="#down"/></svg>
+          </button>
+          <button id="when"><svg aria-hidden="true"><use href="#date"/></svg><span id="day">Add trip date</span></button>
+        </div>
+        <div class="plate">
+          <canvas id="map" role="img" width="1600" height="960" aria-label="Map of 50 states and DC. Use Choose a place to search and Travel book to revisit your pins."></canvas>
+          <span hidden id="hover"></span>
+        </div>
+        <div class="map-base">
+          <span id="tally"></span>
+          <button id="sample"><svg aria-hidden="true"><use href="#play"/></svg>See a sample trip</button>
+        </div>
+      </div>
+
+      <div id="receiver" class="cabinet" aria-label="Radio">
+        <div class="radio">
+          <div class="station-tag"><span class="lamp"></span><span id="source"></span><span id="issue"></span></div>
+          <div id="tube">
+            <canvas id="scene" width="960" height="588" aria-hidden="true"></canvas>
+            <div class="scanlines"></div>
+          </div>
+          <div class="readout" aria-live="polite" aria-atomic="true">
+            <strong id="measure"></strong>
+            <span id="measured"></span>
+          </div>
+          <div class="ruler" aria-hidden="true"><i id="needle"></i></div>
+          <div id="channels" class="tuning" role="group" aria-label="Choose a channel"></div>
+          <div id="rail-controls" hidden>
+            <button id="key">Hold to tap</button><button id="rhythm-reset">Reset</button>
+          </div>
+          <button id="make" class="main-btn"><svg aria-hidden="true"><use href="#mail"/></svg><span id="make-label">Make postcard</span></button>
+        </div>
+      </div>
+    </section>
+    <section class="under" id="under" hidden aria-label="Field notes">
+      <p id="explain"></p>
+      <div id="status" role="status"></div>
+      <div class="options">
+        <button id="almanacs"><svg aria-hidden="true"><use href="#sync"/></svg>Signal library</button>
+        <a id="kit" href="./field-edition.html" download="The Listening Post.html" hidden><svg aria-hidden="true"><use href="#download"/></svg>Pack for travel</a>
+      </div>
+    </section>
+    <div class="replay" id="replay" hidden>
+      <div><strong id="step"></strong><span id="itinerary"></span></div>
+      <button id="previous" aria-label="Previous stop"><svg aria-hidden="true"><use href="#back"/></svg></button>
+      <button id="next" aria-label="Next stop"><svg aria-hidden="true" style="transform:rotate(180deg)"><use href="#back"/></svg></button>
+      <button id="end">End tour</button>
+    </div>
+  </main>
+
+  <dialog aria-labelledby="heading" id="window">
+    <div class="sheet">
+      <div class="pane-title"><h2 id="heading"></h2>
+        <button id="close" aria-label="Close"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+      </div>
+      <div id="content"></div>
+      <p id="notice" role="status"></p>
+    </div>
+  </dialog>
+
+  <template id="places">
+    <p>Pick a town or keep just the state. Each state uses its capital as a reference for readings.</p>
+    <div class="inputs">
+      <label>Place<input id="lookup" placeholder="Town or state" maxlength="96" type="search" autocomplete="off" spellcheck="false" autocapitalize="words"></label>
+      <label>Area<select id="area"><option value="">All states & DC</option></select></label>
+    </div>
+    <p id="results-note" role="status"></p>
+    <div class="results" id="results"></div>
+  </template>
+
+  <template id="visit">
+    <p>A date gives your postcard a star chart for that night. Each radio reading keeps its own original date.</p>
+    <label>Trip date (optional)<input id="calendar" type="date" min="1970-01-01" max="2099-12-31" autocomplete="off"></label>
+    <div class="row"><button id="apply-date" class="main-btn">Use date</button><button id="today">Today</button><button id="no-date">Undated</button></div>
+  </template>
+
+  <template id="catch">
+    <p>Enter a Night Mail code or open a signal. You’ll see what’s inside before you add it to your book.</p>
+    <form id="postmark" autocomplete="off">
+      <label>Postmark code<input placeholder="LP1-…" type="text" id="entry" autocomplete="off" autocorrect="off" maxlength="60" required spellcheck="false" autocapitalize="characters"></label>
+      <button class="main-btn" type="submit">Read code</button>
+    </form>
+    <h3>Open a file</h3>
+    <div class="row">
+      <button id="wave" class="raised">Radio signal · WAV</button>
+      <button id="load" class="raised">Travel book · JSON</button>
+    </div>
+    <p class="small">One Robot36 signal in 16-bit PCM WAV, 44.1 or 48 kHz, up to 45 seconds and 9 MiB. Pictures from other senders can appear here. Only a Night Mail postmark adds a place.</p>
+    <button class="link" id="practice">Try a practice signal</button>
+  </template>
+
+  <template id="saving">
+    <div class="preview">
+      <p id="progress-label" role="status">Turning sound into a picture…</p>
+      <div id="display"><canvas id="received" width="320" height="240"></canvas></div>
+      <p id="radio-note">Robot36 · 36.91 seconds of audio, shown at fast speed.</p>
+      <button id="reveal" class="raised">Show now</button>
+    </div>
+  </template>
+
+  <template id="mailpiece">
+    <button id="flip" aria-label="Turn postcard over"><canvas id="card" width="1800" height="1200"></canvas></button>
+    <div class="row center">
+      <button id="turn" class="link">Turn over</button>
+      <button id="preview-wave" class="link">Hear 2 seconds</button>
+      <button id="signal-view" class="link">Read as sound</button>
+    </div>
+    <p id="piece-about"></p>
+    <div class="row" id="actions">
+      <button id="keep" class="main-btn">Keep in book</button>
+      <button id="print">Save front · PNG</button>
+      <button id="out-wave">Save WAV</button>
+      <button id="unfile" hidden>Unpin</button>
+    </div>
+    <details>
+      <summary>Postmark code</summary>
+      <input id="print-code" aria-label="Postmark code" readonly>
+      <p>A code, picture or sound file can reveal the place and trip date. These files are unencrypted.</p>
+    </details>
+  </template>
+
+  <template id="book-page">
+    <p id="summary"></p>
+    <div class="row">
+      <button id="store" class="main-btn">Save book</button>
+      <button id="map-print">Save map</button>
+      <button id="play-route">Replay route</button>
+      <button id="load">Open book</button>
+    </div>
+    <p class="small" id="lifetime">This book stays in this tab. Save a private JSON copy before you leave, then open it on your next trip.</p>
+    <div id="sheets"></div>
+    <div class="row center" id="pages"></div>
+  </template>
+
+  <template id="library">
+    <p>Each channel labels the reading it uses. The printed collection covers December 27–28, 2026 UTC. An update lasts until you close or reload the page. Cards you kept stay as they were.</p>
+    <dl id="inventory"></dl>
+    <section id="sky-refresh" hidden>
+      <h3>Today’s sky</h3>
+      <p>Fetch a global 24-hour ISS track and recent GOES readings. NASA and NOAA will see your IP address. Your place, visit dates and book stay here.</p>
+      <button id="pull" class="raised">Fetch sky readings</button>
+    </section>
+    <h3>Airport and marine observations</h3>
+    <p>Use a saved NOAA <a href="https://aviationweather.gov/data/cache/metars.cache.csv.gz" target="_blank" rel="noreferrer">airport file</a> or <a href="https://www.ndbc.noaa.gov/data/latest_obs/latest_obs.txt" target="_blank" rel="noreferrer">marine file</a>. Each link opens the same public file for everyone.</p>
+    <button id="charts" class="raised">Choose NOAA file</button>
+    <p class="small">Accepts TXT, CSV or CSV.GZ up to 4 MiB expanded. An airport or marine channel goes quiet when there’s no reading within 150 km.</p>
+  </template>
+
+  <template id="guide-book">
+    <div class="letter">
+      <p>Captain,</p>
+      <p>I put a little brass set in the bottom of your bag. When the road runs out of water, try the sky. There’s a boat up there, too.</p>
+      <p>— Nell, at Gannet Light</p>
+    </div>
+    <h3>Bring a place home</h3>
+    <p>Choose a state on the map or search a town. Add a trip date for the stars overhead that night. Tune a channel, make a postcard and turn it over. Keep your favorites in the travel book.</p>
+    <p>Gold marks places you kept. Select a gold pin to revisit its latest card. Teal marks the current selection. The dotted lights are 32,041 Census places. Lines connect your stops in date order, then undated stops in book order. They’re drawn between points, including Alaska and Hawaii insets.</p>
+    <p>The book stays in memory. Save a copy before leaving. You can open it later through Receive. Files and codes include place and date in readable or reversible form. There’s no GPS or microphone access.</p>
+    <h3>The lights in the signal</h3>
+    <p>We turn a picture into a 36.91-second sound file, then read it back line by line. The 160 windows below the picture carry your postmark. Save the WAV and bring it to Receive on another computer. You can also type the code.</p>
+    <p>Receive can open other Robot36 WAVs too, including <a href="https://ariss-usa.org/ARISS_SSTV/Fram2Test/" target="_blank" rel="noreferrer">ARISS practice recordings</a>. A real over-the-air catch takes a tuned radio, an antenna and a suitable transmission. A decoded file can’t establish who sent it.</p>
+    <details><summary>What’s real on each channel?</summary>
+      <p>Each picture is an illustration. The channel labels and readings have separate sources. Making a card records a place you selected and never verifies a visit. The time on a reading can differ from your trip date.</p>
+      <p><b>Orbit.</b> The highest sampled minute above the horizon during a 24-hour <a href="https://sscweb.gsfc.nasa.gov/" target="_blank" rel="noreferrer">NASA SSC</a> ISS track. Estimated elevation, compass direction and distance from the selected reference. Visibility depends on sunlight, terrain and weather.</p>
+      <p><b>Radio.</b> The nearest tower in the <a href="https://www.weather.gov/nwr/" target="_blank" rel="noreferrer">NOAA Weather Radio</a> directory. A listing doesn’t confirm local coverage.</p>
+      <p><b>Air and Sea.</b> A nearby <a href="https://aviationweather.gov/data/api/" target="_blank" rel="noreferrer">airport</a> or <a href="https://www.ndbc.noaa.gov/" target="_blank" rel="noreferrer">marine station</a> supplies observations. Aircraft and ships in the art are imagined.</p>
+      <p><b>Rail.</b> The standard U.S. crossing rhythm or a pattern you tap on the key. Crossing rules and quiet zones vary.</p>
+      <p><b>Sky.</b> The <a href="https://www.swpc.noaa.gov/products/goes-magnetometer" target="_blank" rel="noreferrer">NOAA GOES magnetometer</a> measures the field at the satellite. The gold trace scales eight readings to their own range.</p>
+    </details>
+    <details><summary>How to read the back</summary>
+      <p>Stars show an approximate 9 pm sky at the selected place on the trip date, with east on the left as you look up facing north. Our clock uses local mean solar time, which can differ from your watch. The star in gold is the navigation star closest to straight overhead.</p>
+      <p>Day length assumes an unobstructed horizon. Moon illumination is estimated at mean solar noon. The sky uses the <a href="https://aa.usno.navy.mil/data/Nav_Star_Chart" rel="noreferrer" target="_blank">U.S. Naval Observatory navigation stars</a> plus Polaris. Use the chart as a keepsake. Actual visibility varies.</p>
+      <p>Town points and outlines come from the U.S. Census Bureau’s 2024 <a href="https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.2024.html" target="_blank" rel="noreferrer">gazetteer</a> and <a href="https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html" target="_blank" rel="noreferrer">boundary files</a>. A state-only card uses its capital for local calculations.</p>
+    </details>
+  </template>
+  <script type="module" src="./open.js"></script>
+</body>
+</html>
