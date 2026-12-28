@@ -26,6 +26,13 @@
     <a href="#household-routines">Routines &amp; ambient</a>
     <a href="#household-guests">Guests &amp; network</a>
     <a href="#household-apartment">Apartment</a>
+    <a class="night-mail" href="/night-mail/index.html" data-sveltekit-reload>
+      <svg aria-hidden="true" width="20" height="18" viewBox="0 0 24 22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+        <path d="M2 7h16v12H2zM2 7l8 7 8-7M2 19l6-7m4 0 6 7"/>
+        <path d="M20 1q0 4 4 4-4 0-4 4 0-4-4-4 4 0 4-4" fill="currentColor" stroke="none"/>
+      </svg>
+      Night Mail
+    </a>
   </nav>
 
   <section class="household-section" id="household-care" aria-labelledby="care-heading">
@@ -119,6 +126,7 @@
   .apartment :global(.apartment-viz) {max-width:560px;width:100%;margin:0 auto;}
   .jump {display:flex;flex-wrap:wrap;gap:8px;min-width:0;}
   .jump a {display:inline-flex;align-items:center;min-height:44px;padding:8px 14px;border:1px solid var(--hh-line);border-radius:var(--hh-radius-control);color:var(--hh-ink);background:var(--hh-control);font-size:13px;text-decoration:none;}
+  .jump .night-mail {gap:8px;color:var(--hh-accent);border-color:currentColor;}
   .jump a:hover {background:var(--hh-control-hover);}
   .jump a:focus-visible {outline:3px solid var(--hh-focus);outline-offset:3px;}
   .house-card :global(button) {min-height:44px;}

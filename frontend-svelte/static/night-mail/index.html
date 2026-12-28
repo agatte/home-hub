@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#09172d">
+  <title>Night Mail · HomeHub</title>
+  <link rel="icon" type="image/svg+xml" href="./mark.svg">
+  <link rel="stylesheet" href="./stationery.css">
+</head>
+<body>
+  <svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M2 12h19m-7-7 7 7-7 7"/></symbol>
+      <symbol id="muted" viewBox="0 0 24 24"><path d="M3 9h4l6-5v16l-6-5H3zM17 9l5 6m-5 0 5-6"/></symbol>
+      <symbol id="audible" viewBox="0 0 24 24"><path d="M3 9h4l6-5v16l-6-5H3zM16 9q3 3 0 6m3-9q6 6 0 12"/></symbol>
+      <symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 4v15q5-1 10 2 5-3 10-2V4q-5-1-10 2v15"/></symbol>
+      <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="3" d="M8 5v14m8-14v14"/></symbol>
+      <symbol id="close" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5"/></symbol>
+      <symbol id="eye" viewBox="0 0 24 24"><path d="M1 12C5 2 19 2 23 12C19 22 5 22 1 12Z"/><circle cx="12" cy="12" r="4"/></symbol>
+      <symbol id="glint" viewBox="0 0 24 24"><path d="M12 1Q13 11 21 12Q13 13 12 23Q11 13 3 12Q11 11 12 1Z" fill="currentColor"/></symbol>
+      <symbol id="post" viewBox="0 0 40 30"><path d="M2 3h36v24H2zM2 3l18 14L38 3M2 27l13-14m10 0 13 14"/></symbol>
+    </defs>
+  </svg>
+
+  <canvas id="view" aria-hidden="true"></canvas>
+  <header class="tools">
+    <a id="home" href="/quiet-atlas/household"><svg aria-hidden="true"><use href="#arrow"/></svg> HomeHub</a>
+    <div class="group">
+      <button id="sound" aria-label="Sound" aria-pressed="false" title="Sound">
+        <svg aria-hidden="true"><use href="#muted"/></svg><span>Sound off</span>
+      </button>
+      <button id="album" aria-label="Open postbook" title="Postbook" hidden>
+        <svg aria-hidden="true"><use href="#book"/></svg><span>Postbook</span>
+      </button>
+      <button id="stop" aria-label="Pause" title="Pause" hidden>
+        <svg aria-hidden="true"><use href="#pause"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main>
+    <section id="cover" class="intro" aria-labelledby="title">
+      <div class="wings" aria-hidden="true"><i></i><svg><use href="#post"/></svg><i></i></div>
+      <h1 id="title"><img src="./wordmark.svg" alt="Night Mail" width="650" height="188"></h1>
+      <p id="pitch">Rain washed the names off five letters.<br>Will you help Fig deliver them?</p>
+      <div class="actions">
+        <button id="start" class="primary" disabled><span>Cast off</span><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+        <button id="help" class="text-button">How to play</button>
+      </div>
+    </section>
+    <p class="caption" id="moored"><svg aria-hidden="true"><use href="#glint"/></svg> Gannet Light <i></i> Dusk</p>
+    <section id="sailing" aria-label="Crossing" hidden>
+      <div class="heading">
+        <p class="kicker" id="sequence"></p>
+        <h2 tabindex="-1" id="bound"></h2>
+        <div id="star-count" class="stars" role="img"></div>
+      </div>
+      <div id="trip"><div id="distance"></div></div>
+      <div id="lesson" aria-hidden="true">Tap a star or use ↑ ↓ to steer Fig’s boat</div>
+    </section>
+    <section class="note" id="letter" aria-labelledby="destination" hidden>
+      <div class="stamp-corner">
+        <canvas width="200" height="236" class="stamp" id="seal" aria-hidden="true"></canvas>
+        <svg class="cancel" aria-hidden="true" viewBox="0 0 76 30"><path d="M2 6Q13 0 25 6T49 6T73 6M2 14Q13 8 25 14T49 14T73 14M2 22Q13 16 25 22T49 22T73 22"/></svg>
+      </div>
+      <p class="kicker" id="envelope"></p>
+      <h2 id="destination" tabindex="-1"></h2>
+      <p id="ink" class="script"></p>
+      <p id="signature" class="sign"></p>
+      <div id="choose">
+        <p id="hint" role="status">Who should get this letter?</p>
+        <div id="people" role="group" aria-label="Recipient"></div>
+      </div>
+    </section>
+    <section class="receipt" id="reply" hidden aria-labelledby="addressed">
+      <p class="kicker">Delivered</p>
+      <h2 id="addressed" tabindex="-1"></h2>
+      <p id="answer"></p>
+      <button class="primary" id="onward"><span>Next crossing</span><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+    </section>
+    <section class="intro" id="finish" hidden>
+      <div class="wings" aria-hidden="true"><i></i><svg><use href="#glint"/></svg><i></i></div>
+      <h2 tabindex="-1" id="ending">Home by dawn</h2>
+      <p id="tally"></p>
+      <div class="actions">
+        <button class="primary" id="openbook">See your stamps</button>
+        <button class="text-button" id="again">Sail again</button>
+      </div>
+      <button class="text-button" id="linger">Stay on the water</button>
+    </section>
+    <button id="tuck" hidden>
+      <svg aria-hidden="true"><use href="#eye"/></svg><span>Look around</span>
+    </button>
+    <div id="drift-tools" hidden>
+      <button id="leave-drift">Return to port</button>
+      <button id="float">Light a lantern</button>
+    </div>
+    <div id="status" class="sr-only" role="status"></div>
+    <div id="message" role="status" hidden></div>
+    <noscript>Night Mail needs JavaScript to set sail.</noscript>
+  </main>
+
+  <dialog id="guide" aria-labelledby="guide-title">
+    <div class="sheet">
+      <div class="topline">
+        <p class="kicker">Night Mail</p>
+        <button aria-label="Close" class="dismiss"><svg aria-hidden="true"><use href="#close"/></svg></button>
+      </div>
+      <h2 id="guide-title">How to play</h2>
+      <p id="drift-guide" hidden>There’s no mail left tonight. Tap anywhere to send a paper lantern up from the water. Fig will steer until you’re ready to go ashore.</p>
+      <div id="instructions">
+        <p>Fig the cat rides on the bow. The boat goes forward on its own. Tap a gold star, drag on the water, or use the up and down arrows to steer.</p>
+        <p>At each dock, read the letter and choose who it’s for. Your neighbors will give you hints. There’s no time limit, and the stars are just for fun.</p>
+        <label><input type="checkbox" id="assist"> Let Fig steer for the stars</label>
+      </div>
+      <label><input type="checkbox" id="still"> Still pictures and instant crossings</label>
+      <p class="save-note">The game saves in this browser at each dock. Find all 25 stars to unlock a postcard from Fig.</p>
+      <div class="actions">
+        <button class="primary" id="return">Got it</button>
+        <button class="text-button" id="skip" hidden>Dock now</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="log" aria-labelledby="log-title">
+    <div class="sheet">
+      <div class="topline">
+        <h2 id="log-title">Postbook</h2>
+        <button class="dismiss" aria-label="Close postbook"><svg aria-hidden="true"><use href="#close"/></svg></button>
+      </div>
+      <div id="stamps" role="group" aria-label="Delivered letters"></div>
+      <h3 id="place"></h3>
+      <p class="kicker" id="addressee"></p>
+      <div id="letter-side">
+        <p id="reread" class="script"></p>
+        <p id="back"></p>
+      </div>
+      <div id="picture-side" hidden></div>
+      <div class="actions">
+        <button class="primary" id="turn">See postcard</button>
+        <button class="text-button" id="card">Save postcard</button>
+      </div>
+      <p id="saved" role="status"></p>
+    </div>
+  </dialog>
+
+  <audio id="score" src="./crossing.mp3" preload="none" loop></audio>
+  <script type="module" src="./game.js"></script>
+</body>
+</html>
