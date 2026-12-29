@@ -74,7 +74,15 @@
   background:linear-gradient(152deg,#192d45,#14132b); scroll-padding:16px; max-height:94dvh
 }
 #ng-sheet>p { font-size:.93rem; margin:13px 0; color:#dbe3ee; overflow-wrap:anywhere }
-#ng-sheet #ng-count:empty { margin:0 }
+#ng-sheet #ng-count:empty,#ng-sheet #ng-source-note:empty { margin:0 }
+.ng-sources { display:flex; flex-wrap:wrap; gap:8px }
+.ng-sources button { flex:1 1 auto; color:var(--ng-ice) }
+#ng-sheet #ng-device,#ng-instructions { font-size:.88rem; line-height:1.45; margin:9px 0; color:var(--ng-dim) }
+#ng-instructions summary { color:var(--ng-gold); cursor:pointer; padding:10px 0 }
+#ng-instructions p { margin:4px 0 10px }
+#ng-sheet #ng-source-note { color:var(--ng-ice) }
+#ng-sheet label { line-height:1.45; color:var(--ng-gold) }
+#ng-heading:focus { outline:none }
 #ng-sheet #ng-count { color:var(--ng-ice); font-weight:bold }
 #ng-lines { font:1rem/1.52 var(--meter); width:100%; resize:vertical; padding:13px 15px; color:#fff3de; min-height:118px;
   background:#080f22; border:1px solid #b7cce378; border-radius:9px; display:block; margin-top:6px; touch-action:auto }

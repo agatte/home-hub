@@ -2,6 +2,7 @@ import { lanternIsles } from '../../static/night-mail/isles.js'
 import { launch } from '../../static/night-mail/post/listening.js'
 import { el } from '../../static/night-mail/post/controls.js'
 import { refreshSky } from './sky-pull.js'
+import { localPosition } from './here.js'
 
 // One file, two illustrated pages. The saved DOM keeps the trip, the
 // island game and any open letter alive without writing to the device.
@@ -56,6 +57,7 @@ function connect({ suspend, resume, sail }) {
 }
 
 launch(refreshSky, {
+  locate: localPosition(window),
   desk: connect, away: () => document.body !== desk,
   noChart: () => connect({suspend() {}, resume() {}, sail: null})
 })

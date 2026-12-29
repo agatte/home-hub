@@ -1,6 +1,7 @@
-import { calendar, details } from '../post/directory.js'
-import { control, el, node, say } from '../post/controls.js'
+import { bookLimit, calendar, details } from '../post/directory.js'
+import { chooseFile, control, el, node, say } from '../post/controls.js'
 import { stationList, itinerary } from './stops.js'
+import { localStop, visitFile } from './visits.js'
 
 export function stopList(index,desk,ui){
   const paper=el('ng-sheet',HTMLDialogElement)
@@ -8,6 +9,95 @@ export function stopList(index,desk,ui){
   const wrap=el('ng-rows')
   const commit=control('ng-commit')
   let resolve,preview
+  const here=control('ng-here')
+  const note=s=>say('ng-source-note',s)
+  here.hidden=el('ng-device').hidden=typeof ui.locate!=='function'
+  let version=0, timer, reading=false
+  function stopReading(){
+    ++version
+    reading=false
+    window.clearTimeout(timer)
+    here.disabled=false
+    note('')
+  }
+  function active(token){
+    return token===version&&paper.open&&!document.hidden
+  }
+  function suggest(lat,lon,accuracy=0){
+    if(!resolve)resolve=stationList(index)
+    return localStop(index,ui.stateAt,resolve,lat,lon,accuracy)
+  }
+  function offer(report){
+    const present=new Set(lines.value.split('\n').map(s=>s.trim()).filter(Boolean))
+    const fresh=report.lines.filter(line=>!present.has(line))
+    const repeated=report.repeats+report.lines.length-fresh.length
+    const combined=[lines.value.trimEnd(),...fresh].filter(Boolean).join('\n')
+    if(combined.length>64000||combined.split('\n').filter(s=>s.trim()).length>bookLimit){
+      note('Too many stops. Try a shorter date range or start another list.')
+      return
+    }
+    if(fresh.length){
+      lines.value=combined
+      lines.scrollTop=lines.scrollHeight
+      invalidate()
+    }
+    note([
+      fresh.length?'Check the suggested places and dates below. Edit any line before previewing.':'No new stops.',
+      report.regions?report.regions+(report.regions===1?' stop has only a state.':' stops have only a state.'):'',
+      repeated?repeated+' repeated.':'',
+      report.skipped?report.skipped+' couldn’t be placed or dated. Type those stops below.':''
+    ].filter(Boolean).join(' '))
+  }
+  ui.on(control('ng-import'),'click',()=>{
+    if(!paper.open||document.hidden)return
+    stopReading()
+    const token=version
+    chooseFile('.csv,text/csv',async file=>{
+      invalidate()
+      reading=true
+      note('Reading visits in this tab…')
+      try{
+        const report=await visitFile(file,suggest)
+        if(active(token))offer(report)
+      }catch{
+        if(active(token))note('Choose only TripLibre’s visits.csv. Try a shorter date range, up to 2 MB and 2,000 visits.')
+      }finally{
+        if(token===version)reading=false
+      }
+    },()=>active(token))
+  })
+  ui.on(here,'click',e=>{
+    if(here.hidden||here.disabled||!paper.open||document.hidden)return
+    stopReading()
+    invalidate()
+    const token=version
+    here.disabled=true
+    note('Looking for one position…')
+    const finish=position=>{
+      if(!active(token))return
+      stopReading()
+      const fallback='No reliable U.S. stop. Type a town or state below.'
+      if(!position?.coords||!Number.isFinite(position.coords.accuracy)){
+        note('Location unavailable. Type a stop or import visits.csv.')
+        return
+      }
+      const {latitude,longitude,accuracy}=position.coords
+      const place=suggest(latitude,longitude,accuracy)
+      const now=new Date(position.timestamp)
+      if(!place||!Number.isFinite(now.valueOf())||Math.abs(Date.now()-now.valueOf())>60000){
+        note(fallback)
+        return
+      }
+      const two=n=>String(n).padStart(2,'0')
+      const date=[now.getFullYear(),two(now.getMonth()+1),two(now.getDate())].join('-')
+      offer({lines:[date+' '+place.label],regions:place.region?1:0,repeats:0,skipped:0})
+    }
+    timer=window.setTimeout(()=>finish(null),20000)
+    ui.locate(e,finish)
+  })
+  ui.on(document,'visibilitychange',()=>{
+    if(document.hidden&&(reading||here.disabled))stopReading()
+  })
   function invalidate(){
     preview=null
     commit.disabled=true
@@ -17,6 +107,8 @@ export function stopList(index,desk,ui){
     say('ng-commit','Add to book')
   }
   function reset(){
+    stopReading()
+    el('ng-instructions',HTMLDetailsElement).open=false
     lines.value=''
     invalidate()
   }
@@ -30,6 +122,7 @@ export function stopList(index,desk,ui){
   }
   function check(){
     if(!paper.open||document.hidden)return
+    stopReading()
     invalidate()
     if(!resolve)resolve=stationList(index)
     const input=lines.value
@@ -90,7 +183,7 @@ export function stopList(index,desk,ui){
     check()
     control('ng-check').focus({preventScroll:true})
   })
-  ui.on(lines,'input',invalidate)
+  ui.on(lines,'input',()=>{stopReading();invalidate()})
   ui.on(control('ng-check'),'click',check)
   ui.on(control('ng-cancel'),'click',cancel)
   ui.on(paper,'cancel',e=>{e.preventDefault();e.stopPropagation();cancel()})
@@ -110,7 +203,7 @@ export function stopList(index,desk,ui){
       reset()
       paper.showModal()
       paper.scrollTop=0
-      lines.focus({preventScroll:true})
+      el('ng-heading').focus({preventScroll:true})
     }
   }
 }

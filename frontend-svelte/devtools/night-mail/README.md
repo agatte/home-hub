@@ -1,8 +1,45 @@
 # The Listening Post
 
-In Home, choose More tools → Night Mail → Listening Post. Try **See a sample trip** to play six fictional stops without putting any of them in your book. A town or state, an optional date and a reading make a postcard. Turn it over for a letter and, on dated cards, a drawing of that night's sky.
+In Home, choose More tools → Listening Post. Try **See a sample trip** to play six fictional stops without putting any of them in your book. A town or state, an optional date and a reading make a postcard. Turn it over for a letter and, on dated cards, a drawing of that night's sky.
 
 On the Night Globe, **Add my stops** makes radio cards. In the travel book each radio card borrows its state’s stamp illustration. The dot on the little map marks a town’s approximate position. A state-only card has no dot. Open the card for the signal picture. The book falls back to that picture if the album is unavailable.
+
+## Add past and present stops
+
+In **Listening Post → Night Globe → Add my stops**, put one U.S. town and state on each line. A state alone works. Leave the date off if you don't remember it.
+
+```text
+2026-09-14 Chicago, IL
+Indiana
+Portland, ME
+```
+
+Choose **Preview stops**, correct the list and select **Add**. **Travel book → Save bag** keeps a private copy. A repeat of the same postmark counts once. These cards use a listing from the NOAA weather radio directory. Visiting a place does not establish that you heard its transmitter.
+
+### On the road
+
+**Use my location** appears only in the downloaded Field Edition. Tap it to ask the browser for one position. The device may use a network location provider. There is no background watcher or microphone request. Check the date against the device clock, especially across time zones. If the browser blocks location in local files, the manual list and file import still work. A file preview that does not run JavaScript cannot run the game.
+
+### Bring in visits from an iPhone
+
+An optional [TripLibre](https://apps.apple.com/us/app/triplibre-your-trip-diary/id6826907636) diary can collect visits in the background with its own permissions. Night Mail never starts or reads that diary directly.
+
+1. In TripLibre, choose **Settings → Export for analysis → Create export** for the dates you want.
+2. In **Files → On My iPhone → TripLibre → Exports**, open the new folder. Keep it private. The [export](https://github.com/hhtdiary/TripLibre/blob/v2.2.0/App/Screens/SettingsView.swift) includes a complete database even when raw point export is off.
+3. In either edition, choose **Import visits.csv** and select only that file. If playing on another device, transfer just that CSV privately. It can contain exact coordinates, times, names and notes.
+4. Review the editable list. Both editions read the file in the tab. Only the place and optional day are used to make each radio card. The game never uploads the file.
+
+The [2.2.0 export](https://github.com/hhtdiary/TripLibre/blob/v2.2.0/Packages/HHTCore/Sources/HHTCore/Export/Exporter.swift) uses Unix arrival seconds and a time zone. The importer reads `visit_id`, `arrival_ts`, `tz`, `lat` and `lon` by name. It accepts UTF-8 CSV up to 2 MiB and 2,000 visits. A broken structure blocks the whole file. Invalid visits are counted and skipped. Identical suggestions within a file are folded together.
+
+Suggestions use the existing U.S. state outlines and rounded Census points. The nearest eligible town must be within 8 km including the reported accuracy radius and clearly closer than the runner-up. Otherwise the draft names only the state. A missing state or device accuracy worse than 5 km yields no suggestion. For a device fix, the four cardinal points of its accuracy circle must also land in the same state. Boundaries, coasts and city centers are approximate. Check every line before adding cards.
+
+### What can the device hear?
+
+The [iPhone 16 Pro](https://support.apple.com/en-us/121031) supports dual-frequency satellite positioning. A browser receives a device position and estimated accuracy. It cannot tell which satellites supplied it. To look up an old stop, check [Visited Places](https://support.apple.com/guide/iphone/view-visited-places-iph0c2597c4f/ios) if available, or the [Photos map](https://support.apple.com/guide/iphone/browse-photos-and-videos-by-location-iph390138909/ios), then type the town and day. The game has no access to either history.
+
+The [standard Latitude 7420 wireless card](https://www.dell.com/support/manuals/en-us/latitude-14-7420-2-in-1-laptop/latitude_7420_specs/wireless-module?guid=guid-9268df17-896f-4186-ad5c-ce736e3aab6d&lang=en-us) provides Wi-Fi and Bluetooth. Dell lists satellite positioning with [optional cellular modules](https://www.dell.com/support/manuals/en-us/latitude-14-7420-2-in-1-laptop/latitude_7420_specs/wwan-module?guid=guid-fe6b5d7f-c90d-4ef5-be01-384314d02dd0&lang=en-us). Check the fitted hardware before assuming offline fixes will work. A [browser location provider](https://support.mozilla.org/en-US/kb/does-firefox-share-my-location-websites) may use nearby Wi-Fi networks and an IP address. A successful fix does not prove satellite reception.
+
+Neither path is a radio scanner. The microphone hears sound. Weather radio, ship and aircraft transmissions need suitable receiving hardware for actual reception. A dedicated [trip logger](https://cbgps.com/v2000/index.htm) could record positions independently, but reception inside a bag is uncertain. This version needs no receiver, account or server connection for manual entry and local files in the downloaded game.
 
 ## Two ways to carry it
 
@@ -96,4 +133,4 @@ The picture is sent through a Robot36 audio encoder and recovered from PCM. The 
 
 At the end of a postcard crossing, **Picture → Save crossing as radio WAV** adds one row above the original windows. The left boat's five ternary positions fit in one byte. Subtract them from the five light sums to recover the other boat's positions. The receiver checks this row against the postmark and legal routes. If just that row is damaged the card is still usable. A book stores postmarks, so keep the WAV if you want the exact voyage. The radio sound is data and doesn't need to be played through speakers.
 
-Run `npx --no-install vitest run tests/unit/listeningPost.test.js tests/unit/pictureBook.test.js tests/unit/nightMail.test.js tests/unit/nightMailRack.test.js tests/unit/twoKnocks*.test.js tests/unit/nightWatch.test.js tests/unit/midnightLocal.test.js tests/unit/starling.test.js tests/unit/stampAlbum.test.js` in the frontend. In the built site, make a card, save its WAV, open it in the travel copy and compare the recovered code. Also test a disconnected start and a canceled import. Watch a received crossing, take the helm, then return to the original islands. Test the ending twice, with and without motion.
+Run `npx --no-install vitest run tests/unit/listeningPost.test.js tests/unit/travelStops.test.js tests/unit/nightGlobe.test.js tests/unit/pictureBook.test.js tests/unit/nightMail.test.js tests/unit/nightMailRack.test.js tests/unit/twoKnocks*.test.js tests/unit/nightWatch.test.js tests/unit/midnightLocal.test.js tests/unit/starling.test.js tests/unit/stampAlbum.test.js` in the frontend. In the built site, make a card, save its WAV, open it in the travel copy and compare the recovered code. Also test a disconnected start and a canceled import. Watch a received crossing, take the helm, then return to the original islands. Test the ending twice, with and without motion.

@@ -138,18 +138,21 @@ sleep before backend startup. Installation and real suspend/resume acceptance
 are separate from code publication; ordinary House State Away never arms this
 power switch. Docker services also pause while the whole laptop is suspended.
 
-**ACCEPTED #145 host-role direction (2026-09-04).** Solve the portability
-problem with current hardware by treating the Latitude as dedicated always-home
-HomeHub infrastructure. Routine laptop travel uses the older MacBook instead;
-no central-backend migration is currently planned under #145. Shipped Travel V1
-remains available as a contingency/maintenance path, not the normal daily host
-lifecycle.
+**Travel and host placement (2026-12-29, #145).** The Latitude still hosts
+HomeHub and now travels with the owner. The MacBook no longer works. When
+the Latitude leaves the apartment, the home network can lose access to
+HomeHub. The September DNS checks below cover name resolution on two
+clients. They give no guarantee of server availability.
 
-Travel V1 gates the HomeHub systemd-user service set and kiosk lifecycle but does
-**not** stop the host-local Docker stacks. Pi-hole/Unbound and Uptime Kuma have
-restart policies independent of the Travel marker. With the Latitude now an
-always-home host this is no longer a normal travel exposure path, but it remains
-an explicit lifecycle fact and must not be changed casually.
+Travel Mode (#149) gates the HomeHub systemd user services and kiosk.
+Pi-hole, Unbound and Uptime Kuma run in Docker with independent restart
+policies. The Travel marker does not stop them. Repeated or interrupted
+returns still need verification.
+
+A [dedicated mini PC](audits/HARDWARE_PURCHASE_DISCUSSION_2026_10_24.md)
+that stays home takes priority over buying a travel receiver. No model or
+migration is approved. Account for the laptop camera and host-local
+services before moving the server.
 
 Basic apartment internet should still fail safely if the Latitude or its Docker
 stack is unavailable. The Windows desktop currently receives Google Wifi
@@ -2852,11 +2855,10 @@ Registers as a mode-change callback + runs its own ESPN polling loop.
 
 **Primary host:** Dell Latitude 7420 (service tag 81FPDB3), running
 **Ubuntu 24.04 LTS Desktop**, hostname `homehub-dashboard`, static LAN
-IP `192.168.86.210`. As of 2026-09-04 it is the accepted always-home HomeHub
-core under #145; routine laptop travel uses the older MacBook instead. Lid-close
+IP `192.168.86.210`. It travels with the owner (#145). Lid-close
 is configured to ignore via `/etc/systemd/logind.conf`, the display never sleeps
-via `gsettings`, and auto-login supports unattended startup. Shipped Travel Mode
-remains a contingency/maintenance capability rather than the normal host model.
+via `gsettings`, and auto-login supports unattended startup. See #149 for
+Travel Mode and Return Home.
 
 **Running services** on the Latitude:
 
@@ -2888,9 +2890,8 @@ remains a contingency/maintenance capability rather than the normal host model.
 
 **Current split-host architecture.** The Windows gaming/dev machine
 (192.168.86.30) stays Anthony's workstation for code editing, tests, `git push`,
-and production desktop sensing/agents. It is not the HomeHub backend host, and
-#145 does not plan to promote it while the Latitude is the accepted always-home
-core. It runs:
+and production desktop sensing/agents. The backend remains on the Latitude.
+The desktop runs:
 
 - **PC Agent Supervisor** via Windows Task Scheduler (`"Home Hub Agent
   Supervisor"`, hidden `pythonw.exe`, **two triggers**: at-logon with

@@ -276,7 +276,8 @@ function start(index, skyReader, edition){
     }
     try{
       el('loading').hidden=true
-      nightGlobe({index,desk,stars,paused,from,exit,foldFirst})
+      nightGlobe({index,desk,stars,paused,from,exit,foldFirst,
+        sources:{stateAt:states.stateAt,locate:edition.locate}})
       animate()
     }catch{exit('failed')}
   }
