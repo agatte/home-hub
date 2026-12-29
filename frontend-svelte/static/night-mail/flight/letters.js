@@ -24,7 +24,13 @@ const replies = {
 
 export const answer=r=>(r.choices[0]?'Owl':'Whale')+' & '+(r.choices[1]?'meteors':'lanterns')
 
-export function letterFrom(card,r,i,sample) {
+export function letterFrom(card,r,i,sample,addressed=false) {
+  if(addressed){
+    const gift=r.choices[0]?'The owl gave us a feather.':'The whale sent up a little salt spray.'
+    const sky=r.choices[1]?'A shooting star lit the address just long enough to read it.':
+      'Three lanterns came on in your street. We followed them in.'
+    return ['Bea, aboard the Starling',gift+' '+sky]
+  }
   if(sample)return home[i]
   const line=r.choices[0]?'The librarian has pressed a feather between the pages.':'There is a little salt on the paper.'
   const sight=r.choices[1]?'We counted shooting stars till we ran out of fingers.':'I hung the last lantern over your chair.'
@@ -58,11 +64,12 @@ export function flightPlan(insert,chart,book,go) {
   const c=map.getContext('2d')
   if(c){
     c.scale(.6,.6)
-    chart.paint(c,places,places[i],{pulseOn:false,small:true})
+    chart.paint(c,book.from?[book.from,places[i]]:places,places[i],{pulseOn:false,small:true})
     insert.append(map)
   }
   const place=places[i]
-  const distance=miles(route(places[Math.max(0,i-1)],place).km)
+  const distance=miles(route(book.from??places[Math.max(0,i-1)],place).km)
+  if(book.from)insert.append(node('p',book.from.label+'  →  '+place.label))
   insert.append(node('p',(sample?'Sample mail':'Your mail')+' · '+delivered.size+' of '+places.length+' delivered'+(distance?' · '+distance.toLocaleString('en-US')+' mi on this leg':''),'st-small'))
   const list=node('div')
   list.id='st-stops'
@@ -78,6 +85,7 @@ export function flightPlan(insert,chart,book,go) {
   const at=list.children[i]
   if(at instanceof HTMLElement)list.scrollTop=at.offsetTop-list.clientHeight/2
   insert.append(node('p','Choose a stop to start or replay it. An unfinished pickup will start over. Your flight log lasts until you leave.','st-small'))
+  if(book.from)insert.append(node('p','Postcard from '+book.from.label))
   reading(index,cards[i],insert)
   insert.append(node('p','The painted landscape borrows shapes from the places along the arc between stops. A postcard date sets the moon. Readings keep their own dates. This is a story flight.','st-small'))
 }
@@ -87,12 +95,13 @@ export function flightPlan(insert,chart,book,go) {
 export function reply(insert,book,r,saveSky,replay) {
   const {index,cards,places,i,sample}=book
   const card=cards[i]
-  const [author,note]=letterFrom(card,r,i,sample)
+  const [author,note]=letterFrom(card,r,i,sample,!!book.from)
   insert.append(node('p',places[i].label+(card.date?' · '+calendar(card.date):'')+(sample?' · Sample trip':''),'st-small'))
   insert.append(node('blockquote',note),node('p','— '+author,'st-sender'))
   const bag=r.inStride===1?' letter':' letters'
   const score=r.inStride?r.inStride+bag+' caught in stride. ':''
   insert.append(node('h3',answer(r)),node('p',score+'Four delivered'+(r.assisted?' with Fig’s help.':'.')))
+  if(book.from)insert.append(node('p','Postcard from '+book.from.label))
   reading(index,card,insert)
   insert.append(node('p','Save the illustration without place names, dates or a book code. Landmarks may still give a place away.','st-small'))
   const actions=node('div')
@@ -152,7 +161,7 @@ export function logBook(insert,book) {
   for(const [i,p] of places.entries()) {
     const r=delivered.get(i)
     if(!r)continue
-    const [author,note]=letterFrom(cards[i],r,i,sample)
+    const [author,note]=letterFrom(cards[i],r,i,sample,!!book.from)
     const row=node('details')
     row.append(node('summary',p.label+' · '+author),node('p',note))
     log.append(row)

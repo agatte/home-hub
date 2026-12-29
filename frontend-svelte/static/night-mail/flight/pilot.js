@@ -21,7 +21,9 @@ function turn(r,still) {
 }
 const choosing=(r,still)=>r.stage==='approach'&&!r.auto&&(still||r.elapsed<=stopAt)
 
-export function board(index,chart,samples,cards,paused,change){
+// A Letter Home carries a single original signal between two addressed
+// towns. Standalone flights still deliver to each card's own location.
+export function board(index,chart,samples,cards,paused,change,pair=null){
   const modal=el('starling',HTMLDialogElement)
   if(modal.open)return
   const media=matchMedia('(prefers-reduced-motion: reduce)')
@@ -38,8 +40,9 @@ export function board(index,chart,samples,cards,paused,change){
   const press=(id,fn)=>listen(control('st-'+id),'click',fn)
   const title=document.title, origin=document.activeElement
   const list=cards.length?cards:samples
-  const places=list.map(card=>index.get(card.site))
-  const book={index,cards:list,places,sample:!cards.length,i:0,delivered:new Map()}
+  const places=pair?[pair[1]]:list.map(card=>index.get(card.site))
+  const book={index,from:pair?.[0],cards:list,places,sample:!cards.length,i:0,delivered:new Map()}
+  const from=()=>book.from??places[Math.max(0,book.i-1)]
   const view=world(index,chart.stateAt)
   const props=scenery(1.18)
   let r,cells,panel='',scene,drag=null
@@ -47,7 +50,7 @@ export function board(index,chart,samples,cards,paused,change){
   let still=paused||media.matches,solo=false,away=false,closed=false
   const observer=new ResizeObserver(()=>{if(modal.open)sync()})
 
-  function leave(failed=false) {
+  function leave(failed=false,stamped=false) {
     if(closed)return
     closed=true
     life.abort()
@@ -71,7 +74,8 @@ export function board(index,chart,samples,cards,paused,change){
     el('st-wake').hidden=true
     document.title=title
     if(origin instanceof HTMLElement&&origin.isConnected)origin.focus({preventScroll:true})
-    change(failed)
+    if(pair)change(failed,stamped)
+    else change(failed)
   }
 
   function update(){
@@ -83,10 +87,10 @@ export function board(index,chart,samples,cards,paused,change){
     drag=null
     const card=list[i]
     book.i=i
-    signal(index,card)
+    signal(index,card,!!pair)
     r=flight(card,book.sample&&i===0)
     if(start)depart(r,auto&&!still)
-    cells=view.leg(places[Math.max(i-1,0)],places[i])
+    cells=view.leg(from(),places[i])
     scene=null
     previous=0
     t=0
@@ -144,7 +148,7 @@ export function board(index,chart,samples,cards,paused,change){
         air.width=s.x
         air.height=s.y
         ctx.setTransform(s.x/w,0,0,s.y/900,0,0)
-        scene=panorama(w,clamp(ratio,.78,1.22),places[Math.max(0,book.i-1)],places[book.i],
+        scene=panorama(w,clamp(ratio,.78,1.22),from(),places[book.i],
           cells,list[book.i],r.letter.seed,props)
       }
       paint()
@@ -156,7 +160,7 @@ export function board(index,chart,samples,cards,paused,change){
   // during the hatch animation shows the visitor and the open window.
   function print() {
     const art=paper(1680,900,1.35)
-    const draw=panorama(1680,1.28,places[Math.max(0,book.i-1)],places[book.i],cells,
+    const draw=panorama(1680,1.28,from(),places[book.i],cells,
       list[book.i],r.letter.seed,props)
     draw(art,t,r,true)
     return art.canvas
@@ -330,7 +334,8 @@ export function board(index,chart,samples,cards,paused,change){
     press('reply',()=>openLog('reply'))
     press('view',()=>clearSky(true))
     press('next',()=>{
-      if(book.delivered.size===list.length)openLog('ticket')
+      if(pair&&r.stage==='arrival')leave(false,true)
+      else if(book.delivered.size===list.length)openLog('ticket')
       else if(book.i+1<list.length)go(book.i+1)
       else openLog('plan')
     })

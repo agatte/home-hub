@@ -11,6 +11,7 @@ export function el(name, type) {
 
 export const control = name => el(name, HTMLButtonElement)
 export const isOpen = () => el('window', HTMLDialogElement).open || el('ferry', HTMLDialogElement).open
+  || !!document.getElementById('homebound')?.hasAttribute('open')
   || !!document.getElementById('same-sky')?.hasAttribute('open')
   || !!document.getElementById('album')?.hasAttribute('open')
   || !!document.getElementById('watch')?.hasAttribute('open') || !!document.getElementById('starling')?.hasAttribute('open')

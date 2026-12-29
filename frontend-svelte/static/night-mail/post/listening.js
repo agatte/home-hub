@@ -1,3 +1,5 @@
+import { homebound } from '../home/home.js'
+import { retained } from '../home/postbag.js'
 import { openSky } from '../same-sky/game.js'
 import { harbor, harborSession } from '../harbor/wharf.js'
 import { refile } from '../harbor/shift.js'
@@ -31,6 +33,8 @@ function start(index, skyReader, edition){
   const quay=harborSession()
   /** @type {{last:any}} */
   const cloth={last:null}
+  /** @type {{letter:any}} */
+  const bag={letter:null}
   let port=null
   const dial=el('channels')
   const cabinet=el('receiver')
@@ -57,7 +61,15 @@ function start(index, skyReader, edition){
     span.replaceChildren(node('b',count),' / 50 states'+(dc?' + DC':'')+'  ·  '+cards.length+suffix)
   }
 
+  function bookmark(){
+    el('tip-start').hidden=!!bag.letter
+    el('tip-tucked').hidden=!bag.letter
+  }
   function change(next,focus,saved=false){
+    if(bag.letter&&!retained(bag.letter,next)){
+      bag.letter=null
+      bookmark()
+    }
     if(cloth.last?.book && lostCards(cards,next))cloth.last=null
     refile(quay.shift,index,records,cards,next)
     cards=next
@@ -221,6 +233,53 @@ function start(index, skyReader, edition){
     }catch{exit(true)}
   }
 
+  function islands() {
+    const island=el('night-mail',HTMLAnchorElement)
+    if(edition.desk) {
+      port?.leave()
+      island.click()
+    }else{
+      const link=node('a')
+      link.href=island.href
+      link.target='_blank'
+      link.rel='noopener'
+      link.click()
+    }
+  }
+
+  function openLetter() {
+    if(port||isOpen())return
+    end()
+    resetKey()
+    function visit(key,card,sample) {
+      switch(key){
+        case 'card': post.card(card,sample?'Sample card':'');break
+        case 'book': post.book();break
+        case 'port': landing();break
+        case 'sail': sail();break
+        case 'rail': post.train();break
+        case 'air': fly();break
+        case 'watch': watch();break
+        case 'album': album();break
+        case 'sky': sameSky();break
+        case 'isles': islands();break
+      }
+    }
+    function exit(failed){
+      bookmark()
+      animate()
+      if(failed){
+        say('loading','The letter couldn’t open. The map and your book are still here.')
+        el('loading').hidden=false
+      }
+    }
+    try {
+      el('loading').hidden=true
+      homebound({bag,index,chart:states,panel,samples:records,cards:()=>cards,paused,visit,exit})
+      animate()
+    }catch{exit(true)}
+  }
+
   function landing() {
     if(port || isOpen())return
     end()
@@ -255,20 +314,7 @@ function start(index, skyReader, edition){
         case 'ferry': sail([card],()=>port?.returnFocus());break
         case 'book': port.leave();post.book();break
         case 'post': post.card(card,load.own?'':'Sample card');break
-        case 'isles': {
-          const island=el('night-mail',HTMLAnchorElement)
-          if(edition.desk){
-            port.leave()
-            island.click()
-          }else{
-            const link=node('a')
-            link.href=island.href
-            link.target='_blank'
-            link.rel='noopener'
-            link.click()
-          }
-          break
-        }
+        case 'isles': islands();break
       }
     }
     try{
@@ -533,6 +579,9 @@ function start(index, skyReader, edition){
   tune()
   setMotion(paused)
   el('loading').hidden=true
+  on('open-letter',openLetter)
+  on('back-to-letter',openLetter)
+  control('open-letter').disabled=false
   on('open-harbor',landing)
   control('open-harbor').disabled=false
   on('open-sky',sameSky)
@@ -550,7 +599,8 @@ function start(index, skyReader, edition){
     suspend(){ cancelAnimationFrame(request); resetKey() },
     resume(){ setMotion(paused) }
   })
-  if(location.hash==='#harbor' || document.getElementById('first-harbor'))landing()
+  if(location.hash==='#letter-home' || document.getElementById('first-letter'))openLetter()
+  else if(location.hash==='#harbor' || document.getElementById('first-harbor'))landing()
   else if(location.hash==='#same-sky' || document.getElementById('first-sky'))sameSky()
   else if(location.hash==='#stamp-album' || document.getElementById('first-album'))album()
   else if(location.hash==='#starling' || document.getElementById('first-starling'))fly()

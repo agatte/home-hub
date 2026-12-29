@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="../album/album.css">
   <link rel="stylesheet" href="../harbor/wharf.css">
   <link rel="stylesheet" href="../same-sky/sky.css">
+  <link rel="stylesheet" href="../home/letter.css">
 </head>
 <body>
   <svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -53,7 +54,7 @@
   <main>
     <div class="head">
       <div class="title"><i></i><h1>The Listening Post</h1><i></i></div>
-      <p>Turn a signal into a postcard. <button id="open-crossing" disabled>Sail it in Two Knocks <span aria-hidden="true">↗</span></button></p>
+      <p><span id="tip-start">Turn a signal into a postcard.</span><span id="tip-tucked" hidden><button id="back-to-letter"><span aria-hidden="true">↙ </span>Back to my letter</button> ·</span> <button id="open-crossing" disabled>Sail it in Two Knocks <span aria-hidden="true">↗</span></button></p>
     </div>
     <p class="loading" id="loading" role="status">Unfolding the map…</p>
     <section id="desk" hidden aria-label="Travel desk">
@@ -100,6 +101,7 @@
       <p id="explain"></p>
       <div id="status" role="status"></div>
       <div class="options">
+        <button id="open-letter" disabled><svg aria-hidden="true"><use href="#mail"/></svg>A Letter Home</button>
         <button id="open-harbor" disabled><svg aria-hidden="true"><use href="#water"/></svg>Gannet Harbour</button>
         <button id="open-sky" disabled><svg aria-hidden="true"><use href="#wh-night"/></svg>Same Sky</button>
         <button id="open-album" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path stroke-dasharray="2 3" d="M3 2h18v20H3Z"/><path d="M6 6h12v12H6zM7 15l4-4 5 5"/></svg>Stamp album</button>
@@ -328,6 +330,67 @@
       <p>Town points and outlines come from the U.S. Census Bureau’s 2024 <a href="https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.2024.html" target="_blank" rel="noreferrer">gazetteer</a> and <a href="https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html" target="_blank" rel="noreferrer">boundary files</a>. A state-only card uses its capital for local calculations.</p>
     </details>
   </template>
+  <dialog id="homebound" aria-labelledby="lh-title">
+    <div class="lh-hall">
+      <div class="lh-nav">
+        <button id="lh-exit" title="Back to Listening Post" aria-label="Back to Listening Post"><svg aria-hidden="true"><use href="#back"/></svg>Map</button>
+        <div>
+          <button id="lh-trips" aria-haspopup="dialog">All journeys</button>
+          <button id="lh-pause" aria-label="Pause illustration"></button>
+        </div>
+      </div>
+      <div class="lh-spread">
+        <div class="lh-den">
+          <div id="lh-scene">
+            <canvas id="lh-picture" width="1" height="1" role="img" aria-label="Fig, the post office cat, curled up on a glowing wooden radio"></canvas>
+            <button id="lh-seal" aria-label="View postcard" title="View postcard"></button>
+            <button id="lh-pat" aria-label="Scratch Fig behind the ears" title="Scratch Fig behind the ears"></button>
+            <button id="lh-dial" aria-label="Set the needle on the radio dial" title="Pick a frequency or use the slider" hidden></button>
+          </div>
+        </div>
+        <article id="lh-paper">
+          <div class="lh-letterhead">
+            <span id="lh-tag">Night Mail</span>
+            <h2 id="lh-title">A Letter Home</h2>
+            <div id="lh-route"></div>
+          </div>
+          <div id="lh-copy"></div>
+          <div id="lh-tuning" hidden>
+            <p id="lh-goal"></p>
+            <div class="lh-ticks">
+              <button id="lh-lower" aria-label="Previous frequency">−</button>
+              <output id="lh-frequency" for="lh-slider"></output>
+              <button id="lh-higher" aria-label="Next frequency">+</button>
+            </div>
+            <input type="range" id="lh-slider" min="0" max="6" step="1" aria-label="Radio frequency" aria-describedby="lh-goal">
+            <div class="lh-aid">
+              <span id="lh-direction"></span>
+              <button id="lh-find">Ask Fig</button>
+            </div>
+          </div>
+          <ol id="lh-stamps" aria-label="Journey postmarks"></ol>
+          <div class="lh-foot">
+            <button id="lh-next" class="lh-ink"></button>
+            <div>
+              <button id="lh-towns" aria-haspopup="dialog">Change towns</button>
+              <button id="lh-card">View postcard</button>
+            </div>
+            <p class="lh-discreet" id="lh-private">This letter stays in this tab.</p>
+            <p role="status" id="lh-note"></p>
+          </div>
+        </article>
+      </div>
+    </div>
+    <dialog id="lh-slip" aria-labelledby="lh-heading">
+      <div class="lh-bar">
+        <h3 id="lh-heading"></h3>
+        <button id="lh-close" aria-label="Back to letter" title="Back to letter"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+      </div>
+      <div id="lh-insert"></div>
+      <p id="lh-message" role="status"></p>
+    </dialog>
+  </dialog>
+
   <dialog id="ferry" aria-label="Night Mail · Two Knocks">
     <div class="harbour-window" id="harbour">
       <canvas id="bay" width="1" height="1" aria-hidden="true"></canvas>
@@ -474,10 +537,11 @@
       <div id="ss-guide" hidden>
         <p>“Find me a star we can both lean back for.”</p>
         <p>The same star has the same badge in each town. Read the heights left to right and check both against the gold seam. Pick a star below the picture or pull one badge to its twin. If it slips, Fig catches the letter.</p>
-        <p>Three stitches open the sky clock. Wind it forward a day, ten minutes at a time. Pick a star to follow its thread. North is at the top, east on the left as you look up. The center is overhead. A star disappears below the rim.</p>
-        <p><strong>Find dusk</strong> looks for the first ten-minute mark when your star is at least 15° up and the Sun is 6° or more below the horizon in both places.</p>
+        <p id="ss-mail-guide" hidden>Finish three stitches and choose Stamp my letter. For the sky clock, open Same Sky from the map.</p>
+        <p id="ss-clock-guide">Three stitches open the sky clock. Wind it forward a day, ten minutes at a time. Pick a star to follow its thread. North is at the top, east on the left as you look up. The center is overhead. A star disappears below the rim.</p>
+        <p id="ss-dusk-guide"><strong>Find dusk</strong> looks for the first ten-minute mark when your star is at least 15° up and the Sun is 6° or more below the horizon in both places.</p>
         <p>These are calculated positions from 58 navigation stars. The small sparks and towns on the cloth are illustrations. Daylight, weather and local hills can hide a star. The clock uses UTC for both towns.</p>
-        <p>Keys 1–3 choose a star. Arrow keys move the time slider. Escape goes back. Your game stays in this tab.</p>
+        <p>Keys 1–3 choose a star. <span id="ss-slider-guide">Arrow keys move the time slider. </span>Escape goes back. Your game stays in this tab.</p>
         <button id="ss-understood">Back to the sky</button>
       </div>
       <div id="ss-setup" hidden>

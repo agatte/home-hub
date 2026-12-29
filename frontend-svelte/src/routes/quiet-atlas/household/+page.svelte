@@ -89,6 +89,17 @@
         </svg>
         Gannet Harbour
       </a>
+      <a class="letter" href="/night-mail/post/index.html#letter-home" data-sveltekit-reload>
+        <svg aria-hidden="true" viewBox="0 0 48 28">
+          <path d="M3 20V7L23 17 43 7V20Z" fill="#b23c30" stroke="none"/>
+          <rect x="3" y="5" width="40" height="20" rx="2" fill="#ffe9b2"/>
+          <path d="M4 24l14-10m24 10L28 14M3 6l18 10q2 1 4 0L43 6"/>
+          <circle cx="23" cy="16" r="4" fill="#a12b22" stroke="none"/>
+        </svg>
+        <strong>A Letter Home</strong>
+        <span>One postcard, three journeys</span>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
+      </a>
     </nav>
   </header>
   <nav class="jump" aria-label="Household sections">
@@ -207,8 +218,7 @@
   .mail a + a:is(:hover,:focus-visible) {background:#233354;}
   .mail a:focus-visible {outline:3px solid #ffdf9a;outline-offset:-4px;border-radius:inherit;z-index:1;}
   .mail a:first-child:focus-visible::after {outline:3px solid #ffdf9a;outline-offset:-4px;border-radius:var(--hh-radius-panel) var(--hh-radius-panel) 0 0;}
-  .mail a:nth-child(2):focus-visible {border-radius:0 0 0 var(--hh-radius-panel);}
-  .mail a:last-child:focus-visible {border-radius:0 0 var(--hh-radius-panel) 0;}
+  .mail a.letter:focus-visible {outline-color:#853726;border-radius:0 0 var(--hh-radius-panel) var(--hh-radius-panel);}
   .mail a:first-child:is(:hover,:focus-visible) strong {text-decoration:underline;text-underline-offset:.12em;text-decoration-thickness:1px;}
   .sr-only {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0;}
   @container (max-width:780px) {
@@ -224,6 +234,17 @@
     .mail a:first-child::after {background:linear-gradient(90deg,#0d1a34 20%,#0d1a34d9 52%,transparent 90%);}
     .invitation {max-width:66%;}
   }
+  .mail a.letter {
+    flex:0 0 100%;flex-direction:row;gap:12px;align-items:center;
+    padding:7px clamp(10px,3.8cqi,24px);border-left:0;color:#291d2a;
+    background:linear-gradient(101deg,#ffd599,#fff1ce 35%,#ffe8c0);
+  }
+  .mail a.letter strong {font:italic 700 19px/1.08 var(--hh-display);letter-spacing:-.02em;}
+  .mail a.letter span {font-size:13px;font-weight:500;color:#634231;}
+  .mail a.letter svg {display:block;width:21px;height:22px;stroke:#6b312b;}
+  .mail a.letter svg:first-child {width:37px;height:25px;transform:rotate(-7deg);}
+  .mail a.letter:is(:hover,:focus-visible) {background:#fff1cc;}
+  @container (max-width:488px) { .mail a.letter span {display:none;} }
   .heading,.section-heading {display:grid;gap:7px;}
   .eyebrow {font-size:11px;font-weight:750;letter-spacing:.14em;color:var(--hh-accent);}
   h1 {font:500 clamp(36px,5vw,60px)/1.1 var(--hh-display);letter-spacing:-.04em;}

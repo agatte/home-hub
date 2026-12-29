@@ -14,6 +14,7 @@ export function openSky({index,samples,session,cards,paused,origin,exit}) {
   const previous=document.title,caller=document.activeElement
   const cancel=new AbortController(), {signal}=cancel
   const step=input('step')
+  const letter=Boolean(session.addressed)
   const restored=session.last
   const plan=restored?.plan||sampler(samples,sample)
   if(!plan)throw new Error('Sky unavailable')
@@ -72,7 +73,7 @@ export function openSky({index,samples,session,cards,paused,origin,exit}) {
     saving=false
     panel.close()
     part('proof-paper').replaceChildren()
-    picker.clear()
+    picker?.clear()
     stage.sync()
     focus(after)
   }
@@ -153,7 +154,7 @@ export function openSky({index,samples,session,cards,paused,origin,exit}) {
         bearing(s.views[0].above.get(star.n))+', '+b.label+' '+bearing(s.views[1].above.get(star.n)))
     }
     key('next').hidden=clock||!solved
-    key('pair').hidden=clock||solved
+    key('pair').hidden=letter||clock||solved
     key('print').hidden=!clock
     part('winder').hidden=!clock
     if(clock) {
@@ -174,7 +175,7 @@ export function openSky({index,samples,session,cards,paused,origin,exit}) {
     part('hint').setAttribute('aria-live','polite')
     if(solved) {
       note(['The first thread holds.','A second letter makes it across.','“I thought we’d have to face the same way.”'][s.round])
-      write('next',s.round===2?'Open sky clock':'Next stitch')
+      write('next',s.round===2?(letter?'Stamp my letter':'Open sky clock'):'Next stitch')
     }else if(s.picked>=0) {
       const wrong=r.choices[s.picked]
       const low=r.low!=null&&wrong.lo<=r.low
@@ -215,6 +216,7 @@ export function openSky({index,samples,session,cards,paused,origin,exit}) {
     s.solved=false
     if(s.round===2) {
       s.clock=true
+      if(letter){leave();return}
       hours=hourglass(s.plan.pair,s.plan.time,s.plan.threads)
     }else s.round++
     show()
@@ -285,10 +287,14 @@ export function openSky({index,samples,session,cards,paused,origin,exit}) {
     document.title='Same Sky · Night Mail'
     tip(key('back'),'Back to '+origin)
     const link=key('back').querySelector('span')
-    if(link)link.textContent=origin==='Gannet Harbour'?'Harbour':'Map'
+    if(link)link.textContent=letter?'Letter':origin==='Gannet Harbour'?'Harbour':'Map'
     stage=mount({active,signal,listen,fail,choose,advance:()=>turn(s.mark+1,true),state:s})
     options=bobbins(choose,stage.focus,listen)
-    picker=tailor({index,state:s,cards,present,press,listen,begin,samples})
+    key('time').disabled=letter
+    key('places').hidden=letter
+    part('mail-guide').hidden=!letter
+    for(const id of ['clock-guide','dusk-guide','slider-guide'])part(id).hidden=letter
+    if(!letter)picker=tailor({index,state:s,cards,present,press,listen,begin,samples})
     bind()
     if(s.clock) {
       hours=hourglass(s.plan.pair,s.plan.time,s.plan.threads)
@@ -296,6 +302,6 @@ export function openSky({index,samples,session,cards,paused,origin,exit}) {
     }else show()
     updateMotion()
     stage.sync()
-    if(!signal.aborted)focus(key('places'))
+    if(!signal.aborted)focus(letter?(s.solved?key('next'):options[0].b):key('places'))
   }catch{fail()}
 }
