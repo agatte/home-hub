@@ -26,19 +26,19 @@ function toDay(s) {
   return d / day + 1
 }
 
-function compact(s) {
+function compact(s,prefix='LP1',limit=30) {
   valid(typeof s === 'string' && s.length <= 60)
   const value = s.toUpperCase().replace(/[\s-]/g, '')
-  valid(value.startsWith('LP1') && value.length <= 33)
+  valid(value.startsWith(prefix) && value.length <= 3+limit)
   const list = [...value.slice(3)].map(c => alphabet.indexOf(c))
   valid(list.every(i => i >= 0))
   return list.map(i => i.toString(2).padStart(5, '0')).join('')
 }
 
-function printable(bits) {
+function printable(bits,prefix='LP1') {
   let s = ''
   for (let i = 0; i < bits.length; i += 5) s += alphabet[parseInt(bits.slice(i, i + 5), 2)]
-  return 'LP1-' + s.replace(/(.{5})(?=.)/g, '$1-')
+  return prefix+'-' + s.replace(/(.{5})(?=.)/g, '$1-')
 }
 
 // Use a common schema in both directions. Times are UTC minutes, independent
@@ -209,4 +209,46 @@ export function readThread(rgba,code) {
   const bits=scan(rgba,189)
   const id=parseInt(bits.slice(8,16),2)
   return id<243 && bits===thread(code,id)?id:null
+}
+
+// LH1 adds one destination to a postcard. The same 40 bits follow the
+// LP1 data in a typed code or occupy two extra rows in a radio picture.
+// The second row starts with '1' in ASCII, distinct from a ferry course.
+const lh='0100110001001000', one='00110001'
+function addressBits(code,site) {
+  valid(Number.isInteger(site)&&site>0&&site<2**23)
+  const to=site.toString(2).padStart(24,'0')
+  const check=checksum(lh+one+compact(code).slice(0,-16)+to)
+  return to+check.toString(2).padStart(16,'0')
+}
+
+export function letterCode(code,site) {
+  return printable(compact(code)+addressBits(code,site),'LH1')
+}
+
+export function decodeLetter(text) {
+  const bits=compact(text,'LH1',38)
+  const record=unpack(bits.slice(0,-40),false)
+  const site=parseInt(bits.slice(-40,-16),2)
+  valid(bits.slice(-40)===addressBits(encode(record),site))
+  return {record,site}
+}
+
+export function paintLetter(c,code,site) {
+  const bits=addressBits(code,site)
+  paintWindows(c,code)
+  c.fillStyle='#0d2033'
+  c.fillRect(0,175,320,21)
+  row(c,lh+bits.slice(0,16),178,'#afffed')
+  row(c,one+bits.slice(16),186,'#afffed')
+}
+
+export function readAddress(rgba,code) {
+  if(rgba?.length!==320*240*4)return null
+  const a=scan(rgba,181), b=scan(rgba,189)
+  if(!a.startsWith(lh)||!b.startsWith(one))return null
+  const bits=a.slice(16)+b.slice(8)
+  const site=parseInt(bits.slice(0,24),2)
+  try { return bits===addressBits(code,site)?site:null }
+  catch { return null }
 }

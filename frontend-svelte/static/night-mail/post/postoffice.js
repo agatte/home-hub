@@ -1,8 +1,11 @@
 import { openPicture } from './book-png.js'
 import { printShop } from './print-shop.js'
+import { dialPicture, receiveLetter, signalFor } from '../home/airmail.js'
+import { homebound } from '../home/home.js'
+import { practice } from '../home/postbag.js'
 import { readCourse } from '../ferry/dispatch.js'
 import { addRecords, byJourney, calendar, channels, details, openBook, saveBook, totals } from './directory.js'
-import { encode, readWindows } from './code.js'
+import { decodeLetter, encode, readAddress, readWindows } from './code.js'
 import { receive36 } from './radio.js'
 import { contactSheet, impression, send } from './press.js'
 import { illustration } from './illuminations.js'
@@ -43,7 +46,30 @@ export function postOffice(index, panel, desk) {
     const display=el('display')
     drawing('received').putImageData(new ImageData(pixels,320,240),0,0)
     el('received').setAttribute('aria-label',r?'Radio picture of a Night Mail postmark':'Decoded Robot36 picture from an unverified source')
-    let timer
+    if(origin==='From letter code'){
+      say('progress-label','Restoring the picture from the letter code…')
+      say('radio-note','The two blue rows carry the address.')
+    }
+    let timer,closeLetter
+    function offer(letter) {
+      const [from,to]=letter.plan.pair
+      say('progress-label','Radio letter · '+from.label+' → '+to.label)
+      say('radio-note',origin==='Practice letter'?'Fig sent seven rows of light. Try tuning his letter.':
+        'Tune the letter to read a copy. The sender and readings are unverified.')
+      const tune=button('Tune letter',()=>{
+        if(!active()||document.hidden||el('homebound',HTMLDialogElement).open)return
+        // Never loan an incoming picture the active game bag or its callbacks.
+        const copy={...letter,session:{last:null}}
+        closeLetter=homebound({
+          bag:{letter:copy},index,paused:!desk.moving(),
+          exit(failed){
+            closeLetter=null
+            if(failed&&active())notice('The letter couldn’t open. The postcard is still here.')
+          }
+        })
+      },'main-btn')
+      el('radio-note').after(tune)
+    }
     const next=()=>{
       if(!active())return
       display.classList.remove('reading')
@@ -55,6 +81,11 @@ export function postOffice(index, panel, desk) {
       }else{
         say('reveal','Open postcard')
         on('reveal',()=>card(r,origin))
+        const site=readAddress(pixels,encode(r))
+        if(site){
+          try { offer(receiveLetter(index,r,site)) }
+          catch { say('radio-note','Only the first postcard can be read in this edition.') }
+        }
         const course=readCourse(pixels,r)
         if(course) {
           say('radio-note','Six rows of light. The top row carries both boats’ moves.')
@@ -68,7 +99,7 @@ export function postOffice(index, panel, desk) {
       timer=setTimeout(next,2560)
       on('reveal',()=>{clearTimeout(timer); next()})
     }else next()
-    dispose(()=>clearTimeout(timer))
+    dispose(()=>{clearTimeout(timer);closeLetter?.()})
   }
 
   function transmit(r, origin='', auto=true) {
@@ -220,10 +251,18 @@ export function postOffice(index, panel, desk) {
     const current=open('Receive mail','catch')
     el('postmark').onsubmit=e=>{
       e.preventDefault()
-      try {
-        const record=index.receive(el('entry', HTMLInputElement).value)
-        card(record,'From code')
-      }catch {notice('Check the LP1 code. It may be incomplete or from another edition.')}
+      if(!current())return
+      const code=el('entry', HTMLInputElement).value
+      if(code.replace(/[\s-]/g,'').toUpperCase().startsWith('LH1')) {
+        try {
+          const {record,site}=decodeLetter(code)
+          const copy=receiveLetter(index,record,site)
+          showPicture(dialPicture(copy).data,copy.record,false,'From letter code')
+        }catch {notice('Check the LH1 code and both addresses. This edition couldn’t read the letter.')}
+      }else{
+        try { card(index.receive(code),'From code') }
+        catch {notice('Check the LP1 code. It may be incomplete or from another edition.')}
+      }
     }
     on('wave',()=>chooseFile('.wav,audio/wav',async file=>{
       if(file.size>9*1024*1024){ notice('This signal exceeds 9 MiB.'); return }
@@ -238,6 +277,23 @@ export function postOffice(index, panel, desk) {
     },current))
     on('load',()=>importBook(current))
     on('practice',()=>transmit(desk.practice,'Practice card',false))
+    on('practice-letter',()=>{
+      if(!current())return
+      const building=open('In the receiver')
+      el('content').append(node('p','Tuning in to Gannet Light…'))
+      const timer=setTimeout(()=>{
+        if(!building())return
+        try {
+          const example=practice(index,desk.samples)
+          const {pixels}=signalFor(example,dialPicture(example))
+          showPicture(pixels,example.record,false,'Practice letter')
+        }catch{
+          receive()
+          notice('The practice letter couldn’t open. Try another signal.')
+        }
+      },32)
+      dispose(()=>clearTimeout(timer))
+    })
     el('entry').focus()
   }
 

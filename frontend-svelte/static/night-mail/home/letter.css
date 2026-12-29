@@ -106,6 +106,17 @@
   border:1px solid #f7c78177; border-radius:18px; overscroll-behavior:contain;
 }
 #lh-slip.lh-proof { width:min(900px,calc(100vw - 24px)) }
+#lh-slip:has(.lh-signal) { width:min(512px,calc(100vw - 24px)) }
+.lh-signal { display:grid; grid-template-columns:minmax(0,1fr); gap:12px }
+.lh-signal strong { color:var(--milk); font:700 1.18rem/1.3 var(--book); overflow-wrap:anywhere }
+#lh-insert .lh-signal textarea {
+  display:block; width:100%; min-width:0; padding:8px; font:1rem/1.36 monospace;
+  background:#071a2a; color:var(--milk); border:1px solid var(--rim); border-radius:8px;
+  resize:vertical; overflow-wrap:anywhere;
+}
+@media(max-width:380px) { #lh-insert .lh-signal textarea { min-height:5.25rem } }
+.preview .main-btn+#reveal { margin:8px }
+#lh-slip .lh-signal canvas { width:min(320px,100%); height:auto; max-height:none }
 #lh-slip canvas { display:block; max-width:100%; max-height:58svh; margin:auto; border-radius:4px }
 #lh-heading { margin:0; font:italic bold 1.78rem/1.14 var(--book); color:var(--milk) }
 #lh-insert { display:grid; gap:12px; min-width:0; grid-template-columns:minmax(0,1fr) }
