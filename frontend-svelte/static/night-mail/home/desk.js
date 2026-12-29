@@ -186,5 +186,5 @@ export function proof(letter,show,note,index,paused) {
     }
   })
   const current=show('Return post',image,help('The print and pocket book show '+label+
-    ', the three stars and the station. No book data is embedded.'),tools(save,pocket))
+    ', the three stars and the station. Neither file can reopen a trip.'),tools(save,pocket))
 }

@@ -121,6 +121,9 @@ export function read(index,letter,show,note,paused) {
   text.append(node('summary','Read as text'),reading)
   reader.append(stage,turns,text)
   const steps=instructions()
+  steps.tabIndex=reader.tabIndex=-1
+  steps.setAttribute('aria-label','How to fold the book')
+  reader.setAttribute('role','group')
   steps.hidden=true
   const tools=node('div','','lh-actions')
   const guide=button('How to fold',()=>{
@@ -128,6 +131,8 @@ export function read(index,letter,show,note,paused) {
     reader.hidden=!reader.hidden
     steps.hidden=!reader.hidden
     guide.textContent=reader.hidden?'Back to reading':'How to fold'
+    const visible=reader.hidden?steps:reader
+    visible.focus({preventScroll:true})
     panel.closest('dialog')?.scrollTo?.(0,0)
   })
   const download=button('Save PDF',async()=>{
@@ -160,6 +165,7 @@ export function read(index,letter,show,note,paused) {
     }
     number.textContent=left===0?'Cover':right===7?'Back cover':
       left===right?'Page '+(page+1)+' of 8':'Pages '+(left+1)+'–'+(right+1)
+    reader.setAttribute('aria-label',number.textContent)
     previous.setAttribute('aria-disabled',String(left===0))
     next.setAttribute('aria-disabled',String(right===7))
     reading.replaceChildren(...paragraphs.slice(left,right+1).map(t=>node('p',t)))
@@ -183,9 +189,8 @@ export function read(index,letter,show,note,paused) {
     if(e.pointerId!==start?.id)return
     const dx=e.clientX-start.x, dy=e.clientY-start.y
     start=null
-    if(Math.abs(dy)>Math.max(16,Math.abs(dx)))return
-    if(Math.abs(dx)>26)move(dx<0?1:-1)
-    else {
+    if(Math.abs(dx)>26&&Math.abs(dx)>Math.abs(dy))move(dx<0?1:-1)
+    else if(Math.hypot(dx,dy)<=8){
       const r=stage.getBoundingClientRect()
       const {turn}=facing(page,single.matches)
       move(turn===4||turn!==0&&e.clientX<r.left+r.width*(single.matches ? .28 : .5)?-1:1)
