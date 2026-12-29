@@ -262,6 +262,96 @@ class TestEmitAlert:
         assert ws.broadcasts[0][1]["title"] == "Desktop agents offline"
 
 
+@pytest.mark.parametrize("minutes", [125, 300])
+async def test_recovery_log_uses_report_spacing_not_first_alarm_or_dispatch(minutes, caplog):
+    wall, tick = 1000.0, 10.0
+    engine, ws = FakeEngine(dnd=True), FakeWS()
+    monitor = AgentHealthMonitor(
+        automation_engine=engine, notifier=NotifierService(ws, engine, ntfy_topic=None),
+        clock=lambda: wall, monotonic=lambda: tick,
+    )
+    await monitor.record_report({}, received_at=wall)
+    wall += 361
+    tick += 361
+    await monitor.check()
+    await monitor.check()
+    tick = 10.0 + minutes * 60 + 59.5
+    wall = 1000.0 + minutes * 60 + 90.0
+    await monitor.record_report(
+        {"agents": {"screen": {"status": "hung"}}}, received_at=wall - 30.5,
+    )
+    assert monitor.snapshot()["stuck_agents"] == ["screen"]
+    wall += 0.5
+    tick += 31
+    await monitor.record_report({"agents": {"screen": {"status": "running"}}})
+    warnings = [r.message for r in caplog.records if r.name == "home_hub.agent_health"]
+    assert len(warnings) == 2
+    assert f"report_gap_minutes={minutes} " in warnings[-1]
+    assert "expected_offline_at_detection=false" in warnings[-1]
+    assert "planned=unknown recovery_actor=unknown" in warnings[-1]
+    assert "screen" not in warnings[-1]
+    assert not monitor.snapshot()["stuck_agents"]
+    assert not monitor.snapshot()["supervisor_alerted"]
+    assert ws.broadcasts == []
+
+
+@pytest.mark.parametrize("problem", ["during", "return", "backwards", "step", "expected"])
+async def test_recovery_log_does_not_bridge_unreliable_intervals(problem, caplog):
+    wall, tick = 1000.0, 10.0
+    engine, notifier = FakeEngine(), FakeNotifier()
+    monitor = AgentHealthMonitor(
+        automation_engine=engine, notifier=notifier, clock=lambda: wall, monotonic=lambda: tick,
+    )
+    await monitor.record_report({})
+    wall, tick = 1360.0, 370.0
+    await monitor.check()
+    if problem == "expected":
+        engine.current_mode = "sleeping"
+        await monitor.check()
+        assert not monitor.snapshot()["supervisor_alerted"]
+        engine.current_mode = "working"
+        await monitor.check()
+    if problem == "during":
+        wall += 90.0
+        await monitor.check()
+    if problem == "step":
+        wall -= 0.5
+        await monitor.check()
+    wall, tick = 8200.0, 7210.0
+    if problem == "return":
+        tick -= 300.0
+    if problem == "backwards":
+        wall = 999.0
+    await monitor.record_report({})
+    assert "report_gap_minutes=unknown" in caplog.messages[-1]
+    assert notifier.kinds() == (["alert"] * (2 if problem == "expected" else 1)) + ["recovery"]
+    wall += 600
+    tick += 600
+    await monitor.check()
+    await monitor.record_report({})
+    assert "report_gap_minutes=10 " in caplog.messages[-1]
+
+
+async def test_supervisor_recovery_note_survives_notifier_error(caplog):
+    class Broken:
+        async def emit_alert(self, **kwargs):
+            raise RuntimeError("unavailable")
+
+    clock = 1000.0
+    monitor = AgentHealthMonitor(
+        automation_engine=FakeEngine(), notifier=Broken(),
+        clock=lambda: clock, monotonic=lambda: clock,
+    )
+    await monitor.record_report({})
+    clock += 301
+    await monitor.check()
+    clock += 60
+    await monitor.record_report({})
+    assert "dispatch failed" in caplog.messages[-1]
+    assert "report_gap_minutes=6 " in caplog.messages[-1]
+    assert monitor.snapshot()["online"] and not monitor.snapshot()["supervisor_alerted"]
+
+
 async def test_explicit_receipt_time_is_the_watchdog_freshness_boundary():
     mon, _, _, t = _make()
     await mon.record_report({"agents": {}}, received_at=900.0)

@@ -56,10 +56,14 @@ class AgentHealthMonitor:
         automation_engine: Any,
         notifier: Any,
         clock: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._engine = automation_engine
         self._notifier = notifier
         self._clock = clock
+        self._monotonic = monotonic
+        self._last_report_tick: float | None = None
+        self._last_sample = (0.0, 0.0)
         self._heartbeat: Optional[HeartbeatRegistry] = None
 
         self._last_report_at: Optional[float] = None
@@ -92,6 +96,9 @@ class AgentHealthMonitor:
         """
         now = self._clock() if received_at is None else received_at
         was_silent = self._supervisor_alerted
+        tick = self._monotonic()
+        gap = self._observe_report_gap(now, tick) if was_silent else None
+        self._last_report_tick = None  # Do not bridge a failed report.
 
         self._last_report_at = now
         self._last_report = body or {}
@@ -107,13 +114,22 @@ class AgentHealthMonitor:
                 self._agent_bad_since.pop(name, None)
                 self._agent_alerted.discard(name)
 
+        self._last_report_tick = tick
+        self._last_sample = now, tick
         if was_silent:
             self._supervisor_alerted = False
+            minutes = (
+                int(gap // 60) if gap is not None and gap > SUPERVISOR_SILENT_SECONDS else "unknown"
+            )
             await self._safe_alert(
                 title="Desktop agents back online",
                 body="Agent supervisor is reporting again — desktop presence, "
                      "screen-sync and emotion capture recovered.",
                 kind="recovery",
+                observation=(
+                    f"Desktop supervisor reporting again — report_gap_minutes={minutes} "
+                    "expected_offline_at_detection=false planned=unknown recovery_actor=unknown"
+                ),
             )
 
     # ------------------------------------------------------------------
@@ -139,12 +155,16 @@ class AgentHealthMonitor:
         # backend boot with a desktop that's legitimately off shouldn't alarm.
         if self._ever_reported and self._last_report_at is not None:
             silent_for = now - self._last_report_at
+            if self._observe_report_gap(now, self._monotonic()) is None:
+                # A later clock correction cannot repair this interval.
+                self._last_report_tick = None
             if silent_for > SUPERVISOR_SILENT_SECONDS:
                 if self._expected_offline():
                     # Desktop is *meant* to be off (sleeping / apartment empty).
                     # Clear the alerted flag so we don't emit a spurious
                     # "recovered" when it legitimately wakes later.
                     self._supervisor_alerted = False
+                    self._last_report_tick = None
                     return
                 if not self._supervisor_alerted:
                     self._supervisor_alerted = True
@@ -220,9 +240,31 @@ class AgentHealthMonitor:
         agents = (self._last_report or {}).get("agents") or {}
         return (agents.get(name) or {}).get("status", "?")
 
-    async def _safe_alert(self, *, title: str, body: str, kind: str) -> None:
+    def _observe_report_gap(self, now: float, tick: float) -> float | None:
+        """Receipt spacing only, never outage duration or evidence of delivery.
+
+        Allow one second of sampling skew. Suspend or clock changes can separate
+        the two readings. This check has no say in alerting or freshness.
+        """
+        if self._last_report_tick is not None and self._last_report_at is not None:
+            age = now - self._last_report_at
+            elapsed = tick - self._last_report_tick
+            last_wall, last_tick = self._last_sample
+            if now >= last_wall and tick >= last_tick and abs(age - elapsed) <= 1:
+                self._last_sample = now, tick
+                return age
+        return None
+
+    async def _safe_alert(
+        self, *, title: str, body: str, kind: str, observation: str | None = None,
+    ) -> None:
         try:
             await self._notifier.emit_alert(title=title, body=body, kind=kind)
-            logger.warning("agent_health alert: %s — %s", title, body)
+            if observation is None:
+                logger.warning("agent_health alert: %s — %s", title, body)
+            else:
+                logger.warning("agent_health alert: %s", observation)
         except Exception:
-            logger.exception("agent_health alert dispatch failed: %s", title)
+            logger.exception(
+                "agent_health alert dispatch failed: %s", observation or title,
+            )
