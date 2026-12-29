@@ -167,9 +167,63 @@ describe('Reading a travel volume',()=>{
     expect(image?.getAttribute('aria-label')).toContain('Seattle, WA · Dec 18, 2025 · '+note)
     expect(save).not.toHaveBeenCalled()
     tap('save')
-    expect(save).toHaveBeenCalledExactlyOnceWith(image,'Night Mail - Letter & stars')
+    expect(save).toHaveBeenCalledExactlyOnceWith(image,'Night Mail - Letter & stars',expect.any(Function))
     tap('again')
     expect(read('body')).toBe(note)
+  })
+
+  it.each(['sheet','back','close','hide','pagehide','replace','current'])(
+    'finishes only a current private print after %s',event=>{
+      const {save}=reader(repeated(61))
+      save.mockRestore()
+      /** @type {BlobCallback[]} */
+      const callbacks=[]
+      vi.spyOn(HTMLCanvasElement.prototype,'toBlob').mockImplementation(f=>{callbacks.push(f)})
+      const download=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+      vi.stubGlobal('URL',class extends URL {
+        static createObjectURL=()=> 'blob:print'
+        static revokeObjectURL=()=>{}
+      })
+      if(event==='back'||event==='hide')tap('stars')
+      else tap('print')
+      tap('save')
+      expect(callbacks).toHaveLength(1)
+      if(event==='sheet'){
+        ui.el('folio').nextElementSibling?.dispatchEvent(new MouseEvent('click'))
+        ui.el('folio').previousElementSibling?.dispatchEvent(new MouseEvent('click'))
+      }else if(event==='back')tap('again')
+      else if(event==='close')ui.control('close').click()
+      else if(event==='pagehide'){
+        window.dispatchEvent(new Event('pagehide'))
+        window.dispatchEvent(new Event('pageshow'))
+      }else if(event==='hide'){
+        const hidden=vi.spyOn(document,'hidden','get').mockReturnValue(true)
+        document.dispatchEvent(new Event('visibilitychange'))
+        hidden.mockReturnValue(false)
+        document.dispatchEvent(new Event('visibilitychange'))
+      }else if(event==='replace')tap('save')
+      callbacks[0](new Blob(['sample']))
+      expect(download).toHaveBeenCalledTimes(event==='current'?1:0)
+      if(event==='replace'){
+        callbacks[1](new Blob(['fresh']))
+        expect(download).toHaveBeenCalledOnce()
+      }
+      if(event!=='close')ui.control('close').click()
+    }
+  )
+
+  it('does not let a late image failure overwrite a different page',()=>{
+    const {save}=reader([first])
+    save.mockRestore()
+    /** @type {BlobCallback[]} */
+    const pending=[]
+    vi.spyOn(HTMLCanvasElement.prototype,'toBlob').mockImplementation(f=>{pending.push(f)})
+    tap('stars')
+    tap('save')
+    tap('again')
+    ui.say('notice','Reading')
+    pending[0](null)
+    expect(ui.el('notice').textContent).toBe('Reading')
   })
 
   it('keeps a full register and every print sheet available at capacity',()=>{
@@ -182,7 +236,7 @@ describe('Reading a travel volume',()=>{
     for(let i=1;i<9;i++)ui.el('folio').nextElementSibling?.dispatchEvent(new MouseEvent('click'))
     expect(read('sheet')).toContain('Sheet 9 of 9')
     tap('save')
-    expect(save).toHaveBeenCalledExactlyOnceWith(expect.any(HTMLCanvasElement),expect.stringContaining('Sheet 9 of 9'))
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.any(HTMLCanvasElement),expect.stringContaining('Sheet 9 of 9'),expect.any(Function))
     tap('again')
     expect(count()).toBe(500)
   })

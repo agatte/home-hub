@@ -73,8 +73,9 @@ export function save(blob, name) {
   setTimeout(()=>URL.revokeObjectURL(url),60000)
 }
 
-export function saveImage(canvas,name) {
+export function saveImage(canvas,name,current=()=>true) {
   canvas.toBlob(blob=>{
+    if(!current())return
     if(blob)save(blob,name+'.png')
     else if(isOpen())say('notice','Unable to make a picture. Try again with another browser.')
   },'image/png')

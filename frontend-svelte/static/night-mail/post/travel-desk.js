@@ -16,9 +16,18 @@ function proof(panel, map, v, year, sample, back, letter) {
     folio.before(prev)
     folio.after(next)
   }
-  let page=0
+  let page=0, printID=0
+  const retire=()=>{printID++}
+  document.addEventListener('visibilitychange',retire)
+  window.addEventListener('pagehide',retire)
+  panel.dispose(()=>{
+    retire()
+    document.removeEventListener('visibilitychange',retire)
+    window.removeEventListener('pagehide',retire)
+  })
   function print(n) {
     if(!current())return
+    retire()
     const image=el('travel-picture')
     image.replaceChildren()
     control('travel-save').disabled=true
@@ -35,7 +44,10 @@ function proof(panel, map, v, year, sample, back, letter) {
       canvas.setAttribute('role','img')
       image.append(canvas)
       on('travel-save',()=>{
-        if(current()&&n===page)saveImage(canvas,'Night Mail - '+title+(label?' - '+label:''))
+        if(!current()||document.hidden||n!==page)return
+        const id=++printID
+        saveImage(canvas,'Night Mail - '+title+(label?' - '+label:''),
+          ()=>current()&&!document.hidden&&id===printID)
       })
       control('travel-save').disabled=false
     } catch {
