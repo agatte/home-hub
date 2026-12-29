@@ -90,6 +90,8 @@
 #ng-cancel { width:44px }
 #ng-rows { position:relative; max-height:min(240px,38svh); overflow:auto; overscroll-behavior:contain; border:1px solid #544256; border-radius:10px }
 #ng-rows p { color:var(--ng-gold); padding:8px 13px; overflow-wrap:anywhere }
+#ng-rows [data-skip] { float:right; margin-left:8px; font-size:.83rem; color:var(--ng-ice) }
+#ng-undo { margin-top:8px; color:var(--ng-ice) }
 #ng-rows p:nth-child(even) { background:#07132957 }
 #ng-rows b { font-size:.8rem; color:var(--ng-ice); display:block; letter-spacing:.025em }
 #ng-rows p.ng-error { color:#ffb298 }

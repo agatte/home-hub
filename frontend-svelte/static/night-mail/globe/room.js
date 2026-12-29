@@ -208,6 +208,7 @@ export function nightGlobe({index,desk,stars,paused,from,exit,foldFirst=false,so
     sky.minute=pass.peak
     sky.caught=true
     proofs().set(site().site,track)
+    desk.checkpoint?.()
     ready()
     table.pulse()
     focus('letter')
@@ -306,7 +307,8 @@ export function nightGlobe({index,desk,stars,paused,from,exit,foldFirst=false,so
     visitor=stopList(index,desk,{...sources,on,refresh:adding?()=>leave(from):toggle,added:added=>{
       if(adding){leave(from,added.find(r=>r.date)||added[0]);return}
       display(encode(added[0]))
-      news('Added '+added.length+' to this tab. Choose Travel book → Save bag to keep your trip and stars.')
+      news(desk.home?.active()?'Added '+added.length+'. Check save status in Travel book.':
+        'Added '+added.length+' to this tab. Choose Travel book → Save bag to keep your trip and stars.')
       focus('book')
     }})
     once('book',()=>leave('book'))

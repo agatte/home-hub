@@ -206,7 +206,7 @@ export function postOffice(index, panel, desk) {
         const previous=stamps?.get(r.site)
         desk.change(original.filter(item=>encode(item)!==code))
         book(page)
-        notice('Unpinned from this tab. Saved files stay the same. ')
+        notice(desk.home?.active()?'Unpinned from this book. Backups stay the same. ':'Unpinned from this tab. Saved files stay the same. ')
         const undo=button('Undo',()=>{
           if(!undo.isConnected)return
           desk.change(original)
@@ -235,7 +235,7 @@ export function postOffice(index, panel, desk) {
     const places=new Set(list.map(r=>index.get(r.site).label))
     pages.append(node('p',[...places].slice(0,8).join(' · ')+(places.size>8?' and '+(places.size-8)+' more':'')))
     pages.append(node('p',list.length+(list.length===1?' card':' cards')+' · '+added+' new. Matching cards are kept once.'))
-    if(added)pages.append(button('Add to this tab',()=>{
+    if(added)pages.append(button(desk.home?.active()?'Add to my save':'Add to this tab',()=>{
       const empty=!desk.cards.length
       desk.change(next,next[next.length-1],empty && list.length===next.length)
       book()
@@ -283,9 +283,10 @@ export function postOffice(index, panel, desk) {
     const changed=[figures(added,true),relit?relit+(relit===1?' star relit':' stars relit'):''].filter(Boolean).join(' · ')
     const caption=fresh?'New here · '+changed:'You already have everything in this bag.'
     const heading=who?'Inside the bag':'Game progress only'
-    const add=button('Add to this tab',()=>{
+    const add=button(desk.home?.active()?'Add to my save':'Add to this tab',()=>{
       if(!current())return
       if(!review.accept()){notice('The book or sky changed. Open the file again to compare it.');return}
+      desk.checkpoint?.()
       book()
       notice('Travel bag updated · '+changed+'.')
     },'main-btn')
@@ -379,6 +380,7 @@ export function postOffice(index, panel, desk) {
 
   function book(page=lastPage) {
     const current=open('Travel book','book-page',true)
+    desk.home?.refresh()
     if(desk.progress){
       packTools(current)
       // Keep the save confirmation by the buttons, even on a long page of cards.

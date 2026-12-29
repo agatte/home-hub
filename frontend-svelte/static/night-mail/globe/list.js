@@ -9,6 +9,8 @@ export function stopList(index,desk,ui){
   const wrap=el('ng-rows')
   const commit=control('ng-commit')
   let resolve,preview
+  const undo=control('ng-undo')
+  let prior=''
   const here=control('ng-here')
   const note=s=>say('ng-source-note',s)
   here.hidden=el('ng-device').hidden=typeof ui.locate!=='function'
@@ -27,7 +29,7 @@ export function stopList(index,desk,ui){
     if(!resolve)resolve=stationList(index)
     return localStop(index,ui.stateAt,resolve,lat,lon,accuracy)
   }
-  function offer(report){
+  function offer(report,fromFile=false){
     const present=new Set(lines.value.split('\n').map(s=>s.trim()).filter(Boolean))
     const fresh=report.lines.filter(line=>!present.has(line))
     const repeated=report.repeats+report.lines.length-fresh.length
@@ -40,10 +42,13 @@ export function stopList(index,desk,ui){
       lines.value=combined
       lines.scrollTop=lines.scrollHeight
       invalidate()
+      // Leave a mixed draft in edit mode. A new diary can go straight to
+      // a review with Add enabled, never directly into the saved book.
+      if(fromFile&&!present.size)check()
     }
     note([
-      fresh.length?'Check the suggested places and dates below. Edit any line before previewing.':'No new stops.',
-      report.regions?report.regions+(report.regions===1?' stop has only a state.':' stops have only a state.'):'',
+      fresh.length?'Check towns and dates. If you edit a line, preview again.':'No new stops.',
+      report.regions?report.regions+(report.regions===1?' stop has only a state.':' stops have only a state.')+' Check nearby towns.':'',
       repeated?repeated+' repeated.':'',
       report.skipped?report.skipped+' couldn’t be placed or dated. Type those stops below.':''
     ].filter(Boolean).join(' '))
@@ -58,9 +63,10 @@ export function stopList(index,desk,ui){
       note('Reading visits in this tab…')
       try{
         const report=await visitFile(file,suggest)
-        if(active(token))offer(report)
-      }catch{
-        if(active(token))note('Choose only TripLibre’s visits.csv. Try a shorter date range, up to 2 MB and 2,000 visits.')
+        if(active(token))offer(report,true)
+      }catch(error){
+        if(active(token))note(error instanceof RangeError?'Choose a shorter export with at most 500 stops.':
+          'Choose only TripLibre’s visits.csv. Try a shorter date range, up to 2 MB and 2,000 visits.')
       }finally{
         if(token===version)reading=false
       }
@@ -99,8 +105,12 @@ export function stopList(index,desk,ui){
     if(document.hidden&&(reading||here.disabled))stopReading()
   })
   function invalidate(){
+    prior=''
+    undo.hidden=true
     preview=null
     commit.disabled=true
+    commit.classList.remove('ng-key')
+    control('ng-check').classList.add('ng-key')
     wrap.hidden=true
     wrap.replaceChildren()
     say('ng-count','')
@@ -130,6 +140,7 @@ export function stopList(index,desk,ui){
     const plan=itinerary(index,resolve,book,input)
     preview={book,input,plan}
     const contents=document.createDocumentFragment()
+    const towns=new Set()
     for(const row of plan.rows){
       const note=node('p')
       if(row.error){
@@ -153,6 +164,14 @@ export function stopList(index,desk,ui){
         note.append('Line '+row.n+' · '+where,node('b',[
           calendar(card.date)||'Undated',station.title,row.repeat?'Already counted':'New card'
         ].join('   /   ')))
+        if(!place.region&&!towns.has(place.site)){
+          towns.add(place.site)
+          const skip=node('button','Skip town')
+          skip.type='button'
+          skip.dataset.skip=String(row.n)
+          skip.setAttribute('aria-label','Skip all dates for '+place.label)
+          note.prepend(skip)
+        }
       }
       contents.append(note)
     }
@@ -164,6 +183,8 @@ export function stopList(index,desk,ui){
     say('ng-count',plan.error||(n?'Check the list before adding '+amount+'.':'All these cards are already in the book.'))
     if(ready){
       commit.disabled=false
+      commit.classList.add('ng-key')
+      control('ng-check').classList.remove('ng-key')
       say('ng-commit','Add '+amount)
     }
     const first=wrap.querySelector('.ng-error')
@@ -175,6 +196,20 @@ export function stopList(index,desk,ui){
     if(!paper.open||document.hidden||!preview||lines.value!==preview.input)return
     const choice=e.target.closest('button')
     if(!choice)return
+    if(choice.dataset.skip){
+      const rows=preview.plan.rows
+      const town=rows.find(r=>r.n===Number(choice.dataset.skip))?.place
+      if(!town||town.region)return
+      const omit=new Set(rows.filter(r=>r.place?.site===town.site).map(r=>r.n))
+      const all=lines.value
+      lines.value=all.split('\n').filter((_,i)=>!omit.has(i+1)).join('\n')
+      check()
+      prior=all
+      undo.hidden=false
+      note('Skipped '+town.label+' for this import.')
+      undo.focus({preventScroll:true})
+      return
+    }
     const row=preview.plan.rows.find(r=>r.n===Number(choice.dataset.line))
     if(!row?.options?.includes(choice.textContent))return
     const entries=lines.value.split('\n')
@@ -182,6 +217,13 @@ export function stopList(index,desk,ui){
     lines.value=entries.join('\n')
     check()
     control('ng-check').focus({preventScroll:true})
+  })
+  ui.on(undo,'click',()=>{
+    if(!paper.open||document.hidden||!prior)return
+    lines.value=prior
+    prior=''
+    undo.hidden=true
+    check()
   })
   ui.on(lines,'input',()=>{stopReading();invalidate()})
   ui.on(control('ng-check'),'click',check)

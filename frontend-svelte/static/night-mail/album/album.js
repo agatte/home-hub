@@ -37,11 +37,12 @@ function bind(options, session, catalog, close) {
     }
     desk.resume(!hidden,!paused)
   }
-  const browse=drawer({ signal, groups, finds, select, rest, unmarked, changed:()=>{updated=true} })
+  const browse=drawer({ signal, groups, finds, select, rest, unmarked, changed:()=>{updated=true;options.checkpoint?.()} })
 
   function update({detail=false,message='',found=false}={}) {
     if(found && !finds.has(chosen.ab)){
       finds.add(chosen.ab)
+      options.checkpoint?.()
       tally()
     }
     const signed=finds.has(chosen.ab)
