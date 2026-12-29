@@ -1,4 +1,5 @@
 import { TAU, halo, line, oval, path, random, rect, star, wash } from '../ink.js'
+import { printHead } from '../watch/tabby.js'
 
 // A window seat for the last leg. All dimensions are in the 1200 × 500 print.
 const ink='#092434', black='#081623', teal='#115258', verdigris='#297575'
@@ -251,11 +252,11 @@ function fur(c,r,n,x,y,w,h,originX,originY) {
 
 function lenses(c) {
   const {dot,pen,paint,brass}=brush(c)
-  path(c,'M-120 -34Q-64 -109 113 -75',null,black,27)
-  path(c,'M-120 -34Q-64 -109 113 -75',null,wine,19)
-  path(c,'M-120 -38Q-64 -111 111 -80',null,'#cd7940',3)
+  path(c,'M-105 -33Q-64 -109 91 -77',null,black,27)
+  path(c,'M-105 -33Q-64 -109 91 -77',null,wine,19)
+  path(c,'M-105 -37Q-64 -111 91 -82',null,'#cd7940',3)
   c.save()
-  c.translate(-110,-50);c.rotate(-.77)
+  c.translate(-99,-46);c.rotate(-.77)
   paint('M-11 -14H12V14H-11Z',brass(-14,28),ink,2)
   rect(c,wine,-6,-8,12,16)
   pen(foil,3,-6,-2,8,-2)
@@ -285,66 +286,14 @@ function lenses(c) {
   }
 }
 
-// Wide pupils, reflected window light and the copper spokes of the irises.
-function eye(c,x,y,side) {
-  c.save();c.translate(x,y);c.rotate(.1*side)
-  c.scale(side>0 ? .86 : 1,1)
-  const {pen,dot}=brush(c)
-  oval(c,black,0,0,42,44)
-  oval(c,wash(c,-36,38,'#883621','#f6a039','#ffe68e'),0,0,36,37)
-  for(let i=0;i<56;i++){
-    const a=TAU*i/56, v=Math.cos(a), u=Math.sin(a)
-    pen(i%3?'#7c392589':'#fff4b7a0',1.2,35*v,36*u,25*v,26*u)
-  }
-  oval(c,black,6,-2,27,34)
-  oval(c,'#0d2b36',6,-10,23,20)
-  oval(c,black,8,2,23,24)
-  dot(14,-18,9,ivory)
-  dot(19,-21,4,'#fff')
-  dot(0,11,3,ivory)
-  path(c,'M-29 20Q-13 39 3 36',null,ivory,2)
-  path(c,'M-36 -28Q-17 -53 17 -45M-29 -38Q-16 -51 7 -50',null,'#aecfc694',1.8)
-  c.restore()
-}
-
 function face(c) {
-  const {paint,pen,dot}=brush(c)
-  const r=random(23854)
-  const outline='M-117 -39Q-115 -86 -139 -133Q-105 -137 -60 -87Q-20 -113 43 -95Q81 -137 113 -148Q108 -99 119 -69L114 -72Q121 -54 119 -40Q133 -18 125 4L132 6L123 9Q120 41 95 55L99 57Q72 79 21 84Q-42 88 -79 63L-88 65L-87 58Q-110 46 -120 21L-126 23L-121 14Q-132 -20 -117 -39Z'
-  paint(outline,wash(c,-145,90,'#8dafb1','#365569','#192b42','#0e192c',black,'#354457'),ink,5)
-  savedClip(c,outline)
-  halo(c,8,-28,164,'2,9,20',.91)
-  halo(c,124,10,82,'248,158,75',.38)
-  fur(c,r,2100,-135,-121,269,201,17,-31)
-  halo(c,11,5,119,'2,4,10',.84)
+  c.save()
+  c.translate(2,-5)
+  c.rotate(-.115)
+  c.scale(1.22,1.05)
+  printHead(c,{gaze:.6})
   c.restore()
-  // Backlit ears with the lower tufts coming forward over the leather.
-  for(const d of [
-    'M-120 -115Q-100 -110 -79 -81L-108 -62Z',
-    'M64 -94L105 -129L99 -73Z'
-  ])paint(d,wash(c,-126,-73,'#feb477',wine,'#422134'),ink,3)
-  path(c,'M-133 -130Q-109 -133 -82 -101M48 -92Q80 -136 111 -145Q111 -116 114 -96',null,ivory,2.6)
-  path(c,'M-114 -74L-114 -100L-104 -85L-100 -98L-93 -80M81 -94L91 -104L92 -95L102 -113L98 -94',null,'#ce8664',2)
-  path(c,'M-120 -32L-124 -3L-119 -11L-115 4M124 -23L127 -3L122 -7L123 5M118 21Q106 47 94 48',null,vellum,1.7)
-  eye(c,-37,2,-1)
-  eye(c,65,-6,1)
   lenses(c)
-  // Muzzle and smile.
-  oval(c,black,19,49,37,20)
-  oval(c,'#714740',20,55,13,7)
-  oval(c,wash(c,31,56,'#314052','#796255'),-3,43,27,16,-.13)
-  oval(c,wash(c,26,53,'#76635a','#967360'),41,40,21,15,.22)
-  paint('M4 29Q14 21 35 26L20 42Z',wash(c,24,40,'#ffb176','#b54b42'),black,3)
-  pen(ivory,1.8,10,29,17,27,24,27)
-  path(c,'M-10 50Q8 60 20 41Q37 58 54 45',null,black,3.2)
-  path(c,'M3 60Q10 69 32 64',null,'#b8a379',2)
-  for(const s of [-1,1]){
-    for(let i=0;i<3;i++){
-      const x=20+s*(22+3*i)
-      dot(x,39+i*5,1.5,ink)
-      path(c,'M'+(x+s*4)+' '+(39+i*5)+'Q'+(s*75)+' '+(24+15*i)+' '+(s*(144+i*7))+' '+(18+25*i),null,'#fff2c6cc',1.4)
-    }
-  }
 }
 
 function passenger(c) {
@@ -377,7 +326,7 @@ function passenger(c) {
   }
   paint('M-100 81Q-92 65 -71 72L-56 88L-69 115Q-104 120 -100 81Z',scarlet,ink,4)
   dot(-82,94,14,wine);star(c,-82,94,12,ivory)
-  // Pale forepaws over the sill make the window a seat.
+  // Forepaws over the sill make the window a seat.
   frame(c,0,0,177,201)
   path(c,'M-169 117Q-4 172 170 110V229H-170Z',brass(128,74),ink,4)
   path(c,'M-162 125Q-8 181 167 115M-128 147Q-11 194 140 139',null,ink,3)
@@ -388,11 +337,11 @@ function passenger(c) {
     c.save();c.translate(229+s*61,390-s*9);c.rotate(-s*.15)
     const paw='M-49 2C-43 -35 -19 -38 2 -25C18 -32 36 -18 37 -10Q52 -4 48 19Q40 35 13 31Q-6 39 -21 29Q-50 32 -49 2Z'
     halo(c,2,20,71,'8,3,8',.72,.48)
-    paint(paw,wash(c,-33,35,ivory,'#f2d299','#976143'),ink,4)
+    paint(paw,wash(c,-33,35,'#ab9785','#897467','#473642'),ink,4)
     savedClip(c,paw)
     fur(c,r,205,-53,-35,107,53,-14,-53)
     c.restore()
-    path(c,'M-19 27Q-25 7 -14 -2M14 30Q19 10 10 -2',null,'#794034',2.3)
+    path(c,'M-19 27Q-25 7 -14 -2M14 30Q19 10 10 -2',null,'#422d35',2.3)
     path(c,'M-44 -1Q-32 -32 -13 -27M2 -24Q14 -29 28 -14',null,ivory,2)
     c.restore()
   }

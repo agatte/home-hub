@@ -1,4 +1,5 @@
 import { TAU, halo, line, oval, path, random, rect, shape, star, wash } from '../ink.js'
+import { tabby } from '../tabby.js'
 
 const coal='#0a1627', blue='#16354b', rust='#773036', poppy='#d43b26'
 const chrome='#6ca3a6', sun='#ffb448', cream='#fff1b6'
@@ -240,14 +241,10 @@ function driver(c){
   c.save(); c.translate(407,208)
   oval(c,coal,0,0,31);oval(c,metal(-29,57),0,0,28)
   oval(c,wash(c,-26,24,chrome,cream,sun),0,0,25)
-  c.scale(1.08,1.08)
-  path(c,'M-18 0L-16 -16L-7 -9Q0 -12 7 -9L19 -16L18 0C27 26 -25 28 -18 0',coal)
-  for(const s of [-1,1]){
-    oval(c,sun,s*8,3,5,6);oval(c,coal,s*8+1,3,2.6,4)
-    oval(c,cream,s*8+2,.8,1.5)
-    pen(cream,1,s*10,11,s*18,9)
-  }
-  shape(c,'#ff9167',[-3,9,3,9,0,12])
+  c.translate(0,4)
+  c.rotate(-.16)
+  c.scale(.93,.93)
+  tabby(c,1,1)
   c.restore()
 }
 

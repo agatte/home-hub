@@ -112,7 +112,7 @@ export function story(letter) {
     ]
     case 2:return [
       'Dear Captain,',
-      'A little white paw rubbed the address off somewhere above the clouds.',
+      'A little gray paw rubbed the address off somewhere above the clouds.',
       'Can you stitch the two towns back together?',
       'The pilot of the Starling'
     ]

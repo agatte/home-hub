@@ -50,7 +50,7 @@ function bind(options, session, catalog, close) {
     const moveFocus=note && (document.activeElement===hint || document.activeElement===point)
     const completed=finds.size===all.length
     const head=note?(completed?'All 51 found!':'A note from Fig'):clue?'A clue from Fig':detail?'A closer look':'Where’s Fig?'
-    const search=detail?'Drag to explore. Tap Fig when you spot him.':'Tap the stamp to look closer. Then tap the little black cat.'
+    const search=detail?'Drag to explore. Tap Fig when you spot him.':'Tap the stamp to look closer. Then tap the little gray tabby.'
     say('album-question',head)
     label.textContent=note?'“'+chosen.note+'”':message || (clue?chosen.hint:search)
     el('stationery').classList.toggle('found-fig',note)

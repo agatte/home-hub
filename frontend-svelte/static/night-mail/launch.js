@@ -1,5 +1,6 @@
 // The Moth, a little red postal launch. Her waterline is y = 0.
 import { amber, halo, honey, ink, lamp, line, oval, paper, path, rect, shape, wash } from './ink.js'
+import { tabby } from './tabby.js'
 
 const black = '#091626'
 const cream = '#ffe2ae'
@@ -130,19 +131,14 @@ function cat(c, t, gaze, blueBow) {
   const swish = Math.sin(t * 2.1)
   path(c, 'M-1 0Q-14 2 -16 -6Q-19 ' + (-15 + swish * 4) + ' -11 ' + (-14 + swish * 3), null, black, 4)
   oval(c, black, 0, -6, 7.6, 10.8, -.26)
+  oval(c, '#69616a', 0, -6, 6.65, 9.9, -.26)
+  path(c, 'M-7-7L-2-6L-7-5M-6-4L0-3L-5-2', black)
   oval(c, cream, 5.9, -6, 2, 4.8)
   c.save()
   c.translate(3 + gaze, -19 + Math.sin(t * 1.6) * .6)
-  path(c, 'M-8 1L-8 -12L-3 -7Q1 -8 4 -7L9 -11L9 2Q9 6 1 7Q-7 7 -8 1Z', black)
-  if (t % 4.3 > .11) {
-    oval(c, honey, 1, -1, 1.35, 1.9)
-    oval(c, honey, 7, -1, 1, 1.65)
-  }
-  oval(c, '#ffae98', 5, 1, .82)
-  line(c, cream, .65, [8, 2, 14, 1])
-  line(c, cream, .65, [7, 3, 13, 4])
-  line(c, cream, .65, [1, 2, -5, 1])
-  line(c, cream, .65, [1, 3, -5, 4])
+  c.rotate(.11)
+  c.scale(.45,.45)
+  tabby(c, t % 4.3 > .11 ? 1 : 0, 1.4)
   c.restore()
   const dy = Math.sin(t * 4) * 1.4
   if (blueBow) {

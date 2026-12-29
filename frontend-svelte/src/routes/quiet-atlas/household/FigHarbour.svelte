@@ -127,16 +127,26 @@
   <path d="M449 96q60-4 113-1" fill="none" stroke="#ff9868" stroke-width="3"/>
   <path d="M467 104h87" fill="none" stroke="#e45541" stroke-width="4"/>
   <g transform="translate(513 91)" stroke-linecap="round" stroke-linejoin="round">
-    <path class="tail" d="M2 0Q-26 4-28-8q-4-16 9-14" stroke="#091627" stroke-width="6.8" fill="none"/>
-    <path d="M-13 1Q-15-22-3-30Q11-31 12-6Q14 3-13 1" fill="#071427"/>
-    <ellipse cx="9" cy="-9.5" rx="3.5" ry="8.4" fill="#ffdc9c"/>
-    <path d="M-10-31v-23l8 9q6-2 13 0l9-8v22q-1 10-14 10-14 0-16-10" fill="#081427"/>
-    <path d="M-10-31v-23l8 9m13 0 9-8v22" fill="none" stroke="#201837" stroke-width=".8"/>
-    <g class="eyes" fill="#ffc758">
-      <ellipse cx="5" cy="-35" rx="2.5" ry="3.45"/><ellipse cx="15.5" cy="-35" rx="1.95" ry="3.1"/>
+    <g class="tail">
+      <path d="M2 0Q-26 4-28-8q-4-16 9-14" stroke="#141422" stroke-width="7" fill="none"/>
+      <path d="m-21-6-1 6m-3-12-6 1m7-5-5-4" stroke="#736677" stroke-width="3"/>
     </g>
-    <ellipse cx="12" cy="-31.5" rx="1.4" ry="1.2" fill="#ffa98a"/>
-    <path d="m6-30-11-2m11 3-10 2m20-3 11-2m-11 3 10 2" stroke="#ffe0ac" stroke-width="1.1"/>
+    <path d="M-13 1Q-15-22-3-30Q11-31 12-6Q14 3-13 1" fill="#5c5660" stroke="#141422" stroke-width="1.8"/>
+    <path d="m-12-14 10 4-10-1m-1 3 12 3-12 1" fill="#292634"/>
+    <path d="M6-6 0-20l10-4 1 9-2-2 1 5-3-1Z" fill="#ffdc9c"/>
+    <g transform="translate(6 -35) rotate(8)" stroke-width="1.4">
+      <path d="M-14-5Q-17-22-13-18L-6-11Q0-13 6-11L14-18Q16-20 14-5L17 1H15L16 4Q13 11 0 12Q-13 11-16 3L-14 4L-16 0Z" fill="#776976" stroke="#141422"/>
+      <path d="m-13-16 5 6-4 3Zm26 0-5 6 4 3Z" fill="#ffbf87"/>
+      <path d="m-7-10 4 3 2-4 2 5 5-5-2 7-4-1-3 2-2-4Zm-8 7 6 3-6-1m1 3 7 2-6 1m27-9-6 4 7-1m0 3-7 2 6 1" fill="#302934"/>
+      <g class="eyes" fill="#eee992" stroke="#141422">
+        <ellipse cx="-6" rx="4.3" ry="4.8"/><ellipse cx="6" rx="4.3" ry="4.8"/>
+        <path fill="#141422" d="M-7 0a2 3.4 0 1 0 4 0 2 3.4 0 1 0-4 0M5 0a2 3.4 0 1 0 4 0 2 3.4 0 1 0-4 0"/>
+        <path stroke="white" d="M-4-2h.5M8-2h.5"/>
+      </g>
+      <path d="M-10 6Q-6 4 0 5Q6 4 10 6Q4 11 0 11Q-4 11-10 6Z" fill="#ffebca"/>
+      <path d="m-2 4 4 0-2 2Z" fill="#e88572" stroke="#392233"/>
+      <path d="M-6 6-19 4M-6 7-18 9M6 6 19 4M6 7 17 10" stroke="#fff3cc" stroke-width=".8"/>
+    </g>
     {#if delivered >= 2}
       <path d="m6-24-12-6-2 13 14-5 11-6v11Z" fill="#38b8fc" stroke="#9aeaff" stroke-width="1.4"/>
       <circle cx="6" cy="-23.5" r="3.2" fill="#287db6"/>
@@ -178,7 +188,7 @@
   @media (prefers-reduced-motion:no-preference) {
     .starling {transition:transform 1.15s ease-in-out;}
     :global(.mail:has(a.air-service:is(:hover,:focus-visible))) .starling {transform:translate(85px,9px) rotate(-5deg);}
-    :global(a:is(:hover,:focus-visible)) > .harbour .eyes {animation:blink .9s ease-out;transform-origin:10px -35px;}
+    :global(a:is(:hover,:focus-visible)) > .harbour .eyes {animation:blink .9s ease-out;transform-origin:0 0;}
     :global(a:is(:hover,:focus-visible)) > .harbour .tail {animation:swish .8s ease-in-out;}
   }
   @keyframes blink {0%,24%,42%,100% {transform:scaleY(1)} 33% {transform:scaleY(.06)}}

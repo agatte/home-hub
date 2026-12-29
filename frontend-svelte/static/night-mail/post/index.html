@@ -104,6 +104,7 @@
       <div id="status" role="status"></div>
       <div class="options">
         <button id="open-letter" disabled><svg aria-hidden="true"><use href="#mail"/></svg>A Letter Home</button>
+        <button id="open-parcel" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 7h20v5H2zM4 12v9h16v-9M12 7v14M12 7C0-1 2 12 12 7C24-1 22 12 12 7Z"/></svg>A parcel from home</button>
         <button id="open-globe" disabled><svg aria-hidden="true"><use href="#orbit"/></svg>Night Globe</button>
         <button id="open-sorting" disabled><svg aria-hidden="true"><use href="#mail"/></svg>The Sorting Car</button>
         <button id="open-harbor" disabled><svg aria-hidden="true"><use href="#water"/></svg>Gannet Harbour</button>
@@ -199,6 +200,24 @@
       <input id="print-code" aria-label="Postmark code" readonly>
       <p>A code, picture or sound file can reveal the place and trip date. These files are unencrypted.</p>
     </details>
+  </template>
+
+  <template id="parcel-page">
+    <div id="parcel">
+      <button id="parcel-picture" aria-label="Untie the ribbon" aria-describedby="parcel-story">
+        <canvas id="parcel-scene" width="840" height="700" aria-hidden="true"></canvas>
+      </button>
+      <div id="parcel-actions">
+        <button class="main-btn" id="parcel-action">Untie the ribbon</button>
+        <button id="parcel-yarn" hidden>Roll yarn</button>
+        <button id="parcel-print" hidden>Save print</button>
+        <span class="parcel-tools">
+          <button id="parcel-wrap" aria-label="Wrap it again" title="Wrap it again" hidden><svg aria-hidden="true"><use href="#sync"/></svg></button>
+          <button id="parcel-motion" aria-label="Pause animation"></button>
+        </span>
+      </div>
+      <span role="status" id="parcel-story">A red ribbon ties a parcel addressed to Home.</span>
+    </div>
   </template>
 
   <template id="book-page">
@@ -903,7 +922,7 @@
       </div>
       <div id="wh-view">
         <div id="wh-frame">
-          <canvas id="wh-picture" role="img" width="1" height="1" aria-label="Fig, a black cat in a red scarf, waits on a little mail boat beneath the railway bridge."></canvas>
+          <canvas id="wh-picture" role="img" width="1" height="1" aria-label="Fig, a gray tabby in a red scarf, waits on a little mail boat beneath the railway bridge."></canvas>
           <div id="wh-sites" role="group" aria-label="Visit a place in the picture"></div>
           <div id="wh-tip" hidden></div>
           <button id="wh-reveal" hidden>Show controls</button>

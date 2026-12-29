@@ -1,4 +1,5 @@
 import { amber, halo, line, oval, paper, path, random, rect, shape, star, wash } from '../ink.js'
+import { littlePaw } from '../tabby.js'
 import { fig } from '../album/frame.js'
 import { paw } from '../album/press.js'
 import { node } from './controls.js'
@@ -67,8 +68,12 @@ export function luggage(count) {
   platform(c)
   const leather=wash(c,83,189,'#f0a04d','#ac452e','#72252a')
   // Fig has already taken the window seat.
-  path(c,'M272 182 Q302 206 324 182 C348 151 300 152 307 166 Q321 172 296 171Z',ink,'#ffcb77',1)
-  path(c,'M305 164 Q302 152 322 155 L320 169 Q315 173 305 164Z',cream,ink,1)
+  const tail='M272 182 Q302 206 324 182 C348 151 300 152 307 166 Q321 172 296 171Z'
+  path(c,tail,ink,'#ffcb77',1)
+  c.save()
+  c.clip(new Path2D(tail))
+  path(c,'M321 155L317 166M338 170L316 168M327 186L313 175M308 198L304 181',null,'#76656b',5)
+  c.restore()
   rect(c,ink,66,76,228,84)
   path(c,'M65 109 L69 42 Q69 33 82 33 H276 Q289 33 290 45 L295 111Z',ink,ink,6)
   path(c,'M66 103 L70 44 Q70 34 82 34 H277 Q287 34 289 45 L293 103Z',
@@ -87,8 +92,8 @@ export function luggage(count) {
   }
   halo(c,179,51,84,amber,.87)
   c.save()
-  c.translate(180,57)
-  c.scale(2.54,2.54)
+  c.translate(180,56)
+  c.scale(2.42,2.33)
   fig(c,0,0,-1,false)
   c.restore()
   path(c,'M64 96 Q64 85 76 85 H284 Q296 85 296 96 L304 172 Q305 186 291 186 H69 Q54 186 56 172Z',leather,ink,5)
@@ -104,8 +109,7 @@ export function luggage(count) {
     rect(c,ink,x-1,115,2,7)
   }
   for(const d of [-1,1]){
-    oval(c,ink,180+d*33,87,15,11)
-    oval(c,d>0?'#232d42':cream,180+d*33,86,13,9)
+    littlePaw(c,180+d*33,87,2.66)
   }
   for(const [i,k] of ['cards','finds','letters','stars'].entries()){
     const x=120+40*i

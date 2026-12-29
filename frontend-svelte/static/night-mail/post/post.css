@@ -172,6 +172,42 @@ dialog {
 }
 dialog::backdrop { background:#010b19bf; backdrop-filter:blur(5px) }
 dialog.wide { width:min(830px,calc(100% - 24px)) }
+/* A parcel from home */
+dialog:has(#parcel) {
+  width:min(798px,calc(100% - 20px),max(350px, 110svh - 166px));
+  background:linear-gradient(150deg,#1c2b45,#171a32 68%,#302034);
+  border-color:#e6b4729c;
+}
+dialog:has(#parcel) .sheet { padding:10px 14px 14px }
+dialog:has(#parcel) .pane-title { margin:0 0 8px 4px; border:0; padding:0 }
+dialog:has(#parcel) #heading { color:var(--brass); font:bold italic clamp(1.35rem,4vw,1.82rem)/1.14 var(--book) }
+#parcel-picture { width:100%; border:1px solid #e9b766ad; padding:0; overflow:hidden; display:block; cursor:pointer }
+#parcel-scene { width:100%; height:auto; display:block }
+#parcel-story { position:absolute; height:1px; width:1px; overflow:hidden; clip-path:inset(50%) }
+#parcel-actions { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; padding-top:12px }
+.parcel-tools { display:inline-flex; gap:8px; justify-content:center }
+#parcel-actions button { min-height:44px }
+#parcel-wrap, #parcel-motion { width:44px; padding:6px; color:var(--brass) }
+@media (max-width:570px) {
+  dialog:has(#parcel) .sheet { padding:8px 8px 13px }
+  #parcel-actions, .parcel-tools { gap:6px }
+  #parcel-actions button { padding:7px 9px; font-size:.91rem }
+  #parcel-actions .main-btn { padding-inline:13px }
+}
+@media (min-width:496px) and (max-height:610px) {
+  dialog:has(#parcel) { width:min(100% - 20px, 110svh + 70px) }
+  dialog:has(#parcel) #heading { font-size:1.42rem }
+  #parcel { display:grid; grid-template-columns:minmax(0,1fr) 142px; gap:12px; align-items:center }
+  #parcel-actions { display:grid; padding:0; gap:6px; grid-template-columns:1fr }
+}
+@media (max-width:495px) and (max-height:510px) {
+  dialog:has(#parcel) { width:min(100% - 16px, max(282px, 110svh - 210px)) }
+  dialog:has(#parcel) .sheet { padding:6px }
+  dialog:has(#parcel) .pane-title { margin-bottom:5px }
+  #parcel-actions { padding-top:8px }
+  #parcel-actions button, #parcel-actions .main-btn { padding-inline:6px }
+}
+
 .sheet { padding:clamp(18px,2.3vw,31px) }
 .pane-title { padding-bottom:12px; margin-bottom:14px; border-bottom:1px solid var(--rim) }
 h2 { font:normal clamp(1.59rem,2.25vw,2.1rem)/1.2 var(--book); letter-spacing:-.025em; overflow-wrap:anywhere }

@@ -168,7 +168,7 @@ function spread(c,plan) {
 function pair(c,plan) {
   border(c,4,'The Starling')
   town(c,plan.pair[0].label,96,21)
-  lines(c,['“A little white paw','rubbed off the address','above the clouds.”'],430,29,23)
+  lines(c,['“A little gray paw','rubbed off the address','above the clouds.”'],430,29,23)
   c.save()
   c.translate(width,0)
   border(c,5,'Same sky')
