@@ -220,6 +220,40 @@ describe('One owner travel bag',()=>{
     expect(api.mock.calls.map(([,opts])=>opts.method)).toEqual(['GET','PUT','GET'])
   })
 
+  it.each(['first open','open latest'])('closes a partially drawn private book on a failed %s',async mode=>{
+    const io=vi.fn().mockResolvedValue(full)
+    if(mode==='open latest')io.mockResolvedValueOnce(empty)
+    const {slot,desk,lock,last}=deskWith(io)
+    if(mode==='open latest'){
+      slot.verify()
+      await settle()
+      slot.verify()
+      await settle()
+      expect(last()).toMatchObject({stage:'changed',dirty:false})
+    }
+    // The real desk swaps cards before it paints the new illustration.
+    // A browser can refuse a canvas context after that swap.
+    desk.change=next=>{
+      desk.cards=next
+      slot.changed()
+      throw Error('canvas unavailable')
+    }
+    slot.verify(mode==='open latest')
+    await settle()
+    expect(pack(desk)).toEqual(full.bag)
+    expect(lock).toHaveBeenCalledOnce()
+    expect(slot.closed).toBe(true)
+    // A previously bound "Back to book" callback can fire before the
+    // replacement document loads. It must not uncover the old page.
+    slot.refresh()
+    expect(last().stage).toBe('opening')
+    slot.visibility(true)
+    slot.visibility(false)
+    slot.verify()
+    await settle()
+    expect(io).toHaveBeenCalledTimes(mode==='first open'?1:3)
+  })
+
   it('blocks corrupt, overfull or interrupted reads without changing either copy',async()=>{
     for(const saved of [
       {revision:7,bag:null}, {revision:0,bag:full.bag},

@@ -24,7 +24,7 @@ export async function homeRequest(payload,signal) {
 
 // Check the remote record in isolation. When starting with unsaved cards,
 // file those last so existing letters keep their place in the home book.
-export function stageBag(index,desk,bag) {
+function stageBag(index,desk,bag,addCurrent) {
   const draft={
     cards:[], samples:desk.samples,
     progress:{finds:new Set(),sorting:shift(),stars:{visits:new Map(),samples:new Map()}},
@@ -37,10 +37,10 @@ export function stageBag(index,desk,bag) {
   if(bag!==null)apply(bag)
   const original=pack(draft)
   if(bag!==null&&original.check!==bag.check)throw Error()
+  if(addCurrent)apply(pack(desk))
   return {
     original,
-    open(addCurrent=true){
-      if(addCurrent)apply(pack(desk))
+    open(){
       const {finds,stars,sorting}=desk.progress
       const next=draft.progress
       finds.clear()
@@ -63,7 +63,11 @@ export function ownerSlot({index,desk,render,lock,request=homeRequest}) {
   // Undo can restore the clean snapshot while a different write is still
   // unconfirmed. Keep the unsaved warning until the reply or a fresh read.
   const dirty=()=>active()&&(!!attempted||current()!==saved)
-  const display=()=>render({stage,concealed,active:active(),dirty:dirty()})
+  function display(){
+    // A detached panel may still call refresh while the locked page
+    // navigates away. Only lock() owns the screen after retirement.
+    if(stage!=='closed')render({stage,concealed,active:active(),dirty:dirty()})
+  }
   function retire(){
     if(stage==='closed'||(!active()&&stage!=='opening'))return
     const wasOpen=active()
@@ -96,11 +100,16 @@ export function ownerSlot({index,desk,render,lock,request=homeRequest}) {
         const reply=await request(null,action.signal)
         if(id!==generation||action.signal.aborted)throw Error()
         if((reply.revision===0)!==(reply.bag===null))throw Error()
-        const incoming=stageBag(index,desk,reply.bag)
+        const incoming=stageBag(index,desk,reply.bag,!active())
         const stored=wire(incoming.original)
         if(!active()||takeLatest){
           if(takeLatest&&dirty())throw conflict
-          incoming.open(!takeLatest)
+          // Everything up to this point is isolated. From here a failed
+          // draw can leave private cards in live memory. Keep the cover
+          // and retire the page even on the very first load.
+          revision=reply.revision
+          try{incoming.open()}catch{retire();return}
+          if(stage==='closed')return
         }else{
           // A matching old bag at a newer revision can be an intentional
           // undo from another device. Only resume an exact acknowledged

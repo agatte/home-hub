@@ -21,6 +21,13 @@ export function postOffice(index, panel, desk) {
   const pageSize=6
   let lastPage=0
 
+  // The owner can reload the book without leaving this page. A control
+  // from a previous panel or snapshot may never edit its replacement.
+  function editGuard(current) {
+    const shown=desk.cards
+    return ()=>current()&&desk.cards===shown&&!document.documentElement.hasAttribute('data-private-cover')
+  }
+
   function pageOf(code) {
     const i=byJourney(desk.cards).findIndex(item=>encode(item)===code)
     return Math.max(0,Math.floor(i/pageSize))
@@ -130,6 +137,7 @@ export function postOffice(index, panel, desk) {
   function card(r, origin='', returnTo=null) {
     const place=index.get(r.site)
     const current=open(place.label,'mailpiece',true)
+    const canEdit=editGuard(current)
     const code=encode(r)
     const kept=desk.cards.some(item=>encode(item)===code)
     const info=details(index,r)
@@ -201,6 +209,7 @@ export function postOffice(index, panel, desk) {
       on('keep',()=>book(page))
       el('unfile').hidden=false
       on('unfile',()=>{
+        if(!canEdit())return
         const original=desk.cards
         const stamps=desk.progress?.stars.visits
         const previous=stamps?.get(r.site)
@@ -208,15 +217,17 @@ export function postOffice(index, panel, desk) {
         book(page)
         notice(desk.home?.active()?'Unpinned from this book. Backups stay the same. ':'Unpinned from this tab. Saved files stay the same. ')
         const undo=button('Undo',()=>{
-          if(!undo.isConnected)return
+          if(!canUndo())return
           desk.change(original)
           if(previous)stamps.set(r.site,previous)
           book(page)
         },'link')
+        const canUndo=editGuard(()=>undo.isConnected)
         el('notice').append(undo)
       })
     }else {
       on('keep',()=>{
+        if(!canEdit())return
         let next
         try { next=addRecords(desk.cards,[r]) }catch(err){ notice(err instanceof Error ? err.message : 'Unable to add these cards.');return }
         desk.change(next,r)
@@ -229,13 +240,15 @@ export function postOffice(index, panel, desk) {
   function merge(list,picture=false) {
     const next=addRecords(desk.cards,list)
     const added=next.length-desk.cards.length
-    open(picture?'Incoming picture book':'Incoming book')
+    const current=open(picture?'Incoming picture book':'Incoming book')
+    const canEdit=editGuard(current)
     const pages=el('content')
     if(picture)pages.append(node('p','These are the cards read from the window lights. Check the stops before adding them.'))
     const places=new Set(list.map(r=>index.get(r.site).label))
     pages.append(node('p',[...places].slice(0,8).join(' · ')+(places.size>8?' and '+(places.size-8)+' more':'')))
     pages.append(node('p',list.length+(list.length===1?' card':' cards')+' · '+added+' new. Matching cards are kept once.'))
     if(added)pages.append(button(desk.home?.active()?'Add to my save':'Add to this tab',()=>{
+      if(!canEdit())return
       const empty=!desk.cards.length
       desk.change(next,next[next.length-1],empty && list.length===next.length)
       book()
@@ -276,6 +289,7 @@ export function postOffice(index, panel, desk) {
 
   function arrival(review) {
     const current=open('Open travel bag',undefined,true)
+    const canEdit=editGuard(current)
     const {list,added,bag,relit,fresh}=review
     const places=[...new Set(list.map(r=>index.get(r.site).label))]
     const who=places.slice(0,6).join(' · ')+(places.length>6?' and '+(places.length-6)+' more':'')
@@ -284,7 +298,7 @@ export function postOffice(index, panel, desk) {
     const caption=fresh?'New here · '+changed:'You already have everything in this bag.'
     const heading=who?'Inside the bag':'Game progress only'
     const add=button(desk.home?.active()?'Add to my save':'Add to this tab',()=>{
-      if(!current())return
+      if(!canEdit())return
       if(!review.accept()){notice('The book or sky changed. Open the file again to compare it.');return}
       desk.checkpoint?.()
       book()

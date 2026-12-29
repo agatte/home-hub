@@ -242,6 +242,26 @@ describe('Travel book pictures', () => {
 })
 
 describe('Travel book controls', () => {
+  it.each(['detached','changed','covered'])('rejects an old card-only import when the book is %s',async mode=>{
+    const here=session(cards.slice(0,2))
+    const {doc,item,open,office}=reader(here)
+    const text=async()=>saveBook(cards.slice(5,7))
+    await open(text)
+    const old=item('#content .main-btn')
+    if(mode==='detached')office.book()
+    if(mode==='changed')here.change(cards.slice(1,4))
+    if(mode==='covered')doc.documentElement.setAttribute('data-private-cover','')
+    const before=snapshot(here)
+    old.click()
+    expect(snapshot(here)).toBe(before)
+    doc.documentElement.removeAttribute('data-private-cover')
+    office.book()
+    const current=here.cards
+    await open(text)
+    item('#content .main-btn').click()
+    expect(here.cards).toEqual([...current,...cards.slice(5,7)])
+  })
+
   it('previews without adding, lets the player back out and ignores a stale file or button', async () => {
     const here=session()
     const {doc,item,open,office}=reader(here)

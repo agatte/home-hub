@@ -44,7 +44,7 @@ export function homeBook(index,desk,restored) {
       opening=false
       if(active&&!error&&!changed){
         // Rebuild the visible book only after the entire save validated.
-        restored()
+        try{restored()}catch{slot.retire()}
         return
       }
     }
@@ -64,14 +64,14 @@ export function homeBook(index,desk,restored) {
     if(active)message=pending?'Saving to HomeHub…':empty?'Autosave on. Your book is empty. The sample stays separate.':
       'Saved on HomeHub · Open this save on your other devices.'
     if(error)message=active?'Save unconfirmed. Keep this tab open or choose Save bag.':'Couldn’t open your save. This tab is unchanged.'
-    if(stage==='denied'||stage==='closed')message='Unlock owner controls in HomeHub, then return here.'
+    if(stage==='denied')message='Unlock owner controls in HomeHub, then return here.'
     if(changed)message=dirty?'Another device saved first. Choose Travel book → Save bag, reload, then open the newer book and import your backup.':
       'Another device has a newer book.'
+    if(changed&&dirty&&empty)message='Another device saved first. Reopen the latest book in a new tab and repeat your removals.'
     const body=node('span',message)
     body.setAttribute('role','status')
     area.hidden=false
     area.replaceChildren(body)
-    if(stage==='closed')return
     if(!active||error||changed&&!dirty){
       const title=error?'Retry':changed?'Open latest':local?'Combine & autosave':'Open & autosave'
       area.append(button(title,()=>slot.verify(changed),'main-btn'))
