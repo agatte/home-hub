@@ -4,6 +4,7 @@ import { button, node, save } from '../post/controls.js'
 import { timestamp } from '../post/directory.js'
 import { paintBook } from './art.js'
 import { fold } from './fold.js'
+import { lesson } from './lesson.js'
 import { band, story } from './postbag.js'
 
 // Each leaf carries consecutive pages. In a narrow window move the binding
@@ -73,7 +74,7 @@ function diagram(i) {
 }
 
 function instructions() {
-  const holder=node('ol','','pk-steps')
+  const holder=node('ol','','pk-cards')
   const steps=[
     ['Make eight panels','Print one side of US Letter, landscape, at actual size. Fold top to bottom, then unfold. Fold left to right and unfold. Bring each short edge to the center crease and open flat.'],
     ['Cut the red line','Fold left to right again. Cut from the middle of the folded edge along the crease to the first vertical crease. Open flat. Only the middle two panels should be slit.'],
@@ -87,7 +88,13 @@ function instructions() {
     row.append(diagram(i),item)
     holder.append(row)
   }
-  return holder
+  const guide=node('div','','pk-steps')
+  const all=node('details')
+  all.open=true
+  all.append(node('summary','Four steps on one page'),holder)
+  guide.append(all)
+  guide.setAttribute('role','group')
+  return guide
 }
 
 export function read(index,letter,show,note,paused) {
@@ -126,10 +133,14 @@ export function read(index,letter,show,note,paused) {
   reader.setAttribute('role','group')
   steps.hidden=true
   const tools=node('div','','lh-actions')
+  let pauseLesson=null
   const guide=button('How to fold',()=>{
     if(!current())return
     reader.hidden=!reader.hidden
     steps.hidden=!reader.hidden
+    if(reader.hidden&&!pauseLesson){
+      pauseLesson=lesson(steps,pages,current)
+    }else pauseLesson?.()
     guide.textContent=reader.hidden?'Back to reading':'How to fold'
     const visible=reader.hidden?steps:reader
     visible.focus({preventScroll:true})

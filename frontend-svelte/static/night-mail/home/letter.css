@@ -231,13 +231,33 @@
 .lh-pocket .pk-text { max-width:59ch; text-align:left; margin:0; padding:0 }
 #lh-slip .pk-text summary { margin:0; cursor:pointer; color:#ffda9f; font-size:.95rem; text-align:center }
 #lh-insert .pk-text p { margin-top:8px; font:1.1rem/1.45 var(--book) }
-.pk-steps {
-  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px;
-  margin:0; padding:0; list-style:none; width:min(780px,100%);
+.pk-steps { width:min(832px,100%); min-width:0 }
+.pk-steps summary {
+  margin:4px auto; cursor:pointer; color:#ffda9f; font-size:.95rem; text-align:center;
 }
-.pk-steps li { padding:12px 16px 15px; border-radius:8px; background:#0c2339; line-height:1.36 }
-.pk-steps strong { display:block; color:#ffe1ac; font:700 1.14rem/1.55 var(--book) }
-#lh-slip .pk-steps canvas { width:164px; height:auto; margin:4px auto 12px }
+.pk-lesson {
+  display:grid; grid-template-columns:minmax(0,1.42fr) minmax(274px,1fr);
+  align-items:center; gap:18px; padding-bottom:12px;
+}
+#lh-slip .pk-lesson canvas {
+  width:min(100%,max(305px,calc(127svh - 312px))); max-height:none; height:auto;
+  background:radial-gradient(ellipse at 50% 47%,#34556c,#0a2036);
+  border-radius:10px; box-shadow:inset 0 0 0 1px #fff1bc20;
+}
+.pk-caption { display:grid; grid-template-columns:minmax(0,1fr); gap:10px }
+#lh-insert .pk-caption select { padding:9px; color:#ffe1ac; font:700 1.15rem var(--book) }
+#lh-insert .pk-caption p { min-height:5.4em; text-align:left; font:1.04rem/1.35 var(--book); color:var(--milk) }
+#lh-insert .pk-caption input {
+  padding:0; margin:0; height:32px; border:none; accent-color:#ffca79; cursor:pointer; background:none;
+}
+#lh-slip .pk-caption button { min-width:0; padding-inline:4px; font-size:.92rem }
+.pk-cards {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px;
+  margin:12px auto 0; padding:0; list-style:none; width:min(780px,100%);
+}
+.pk-cards li { padding:12px 16px 15px; border-radius:8px; background:#0c2339; line-height:1.36 }
+.pk-cards strong { display:block; color:#ffe1ac; font:700 1.14rem/1.55 var(--book) }
+#lh-slip .pk-cards canvas { width:164px; height:auto; margin:4px auto 12px }
 #lh-insert .lh-pocket>p { text-align:center }
 .lh-pocket .lh-actions { width:min(396px,100%) }
 @media(max-width:660px) {
@@ -245,8 +265,13 @@
   #lh-slip:has(.lh-pocket) .lh-bar { margin-bottom:7px }
   .pk-turns { gap:3px; font-size:.83rem }
   #lh-slip .pk-turns button { padding-inline:6px }
-  .pk-steps { grid-template-columns:1fr }
-  .pk-steps li { padding:11px 13px }
-  #lh-slip .pk-steps canvas { width:136px; margin-bottom:7px }
+  .pk-cards { grid-template-columns:1fr }
+  .pk-lesson { grid-template-columns:1fr; gap:10px; max-width:396px; margin:auto }
+  #lh-slip .pk-lesson canvas { width:min(100%,max(248px,calc(127svh - 522px))) }
+  .pk-caption { gap:4px }
+  #lh-insert .pk-caption p { min-height:4.05em; font-size:1rem }
+  #lh-insert .pk-caption select { font-size:1.06rem }
+  .pk-cards li { padding:11px 13px }
+  #lh-slip .pk-cards canvas { width:136px; margin-bottom:7px }
   .lh-pocket .lh-actions button { padding-inline:9px }
 }
