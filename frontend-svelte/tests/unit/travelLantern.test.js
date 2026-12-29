@@ -107,7 +107,7 @@ function enter(visits=[],foldFirst=true){
   Object.assign(canvas,{getContext:()=>({drawImage:skip,setTransform:skip,save:skip,restore:skip}),
     setPointerCapture:skip,getBoundingClientRect:()=>({width:600,left:0})})
   const desk={samples:trip,cards:visits,change:vi.fn()}
-  const stars={samples:new Set(),visits:new Set(),orbit:index.db.orbit,last:''}
+  const stars={samples:new Map(),visits:new Map(),last:''}
   const exit=vi.fn()
   nightGlobe({index,desk,stars,paused:false,from:'map',exit,foldFirst})
   expect(isOpen()).toBe(true)

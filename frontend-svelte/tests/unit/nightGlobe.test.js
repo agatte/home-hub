@@ -151,7 +151,7 @@ function setup(cards=[]) {
   const panel={still:vi.fn(),pulse:vi.fn(),end:vi.fn(),open:vi.fn(),reset:vi.fn(),change:vi.fn(),dispose:vi.fn()}
   vi.spyOn(display,'viewport').mockReturnValue(panel)
   const desk={samples:trip,cards,change:vi.fn(next=>{desk.cards=next})}
-  const stars={samples:new Set(),visits:new Set(),orbit:index.db.orbit,last:''}
+  const stars={samples:new Map(),visits:new Map(),last:''}
   const exit=vi.fn()
   const enter=()=>nightGlobe({index,desk,stars,paused:false,from:'map',exit})
   enter()
@@ -265,6 +265,33 @@ describe('A night in the chart room',()=>{
     expect(content('rows')).toBe('')
     expect(desk.change).not.toHaveBeenCalled()
   })
+  it('relights a new copy of the same sky and offers a fresh pass on a changed track',()=>{
+    const original=index.db.orbit
+    const {stars,enter}=setup()
+    try {
+      tap('pass')
+      tap('help')
+      tap('exit')
+      index.db.orbit=JSON.parse(JSON.stringify(original))
+      enter()
+      expect(content('score')).toContain('1 / 6')
+      expect(content('pass')).toContain('View ISS pass')
+      tap('exit')
+      index.db.orbit.xyz[0][0]++
+      enter()
+      expect(content('score')).toContain('0 / 6')
+      expect(content('story')).toContain('another sky')
+      expect(content('pass')).toContain('Catch the ISS')
+      expect(stars.samples.size).toBe(1)
+      tap('pass')
+      tap('help')
+      expect(content('score')).toContain('1 / 6')
+      expect(stars.samples.size).toBe(1)
+    } finally {
+      index.db.orbit=original
+    }
+  })
+
   it('gives one light per location but preserves the visit date on the caught postmark',()=>{
     const cards=plan('2024-02-29 AK\n2024-07-20 AK\nVT').added
     const {stars,exit}=setup(cards)

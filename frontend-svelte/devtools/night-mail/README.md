@@ -4,7 +4,11 @@ In Home, choose More tools → Night Mail → Listening Post. Try **See a sample
 
 ## Two ways to carry it
 
-The HomeHub page reads its own `chart.gz`. The app never submits a search, a card or a book. There is no account store here. **Save book** writes a local JSON file. **Receive** checks the whole file before offering to add the cards. A volume holds 500 distinct postmarks. A book, code, image or signal can disclose the place and date. Treat all four as private.
+The HomeHub page reads its own `chart.gz`. Searches and travel records stay in the tab until you save a copy. There is no account store. Treat books, bags, codes, images and radio signals as private. They can reveal places and dates.
+
+Choose **Travel book → Save bag** before closing a game. The JSON holds up to 500 pinned LP1 postmarks, the states where you found Fig, your Sorting Car ticket and the stops you lit on the Night Globe. You can save finds, deliveries or sample stars with an empty book. **Save book** still writes the original card-only JSON. Neither file saves an open letter, an unfinished round, island progress or a sky download.
+
+Choose **Open book or bag** in the other copy. Check the counts and places, then choose **Add to this tab**. The game checks the whole file and the 500-card limit before adding anything. Matching items count once. Sample stars are separate from your own visits. Each stop keeps one star for the last track you caught there. Importing a match for the current sky can relight a stop. A different sky cannot undo a current catch. Earlier stars remain in the bag and the globe offers a new pass. A refresh fetches the latest track and cannot request an earlier one. Save a print to keep the view. The short checks in a bag can catch copying mistakes. They offer no secrecy or proof of travel.
 
 From `frontend-svelte`, `npm run build` makes the site and then runs `pack.mjs`. It bundles the same drawing and decoding code, the chart, styles, both scores and the island game into `build/night-mail/post/field-edition.html`. Only the built page offers **Pack for travel**. The saved file opens offline in a current browser with Canvas 2D and gzip DecompressionStream.
 
@@ -32,7 +36,7 @@ From More tools, open **Two Knocks** for the story. The atlas includes two towns
 
 Each light is the midpoint between the two boats. After the first send each boat can move one berth at a time. A send has to leave a way to finish. Ask Fig for help, even after taking the wrong turn. Your route decides which of four sights appears at the far shore. The wake book lets you seek a different one. The story works in still mode and with sound off.
 
-Only the hosted edition tries to remember progress on this browser. `night-mail.v1` keeps the original islands and `night-mail.knocks.v1` holds a chapter count and four sight bits. The portable edition can switch between the islands and the post office without losing either session. Closing that tab forgets both. Save travel books explicitly.
+Only the hosted edition tries to remember progress on this browser. `night-mail.v1` keeps the original islands and `night-mail.knocks.v1` holds a chapter count and four sight bits. The portable edition can switch between the islands and the post office without losing either session. Closing that tab forgets both. Save a travel bag explicitly. Only unsaved postcards can prompt a warning before the tab closes.
 
 ## Night Watch
 
@@ -46,7 +50,7 @@ The watch opens over the current page, uses no storage or device controls, and h
 
 Choose **Travel book → Picture book**. With an empty book, **Try a picture book** draws six example stops. Pick a lit building, then **Sail this card**. Tap a building again to step through the rest of its cards. The menu lists every card in the original order.
 
-Both **Save book** (JSON) and **Save private PNG** hold all the postmarks. Keep the original file private. Sending a screenshot or a resized image can destroy some of the lights while still revealing personal details. To reopen, choose **Receive → Travel book** or **Travel book → Open book**, check the preview and add the cards to this tab. **Save map** makes an ordinary route illustration. Keep a crossing WAV for the actual boat moves.
+Both **Save book** (JSON) and **Save private PNG** hold all the postmarks. Keep the original file private. Sending a screenshot or a resized image can destroy some of the lights while still revealing personal details. To reopen, choose **Receive → Travel book or bag** or **Travel book → Open book or bag**, check the preview and add the cards to this tab. **Save map** makes an ordinary route illustration. Keep a crossing WAV for the actual boat moves.
 
 The 2400 × 2400 image carries up to 500 cards in its pixels. The fixed strip below eight buildings says LPB1, the count and a CRC-32 of the ordered JSON, followed by their bitwise inverse. Each card uses the same 160 bits as one radio postcard, here in a 10-column, 16-row apartment. Fill the same apartment on each building before advancing across and down. The route above is drawn in travel date order. The app reads its own completed PNG and compares every card before enabling play or download.
 
@@ -80,7 +84,7 @@ Tap a print to zoom, drag the detail and tap the cat. **Clue** gives a hint and 
 
 **Save stamp** makes a clean 1800 × 1560 illustration. Under **Browse stamps**, choose a group and use **Save sheet** for a poster. A book sheet shows which states are in the book, so consider that before sharing. It leaves out the towns, dates and order.
 
-Finds last in this tab. Choose **My pass → Save pass** to keep the original PNG. Each star and its matching punch along the seam mark a game find. The pilot portrait changes as you collect them. **Open pass** checks the file and adds its finds to the current set. There is no account or browser storage. The pass records no trips. It cannot establish travel or authorship.
+Finds last in this tab. Choose **My pass → Save pass** to keep the original PNG or use **Save bag** in the travel book. Each star and its matching punch along the seam mark a game find. The pilot portrait changes as you collect them. **Open pass** checks the file and adds its finds to the current set. There is no account or browser storage. The pass records no trips. It cannot establish travel or authorship.
 
 The reader accepts a single 2160 × 1260 PNG up to 12 MiB. It reuses the picture book’s file checks, keeps only the required chunks and checks both marks in each pair. The game redraws the card from its own art. An incoming portrait never goes on screen. Try reopening a saved pass with the network disconnected, merging a second set, then choosing a damaged copy and switching tabs during import.
 
