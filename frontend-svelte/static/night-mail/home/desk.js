@@ -154,7 +154,7 @@ export function chooseAddress(index,cards,letter,show,note,commit) {
   setup()
 }
 
-export function proof(letter,show,note) {
+export function proof(letter,show,note,index,paused) {
   const image=keepsake(letter)
   const label=letter.plan.pair.map(p=>p.label).join(' and ')+' · '+timestamp(letter.plan.time)
   image.setAttribute('role','img')
@@ -172,6 +172,19 @@ export function proof(letter,show,note) {
       save.disabled=false
     }
   },'main-btn')
-  const current=show('Return post',image,help('This picture shows '+label+
-    ', the three stars and the station. No book data is embedded.'),save)
+  const pocket=button('Read pocket book',async()=>{
+    if(!current()||pocket.disabled||save.disabled)return
+    pocket.disabled=save.disabled=true
+    note('Binding eight pages…')
+    try {
+      const {read}=await import('./pocket.js')
+      if(current())read(index,letter,show,note,paused)
+    }catch {
+      if(current())note('The book couldn’t open. You can still save the picture.')
+    }finally{
+      if(current())pocket.disabled=save.disabled=false
+    }
+  })
+  const current=show('Return post',image,help('The print and pocket book show '+label+
+    ', the three stars and the station. Neither file can reopen a trip.'),tools(save,pocket))
 }

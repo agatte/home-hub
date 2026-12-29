@@ -177,3 +177,76 @@
   #lh-title { font-size:1.76rem }
   #lh-stamps canvas { width:36px }
 }
+
+/* A word and its illustration share the same leaf in print and on screen. */
+.lh-pocket,.pk-reader {
+  display:grid; gap:10px; justify-items:center; min-width:0;
+  grid-template-columns:minmax(0,1fr);
+}
+.pk-reader { width:100% }
+.lh-pocket [hidden] { display:none }
+#lh-slip:has(.lh-pocket) { background:radial-gradient(ellipse at 50% 36%,#315069,#122a41 64%,#0a1d31) }
+.pk-frame {
+  position:relative; width:min(100%,766px, max(425px,calc(129svh - 398px)));
+  aspect-ratio:792/612; overflow-x:clip; user-select:none; touch-action:pan-y pinch-zoom; cursor:pointer;
+  filter:drop-shadow(0 7px 9px #03091680);
+}
+.pk-frame.pk-single {
+  width:min(100%,390px,max(255px,calc(64.7svh - 205px)));
+  aspect-ratio:396/612; overflow:hidden; border-radius:3px;
+}
+.pk-binding {
+  position:absolute; inset:0; perspective:2200px; transition:transform .5s ease;
+}
+.pk-single .pk-binding { inset:0 -50% }
+.pk-leaf {
+  position:absolute; inset:0 0 0 50%; transform-origin:0 50%;
+  transform-style:preserve-3d; transform:rotateY(0deg);
+  transition:transform .56s cubic-bezier(.32,.08,.35,1),z-index .56s;
+}
+.pk-leaf.pk-over { transform:rotateY(-180deg) }
+#lh-slip .pk-leaf canvas,.pk-leaf:before,.pk-leaf:after {
+  width:100%; height:100%; max-height:none; border-radius:0 4px 4px 0;
+  position:absolute; inset:0; backface-visibility:hidden; pointer-events:none;
+}
+#lh-slip .pk-leaf canvas { background:#fff; box-shadow:inset 0 0 0 1px #decbb2 }
+#lh-slip .pk-leaf canvas+canvas,.pk-leaf:after {
+  transform:rotateY(180deg); border-radius:4px 0 0 4px;
+}
+.pk-leaf:before,.pk-leaf:after {
+  content:""; z-index:2; transform:translateZ(.5px);
+  background:linear-gradient(90deg,#48280135,transparent 7%,transparent 99%,#582a1114);
+}
+.pk-leaf:after { transform:rotateY(180deg) translateZ(.5px); background:linear-gradient(-90deg,#48280144,transparent 12%) }
+.pk-still .pk-leaf,.pk-still .pk-binding { transition:none }
+@media(prefers-reduced-motion:reduce) {
+  .pk-leaf,.pk-binding { transition:none }
+}
+.pk-turns {
+  display:grid; grid-template-columns:1fr minmax(85px,1fr) 1fr;
+  gap:8px; align-items:center; width:min(100%,396px); text-align:center;
+  font-size:.91rem; font-variant-numeric:tabular-nums;
+}
+.pk-turns button[aria-disabled=true] { opacity:.46; cursor:default }
+.lh-pocket .pk-text { max-width:59ch; text-align:left; margin:0; padding:0 }
+#lh-slip .pk-text summary { margin:0; cursor:pointer; color:#ffda9f; font-size:.95rem; text-align:center }
+#lh-insert .pk-text p { margin-top:8px; font:1.1rem/1.45 var(--book) }
+.pk-steps {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px;
+  margin:0; padding:0; list-style:none; width:min(780px,100%);
+}
+.pk-steps li { padding:12px 16px 15px; border-radius:8px; background:#0c2339; line-height:1.36 }
+.pk-steps strong { display:block; color:#ffe1ac; font:700 1.14rem/1.55 var(--book) }
+#lh-slip .pk-steps canvas { width:164px; height:auto; margin:4px auto 12px }
+#lh-insert .lh-pocket>p { text-align:center }
+.lh-pocket .lh-actions { width:min(396px,100%) }
+@media(max-width:660px) {
+  #lh-slip:has(.lh-pocket) { padding:12px }
+  #lh-slip:has(.lh-pocket) .lh-bar { margin-bottom:7px }
+  .pk-turns { gap:3px; font-size:.83rem }
+  #lh-slip .pk-turns button { padding-inline:6px }
+  .pk-steps { grid-template-columns:1fr }
+  .pk-steps li { padding:11px 13px }
+  #lh-slip .pk-steps canvas { width:136px; margin-bottom:7px }
+  .lh-pocket .lh-actions button { padding-inline:9px }
+}

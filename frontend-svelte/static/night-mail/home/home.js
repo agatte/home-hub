@@ -16,7 +16,8 @@ export function homebound({bag,index,chart,panel,samples,cards,paused,visit,exit
   const saved=document.activeElement, title=document.title
   const life=new AbortController(),{signal}=life
   const slider=el('lh-slider',HTMLInputElement)
-  let sailing=false, away=false, stage, focus, serial=0
+  let sailing=false, away=false, stage, focus
+  let insert=new AbortController()
   const active=()=>modal.open&&!signal.aborted&&!slip.open&&!document.hidden&&!away&&!sailing
   const message=s=>write('message',s)
   const fail=()=>leave(true)
@@ -30,6 +31,7 @@ export function homebound({bag,index,chart,panel,samples,cards,paused,visit,exit
   function leave(failed=false) {
     if(signal.aborted)return
     life.abort()
+    insert.abort()
     if(slip.open)slip.close()
     if(modal.open)modal.close()
     part('insert').replaceChildren()
@@ -45,19 +47,22 @@ export function homebound({bag,index,chart,panel,samples,cards,paused,visit,exit
   }
   function show(heading,...items) {
     if(!slip.open)focus=document.activeElement
-    const token=++serial
+    insert.abort()
+    const page=insert=new AbortController()
     message('')
     part('insert').replaceChildren(...items)
     write('heading',heading)
-    slip.classList.toggle('lh-proof',items[0] instanceof HTMLCanvasElement)
+    slip.classList.toggle('lh-proof',items[0] instanceof HTMLCanvasElement||items[0]?.classList.contains('lh-pocket'))
     if(!slip.open)slip.showModal()
     slip.scrollTop=0
     stage.stop()
     key('close').focus({preventScroll:true})
-    return ()=>serial===token&&slip.open&&!signal.aborted&&!away&&!document.hidden
+    const current=()=>!page.signal.aborted&&slip.open&&!signal.aborted&&!away&&!document.hidden
+    current.signal=page.signal
+    return current
   }
   function dismiss() {
-    ++serial
+    insert.abort()
     if(slip.open)slip.close()
     part('insert').replaceChildren()
     message('')
@@ -65,7 +70,7 @@ export function homebound({bag,index,chart,panel,samples,cards,paused,visit,exit
     stage.sync()
   }
   function syncPage() {
-    // Discard an open print with visible destinations and cancel a late PNG.
+    // Discard any visible print or booklet and cancel its pending export.
     // Other slips (especially an unfinished address) may stay in this tab.
     if((away||document.hidden)&&slip.open&&slip.classList.contains('lh-proof'))dismiss()
     else stage.sync()
@@ -138,7 +143,7 @@ export function homebound({bag,index,chart,panel,samples,cards,paused,visit,exit
     if(!active())return
     const letter=bag.letter
     if(letter.opened){
-      try{proof(letter,show,message)}catch{sayNote('The print couldn’t be prepared. Your letter is here.')}
+      try{proof(letter,show,message,index,stage.paused())}catch{sayNote('The print couldn’t be prepared. Your letter is here.')}
       return
     }
     if(letter.progress===3) {

@@ -6,6 +6,9 @@ import { dial } from '../../static/night-mail/home/den.js'
 import { homebound } from '../../static/night-mail/home/home.js'
 import { address, band, openLetter, practice, retained, ticket, tune } from '../../static/night-mail/home/postbag.js'
 import * as press from '../../static/night-mail/home/press.js'
+import * as leaves from '../../static/night-mail/home/art.js'
+import * as folding from '../../static/night-mail/home/fold.js'
+import * as widgets from '../../static/night-mail/post/controls.js'
 import * as stage from '../../static/night-mail/home/stage.js'
 import { sweep } from '../../static/night-mail/home/wireless.js'
 import { decode, encode } from '../../static/night-mail/post/code.js'
@@ -17,12 +20,13 @@ import * as frame from '../../static/night-mail/same-sky/mount.js'
 
 const towns=[
   {site:5363000,label:'Seattle, WA',state:{capital:8},lat:47.619,lon:-122.352,x:7,y:50},
-  {site:2360545,label:'Portland, ME',state:{capital:9},lat:43.633,lon:-70.185,x:550,y:45}
+  {site:2360545,label:'Portland, ME',state:{capital:9,ab:'ME'},lat:43.633,lon:-70.185,x:550,y:45}
 ]
 const district={site:2,label:'A region',region:true,state:{capital:towns[0].site}}
 const route=Object.freeze({site:towns[0].site,kind:'rail',tapped:true,beats:'--..',date:'2000-02-29'})
 const index={
   places:[],
+  states:[{name:'Maine',ab:'ME'}],
   get:i=>[...towns,district].find(p=>p.site===i),
   receive:decode,
   tune:(site,kind,date='')=>({site,kind,date,id:'TEST1',channel:6}),
@@ -268,6 +272,96 @@ describe('A Letter Home at the post office',()=>{
     tap('find')
     expect(el('lh-frequency').textContent).toBe('162.550 MHz')
     tap('next')
+    expect(bag.letter.opened).toBe(true)
+  })
+
+  it('returns to the letter if dismissed before the reader loads',async()=>{
+    const {bag}=play(3)
+    vi.spyOn(press,'keepsake').mockImplementation(()=>document.createElement('canvas'))
+    const build=vi.spyOn(leaves,'paintBook')
+    tap('find')
+    tap('next')
+    tap('next')
+    pick('Read pocket book')
+    tap('close')
+    await vi.dynamicImportSettled()
+    expect(build).not.toHaveBeenCalled()
+    expect(el('lh-insert').childElementCount).toBe(0)
+    expect(bag.letter.opened).toBe(true)
+  })
+
+  it('turns only open leaves and refuses a delayed PDF after pagehide',async()=>{
+    const {bag}=play(3)
+    const media=Object.assign(new window.EventTarget(),{matches:false})
+    vi.stubGlobal('matchMedia',()=>media)
+    const canvas=()=>document.createElement('canvas')
+    const pages=Array.from({length:8},canvas)
+    vi.spyOn(press,'keepsake').mockImplementation(canvas)
+    vi.spyOn(leaves,'paintBook').mockReturnValue(pages)
+    const ctx={
+      canvas:canvas(),scale:vi.fn(),fillRect:vi.fn(),setLineDash:vi.fn(),beginPath:vi.fn(),
+      moveTo:vi.fn(),lineTo:vi.fn(),fill:vi.fn(),stroke:vi.fn()
+    }
+    vi.spyOn(HTMLCanvasElement.prototype,'getContext').mockImplementation(
+      ()=>Object.assign(/** @type {CanvasRenderingContext2D} */ (/** @type {unknown} */ (ctx)),{canvas:canvas()}))
+    /** @type {(pdf: Blob) => void} */
+    let finish=()=>{throw new Error('PDF encoding never started')}
+    const late=vi.spyOn(folding,'fold').mockImplementation(()=>new Promise(resolve=>{finish=resolve}))
+    const save=vi.spyOn(widgets,'save').mockImplementation(()=>{})
+    tap('find')
+    tap('next')
+    tap('next')
+    pick('Read pocket book')
+    await vi.waitFor(()=>expect(el('lh-heading').textContent).toBe('Pocket book'))
+    const turn=()=>el('lh-insert').querySelector('.pk-turns span')?.textContent
+    expect(turn()).toBe('Cover')
+    pick('Next')
+    expect(turn()).toBe('Pages 2–3')
+    const arrow=()=>el('lh-slip').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'}))
+    arrow()
+    expect(turn()).toBe('Pages 4–5')
+    media.matches=true
+    media.dispatchEvent(new Event('change'))
+    expect(turn()).toBe('Page 4 of 8')
+    const view=/** @type {HTMLElement} */(document.querySelector('.pk-frame'))
+    view.setPointerCapture=vi.fn()
+    function gesture(dx,dy=0) {
+      const at=(x,y)=>/** @type {PointerEvent} */({isPrimary:true,pointerId:1,button:0,clientX:x,clientY:y})
+      view.onpointerdown?.(at(170,120))
+      view.onpointerup?.(at(170+dx,120+dy))
+    }
+    gesture(24)
+    expect.soft(turn()).toBe('Page 4 of 8')
+    gesture(-12)
+    gesture(2,10)
+    gesture(45,55)
+    expect.soft(turn()).toBe('Page 4 of 8')
+    gesture(27)
+    expect.soft(turn()).toBe('Page 3 of 8')
+    gesture(-27)
+    expect.soft(turn()).toBe('Page 4 of 8')
+    gesture(2)
+    expect.soft(turn()).toBe('Page 5 of 8')
+    pick('Previous')
+    pick('How to fold')
+    expect.soft(document.activeElement?.className).toBe('pk-steps')
+    arrow()
+    expect.soft(turn()).toBe('Page 4 of 8')
+    pick('Back to reading')
+    expect.soft(document.activeElement?.className).toBe('pk-reader')
+    arrow()
+    expect(turn()).toBe('Page 5 of 8')
+    pick('Save PDF')
+    pick('Save PDF')
+    expect(late).toHaveBeenCalledTimes(1)
+    signalPage('pagehide')
+    signalPage('pageshow')
+    expect(pages.every(p=>p.width===1&&p.height===1)).toBe(true)
+    finish(new Blob(['fake']))
+    await Promise.resolve()
+    expect(save).not.toHaveBeenCalled()
+    expect(el('lh-insert').childElementCount).toBe(0)
+    expect(el('lh-message').textContent).toBe('')
     expect(bag.letter.opened).toBe(true)
   })
 
