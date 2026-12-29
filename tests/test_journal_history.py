@@ -296,6 +296,39 @@ def test_desk_reason_requires_a_matching_boolean_and_known_label(qualified, reas
     assert desk["qualified"] is (qualified if type(qualified) is bool else None)
 
 
+@pytest.mark.parametrize("effect", [None, "no_effect", "other", "Fire", ["fire"], {"value": "fire"}])
+def test_desk_does_not_infer_native_fire_from_an_ordinary_gradient(effect):
+    row = desk_snapshot(STAMP)
+    row["hue"]["gradient"]["effect"] = effect
+    hue = journal._desk_sample(row, STAMP, STAMP + timedelta(microseconds=1))["hue"]
+    assert hue["gradient"] == {"on": True, "brightness": 12, "ct": None, "points": ["#338844", "#992277"]}
+
+
+def test_desk_fire_needs_an_observed_on_gradient_and_hides_old_colors():
+    row = desk_snapshot(STAMP)
+    hue = row["hue"]
+    for role in ("shade", "glass", "gradient"):
+        hue[role].update(effect="fire", on=True)
+    hue["gradient"]["ct"] = 310
+
+    def read():
+        return journal._desk_sample(row, STAMP, STAMP + timedelta(microseconds=1))["hue"]
+
+    data = read()
+    assert data["gradient"] == {"on": True, "brightness": 12, "ct": None, "points": [], "effect": "fire"}
+    assert "effect" not in data["shade"] and "effect" not in data["glass"]
+    assert data["shade"]["ct"] == 250
+    hue["gradient"]["on"] = False
+    assert "effect" not in read()["gradient"]
+    hue["gradient"].update(on=True, available=False)
+    assert read()["gradient"] is None
+    hue["gradient"]["available"] = True
+    hue["fresh"] = False
+    assert read()["gradient"] is None
+    hue.update(fresh=True, observed_at=(STAMP + timedelta(microseconds=1)).isoformat())
+    assert read()["gradient"] is None
+
+
 def test_desk_partial_stale_and_malformed_signals_are_independent():
     row = desk_snapshot(STAMP)
 
@@ -368,6 +401,8 @@ async def test_desk_history_reads_one_bounded_sample_or_gap_and_checks_access_tw
         assert sample["hue"]["glass"] == {"on": False, "brightness": 0, "ct": None, "points": []}
         assert sample["hue"]["shade"]["brightness"] == 43.25
         assert sample["hue"]["gradient"]["points"] == ["#338844", "#992277"]
+        read.return_value[0]["hue"]["gradient"].update(effect="fire")
+        assert (await get()).json()["sample"]["hue"]["gradient"]["effect"] == "fire"
         read.return_value = []
         for cursor in [at - timedelta(hours=1), datetime(2026, 11, 1, 4, tzinfo=timezone.utc)]:
             assert (await get(cursor.isoformat())).json()["sample"] is None

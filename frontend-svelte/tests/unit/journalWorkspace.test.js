@@ -2,7 +2,8 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { tick } from 'svelte'
 import Journal from '../../src/routes/journal/+page.svelte'
-import { JOURNAL_LIMIT, journalLocalDate, journalYesterday } from '$lib/quietAtlas/journalMoments.js'
+import { deskReading } from '$lib/quietAtlas/journalDesk.js'
+import { JOURNAL_LIMIT, journalInstant, journalLocalDate, journalYesterday } from '$lib/quietAtlas/journalMoments.js'
 import { apiGet, apiPost } from '$lib/api.js'
 import { ownerLockEvent } from '$lib/quietAtlas/ownerLockEvents.js'
 
@@ -551,6 +552,63 @@ it('loads only the selected microsecond on demand and separates reported levels,
   expect(panel.queryByText('Off · 0%')).toBeNull()
   expect(get).toHaveBeenCalledTimes(3)
   expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('shows the observed native effect and physical Desk reason independently of a skipped frame',async()=>{
+  const report=deskReply()
+  Object.assign(report.sample.desk,{qualified:false,mode:null,reason:'desktop_person_only'})
+  Object.assign(report.sample.hue.gradient,{effect:'fire',ct:400})
+  const {get,panel,button}=await deskPanel({ok:true,json:async()=>report})
+  await panel.findByText('On · 12%')
+  const desk=panel.getByRole('region',{name:/Desk lighting/})
+  expect(desk).toHaveTextContent('Native Fire')
+  expect(desk).toHaveTextContent('Not qualified · Person detected, Desk unconfirmed')
+  expect(desk).toHaveTextContent('Skipped · Activity mismatch')
+  expect(desk).toHaveTextContent('#F05632 #1200CC')
+  expect(desk).not.toHaveTextContent(/2500 K|#992277|#338844|No fresh colors recorded/)
+  const next=deskReply()
+  Object.assign(next.sample.desk,{qualified:false,mode:null,reason:'desktop_not_fresh'})
+  next.sample.hue.gradient.effect='no_effect'
+  get.mockResolvedValueOnce({ok:true,json:async()=>next})
+  await fireEvent.click(button)
+  await fireEvent.click(button)
+  await panel.findByText('Not qualified · Desktop reading not fresh')
+  expect(desk).toHaveTextContent('#992277 #338844')
+  expect(desk).not.toHaveTextContent(/Native Fire|Person detected/)
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('keeps old or conflicting Desk reasons neutral and never guesses an effect',()=>{
+  const cursor=journalInstant(selectedTime)
+  const report=deskReply()
+  if (!cursor) throw new Error('Invalid selection')
+  const read=()=>{
+    const reading=deskReading(report,cursor)
+    if (!reading) throw new Error('Expected a Desk sample')
+    return reading
+  }
+  for(const reason of [undefined,'qualified','presence_unavailable','toString','unknown text',['desktop_no_face']]){
+    Object.assign(report.sample.desk,{qualified:false,mode:null,reason})
+    expect(read().desk).toBe('Not qualified')
+  }
+  Object.assign(report.sample.desk,{qualified:null,mode:null,reason:'presence_unavailable'})
+  expect(read().desk).toBe('Presence unavailable')
+  Object.assign(report.sample.desk,{qualified:true,mode:'gaming',reason:'zone_conflict'})
+  expect(read().desk).toBe('Gaming · Qualified')
+  const hue=report.sample.hue
+  hue.shade.effect='fire'
+  hue.gradient.points=[]
+  for(const effect of [undefined,'no_effect','Fire','candle',['fire']]){
+    hue.gradient.effect=effect
+    expect(read().palettes[1].empty).toBe('No fresh colors recorded')
+  }
+  hue.gradient.effect='fire'
+  hue.gradient.on=false
+  expect(read().palettes[1].empty).toBe('Off')
+  hue.gradient.on=true
+  hue.fresh=false
+  expect(read().palettes[1].empty).toBe('No fresh colors recorded')
+  expect(read().lamps[2].level).toBe('Unknown')
 })
 
 it('keeps a sampling gap distinct from unavailable service, stale sources and owner denial',async()=>{

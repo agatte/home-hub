@@ -14,6 +14,17 @@ const sources = {
 }
 const games = {league_of_legends: 'League of Legends', valheim: 'Valheim', rust: 'Rust'}
 const foregrounds = {game: 'Game', media: 'Media', browser: 'Browser', dev: 'Development', other: 'Other', none: 'None'}
+const deskReasons = {
+  desktop_missing: 'No desktop reading',
+  desktop_not_fresh: 'Desktop reading not fresh',
+  desktop_no_face: 'No face detected',
+  desktop_person_only: 'Person detected, Desk unconfirmed',
+  desktop_unlocalized: 'Desk location unconfirmed',
+  desktop_other_zone: 'Another zone detected',
+  desktop_unqualified: 'Inconclusive desktop reading',
+  fused_unconfirmed: 'Combined readings inconclusive',
+  zone_conflict: 'Conflicting locations',
+}
 const outcomes = {pending: 'Pending', accepted: 'Accepted', skipped: 'Skipped', unconfirmed: 'Unconfirmed'}
 const reasons = {
   processing: 'Processing', accepted_or_unchanged: 'Accepted or unchanged', guard_or_bridge: 'Guard or bridge',
@@ -25,6 +36,18 @@ const reasons = {
 /** @param {Record<string,string>} labels @param {unknown} value */
 function label(labels, value) {
   return typeof value === 'string' && Object.hasOwn(labels, value) ? labels[value] : 'Unknown'
+}
+
+// Physical evidence belongs to the sample, independent of the screen frame.
+function deskStatus(desk) {
+  if (desk?.qualified === true) {
+    return desk.mode == null ? 'Qualified · No media mode' : label(modes, desk.mode) + ' · Qualified'
+  }
+  if (desk?.qualified === false) {
+    const reason = label(deskReasons, desk.reason)
+    return reason === 'Unknown' ? 'Not qualified' : 'Not qualified · ' + reason
+  }
+  return desk?.qualified === null && desk.reason === 'presence_unavailable' ? 'Presence unavailable' : 'Unknown'
 }
 
 function age(signal) {
@@ -47,7 +70,8 @@ function lamp(name, reading) {
   const {on, brightness, ct} = reading
   const level = Number.isFinite(brightness) && brightness >= 0 && brightness <= 100
     ? brightness + '%' : 'Level unknown'
-  const white = Number.isInteger(ct) && ct >= 153 && ct <= 500
+  const white = Number.isInteger(ct) && ct >= 153 && ct <= 500 &&
+    !(name === 'Gradient' && reading.effect === 'fire')
   const detail = !on ? '' : white ? Math.round(1_000_000 / ct) + ' K'
     : name === 'Gradient' ? '' : colors(reading.points, 1)[0] ?? ''
   return {name, level:(on ? 'On' : 'Off') + ' · ' + level, detail}
@@ -78,14 +102,14 @@ export function deskReading(data, cursor) {
   const pc = desktop?.fresh === true && age(desktop) !== null
   const game = pc && desktop.foreground === 'game' ? label(games, desktop.game) : 'Unknown'
   const gradient = bridge ? hue.gradient : null
+  const fire = gradient?.on === true && gradient.effect === 'fire'
   // Match the Desk Monitor. The physical top is the last Hue point.
-  const points = gradient?.on === true && gradient.ct == null ? colors(gradient.points, 1).slice().reverse() : []
+  const points = gradient?.on === true && !fire && gradient.ct == null ? colors(gradient.points, 1).slice().reverse() : []
   return {
     time: exactTime(captured),
     offset: delay === 0 ? 'At selection' : (delay < 1000 ? '<0.001' : String(+(delay / 1e6).toFixed(3))) + 's before selection',
     room: label(modes, room?.mode) + ' · ' + label(sources, room?.source),
-    desk: desk?.qualified === true ? (desk.mode == null ? 'Qualified · No media mode' : label(modes, desk.mode) + ' · Qualified')
-      : desk?.qualified === false ? 'Not qualified' : 'Unknown',
+    desk: deskStatus(desk),
     desktop: pc ? (game === 'Unknown' ? label(foregrounds, desktop.foreground) : game) +
       ' · Committed ' + label(modes, desktop.committed) + (desktop.pending ? ' · Pending ' + label(modes, desktop.pending) : '')
       : freshness(desktop, false),
@@ -98,7 +122,7 @@ export function deskReading(data, cursor) {
     palettes: [
       {name: 'Screen frame', colors: frame ? colors(screen.swatches, 2) : [], empty: 'No fresh colors recorded'},
       {name: 'Hue gradient', colors: points, empty: gradient?.on === false ? 'Off'
-        : gradient?.on === true && gradient.ct != null ? 'White light' : 'No fresh colors recorded'},
+        : fire ? 'Native Fire' : gradient?.on === true && gradient.ct != null ? 'White light' : 'No fresh colors recorded'},
     ],
   }
 }
