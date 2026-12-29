@@ -14,7 +14,7 @@ const write=(id,s)=>say('ng-'+id,s)
 const key=id=>control('ng-'+id)
 const focus=id=>key(id).focus({preventScroll:true})
 
-export function nightGlobe({index,desk,stars,paused,from,exit,foldFirst=false}){
+export function nightGlobe({index,desk,stars,paused,from,exit,foldFirst=false,sources={}}){
   const modal=el('night-globe',HTMLDialogElement)
   if(modal.open)return
   const saved=document.activeElement,title=document.title
@@ -302,7 +302,7 @@ export function nightGlobe({index,desk,stars,paused,from,exit,foldFirst=false}){
 
   try{
     write('return',from==='book'?'Book':from==='letter'?'Letter':'Map')
-    visitor=stopList(index,desk,{on,refresh:toggle,added:added=>{
+    visitor=stopList(index,desk,{...sources,on,refresh:toggle,added:added=>{
       display(encode(added[0]))
       news('Added '+added.length+' to this tab. Choose Travel book → Save bag to keep your trip and stars.')
       focus('book')

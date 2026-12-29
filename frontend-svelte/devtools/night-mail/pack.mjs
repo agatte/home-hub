@@ -56,6 +56,7 @@ assert(isles.includes('id="view"') && isles.includes('id="score"') && !isles.inc
 assert(!isles.includes('<script') && !isles.includes('saves in this browser'))
 
 const standalone = source
+  .replace('There’s no GPS or microphone access.', 'Only Use my location requests a single position. Your device may use the network. Microphone access stays off.')
   .replace('<title>', '<meta http-equiv="Content-Security-Policy" content="' + policy + '">\n  <title>')
   .replace('href="../index.html" aria-label="Night Mail"', 'href="#isles" aria-label="Lantern Isles" hidden')
   .replace('<span>Night Mail</span>', '<span>Lantern Isles</span>')
@@ -84,7 +85,9 @@ assert(standalone.includes('id="desk-sheet"') && standalone.includes('id="island
 assert.equal(standalone.match(/data:audio\/mpeg;base64,/g)?.length, 2)
 assert.equal(standalone.match(/data:image\/svg\+xml;base64,/g)?.length, 2)
 assert(!/\b(?:src|href)="\//.test(standalone))
-assert(!/localStorage|sessionStorage|indexedDB|getUserMedia|geolocation|sendBeacon/.test(js))
+assert(!/localStorage|sessionStorage|indexedDB|getUserMedia|watchPosition|sendBeacon/.test(js))
+assert.equal(js.match(/\.getCurrentPosition\(/g)?.length, 1)
+assert(standalone.includes('Only Use my location requests a single position.'))
 
 // Only the built site offers this download. The development page has no broken link.
 const anchor = 'download="Night Mail - Field Edition.html"'

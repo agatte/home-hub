@@ -308,6 +308,7 @@
     <h3>Take it with you</h3>
     <p>Choose <b>Travel book → Save bag</b> to keep your cards, stamp finds, Sorting Car punches and stars in one private JSON file. It includes your pinned places, dates and readings. Print a story separately. A bag leaves out unfinished journeys and unpinned letters.</p>
     <p>Use <b>Open book or bag</b> to check a file before adding it to your current game. A stop keeps one star for the last ISS pass you caught there. It lights up again on a matching track. On a new track, try another catch. The six example stops stay separate from your own visits.</p>
+    <p>Open <b>Night Globe → Add my stops</b> to type earlier trips or import a TripLibre visits.csv file. Check the suggested towns and dates before adding the cards.</p>
     <h3>Bring a place home</h3>
     <p>Choose a state on the map or search a town. Add a trip date for the stars overhead that night. Tune a channel, make a postcard and turn it over. Keep your favorites in the travel book.</p>
     <h3>Radio letters</h3>
@@ -475,15 +476,25 @@
     </dialog>
     <dialog id="ng-sheet" aria-labelledby="ng-heading">
       <div class="ng-cap">
-        <h2 id="ng-heading">Add my stops</h2>
+        <h2 id="ng-heading" tabindex="-1">Add my stops</h2>
         <button id="ng-cancel" aria-label="Close list"><svg aria-hidden="true"><use href="#cross"/></svg></button>
       </div>
-      <p>One U.S. town and state per line, or just a state. Add a date first if you remember it. A state alone uses the capital as a reference.</p>
-      <label for="ng-lines">Your stops</label>
-      <textarea id="ng-lines" rows="5" spellcheck="false" autocomplete="off" data-1p-ignore
+      <p>Type past stops or bring them in from your phone. You can edit every suggestion.</p>
+      <div class="ng-sources">
+        <button id="ng-here" hidden aria-describedby="ng-device"><svg aria-hidden="true"><use href="#orbit"/></svg>Use my location</button>
+        <button id="ng-import"><svg aria-hidden="true"><use href="#inbox"/></svg>Import visits.csv</button>
+      </div>
+      <p id="ng-device" hidden>One location request per tap. Your device may use the network. Night Mail keeps only a suggested place and date.</p>
+      <details id="ng-instructions">
+        <summary>Where do I find visits.csv?</summary>
+        <p>In TripLibre on iPhone, choose Settings → Export for analysis → Create export. In Files, look under On My iPhone → TripLibre → Exports. Select only <b>visits.csv</b>. Keep the folder private. It can include your entire location history.</p>
+        <p>Night Mail reads the file in this tab. Close town centers and rural stops may get just a state. Check borders and dates. Up to 2,000 visits per file and 500 cards per book.</p>
+      </details>
+      <p id="ng-source-note" role="status"></p>
+      <label for="ng-lines">One U.S. town and state per line, or just a state. Dates are optional.</label>
+      <textarea id="ng-lines" rows="3" spellcheck="false" autocomplete="off" data-1p-ignore
         placeholder="2025-08-14 Portland, OR&#10;New Mexico&#10;Portland, ME"></textarea>
-      <p>Each stop gets a card for the nearest station in the NOAA weather radio directory. Dates sort first. Repeated cards count once.</p>
-      <p>Only in this tab. After adding, open Travel book and save a copy to keep your trip.</p>
+      <p>Cards use the nearest listed weather station. A state uses its capital. After adding, choose <b>Travel book → Save bag</b> to keep your trip.</p>
       <div class="ng-pair">
         <button id="ng-check" class="ng-key">Preview stops</button>
         <button id="ng-commit" disabled>Add to book</button>
