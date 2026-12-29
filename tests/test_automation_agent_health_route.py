@@ -169,3 +169,39 @@ def test_desktop_origin_and_watchdog_share_post_receipt_boundary():
         health = asyncio.run(get_agent_health(_RouteRequest(app)))
         assert health["origins"]["desktop"]["fresh"] is expected_fresh
         assert health["watchdog"]["online"] is expected_fresh
+
+
+async def test_recovered_desktop_gap_survives_a_fresh_latitude_report(caplog):
+    from unittest.mock import AsyncMock
+
+    from backend.services.agent_health_monitor import AgentHealthMonitor
+
+    clock = 1000.0
+    delivery = AsyncMock()
+    monitor = AgentHealthMonitor(
+        automation_engine=SimpleNamespace(current_mode="working"),
+        notifier=SimpleNamespace(emit_alert=delivery),
+        clock=lambda: clock,
+        monotonic=lambda: clock,
+    )
+    app = SimpleNamespace(state=SimpleNamespace(
+        agent_health_clock=lambda: clock, agent_health_monitor=monitor,
+    ))
+    await report_agent_health(_RouteRequest(app, _desktop()))
+    clock += 600
+    await monitor.check()
+    clock += 6840
+    await report_agent_health(_RouteRequest(app, {"origin": "latitude", "agents": {}}))
+    before = await get_agent_health(_RouteRequest(app))
+    assert before["origins"]["latitude"]["fresh"]
+    assert not before["watchdog"]["online"]
+    assert delivery.await_count == 1
+
+    clock += 60
+    await report_agent_health(_RouteRequest(app, _desktop()))
+    await monitor.check()
+    after = await get_agent_health(_RouteRequest(app))
+    assert after["watchdog"]["online"]
+    assert [call.kwargs["kind"] for call in delivery.await_args_list] == ["alert", "recovery"]
+    assert "report_gap_minutes" not in delivery.await_args.kwargs["body"]
+    assert sum("report_gap_minutes=125 " in line for line in caplog.messages) == 1
