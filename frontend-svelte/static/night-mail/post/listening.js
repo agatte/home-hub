@@ -72,6 +72,8 @@ function start(index, skyReader, edition){
     el('tip-start').hidden=!!bag.letter
     el('tip-tucked').hidden=!bag.letter
   }
+  let home
+  const checkpoint=()=>home?.changed()
   function change(next,focus,saved=false){
     if(bag.letter&&!retained(bag.letter,next)){
       bag.letter=null
@@ -85,6 +87,7 @@ function start(index, skyReader, edition){
     }
     refile(quay.shift,index,records,cards,next)
     cards=next
+    checkpoint()
     port?.update()
     say('status','')
     ordered=byJourney(next)
@@ -104,7 +107,8 @@ function start(index, skyReader, edition){
   function kept(label,saveFile,openBook) {
     port?.leave()
     const status=el('status')
-    status.replaceChildren('Pinned '+label+' in this tab only. ',button('Save book',saveFile),button('View book',openBook))
+    status.replaceChildren(home?.active()?'Pinned '+label+'. ':'Pinned '+label+' in this tab only. ',
+      button('Save book',saveFile),button('View book',openBook))
     status.scrollIntoView({block:'nearest'})
   }
 
@@ -186,7 +190,7 @@ function start(index, skyReader, edition){
     try {
       openAlbum({
         index, cards, finds, preferred, fromBook, paused:resting(), covered,
-        last:lastStamp, remember:ab=>{lastStamp=ab}
+        last:lastStamp, remember:ab=>{lastStamp=ab},checkpoint
       })
     } catch { covered(true) }
   }
@@ -195,7 +199,7 @@ function start(index, skyReader, edition){
     sail, watch, fly, album, map:states, globe:(back=undefined)=>{port?.leave();globe(back?'travels':'book',false,back)},
     get cards(){return cards}, get date(){return date},
     practice, play, change, kept, moving:moves, samples:records,
-    progress:{finds,sorting,stars},
+    progress:{finds,sorting,stars}, checkpoint, get home(){return home},
     search:()=>{port?.leave();tools.choose()},
     downloaded(copy){lastSaved=copy},
     locate(p){
@@ -211,6 +215,10 @@ function start(index, skyReader, edition){
   }
   const tools=logbook(index,panel,desk,skyReader)
   const post=postOffice(index,panel,desk)
+  home=edition.homeBook?.(index,desk,()=>{
+    if(document.getElementById('travels'))post.travels()
+    else post.book()
+  })
 
   // The quay sits above the bare map and below the existing activities.
   // All the original launch paths keep their normal origin and callbacks.
@@ -298,7 +306,7 @@ function start(index, skyReader, edition){
     }
     try {
       el('loading').hidden=true
-      sortingCar({index,sorting,fromLetter,paused,exit})
+      sortingCar({index,sorting,fromLetter,paused,exit,checkpoint})
       animate()
     }catch{exit(true)}
   }
@@ -627,7 +635,8 @@ function start(index, skyReader, edition){
   on('rhythm-reset',()=>{resetKey();beats='';tune()})
   window.addEventListener('blur',resetKey)
   window.addEventListener('beforeunload',e=>{
-    if(cards.length && saveBook(cards)!==lastSaved){
+    if(home?.closed)return
+    if(home?.active()?home.dirty():cards.length&&saveBook(cards)!==lastSaved){
       e.preventDefault()
       e.returnValue=true
     }

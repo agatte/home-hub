@@ -58,6 +58,7 @@
       <div class="title"><i></i><h1>The Listening Post</h1><i></i></div>
       <p><span id="tip-start">Turn a signal into a postcard.</span><span id="tip-tucked" hidden><button id="back-to-letter"><span aria-hidden="true">↙ </span>Back to my letter</button> ·</span> <button id="open-crossing" disabled>Sail it in Two Knocks <span aria-hidden="true">↗</span></button></p>
     </div>
+    <p id="owner-summary" hidden role="status"></p>
     <p class="loading" id="loading" role="status">Unfolding the map…</p>
     <section id="desk" hidden aria-label="Travel desk">
       <div class="folio">
@@ -222,6 +223,7 @@
 
   <template id="travels-page">
     <div id="travels">
+      <div data-owner-book hidden></div>
       <div class="dispatch-tools">
         <div id="travel-totals">
           <select id="travel-year" aria-label="Show travel year"></select>
@@ -261,7 +263,7 @@
         <span id="travel-count"></span>
       </div>
       <div id="travel-register"></div>
-      <p class="small">Each place gets one letter per date, even with several cards. Dates can belong to the same trip. Choose <b>Travel book → Save bag</b> before closing.</p>
+      <p class="small">Each place gets one letter per date, even with several cards. Dates can belong to the same trip. Choose <b>Travel book → Save bag</b> for a backup before closing.</p>
     </div>
   </template>
 
@@ -271,11 +273,12 @@
       <span id="folio" role="status"></span>
       <button id="travel-save" class="main-btn">Save print · PNG</button>
     </div>
-    <p class="small" id="travel-warning">The picture shows places and dates. Keep it private. Save your bag separately.</p>
+    <p class="small" id="travel-warning">The picture shows places and dates. Keep it private. Save bag makes a separate backup.</p>
     <div id="travel-picture"></div>
   </template>
 
   <template id="book-page">
+    <div data-owner-book hidden></div>
     <div id="bag-tools"><button id="load">Open book or bag</button></div>
     <p id="summary"></p>
     <button id="my-travels">
@@ -294,7 +297,7 @@
       <button id="fly-route">Fly route</button>
       <button id="watch-route">Night Watch</button>
     </div>
-    <p class="small" id="lifetime"><b>Save book</b> keeps cards only. <b>Save bag</b> also keeps Fig finds, sorted letters and stars. Save before closing this tab, even if you don’t see a warning.</p>
+    <p class="small" id="lifetime"><b>Save book</b> keeps cards only. <b>Save bag</b> also keeps Fig finds, sorted letters and stars. If you’re playing without autosave, make a copy before closing this tab.</p>
     <div id="sheets"></div>
     <div class="row center" id="pages"></div>
   </template>
@@ -559,7 +562,7 @@
         <h2 id="ng-heading" tabindex="-1">Add my stops</h2>
         <button id="ng-cancel" aria-label="Close list"><svg aria-hidden="true"><use href="#cross"/></svg></button>
       </div>
-      <p>Type past stops or bring them in from your phone. You can edit every suggestion.</p>
+      <p>Type past stops or choose a fresh TripLibre export. Check the towns and skip any you want to leave out.</p>
       <div class="ng-sources">
         <button id="ng-here" hidden aria-describedby="ng-device"><svg aria-hidden="true"><use href="#orbit"/></svg>Use my location</button>
         <button id="ng-import"><svg aria-hidden="true"><use href="#inbox"/></svg>Import visits.csv</button>
@@ -568,17 +571,18 @@
       <details id="ng-instructions">
         <summary>Where do I find visits.csv?</summary>
         <p>In TripLibre on iPhone, choose Settings → Export for analysis → Create export. In Files, look under On My iPhone → TripLibre → Exports. Select only <b>visits.csv</b>. Keep the folder private. It can include your entire location history.</p>
-        <p>Night Mail reads the file in this tab. Close town centers and rural stops may get just a state. Check borders and dates. Up to 2,000 visits per file and 500 cards per book.</p>
+        <p>Night Mail reads the file in this tab. A stay gets one letter per local day in each town. A missing departure counts only the arrival. Unclear locations may get just a state. Check borders and dates. Up to 2,000 visits per file and 500 cards per book.</p>
       </details>
       <p id="ng-source-note" role="status"></p>
       <label for="ng-lines">One U.S. town and state per line, or just a state. Dates are optional.</label>
       <textarea id="ng-lines" rows="3" spellcheck="false" autocomplete="off" data-1p-ignore
         placeholder="2025-08-14 Portland, OR&#10;New Mexico&#10;Portland, ME"></textarea>
-      <p>Cards use the nearest listed weather station. A state uses its capital. After adding, choose <b>Travel book → Save bag</b> to keep your trip.</p>
+      <p>Cards use the nearest listed weather station. A state uses its capital. For a backup, choose <b>Travel book → Save bag</b>.</p>
       <div class="ng-pair">
         <button id="ng-check" class="ng-key">Preview stops</button>
         <button id="ng-commit" disabled>Add to book</button>
       </div>
+      <button id="ng-undo" hidden>Undo skip</button>
       <p id="ng-count" role="status"></p>
       <div id="ng-rows" tabindex="0" aria-label="Stop preview" role="region" hidden></div>
     </dialog>

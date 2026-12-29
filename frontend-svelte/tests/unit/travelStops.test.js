@@ -99,6 +99,81 @@ describe('Town suggestions from the offline chart',()=>{
   })
 })
 
+describe('Bringing a work trip home',()=>{
+  const seconds=iso=>Date.parse(iso)/1000
+  function stay(city,begin,end='',zone='America/Chicago') {
+    const p=resolve(city)
+    return ['v1',p.lat,p.lon,seconds(begin),zone,end?seconds(end):''].join(',')
+  }
+  const diary=(...rows)=>['visit_id,lat,lon,arrival_ts,tz,departure_ts',...rows].join('\n')
+  const trip=diary(
+    stay('Chicago, IL','2026-12-14T14:00-06:00','2026-12-16T09:00-06:00'),
+    stay('Evanston, IL','2026-12-16T10:00-06:00','2026-12-16T13:00-06:00'),
+    stay('Evanston, IL','2026-12-16T14:00-06:00','2026-12-16T15:00-06:00'),
+    stay('Milwaukee, WI','2026-12-16T17:30-06:00','2026-12-17T14:00-06:00'),
+    stay('Chicago, IL','2026-12-17T17:00-06:00'))
+  it('counts local city-days across hotel nights, nearby suburbs and a return, once per place per date',async()=>{
+    const report=await parse(trip)
+    expect(report.lines).toEqual([
+      '2026-12-14 Chicago, IL','2026-12-15 Chicago, IL','2026-12-16 Chicago, IL',
+      '2026-12-16 Evanston, IL','2026-12-16 Milwaukee, WI',
+      '2026-12-17 Milwaukee, WI','2026-12-17 Chicago, IL'
+    ])
+    expect(report.repeats).toBe(1)
+    const text=report.lines.join('\n')
+    const cards=itinerary(index,resolve,[],text).records
+    expect(itinerary(index,resolve,cards,text).additions).toBe(0)
+  })
+  it('walks calendar dates across both DST changes, with an exclusive departure',async()=>{
+    const result=await parse(diary(
+      stay('Chicago, IL','2026-03-07T23:50-06:00','2026-03-09T00:01-05:00'),
+      stay('Chicago, IL','2026-10-31T23:50-05:00','2026-11-03T00:00-06:00')))
+    expect(result.lines.map(s=>s.slice(0,10))).toEqual([
+      '2026-03-07','2026-03-08','2026-03-09','2026-10-31','2026-11-01','2026-11-02'
+    ])
+  })
+  it('never fills in a gap, or extrapolates from an open, reversed or malformed visit',async()=>{
+    const t=stay('Evanston, IL','2024-02-28T21:00-06:00')
+    for(const bad of ['','unknown','0','1e10','000000000000000000']){
+      expect((await parse(diary(t+bad))).lines).toEqual(['2024-02-28 Evanston, IL'])
+    }
+    const result=await parse(diary(t+seconds('2024-03-01T12:00Z'),stay('Evanston, IL','2024-03-04T09:00Z')))
+    expect(result.lines).toEqual(['2024-02-28 Evanston, IL','2024-02-29 Evanston, IL',
+      '2024-03-01 Evanston, IL','2024-03-04 Evanston, IL'])
+  })
+  it('does not silently keep a partial stay on oversized input',async()=>{
+    await expect(parse(diary(stay('Chicago, IL','2000-01-01T10:00Z','2099-12-30T19:00Z')))).rejects.toThrow()
+  })
+  it('previews a fresh iPhone export in one step, only importing on Add',async()=>{
+    const {choose,lines,desk}=form()
+    await choose(sample(trip))
+    expect(control('ng-commit').textContent).toBe('Add 7 cards')
+    expect(desk.change).not.toHaveBeenCalled()
+    expect(el('ng-source-note').textContent).toContain('1 repeated')
+    expect(control('ng-commit').classList.contains('ng-key')).toBe(true)
+    expect(control('ng-check').classList.contains('ng-key')).toBe(false)
+    expect(lines.value).toContain('Chicago')
+    control('ng-commit').click()
+    expect(desk.change).toHaveBeenCalledOnce()
+    expect(desk.change.mock.calls[0][0]).toHaveLength(7)
+  })
+  it('can exclude a town from the preview without dropping another visit on the same day',async()=>{
+    const {choose,lines,desk}=form()
+    await choose(sample(trip))
+    const skip=Array.from(el('ng-rows').querySelectorAll('button')).find(b=>b.getAttribute('aria-label')==='Skip all dates for Chicago, IL')
+    expect(skip).toBeDefined()
+    skip?.click()
+    expect(lines.value).not.toContain('Chicago')
+    expect(lines.value).toContain('Evanston')
+    expect(control('ng-commit').textContent).toBe('Add 3 cards')
+    expect(desk.change).not.toHaveBeenCalled()
+    control('ng-undo').click()
+    expect(control('ng-commit').textContent).toBe('Add 7 cards')
+    expect(lines.value).toContain('Chicago')
+    expect(desk.change).not.toHaveBeenCalled()
+  })
+})
+
 let detach
 function form(locate) {
   const doc=new DOMParser().parseFromString(page,'text/html')

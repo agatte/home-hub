@@ -107,7 +107,8 @@ export function travelDesk(index, panel, desk, book, card, start) {
   }
   select.disabled=years.length===1
   el('travel-demo').hidden=!sample&&!start?.fresh
-  if(start?.fresh)say('travel-demo','Added to this tab. Choose Travel book → Save bag before closing.')
+  if(start?.fresh)say('travel-demo',desk.home?.active()?'Added to your book.':'Added to this tab. Choose Travel book → Save bag before closing.')
+  desk.home?.refresh()
   on('travel-book',book)
   const badge=drawing('travel-seal')
   badge.translate(160,160)

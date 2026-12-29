@@ -8,7 +8,7 @@ On the Night Globe, **Add my stops** makes radio cards. In the travel book each 
 
 ## My travels
 
-Open **Travel book → My travels**. An empty book shows a fictional year with 42 stops. Choose **Add my stops** for your own places, or go back to **Travel book → Open book or bag** for a previous volume. The example never joins your cards.
+In HomeHub, open **More tools → My travels**. Inside the game choose **Travel book → My travels**. An empty book shows a fictional year with 42 stops. Choose **Add my stops** for your own places, or go back to **Travel book → Open book or bag** for a previous volume. The example never joins your cards.
 
 The map opens on the latest year with a date. Choose another year, all years or the undated section when available. A star marks a town. A ring means the town appears on more than one date in the selection. State-only cards light the state without placing a star at its capital. Tap a star again to cycle through overlapping entries. The month list also reaches every stop.
 
@@ -36,14 +36,16 @@ Choose **Preview stops**, correct the list and select **Add**. **Travel book →
 
 ### Bring in visits from an iPhone
 
-An optional [TripLibre](https://apps.apple.com/us/app/triplibre-your-trip-diary/id6826907636) diary can collect visits in the background with its own permissions. Night Mail never starts or reads that diary directly.
+An optional [TripLibre](https://apps.apple.com/us/app/triplibre-your-trip-diary/id6826907636) diary can collect visits in the background with its own permissions. Night Mail never starts or reads that diary directly. TripLibre 2.2.0 requires you to create the export. Coming home alone won’t deliver it.
 
-1. In TripLibre, choose **Settings → Export for analysis → Create export** for the dates you want.
+1. In TripLibre, choose **Settings → Export for analysis → Create export** for the dates you want. Start with the first arrival, even if the stay continues into a later day.
 2. In **Files → On My iPhone → TripLibre → Exports**, open the new folder. Keep it private. The [export](https://github.com/hhtdiary/TripLibre/blob/v2.2.0/App/Screens/SettingsView.swift) includes a complete database even when raw point export is off.
-3. In either edition, choose **Import visits.csv** and select only that file. If playing on another device, transfer just that CSV privately. It can contain exact coordinates, times, names and notes.
-4. Review the editable list. Both editions read the file in the tab. Only the place and optional day are used to make each radio card. The game never uploads the file.
+3. On the phone, open **My travels → Open & autosave → Add my stops → Import visits.csv** and choose just that file. In the portable edition, skip the autosave step. The CSV can include coordinates, times, names and notes.
+4. Review the suggested towns and dates. **Skip town** omits all dates for one town from this import. Undo the last skip or edit the lines and preview again. Tap **Add** to accept. The CSV stays in the tab. Only the place and day are used to make each radio card.
 
-The [2.2.0 export](https://github.com/hhtdiary/TripLibre/blob/v2.2.0/Packages/HHTCore/Sources/HHTCore/Export/Exporter.swift) uses Unix arrival seconds and a time zone. The importer reads `visit_id`, `arrival_ts`, `tz`, `lat` and `lon` by name. It accepts UTF-8 CSV up to 2 MiB and 2,000 visits. A broken structure blocks the whole file. Invalid visits are counted and skipped. Identical suggestions within a file are folded together.
+A Monday afternoon arrival with a Wednesday morning departure gives Monday, Tuesday and Wednesday one letter each in that town. A second town on Wednesday gets its own letter, regardless of distance. A departure exactly at midnight ends on the preceding date. A missing or unusable departure counts the arrival day only. There are no invented stops between visits.
+
+The [2.2.0 export](https://github.com/hhtdiary/TripLibre/blob/v2.2.0/Packages/HHTCore/Sources/HHTCore/Export/Exporter.swift) uses Unix arrival seconds and a time zone. The importer reads `visit_id`, `arrival_ts`, optional `departure_ts`, `tz`, `lat` and `lon` by name. It accepts UTF-8 CSV up to 2 MiB and 2,000 visits. A broken structure blocks the whole file. Invalid visits are counted and skipped. Identical suggestions within a file are folded together.
 
 Suggestions use the existing U.S. state outlines and rounded Census points. The nearest eligible town must be within 8 km including the reported accuracy radius and clearly closer than the runner-up. Otherwise the draft names only the state. A missing state or device accuracy worse than 5 km yields no suggestion. For a device fix, the four cardinal points of its accuracy circle must also land in the same state. Boundaries, coasts and city centers are approximate. Check every line before adding cards.
 
@@ -57,11 +59,21 @@ Neither path is a radio scanner. The microphone hears sound. Weather radio, ship
 
 ## Two ways to carry it
 
-The HomeHub page reads its own `chart.gz`. Searches and travel records stay in the tab until you save a copy. There is no account store. Treat books, bags, codes, images and radio signals as private. They can reveal places and dates.
+### Signed in on HomeHub
 
-Choose **Travel book → Save bag** before closing a game. The JSON holds up to 500 pinned LP1 postmarks, the states where you found Fig, your Sorting Car ticket and the stops you lit on the Night Globe. You can save finds, deliveries or sample stars with an empty book. **Save book** still writes the original card-only JSON. Neither file saves an open letter, an unfinished round, island progress or a sky download.
+Choose **More tools → My travels → Open & autosave** on each device where you want the private book. If you've already played in this tab, **Combine & autosave** adds this tab's cards and progress to the saved book, keeping the saved order first. Leaving the feature closed makes no requests for private data.
 
-Choose **Open book or bag** in the other copy. Check the counts and places, then choose **Add to this tab**. The game checks the whole file and the 500-card limit before adding anything. Matching items count once. Sample stars are separate from your own visits. Each stop keeps one star for the last track you caught there. Importing a match for the current sky can relight a stop. A different sky cannot undo a current catch. Earlier stars remain in the bag and the globe offers a new pass. A refresh fetches the latest track and cannot request an earlier one. Save a print to keep the view. The short checks in a bag can catch copying mistakes. They offer no secrecy or proof of travel.
+Night Mail saves after you add or remove a card, find a stamp, change your Sorting Car ticket or catch a star. Wait for **Saved on HomeHub** before closing. Reopen the book on another signed-in owner device to continue. **Close private book** returns to a fresh page. It keeps the save on HomeHub. A hidden book is covered until the owner session is checked again.
+
+If a connection fails, keep the tab open and choose **Retry**. If another device saved first, use **Open latest** when offered. If both devices changed the book, first choose **Travel book → Save bag** for a private copy. Reopen the newer book in a fresh tab, preview the backup and check for any cards you intentionally removed before combining.
+
+The direct owner route `/api/owner/night-mail` keeps one versioned bag in `data/night_mail.sqlite3`. The site has no travel history in browser storage. HomeHub gets the approved card codes, including their places, dates and readings, plus the game progress in the bag. Treat it as private. It is separate from the main database and its scheduled backup. Save a bag if you want a second copy.
+
+### Carry a file
+
+Choose **Travel book → Save bag** for an independent backup or before closing the portable game. The JSON holds up to 500 pinned LP1 postmarks, the states where you found Fig, your Sorting Car ticket and the stops you lit on the Night Globe. You can save finds, deliveries or sample stars with an empty book. **Save book** still writes the original card-only JSON. Neither file saves an open letter, an unfinished round, island progress or a sky download.
+
+Choose **Open book or bag** in the other copy. Check the counts and places, then choose **Add to this tab** or **Add to my save**. The game checks the whole file and the 500-card limit before adding anything. Matching items count once. Sample stars are separate from your own visits. Each stop keeps one star for the last track you caught there. Importing a match for the current sky can relight a stop. A different sky cannot undo a current catch. Earlier stars remain in the bag and the globe offers a new pass. A refresh fetches the latest track and cannot request an earlier one. Save a print to keep the view. The short checks in a bag can catch copying mistakes. They offer no secrecy or proof of travel.
 
 From `frontend-svelte`, `npm run build` makes the site and then runs `pack.mjs`. It bundles the same drawing and decoding code, the chart, styles, both scores and the island game into `build/night-mail/post/field-edition.html`. Only the built page offers **Pack for travel**. The saved file opens offline in a current browser with Canvas 2D and gzip DecompressionStream.
 
@@ -89,7 +101,7 @@ From More tools, open **Two Knocks** for the story. The atlas includes two towns
 
 Each light is the midpoint between the two boats. After the first send each boat can move one berth at a time. A send has to leave a way to finish. Ask Fig for help, even after taking the wrong turn. Your route decides which of four sights appears at the far shore. The wake book lets you seek a different one. The story works in still mode and with sound off.
 
-Only the hosted edition tries to remember progress on this browser. `night-mail.v1` keeps the original islands and `night-mail.knocks.v1` holds a chapter count and four sight bits. The portable edition can switch between the islands and the post office without losing either session. Closing that tab forgets both. Save a travel bag explicitly. Only unsaved postcards can prompt a warning before the tab closes.
+The hosted island games continue to remember progress on this browser independently of the private travel book. `night-mail.v1` keeps the original islands and `night-mail.knocks.v1` holds a chapter count and four sight bits. The portable edition can switch between the islands and the post office without losing either session. Closing that tab forgets both. Save a travel bag explicitly. A browser may skip the close warning, especially on mobile.
 
 ## Night Watch
 
@@ -137,7 +149,7 @@ Tap a print to zoom, drag the detail and tap the cat. **Clue** gives a hint and 
 
 **Save stamp** makes a clean 1800 × 1560 illustration. Under **Browse stamps**, choose a group and use **Save sheet** for a poster. A book sheet shows which states are in the book, so consider that before sharing. It leaves out the towns, dates and order.
 
-Finds last in this tab. Choose **My pass → Save pass** to keep the original PNG or use **Save bag** in the travel book. Each star and its matching punch along the seam mark a game find. The pilot portrait changes as you collect them. **Open pass** checks the file and adds its finds to the current set. There is no account or browser storage. The pass records no trips. It cannot establish travel or authorship.
+Finds join your private book when autosave is on. Choose **My pass → Save pass** to keep the original PNG or use **Save bag** in the travel book. Each star and its matching punch along the seam mark a game find. The pilot portrait changes as you collect them. **Open pass** checks the file and adds its finds to the current set. The pass records no trips. It cannot establish travel or authorship.
 
 The reader accepts a single 2160 × 1260 PNG up to 12 MiB. It reuses the picture book’s file checks, keeps only the required chunks and checks both marks in each pair. The game redraws the card from its own art. An incoming portrait never goes on screen. Try reopening a saved pass with the network disconnected, merging a second set, then choosing a damaged copy and switching tabs during import.
 

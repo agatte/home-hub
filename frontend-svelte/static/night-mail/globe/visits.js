@@ -1,4 +1,5 @@
 import { project, route } from '../flight/country.js'
+import { bookLimit } from '../post/directory.js'
 
 // Project into the same map used for a click. A nearby town across a
 // state line, or an island in another inset, is a poor guess for a visit.
@@ -60,9 +61,11 @@ function decimal(value) {
   return /^-?\d{1,3}(?:\.\d+)?$/.test(value)?Number(value):NaN
 }
 
-// Use the zone recorded at arrival, even if the file is opened elsewhere.
-function arrival(seconds,zone,formats) {
-  if(!/^\d{1,10}(?:\.\d+)?$/.test(seconds)||!zone||zone.length>64)return null
+const time=value=>/^\d{1,10}(?:\.\d+)?$/.test(value)?Number(value)*1000:NaN
+
+// Use the visit's own zone, even if the file is opened elsewhere.
+function localDay(ms,zone,formats) {
+  if(!Number.isFinite(ms)||!zone||zone.length>64)return null
   if(!formats.has(zone)){
     try{
       formats.set(zone,new Intl.DateTimeFormat('en-US',{
@@ -70,7 +73,7 @@ function arrival(seconds,zone,formats) {
       }))
     }catch{return null}
   }
-  const parts=formats.get(zone).formatToParts(Number(seconds)*1000)
+  const parts=formats.get(zone).formatToParts(ms)
   const {year,month,day}=Object.fromEntries(parts.map(p=>[p.type,p.value]))
   return year>=1970 && year<=2099 ? [year,month,day].join('-') : null
 }
@@ -86,18 +89,28 @@ export async function visitFile(file,suggest) {
   if(!header||new Set(header).size!==header.length)throw invalid()
   const fields=['visit_id','arrival_ts','tz','lat','lon'].map(name=>header.indexOf(name))
   if(fields.includes(-1))throw invalid()
+  const exit=header.indexOf('departure_ts')
   const lines=new Set(), formats=new Map()
   let skipped=0,regions=0,repeats=0,n=0
   for(const row of csv){
     if(++n>2000||row.length!==header.length)throw invalid()
     const [id,ts,zone,lat,lon]=fields.map(i=>row[i])
-    const date=id&&arrival(ts,zone,formats)
+    const start=time(ts), end=time(row[exit])
+    const date=id&&localDay(start,zone,formats)
     const place=date&&suggest(decimal(lat),decimal(lon))
     if(!place){skipped++;continue}
-    const line=date+' '+place.label
-    if(lines.has(line)){repeats++;continue}
-    lines.add(line)
-    if(place.region)regions++
+    // Count only dates touched by this stay. The departure instant itself
+    // is outside it. Never fill a gap to the next row or guess an open end.
+    const last=end>start?localDay(Math.ceil(end)-1,zone,formats):null
+    // Iterate date labels, not 24-hour intervals of elapsed local time.
+    const until=Date.parse(last||date)
+    for(let d=Date.parse(date);d<=until;d+=86400000){
+      const line=new Date(d).toISOString().slice(0,10)+' '+place.label
+      if(lines.has(line)){repeats++;continue}
+      lines.add(line)
+      if(lines.size>bookLimit)throw new RangeError('Choose a shorter date range. This file covers more than 500 stops.')
+      if(place.region)regions++
+    }
   }
   if(!n)throw invalid()
   return {lines:[...lines],skipped,regions,repeats}

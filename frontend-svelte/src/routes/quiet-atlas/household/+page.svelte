@@ -89,6 +89,14 @@
         </svg>
         Gannet Harbour
       </a>
+      <a class="trips" href="/night-mail/post/index.html#my-travels" data-sveltekit-reload>
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <path d="m2 5 7-2 6 2 7-2v16l-7 2-6-2-7 2Zm7-2v16m6-14v16"/>
+        </svg>
+        <strong>My travels</strong>
+        <span>Import visits or open your save</span>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
+      </a>
       <a class="letter" href="/night-mail/post/index.html#letter-home" data-sveltekit-reload>
         <svg aria-hidden="true" viewBox="0 0 48 28">
           <path d="M3 20V7L23 17 43 7V20Z" fill="#b23c30" stroke="none"/>
@@ -234,6 +242,13 @@
     .mail a:first-child::after {background:linear-gradient(90deg,#0d1a34 20%,#0d1a34d9 52%,transparent 90%);}
     .invitation {max-width:66%;}
   }
+  .mail a.trips {
+    flex:0 0 100%;flex-direction:row;gap:12px;align-items:center;
+    padding:8px 12px;border-left:0;color:#bcf4e7;background:#132d39;
+  }
+  .mail a.trips span {font-weight:400;color:#d3e1e6;}
+  .mail a.trips svg {display:block;stroke:currentColor;}
+  @container (max-width:410px) { .mail a.trips span {display:none;} }
   .mail a.letter {
     flex:0 0 100%;flex-direction:row;gap:12px;align-items:center;
     padding:7px clamp(10px,3.8cqi,24px);border-left:0;color:#291d2a;

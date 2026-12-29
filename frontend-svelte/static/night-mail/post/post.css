@@ -26,6 +26,18 @@ body {
     linear-gradient(155deg,#0b2138,#061524 78%);
 }
 body:has(dialog[open]) { overflow:hidden }
+[data-owner-book] {
+  display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:10px 14px;
+  color:var(--ice); background:#0b2739; border:1px solid #64aca566; border-radius:13px;
+  margin:0 0 15px; font-size:.94rem; line-height:1.38;
+}
+[data-owner-book] span { flex:1 1 260px; overflow-wrap:anywhere }
+[data-owner-book] button { min-height:44px; flex:0 1 auto }
+#owner-summary { margin:-7px auto 10px; font-size:.87rem; color:var(--ice); text-align:center }
+#owner-veil { max-width:min(90vw,380px); padding:24px; text-align:center }
+#owner-veil p { color:var(--paper); margin:0 0 8px }
+#owner-veil::backdrop { background:#061524 }
+html[data-private-cover] body > :not(#owner-veil) { display:none!important }
 button, input, a, select { -webkit-tap-highlight-color:transparent; touch-action:manipulation }
 input,select,button { font:inherit; color:inherit; max-width:100% }
 button, .top a, .options a {

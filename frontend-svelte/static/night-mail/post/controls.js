@@ -1,4 +1,4 @@
-// The travel book and all derived images live in this tab.
+// Shared tab controls. The hosted owner save is separate from file downloads.
 /** @template {HTMLElement} T
  * @param {string} name
  * @param {new () => T} [type]
@@ -65,6 +65,7 @@ export function chooseFile(accept, fn, current) {
 }
 
 export function save(blob, name) {
+  if(document.documentElement.hasAttribute('data-private-cover'))return
   const url=URL.createObjectURL(blob)
   const a=node('a')
   a.href=url

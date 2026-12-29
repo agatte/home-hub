@@ -12,7 +12,7 @@ const write=(id,s)=>say('sc-'+id,s)
 const status=s=>write('hint',s)
 const message=s=>write('message',s)
 
-export function sortingCar({index,sorting,fromLetter,paused,exit}) {
+export function sortingCar({index,sorting,fromLetter,paused,exit,checkpoint=()=>{}}) {
   const modal=el('sorting-car',HTMLDialogElement), slip=el('sc-slip',HTMLDialogElement)
   if(modal.open)return
   const title=document.title, saved=document.activeElement
@@ -77,7 +77,7 @@ export function sortingCar({index,sorting,fromLetter,paused,exit}) {
   }
 
   function choose(n,fresh=false) {
-    if(fresh)sorting.log[n]=newBag(n)
+    if(fresh){sorting.log[n]=newBag(n);checkpoint()}
     sorting.run=n
     if(slip.open)dismiss()
     spread()
@@ -97,6 +97,7 @@ export function sortingCar({index,sorting,fromLetter,paused,exit}) {
 
   function pass() {
     ticket(sorting.log,show,message,bags,n=>{
+      checkpoint()
       const here=run()
       const resume=sorting.log.find(b=>!b.done&&b.filed.length)
       choose(!here.done&&here.filed.length?here.number:resume?.number??here.number)
@@ -210,6 +211,7 @@ export function sortingCar({index,sorting,fromLetter,paused,exit}) {
       status(name+'? The address doesn’t fit. '+(hints?'Try another town or choose Show town.':'Try another town or ask Fig.'))
       return
     }
+    checkpoint()
     settling=true
     status(result==='home'?'Reply traced to '+name+'.':'Delivered to '+name+'.')
     for(const id of ['next','tip','log','print','onward','bags'])key(id).disabled=true
