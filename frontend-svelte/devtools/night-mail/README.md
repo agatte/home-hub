@@ -2,6 +2,8 @@
 
 In Home, choose More tools → Night Mail → Listening Post. Try **See a sample trip** to play six fictional stops without putting any of them in your book. A town or state, an optional date and a reading make a postcard. Turn it over for a letter and, on dated cards, a drawing of that night's sky.
 
+On the Night Globe, **Add my stops** makes radio cards. In the travel book each radio card borrows its state’s stamp illustration. The dot on the little map marks a town’s approximate position. A state-only card has no dot. Open the card for the signal picture. The book falls back to that picture if the album is unavailable.
+
 ## Two ways to carry it
 
 The HomeHub page reads its own `chart.gz`. Searches and travel records stay in the tab until you save a copy. There is no account store. Treat books, bags, codes, images and radio signals as private. They can reveal places and dates.

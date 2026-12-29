@@ -9,8 +9,7 @@ import { readCourse } from '../ferry/dispatch.js'
 import { addRecords, byJourney, calendar, channels, details, openBook, saveBook, totals } from './directory.js'
 import { decodeLetter, encode, readAddress, readWindows } from './code.js'
 import { receive36 } from './radio.js'
-import { contactSheet, impression, send } from './press.js'
-import { illustration } from './illuminations.js'
+import { contactSheet, impression, send, thumbnail } from './press.js'
 import { reverse } from './overleaf.js'
 import { button, chooseFile, control, drawing, el, isOpen, node, on, save, saveImage, say, tones } from './controls.js'
 
@@ -409,21 +408,17 @@ export function postOffice(index, panel, desk) {
       return
     }
     const visible=list.slice(page*pageSize,(page+1)*pageSize)
-    const arts=[]
+    const pictures=[]
     for(const r of visible){
       const b=button('',()=>card(r))
       const pic=node('canvas')
       pic.width=360
       pic.height=221
       pic.setAttribute('aria-hidden','true')
-      b.append(pic,node('b',index.get(r.site).label),node('span',channels[r.kind].title+' · '+(calendar(r.date)||'Undated')))
+      const place=index.get(r.site)
+      b.append(pic,node('b',place.label),node('span',channels[r.kind].title+' · '+(calendar(r.date)||'Undated')))
       wrap.append(b)
-      arts.push(()=> {
-        const ctx=pic.getContext('2d')
-        if(!ctx)return
-        ctx.scale(pic.width/960,pic.height/588)
-        illustration(r)(ctx,2.25)
-      })
+      pictures.push({pic,r,place})
     }
     if(pages>1){
       const before=button('Earlier',()=>book(page-1)),after=button('Later',()=>book(page+1))
@@ -431,12 +426,26 @@ export function postOffice(index, panel, desk) {
       after.disabled=page===pages-1
       el('pages').append(before,node('span',(page+1)+' / '+pages),after)
     }
+    // One thumbnail per frame. A slow album can upgrade the radio
+    // pictures later. The set skips duplicates that are still queued.
+    const queue=new Set(pictures)
+    const prints=new Map()
     function paint(){
       if(!current())return
-      arts.shift()()
-      if(arts.length)requestAnimationFrame(paint)
+      const [tile]=queue
+      queue.delete(tile)
+      const {pic,r,place}=tile
+      thumbnail(pic,r,place,r.kind==='station'?prints.get(place.state.ab):undefined)
+      if(queue.size)requestAnimationFrame(paint)
     }
     requestAnimationFrame(paint)
+    const radio=pictures.filter(item=>item.r.kind==='station')
+    if(radio.length)import('../album/registers.js').then(({editions})=>{
+      if(!current())return
+      for(const print of editions(index,[]).all)prints.set(print.ab,print)
+      if(!queue.size)requestAnimationFrame(paint)
+      for(const item of radio)queue.add(item)
+    }).catch(()=>{ /* The regular signal pictures are already queued. */ })
   }
 
   function train(position=0,samplesOnly=false){
