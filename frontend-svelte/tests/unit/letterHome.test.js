@@ -136,12 +136,18 @@ function play(progress=0,cards=[]) {
 }
 
 describe('A Letter Home at the post office',()=>{
+  const buttons=()=>Array.from(el('lh-insert').querySelectorAll('button'))
+  function pick(text) {
+    const choice=buttons().find(v=>v.textContent===text)
+    if(!choice)throw new Error('Missing choice '+text)
+    choice.click()
+  }
+
   it('keeps an invalid date visible through picker attempts and preserves a corrected leap day',()=>{
     const {bag}=play(1,[route])
     tap('towns')
     const input=el('lh-insert').querySelector('input')
-    const buttons=()=>Array.from(el('lh-insert').querySelectorAll('button'))
-    const pick=text=>buttons().find(v=>v.textContent===text).click()
+    if(!input)throw new Error('Missing trip date')
     input.value='1968-02-20'
     for(const b of buttons().filter(b=>b.textContent!=='Cancel')){
       b.click()
@@ -157,22 +163,28 @@ describe('A Letter Home at the post office',()=>{
 
   it('distinguishes two tapped rhythms from the same place and day before replacing the route',()=>{
     const second=Object.freeze({...route,beats:'.--.'})
-    const original=Object.freeze([route,second])
+    const original=[route,second]
+    Object.freeze(original)
     const {bag}=play(1,original)
-    const pick=text=>Array.from(el('lh-insert').querySelectorAll('button')).find(v=>v.textContent===text).click()
     tap('towns')
     pick('Choose from my book')
     const select=el('lh-insert').querySelector('select')
+    if(!select)throw new Error('Missing postcard picker')
     expect(select.textContent).toContain('━ ━ • •')
-    const other=Array.from(select.options).find(v=>v.textContent.includes('• ━ ━ •'))
+    const other=Array.from(select.options).find(v=>v.textContent?.includes('• ━ ━ •'))
+    if(!other)throw new Error('Missing second rhythm')
     select.selectedIndex=other.index
     select.dispatchEvent(new Event('change'))
-    expect(el('lh-insert').querySelector('[role=status]').textContent).toContain('• ━ ━ •')
+    expect(el('lh-insert').querySelector('[role=status]')?.textContent).toContain('• ━ ━ •')
     pick('Use card')
     expect(el('lh-insert').textContent).toContain('• ━ ━ •')
     expect(bag.letter.progress).toBe(1)
     pick('Start new letter')
     expect(bag.letter.record).toEqual(second)
+    tap('towns')
+    pick('Choose from my book')
+    expect(el('lh-insert').querySelector('select')?.selectedIndex).toBe(other.index)
+    expect(el('lh-insert').querySelector('[role=status]')?.textContent).toContain('• ━ ━ •')
     expect(original).toEqual([route,second])
   })
 

@@ -1,3 +1,4 @@
+import { encode } from '../post/code.js'
 import { button, node } from '../post/controls.js'
 import { byJourney, calendar, channels, details, timestamp } from '../post/directory.js'
 import { town } from '../same-sky/picker.js'
@@ -62,7 +63,8 @@ export function chooseAddress(index,cards,letter,show,note,commit) {
     const reading=help('')
     reading.setAttribute('role','status')
     const describe=()=>{reading.textContent=select.options[select.selectedIndex]?.textContent??''}
-    const current=recorded.indexOf(sender)
+    const key=source==='book'?encode(sender):null
+    const current=key?recorded.findIndex(r=>encode(r)===key):-1
     if(current>=0)select.selectedIndex=current
     select.onchange=describe
     describe()
