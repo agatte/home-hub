@@ -1,8 +1,8 @@
 // Fig - The Harbor Post
 import { clamp, lerp, smooth, oval, path, star, wash } from '../ink.js'
 
-const black = '#061021', fur = '#132a41', sky = '#23607a', glint = '#63acb2'
-const cream = '#ffebbf', warm = '#db975e', gold = '#ffb241', red = '#ef4826'
+const black = '#061021', fur = '#58505a', sky = '#8c8082', glint = '#d5cabc'
+const cream = '#ffebbf', warm = '#b39577', gold = '#ffb241', red = '#ef4826'
 const rust = '#9b2330', white = '#fff9dc'
 
 // Each row is time, then hip, shoulder, head and tilt. All coordinates are
@@ -83,32 +83,34 @@ export function postcat(c, t, pose) {
   c.translate(0,-2)
   cut(tail,undefined,fur,10)
   c.translate(0,-1.4)
+  c.setLineDash([7,6])
   cut(tail,undefined,sky,6)
+  c.setLineDash([])
   c.translate(0,-1.5)
   cut(tail,undefined,glint,1.8)
   c.restore()
 
   /** @param {number} ax @param {number} ay @param {number} px
    * @param {number} py @param {number} bow */
-  function leg(ax,ay,px,py,bow,sock=false) {
+  function leg(ax,ay,px,py,bow,near=false) {
     const dx = px-ax, dy = py-ay
     const d = Math.max(1,Math.hypot(dx,dy))
     const knee = `M${ax} ${ay} Q${ax+dx*.54+dy*bow/d} ${ay+dy*.54-dx*bow/d} ${px} ${py-1.8}`
     cut(knee,undefined,black,15)
     cut(knee,undefined,fur,11)
-    if (sock) cut(knee,undefined,sky,2.4)
+    if (near) cut(knee,undefined,sky,2.4)
     c.save()
     oval(c,black,px+1,py,9.6,6.2)
     c.translate(px,py)
     c.rotate(-Math.atan2(dx,dy)*.76)
-    if (sock) cut('M-6 0L-6 -11L-3 -10L-2 -13L3 -10L5 -12L6 0Z',cream)
+    if (near) cut('M-6 0L-6 -11L-3 -10L-2 -13L3 -10L5 -12L6 0Z',sky)
     c.restore()
-    oval(c,sock?warm:fur,px+1,py-.5,8,5)
-    oval(c,sock?cream:sky,px+1,py-1.3,7.7,4)
+    oval(c,fur,px+1,py-.5,8,5)
+    oval(c,near?warm:sky,px+1,py-1.3,7.7,4)
     c.save()
     c.translate(px,py)
-    cut('M-2 4Q-3 1 -1 -2L-.5 4M4 4Q3 1 4 -2L5.5 4',sock?warm:black)
-    cut('M-5-3Q-2-6 2-5L-2-3L-1-4L-4-2',sock?white:glint)
+    cut('M-2 4Q-3 1 -1 -2L-.5 4M4 4Q3 1 4 -2L5.5 4',black)
+    cut('M-5-3Q-2-6 2-5L-2-3L-1-4L-4-2',near?cream:glint)
     c.restore()
   }
 
@@ -181,7 +183,7 @@ export function postcat(c, t, pose) {
   star(c,-17,2,4,white)
   c.restore()
 
-  // Amber eyes look ahead of the leap. A short blink is reserved for idle.
+  // Gold-green eyes look ahead of the leap. A short blink is reserved for idle.
   c.translate(x,y-breath*1.4)
   c.rotate(tilt+breath*.018)
   const tw = smooth(1-Math.abs((t%6.3)-2.4)/.18)*idle
@@ -198,7 +200,7 @@ export function postcat(c, t, pose) {
     c.restore()
   }
   cut('M-32-11Q-21-27-9-25L-12-28L1-25L-2-28L9-25Q28-25 34-8Q36-6 37 1L40 0L36 9L39 8Q32 26 1 26Q-21 26-36 15L-33 15L-40 5L-36 6Q-36-4-32-11Z',
-    wash(c,-26,6,sky,fur,black),black,1.7)
+    wash(c,-26,6,sky,fur,'#433b45'),black,1.7)
   cut('M-32-13Q-20-28-6-24L-16-22L-4-22L-16-19L-7-17L-19-15L-26-13L-23-16Z',sky)
   cut('M-28-17Q-19-25-11-24L-22-20L-16-21L-25-17M-13-19L-6-21L-9-19M-34-1L-24-3L-29-4L-23-6L-30-5Z',glint)
   cut('M-35 3L-28 2L-32 5L-23 2L-28 6L-21 4L-19 9L-26 11L-19 12L-9 16L-19 16L-27 13L-22 18L-31 13L-34 8L-33 11L-37 7L-31 9Z',fur)
@@ -207,6 +209,8 @@ export function postcat(c, t, pose) {
   cut('M-37 6L-31 14L-34 10L-30 12L-32 8M35-2L36 4L38 2L34 9L33 5',gold)
   cut('M0-18L5-13L12-17L8-10L12-4L7 5L4 3L1-6L3-4Z',fur)
 
+  cut('M-13-24L-6-17L-3-22L1-12L5-24L9-14L16-24L10-9L5-14L0-7L-4-13L-6-10M-30-12L-20-4L-34-7M-36-4L-21 1L-37 0M-36 3L-15 8L-33 8M29-9L34-12L35-7M29 5L37 0L35 6M24 11L36 8L32 13','#2c2633')
+  cut('M-15 11L-3 8L15 8L29 10L19 16L22 16L13 21L10 20L6 24L0 21L-6 21L-11 16L-17 15Z','#d7c4a3')
   const blink = smooth(1-Math.abs((t%4.7)-3.78)/.136)*idle
   for (const [ex,r] of [[-9,1],[21,.89]]) {
     c.save()
@@ -221,8 +225,8 @@ export function postcat(c, t, pose) {
       c.restore()
     }
     c.scale(1,Math.max(.01,1-blink-.13*crouch))
-    oval(c,wash(c,-9,10,'#dc6630',gold,'#ffe68d'),0,0,9.9,10.2)
-    cut('M-9-1L-6 0L-9 0M-8 4L-5 3L-7 5M-6 7L-3 5L-5 8M0 10L0 7L1 10M8 5L6 3L9 4M9-3L7-2L9-1','#bc5227')
+    oval(c,wash(c,-9,10,'#93854a','#e8db88','#f7fcba'),0,0,9.9,10.2)
+    cut('M-9-1L-6 0L-9 0M-8 4L-5 3L-7 5M-6 7L-3 5L-5 8M0 10L0 7L1 10M8 5L6 3L9 4M9-3L7-2L9-1','#957a45')
     const gaze = 1.55+air*.9, up = -.64+Math.sin(2*t)*.42
     oval(c,black,gaze,up,5.7,8.4)
     oval(c,white,gaze+2.8,up-4.3,2.4)
@@ -233,7 +237,7 @@ export function postcat(c, t, pose) {
   cut('M0 15Q7 26 15 14',warm)
   cut('M7 6C-6 4-13 13-7 17Q-2 21 7 16Q16 21 21 15Q24 6 7 6',cream)
   cut('M-6 10Q-1 5 6 7L1 9L-1 8ZM11 7L17 8L20 12L15 9',white)
-  cut('M2 6Q6 3 12 5Q13 7 7 10Z','#f77a54',black,1.65)
+  cut('M2 6Q6 3 12 5Q13 7 7 10Z','#cc705c',black,1.65)
   cut('M7 10V13Q4 17 0 16M7 13Q10 17 14 15',undefined,black,1.5)
   cut('M-4 12Q-24 5-47 7M-4 14Q-26 12-43 18M-7 17L-24 23M18 12Q32 6 48 4M19 14Q32 12 45 15',undefined,cream,1.2)
   c.restore()

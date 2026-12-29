@@ -4,6 +4,8 @@ In Home, choose More tools → Listening Post. Try **See a sample trip** to play
 
 On the Night Globe, **Add my stops** makes radio cards. In the travel book each radio card borrows its state’s stamp illustration. The dot on the little map marks a town’s approximate position. A state-only card has no dot. Open the card for the signal picture. The book falls back to that picture if the album is unavailable.
 
+**A parcel from home** is on the Listening Post below the map. Untie the ribbon, pet Fig to turn the tag over, or roll the yarn. Tap the illustration or use the buttons with a keyboard. **Save print** keeps the chosen pose as a PNG without trip details. The parcel works with an empty book and with animation paused. It has no effect on your progress.
+
 ## Add past and present stops
 
 In **Listening Post → Night Globe → Add my stops**, put one U.S. town and state on each line. A state alone works. Leave the date off if you don't remember it.
@@ -133,4 +135,4 @@ The picture is sent through a Robot36 audio encoder and recovered from PCM. The 
 
 At the end of a postcard crossing, **Picture → Save crossing as radio WAV** adds one row above the original windows. The left boat's five ternary positions fit in one byte. Subtract them from the five light sums to recover the other boat's positions. The receiver checks this row against the postmark and legal routes. If just that row is damaged the card is still usable. A book stores postmarks, so keep the WAV if you want the exact voyage. The radio sound is data and doesn't need to be played through speakers.
 
-Run `npx --no-install vitest run tests/unit/listeningPost.test.js tests/unit/travelStops.test.js tests/unit/nightGlobe.test.js tests/unit/pictureBook.test.js tests/unit/nightMail.test.js tests/unit/nightMailRack.test.js tests/unit/twoKnocks*.test.js tests/unit/nightWatch.test.js tests/unit/midnightLocal.test.js tests/unit/starling.test.js tests/unit/stampAlbum.test.js` in the frontend. In the built site, make a card, save its WAV, open it in the travel copy and compare the recovered code. Also test a disconnected start and a canceled import. Watch a received crossing, take the helm, then return to the original islands. Test the ending twice, with and without motion.
+Run `npx --no-install vitest run tests/unit/listeningPost.test.js tests/unit/travelStops.test.js tests/unit/nightGlobe.test.js tests/unit/pictureBook.test.js tests/unit/nightMail.test.js tests/unit/nightMailParcel.test.js tests/unit/nightMailRack.test.js tests/unit/twoKnocks*.test.js tests/unit/nightWatch.test.js tests/unit/midnightLocal.test.js tests/unit/starling.test.js tests/unit/stampAlbum.test.js` in the frontend. In the built site, make a card, save its WAV, open it in the travel copy and compare the recovered code. Also test a disconnected start and a canceled import. Watch a received crossing, take the helm, then return to the original islands. Test the ending twice, with and without motion.

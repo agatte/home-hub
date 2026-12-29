@@ -1,4 +1,5 @@
 import { line, oval, path, random, rect, shape, star, TAU, wash } from '../ink.js'
+import { littlePaw, tabby } from '../tabby.js'
 
 const fibre='#fff2cc'
 
@@ -56,23 +57,8 @@ export function fig(c,x,y,look=0,paws=true) {
   c.save()
   c.translate(x,y)
   if(look<0)c.scale(-1,1)
-  const fur='#1c2436',black='#081324',cream='#ffeac2', gold='#ffbf43'
-  // A dab of gold in the eyes, one cream sock, a broken whisker.
-  path(c,'M-17 -6 L-18 -19 Q-15 -20 -7 -13 Q-1 -15 5 -13 L15 -20 Q18 -21 17 -7 C26 3 17 14 3 15 C-11 16 -25 8 -17 -6Z',fur,black,1.75)
-  shape(c,'#d67045',[-16,-17,-10,-11,-15,-9])
-  shape(c,'#d67045',[14,-17,8,-11,14,-9])
-  for(const xx of [-8,8]){
-    oval(c,gold,xx,-1,5.4,6.1)
-    oval(c,black,xx+.6,-.5,3.4,5.5)
-    oval(c,cream,xx+2,-3,1.35)
-  }
-  for(const d of [-1,1]){
-    oval(c,cream,d*3.5,6.8,4.4,3.6)
-    line(c,cream,.9,[d*13,6,d*22,5])
-    line(c,cream,.91,[d*11,7.5,d*20,10])
-    if(paws)oval(c,d>0?fur:cream,d*11,14,5.2,4)
-  }
-  oval(c,'#f6845d',0,4,2.3,1.3)
+  tabby(c,1,.7)
+  if(paws)for(const side of [-1,1]) littlePaw(c,side*11,14)
   c.restore()
 }
 
@@ -88,7 +74,7 @@ const sills = {
 }
 
 function perch(c,piece,ab) {
-  const dark='#111b2a',fur='#182639',cream='#ffe9bf'
+  const dark='#111b2a',fur='#69616a',cream='#ffe9bf'
   c.save()
   c.translate(piece.x,piece.y)
   if(piece.x>400)c.scale(-1,1)
@@ -107,8 +93,9 @@ function perch(c,piece,ab) {
     path(c,'M-10 0 Q-21 12 -13 20 Q-3 23 12 21 Q18 16 9 1Z',fur,dark,1.6)
     shape(c,cream,[-8,6,6,5,-2,15])
     line(c,dark,2,[2,13,1,21])
-    oval(c,cream,7,21,5,2.4)
-    oval(c,dark,-6,21,5,2.6)
+    littlePaw(c,7,21,.8)
+    littlePaw(c,-6,21,.8)
+    line(c,dark,1.5,[-16,11,-10,13,-16,14])
     if(['CO','WY','MT','WV','VA'].includes(ab)){
       path(c,'M-10 6 Q-16 3 -29 7 L-23 9 L-29 13 Q-22 9 -10 9Z','#e84824')
       line(c,'#ff7951',2,[-10,6,-3,8,9,6])

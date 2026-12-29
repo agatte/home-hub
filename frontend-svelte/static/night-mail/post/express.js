@@ -1,4 +1,5 @@
 import { amber, halo, line, oval, path, random, rect, star, wash } from '../ink.js'
+import { littlePaw, tabby } from '../tabby.js'
 
 // A pair of short clerestory cars, a coal tender and a ten-wheeler.
 // The rail is at 279. Stack lip (1900,10), headlamp (1992,92).
@@ -164,17 +165,16 @@ export function express(c, layer = 'poster') {
         box(219,159,42,10,gold)
         seal(239,183,.43)
         // Fig supervises the sorting.
-        draw('M258 189Q245 161 264 151L261 130L270 138L280 136L289 127L289 148L282 155Q292 172 288 192Z',k)
-        for(const a of [270,283]){
-          dot(a,146,3,gold)
-          dot(a+1,146,1.7,k)
-          dot(a+2,145,.9,ivory)
-          oval(c,ivory,a,190,5,3)
-        }
-        dot(277,150,1,'#ff9187')
-        pen(iron,1.5,267,154,260,159,257,169)
-        pen(ivory,.8,273,151,256,149)
-        pen(ivory,.8,281,151,293,148)
+        draw('M258 189Q245 161 265 151L282 151Q292 172 288 192Z','#675861',k,1.2)
+        draw('M265 151L281 151L276 172Z',ivory)
+        draw('M254 168L265 172L254 171M254 174L265 177L255 177Z',k)
+        c.save()
+        c.translate(275,146)
+        c.rotate(.09)
+        c.scale(.78,.78)
+        tabby(c,1,1)
+        c.restore()
+        for(const a of [270,283]) littlePaw(c,a,190)
         path(c,'M269 186Q243 192 247 181C249 170 235 174 239 179',null,k,5)
         box(212,192,86,11,iron)
         box(212,192,86,2,gold)

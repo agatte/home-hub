@@ -1,3 +1,4 @@
+import { openParcel } from '../home/parcel.js'
 import { homebound } from '../home/home.js'
 import { sortingCar } from '../sort/sorting.js'
 import { encode } from './code.js'
@@ -639,6 +640,12 @@ function start(index, skyReader, edition){
   control('open-globe').disabled=false
   on('open-sorting',()=>sortMail())
   control('open-sorting').disabled=false
+  function delivery() {
+    end()
+    openParcel(panel,moves())
+  }
+  on('open-parcel',delivery)
+  control('open-parcel').disabled=false
   on('open-letter',openLetter)
   on('back-to-letter',openLetter)
   control('open-letter').disabled=false
@@ -659,7 +666,8 @@ function start(index, skyReader, edition){
     suspend(){ cancelAnimationFrame(request); resetKey() },
     resume(){ setMotion(paused) }
   })
-  if(location.hash==='#travel-lantern')globe('map',true)
+  if(location.hash==='#special-delivery')delivery()
+  else if(location.hash==='#travel-lantern')globe('map',true)
   else if(location.hash==='#night-globe')globe()
   else if(location.hash==='#sorting-car')sortMail()
   else if(location.hash==='#radio-mail')post.receive()

@@ -1,4 +1,5 @@
 import { line, oval, paper, path, rect, star, wash } from '../ink.js'
+import { littlePaw } from '../tabby.js'
 import { stamp, fig } from './frame.js'
 
 export function plate(print, scale=2) {
@@ -51,7 +52,7 @@ export function courier(c) {
   path(c,'M-41 49 L-7 22 Q0 17 7 22 L41 49Z','#f3dba8',edge,2)
   oval(c,'#b03729',0,21,10)
   paw(c,0,21,.24,paper)
-  oval(c,paper,-19,16,7,5,.1)
+  littlePaw(c,-19,16,1.36)
   star(c,-51,-37,7,amber)
   star(c,52,-36,8,amber)
   c.restore()

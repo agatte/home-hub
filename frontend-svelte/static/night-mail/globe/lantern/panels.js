@@ -259,7 +259,13 @@ function nightWindow(c,slot) {
     c.scale(-1,1)
   }
   ink(c,'M0 0 Q-31 6 -27 -21 Q-26 -35 -15 -48 Q-31 -58 -24 -82 L-12 -73 Q-2 -76 11 -73 L23 -85 Q32 -57 16 -47 Q47 1 0 0Z',inkBlue,honey,1.45)
-  ink(c,'M12 -9 Q28 1 65 24 T70 58 Q76 39 47 28 L6 4Z',inkBlue,honey,1.5)
+  const tail='M12 -9 Q28 1 65 24 T70 58 Q76 39 47 28 L6 4Z'
+  ink(c,tail,inkBlue,honey,1.5)
+  ink(c,'M-19 -76L-9 -67L-18 -69M22 -79L12 -66L20 -69M-17 -61Q0 -52 21 -62L16 -56Q-1 -48 -17 -56M-14 -39Q0 -26 17 -39L22 -30Q3 -20 -20 -33M-22 -26Q1 -14 24 -25L25 -19Q0 -6 -23 -20','#6e656e')
+  c.save()
+  c.clip(new Path2D(tail))
+  ink(c,'M27-4L17 11M46 7L35 24M64 17L53 36M83 32L65 44',null,'#746a70',6)
+  c.restore()
   ink(c,'M-19 -49 L18 -49 L17 -42 H-19Z','#3bbae0')
   c.restore()
 }

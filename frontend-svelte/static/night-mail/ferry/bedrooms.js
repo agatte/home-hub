@@ -1,4 +1,5 @@
 import { clamp, fir, halo, honey, ink, lamp, line, mod, oval, paper, path, random, rect, shape, smooth, star, TAU, wash } from '../ink.js'
+import { tabby } from '../tabby.js'
 
 // The two leaves are painted towards one another, with the spine at x=600.
 // Large, still passages are printed once. Heads, light and page move independently.
@@ -767,36 +768,32 @@ function kitten(c, time, settle) {
   c.save()
   c.globalAlpha *= smooth(settle * 3)
   c.translate(600 - (1 - settle) * 112, 632)
-  const fur = '#0b1321'
+  const fur = '#312734'
   oval(c,'#140e25ba',0,0,99,12)
   halo(c,4,-28,128,'255,145,44',.49,.6)
   c.save()
   c.scale(1, .99 + .02 * Math.sin(t * 1.9))
-  path(c,'M-55 -8C-73 -18 -51 -51 -24 -57C5 -66 57 -54 66 -29Q80 -2 43 1H-35Z',wash(c,-62,0,'#664453','#201c35',fur), '#0c1022',2.3)
+  path(c,'M-55 -8C-73 -18 -51 -51 -24 -57C5 -66 57 -54 66 -29Q80 -2 43 1H-35Z',wash(c,-62,0,'#9a7765','#554b52',fur), '#0c1022',2.3)
   path(c,'M-46 -47Q-9 -74 34 -48Q48 -43 59 -37',null,'#f09756',1.6)
+  path(c,'M-23-55Q-7-53-6-38Q-9-45-31-54M-3-57Q8-55 12-43L11-52L18-48L10-57M25-52Q35-48 38-40L34-50','#231c31aa')
   path(c,'M-25 -18Q-10 -47 29 -41Q62 -33 45 -9Q35 -2 28 -5',null,'#3f2944',3)
   const tail = Math.sin(time * 2) * (1 - settle)
-  path(c,'M37 -42Q96 -10 47 2Q20 10 -16 '+(1-tail*8),null,fur,13)
+  const curl = 'M37 -42Q96 -10 47 2Q20 10 -16 '+(1-tail*8)
+  path(c,curl,null,fur,13)
+  c.setLineDash([5,11])
+  path(c,curl,null,'#755b5a',9)
+  c.setLineDash([])
   path(c,'M50 -35Q81 -10 40 -3Q29 -1 21 -1',null,'#644055',1.9)
-  const paws = wash(c,-11,2,'#ffe6a4','#ffedbc','#bf8873')
+  const paws = wash(c,-11,2,'#d2aa88','#8a6e63','#52434c')
   path(c,'M-71 -2Q-73 -10 -62 -11Q-42 -12 -42 -3Q-45 4 -64 1Q-68 2 -71 -2ZM-38 0Q-44 -7 -29 -10Q-15 -14 -11 -6Q-6 1 -21 2Q-33 3 -38 0Z',paws,fur,1.8)
-  path(c,'M-64 0L-63 -4M-59 0L-58 -4M-33 0L-32 -4M-28 1L-27 -4',null,'#9a5f54',1.15)
+  path(c,'M-64 0L-63 -4M-59 0L-58 -4M-33 0L-32 -4M-28 1L-27 -4',null,'#392230',1.15)
   c.restore()
   c.translate(-40, -34 - 26 * (1 - settle))
   c.rotate(-.23 * settle + .07 * Math.sin(t))
-  path(c,'M-29 -2L-27 -36L-8 -20Q2 -23 11 -18L27 -31L28 -4Q35 18 4 23Q-29 24 -29 -2Z', fur, '#442140',2)
-  path(c,'M-28 -2L-26 -34L-9 -20M7 -18L26 -30L27 -5',null,peach,1.75)
-  shape(c,'#b95150',[-24,-14,-23,-27,-15,-17])
-  shape(c,'#b95150',[17,-16,23,-24,23,-9])
-  for(const s of [-1,1]) {
-    const x = s * 12
-    const sleep = smooth((settle - .75) * 5)
-    if (sleep < 1) oval(c,honey,x,0,3,5 * (1 - sleep))
-    if (sleep > 0) path(c,'M'+(x-5)+' 0q5 '+(6 * sleep)+' 10 0',null,'#ffda89',1.7)
-    for(let j=0;j<3;j++) line(c,'#ffd5ab',.9,[s*11,9+j*2,s*37,7+j*6])
-  }
-  shape(c,'#ff8874',[-4,7,0,10,4,7,0,6])
-  path(c,'M-5 12Q-2 14 0 10Q2 13 5 12',null,'#f6c293',.94)
+  c.save()
+  c.scale(1.52,1.52)
+  tabby(c,1-smooth((settle-.75)*5))
+  c.restore()
   path(c,'M12 19L21 24L31 20L30 32L20 28L11 32Z','#3c9fcb','#0b1428',1.4)
   oval(c,'#88dfff',21,26,3)
   c.restore()

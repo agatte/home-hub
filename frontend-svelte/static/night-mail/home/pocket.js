@@ -23,7 +23,7 @@ function transcript(letter,print) {
     'Night Mail. A Letter Home. Fig, a cat in a blue bow tie, sits on a radio below the moon.',
     'The keeper. Posted in '+pair[0].label+'. Dear Captain, Fig has been sleeping on the wireless ever since you left. Tonight he tapped out a letter. It’s addressed to you. — Nell.',
     'Midnight Local. “I punched it twice. Once for you and once for whatever’s purring in the envelope.” — The conductor.',
-    'The Starling. An airship over '+pair[0].label+'. “A little white paw rubbed off the address above the clouds.”',
+    'The Starling. An airship over '+pair[0].label+'. “A little gray paw rubbed off the address above the clouds.”',
     'Same sky. '+pair[1].label+'. We stitched it back in stars. '+threads.map(t=>t.name).join(', ')+'. '+timestamp(time)+'.',
     'The wireless. In the last town, a small amber light came on. '+pair[1].label+'. '+letter.station.id+', '+band(letter.station.channel)+' MHz. Weather radio directory.',
     'The reply. '+story(letter).join(' '),

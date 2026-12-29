@@ -1,7 +1,7 @@
 // A wool appliqué for the fold of Same Sky.
 import { clamp, smooth, path, oval, wash, star } from '../ink.js'
 
-const night = '#080f24', blue = '#18304a', sea = '#3e7888', sky = '#95cdc1'
+const night = '#080f24', blue = '#50495b', sea = '#82737a', sky = '#cabba9'
 const floss = '#ffe1a5', milk = '#fff2cf', brass = '#ef9954'
 const poppy = '#e74427', berry = '#942036'
 
@@ -114,7 +114,7 @@ export function stitchCat(c, time, reach, glad) {
   c.translate(cx,cy)
   c.rotate(-.04-.15*lean+.024*breath)
   const mask = 'M-25-11Q-29-31-24-30Q-16-28-10-22Q1-25 12-22Q25-34 26-28Q28-23 25-9C43 20 11 23 0 23C-18 23-40 14-25-11Z'
-  sew(mask,wash(c,-24,9,'#254566',blue,night),floss,1.7)
+  sew(mask,wash(c,-24,9,'#a28d85','#716575',blue),floss,1.7)
   for (const side of [-1,1]) {
     c.save()
     c.scale(side,1)
@@ -122,6 +122,7 @@ export function stitchCat(c, time, reach, glad) {
     sew('M15-20L23-26L22-18L21-21L20-18L19-20L18-18Z','#f07948')
     chain('M15-21L23-26L23-16',floss,.9)
     chain('M24-6Q34 11 18 16',sky)
+    sew('M27-8L19-5L28-4M30-1L18 3L29 3M29 5L16 9L25 9',night)
     sew('M21 6L24 1L24 4L26 1L24 7L19 10L22 6Z',sea)
     c.restore()
   }
@@ -129,7 +130,7 @@ export function stitchCat(c, time, reach, glad) {
   chain('M-25 13Q0 29 24 13',sea)
   sew('M-17-13Q-14-17-9-15M8-16Q12-18 17-14',null,sky,1.25)
   sew('M-22-10L-19-13M-21-6L-17-10M21-10L19-13M22-6L20-10',null,sea,1.1)
-  sew('M-7-18L-2-15L0-18L3-15L7-18L4-12L1-14L0-10L-2-14L-4-12Z',sea)
+  sew('M-7-18L-2-15L0-18L3-15L7-18L4-12L1-14L0-10L-2-14L-4-12Z',night)
   for (const eye of [-10,12]) {
     c.save()
     c.translate(eye,-3.5)
@@ -138,7 +139,7 @@ export function stitchCat(c, time, reach, glad) {
       sew('M-7 5L-3 4M-2 6L2 5M4 5L7 4',null,poppy,1.3)
     } else {
       oval(c,night,0,0,10,11)
-      oval(c,wash(c,-9,8,'#f4883b','#ffcf5e','#fff2a4'),0,0,8.1,8.9)
+      oval(c,wash(c,-9,8,'#917734','#e1dc8e','#fafaad'),0,0,8.1,8.9)
       const aim = .68 + u*1.52
       oval(c,night,aim,-3.36,4.95,5.9)
       oval(c,milk,aim+1.35,-5.2,1.8)
@@ -164,9 +165,9 @@ export function stitchCat(c, time, reach, glad) {
   c.translate(x,y)
   const palm = smooth((u-.25)/.61)
   c.scale(1,1+palm*.32)
-  sew('M0 0Q-6-5-7 2Q-12 2-10 8Q-8 14 0 14Q8 14 10 8Q12 2 7 2Q6-5 0 0Z',milk,night,1.3)
-  sew('M-10 7Q-6 14 10 7Q8 14 0 14Q-8 14-10 7',brass)
-  sew('M-5 4L-7 2M0 4V0M5 4L7 2',null,brass,1.15)
+  sew('M0 0Q-6-5-7 2Q-12 2-10 8Q-8 14 0 14Q8 14 10 8Q12 2 7 2Q6-5 0 0Z',sky,night,1.3)
+  sew('M-10 7Q-6 14 10 7Q8 14 0 14Q-8 14-10 7',sea)
+  sew('M-5 4L-7 2M0 4V0M5 4L7 2',null,blue,1.15)
   if (palm) {
     c.globalAlpha *= palm
     sew('M-5 9Q0 1 5 9Q3 12 0 10Q-3 12-5 9','#ca6551')

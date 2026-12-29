@@ -266,15 +266,17 @@ function captain(c) {
   const r=random(651)
   c.save()
   c.translate(615,289)
-  paint('M-64 55Q-66 19 -21 11L21 7Q46 23 44 47L-3 70Z',wash(c,8,57,'#415870','#111831',black))
+  paint('M-64 55Q-66 19 -21 11L21 7Q46 23 44 47L-3 70Z',wash(c,8,57,'#887e7c','#483c46',black))
   const head='M-43 -17L-52 -48Q-33 -46 -20 -28Q-8 -35 18 -28Q30 -48 42 -52L41 -16Q53 1 43 14L49 13Q38 30 9 33Q-25 36 -46 15L-52 14L-48 7Q-53 -5 -43 -17Z'
-  paint(head,wash(c,-52,34,'#90bbc7','#2f425b','#131f34','#080d1d','#1c2134'),black,4)
+  paint(head,wash(c,-52,34,'#cebbb1','#837980','#6f6264','#57494f','#c6b69b'),black,4)
   clip(c,head)
   for(let i=0;i<260;i++){
     const x=r(-48,46), y=r(-34,33)
     pen(i%3?'#7c9bb53a':'#06101e80',.95,x,y,x+r(.04,.2)*x,y+r(2,8))
   }
-  halo(c,4,0,80,'2,4,15',.73,.46)
+  halo(c,4,0,80,'2,4,15',.26,.46)
+  paint('M-39 -13L-25 -7L-48 -8M-52 -3L-22 3L-49 3M-47 6L-24 11L-46 11M34 2L46 -8L48 -1M34 7L51 3L45 9M-12 -24L-5 -19L-2 -23L1 -15L8 -23L10 -18L18 -24L11 -10L5 -15L1 -9L-5 -14Z','#332c36')
+  paint('M-29 10L2 9L19 8L38 4Q31 17 20 19L25 20L11 31L-9 28L-6 26L-18 20L-17 17Z','#dad0b8')
   c.restore()
   path(c,'M-43 -18L-52 -48Q-36 -44 -23 -31M20 -29Q29 -46 42 -52L42 -34',null,'#bde3e0',2)
   paint('M-39 -20L-46 -40Q-36 -37 -29 -24Z',red(-43,27),night,1.2)
@@ -282,10 +284,10 @@ function captain(c) {
   for(const x of [-15,24]){
     const a=x<0?13.5:11.8
     oval(c,black,x,-4,a+2.5,16)
-    oval(c,wash(c,-19,9,'#7e4018','#ffb836','#ffdf79'),x,-4,a,14)
+    oval(c,wash(c,-19,9,'#887746','#dfd380','#f5f9ad'),x,-4,a,14)
     for(let i=0;i<21;i++){
       const b=i*.29
-      pen('#713724ac',.85,x+.75*a*Math.cos(b),-4+10*Math.sin(b),x+.98*a*Math.cos(b),-4+13*Math.sin(b))
+      pen('#67562a94',.85,x+.75*a*Math.cos(b),-4+10*Math.sin(b),x+.98*a*Math.cos(b),-4+13*Math.sin(b))
     }
     oval(c,black,x+3,-4,a*.69,13)
     disk(x+6,-10,3.7,hot)
@@ -304,9 +306,9 @@ function captain(c) {
     pen(silk,1.6,-6,2,-3,-3)
     c.restore()
   }
-  oval(c,'#49414a',0,13,12,7)
-  oval(c,'#70524a',16,13,9,7)
-  paint('M2 8Q8 5 15 8L9 14Z','#f18c71',night,1.6)
+  oval(c,'#fff4d5',0,13,12,7)
+  oval(c,'#eee0ba',16,13,9,7)
+  paint('M2 8Q8 5 15 8L9 14Z','#ba6b59',night,1.6)
   path(c,'M-4 16Q5 22 9 13Q14 21 23 15',null,black,1.8)
   path(c,'M3 21Q9 25 15 21',null,'#af7874',1.25)
   for(const sign of [-1,1]){
@@ -335,7 +337,7 @@ function captain(c) {
 
 function paws(c) {
   for(const [x,y] of [[589,337],[658,317]]){
-    path(c,'M'+(x-13)+' '+y+'q-2 -15 10 -15q13 0 15 12q-3 12 -25 3',wash(c,y-15,y+5,hot,'#e69c59'),night,2)
+    path(c,'M'+(x-13)+' '+y+'q-2 -15 10 -15q13 0 15 12q-3 12 -25 3',wash(c,y-15,y+5,'#c4ac90','#746365'),night,2)
     for(const a of [-4,2])line(c,brass,1,[x+a,y+1,x+a-1,y-4])
   }
 }
