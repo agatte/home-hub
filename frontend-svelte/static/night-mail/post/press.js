@@ -1,4 +1,5 @@
 import { honey, line, oval, paper, rect, shape, star, TAU, wash } from '../ink.js'
+import { stamp } from '../album/frame.js'
 import { grain } from '../sky.js'
 import { chart } from './atlas.js'
 import { encode, paintWindows, readWindows } from './code.js'
@@ -39,29 +40,70 @@ export function trim(c, w, h) {
   rect(c,cream,19,19,w-38,h-38)
 }
 
-function stateSeal(c,s,x,y) {
+// The postcard has a tilted seal. The book keeps the state upright for a town pin.
+/** @param {{x:number, y:number, region?:boolean}} [pin] */
+function stateSeal(c,s,x,y,pin) {
   const pairs = [...s.path.matchAll(/(\d+),(\d+)/g)]
   const [xs,ys] = [1,2].map(i => pairs.map(p => Number(p[i])))
   const xmin=Math.min(...xs), xmax=Math.max(...xs)
   const ymin=Math.min(...ys), ymax=Math.max(...ys)
-  const size=Math.min(88/(xmax-xmin),64/(ymax-ymin))
+  const size=Math.min((pin?110:88)/(xmax-xmin),(pin?84:64)/(ymax-ymin))
   c.save()
   c.translate(x,y)
-  c.rotate(.16)
+  if(!pin)c.rotate(.16)
   for(const [radius,color] of [[89,blue],[86,honey],[81,blue],[76,'#2b5364']])oval(c,color,0,0,radius)
   for (let j=0;j<60;j++) {
     line(c,honey,j%5?1:2,[0,80,0,j%5?77:72])
     c.rotate(TAU/60)
   }
-  for(const d of [-1,1])star(c,d*60,0,8,honey)
+  if(!pin)for(const d of [-1,1])star(c,d*60,0,8,honey)
   c.save()
   c.translate(0,-12)
   c.scale(size,size)
   c.translate(-(xmin+xmax)/2,-(ymin+ymax)/2)
   c.fillStyle=cream
   c.fill(new Path2D(s.path),'evenodd')
+  // A whole state has a reference station but no town to mark.
+  if(pin&&!pin.region){
+    oval(c,cream,pin.x,pin.y,13/size)
+    oval(c,red,pin.x,pin.y,9/size)
+  }
   c.restore()
-  text(c,'bold 26px '+serif,honey,s.ab,0,42,82,'center')
+  text(c,(pin?'bold 29px ':'bold 26px ')+serif,honey,s.ab,0,pin?51:42,82,'center')
+  c.restore()
+}
+
+// The Night Globe assigns every typed stop a radio card. Give each state
+// its own book cover without changing the postcard or its radio image.
+function cover(place,print) {
+  const c=paper(360,221)
+  // Crop inside the 800 × 570 engraving at (50,50), without making a large print.
+  // Keep low foregrounds and place the seal clear of Fig.
+  c.save()
+  c.scale(360/796,221/488)
+  c.translate(-52,print.y>405?-116:-84)
+  stamp(c,print,print.title,print.ab,print.ink,false)
+  c.restore()
+  c.translate(print.x>532 && print.y>262 ? 56 : 304,165)
+  c.scale(.5,.5)
+  stateSeal(c,place.state,0,0,place)
+  return c.canvas
+}
+
+export function thumbnail(pic,record,place,print) {
+  const c=pic.getContext('2d')
+  if(!c)return
+  if(print){
+    try {
+      c.drawImage(cover(place,print),0,0,pic.width,pic.height)
+      return
+    } catch {
+      // A missing illustration must not block this card or the rest of the page.
+    }
+  }
+  c.save()
+  c.scale(pic.width/960,pic.height/588)
+  illustration(record)(c,2.25)
   c.restore()
 }
 

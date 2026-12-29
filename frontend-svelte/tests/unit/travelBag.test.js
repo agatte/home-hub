@@ -3,6 +3,7 @@ import page from '../../static/night-mail/post/index.html?raw'
 import { places } from '../../static/night-mail/album/punch.js'
 import { panels } from '../../static/night-mail/post/controls.js'
 import { atlas, openBook, saveBook } from '../../static/night-mail/post/directory.js'
+import * as press from '../../static/night-mail/post/press.js'
 import { postOffice } from '../../static/night-mail/post/postoffice.js'
 import { inspectBag, pack, tally, trackId } from '../../static/night-mail/post/satchel.js'
 import { current, post, shift } from '../../static/night-mail/sort/mail.js'
@@ -187,6 +188,58 @@ function reader(desk) {
   office.book()
   return {doc,office,item,open}
 }
+
+describe('Travel book pictures', () => {
+  function openPage(records) {
+    const here=session(records)
+    const {office}=reader(here)
+    const picture=vi.spyOn(press,'thumbnail').mockImplementation(()=>{})
+    const tick=()=>vi.mocked(requestAnimationFrame).mock.calls.shift()?.[0](0)
+    return {office,here,picture,tick}
+  }
+
+  it('uses each radio stop’s own state without changing cards or other channels',async()=>{
+    const towns=['Chicago, IL','Santa Fe, NM','NH'].map(q=>index.search(q)[0])
+    const records=towns.map(p=>index.tune(p.site,'station'))
+    records.push(index.tune(towns[0].site,'orbit'))
+    const {here,picture,tick}=openPage(records)
+    const before=snapshot(here)
+    await vi.dynamicImportSettled()
+    for(const expected of ['IL','NM','NH',undefined]){
+      const i=picture.mock.calls.length
+      tick()
+      expect(picture).toHaveBeenCalledTimes(i+1)
+      const [,card,place,print]=picture.mock.calls[i]
+      expect(card).toBe(records[i])
+      expect(place).toBe(index.get(card.site))
+      expect(print?.ab).toBe(expected)
+    }
+    expect(snapshot(here)).toBe(before)
+    expect(vi.mocked(requestAnimationFrame).mock.calls).toHaveLength(0)
+  })
+
+  it('paints signals while waiting and discards a late illustration after leaving',async()=>{
+    const {office,picture,tick}=openPage(cards.slice(0,2))
+    tick()
+    expect(picture.mock.calls[0][3]).toBeUndefined()
+    office.receive()
+    await vi.dynamicImportSettled()
+    tick()
+    expect(picture).toHaveBeenCalledOnce()
+  })
+
+  it('repaints only a missing radio picture when the album arrives late',async()=>{
+    const {picture,tick}=openPage([cards[0],index.tune(cards[1].site,'orbit')])
+    tick()
+    tick()
+    expect(picture).toHaveBeenCalledTimes(2)
+    await vi.dynamicImportSettled()
+    tick()
+    expect(picture).toHaveBeenCalledTimes(3)
+    expect(picture.mock.calls[2][3].ab).toBe(index.get(cards[0].site).state.ab)
+    expect(vi.mocked(requestAnimationFrame).mock.calls).toHaveLength(0)
+  })
+})
 
 describe('Travel book controls', () => {
   it('previews without adding, lets the player back out and ignores a stale file or button', async () => {
