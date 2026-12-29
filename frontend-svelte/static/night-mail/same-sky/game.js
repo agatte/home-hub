@@ -292,6 +292,8 @@ export function openSky({index,samples,session,cards,paused,origin,exit}) {
     options=bobbins(choose,stage.focus,listen)
     key('time').disabled=letter
     key('places').hidden=letter
+    part('mail-guide').hidden=!letter
+    for(const id of ['clock-guide','dusk-guide','slider-guide'])part(id).hidden=letter
     if(!letter)picker=tailor({index,state:s,cards,present,press,listen,begin,samples})
     bind()
     if(s.clock) {

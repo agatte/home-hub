@@ -60,7 +60,7 @@
 #lh-paper:after { inset:14px; border:1px dashed #9e663552; border-radius:2px }
 #lh-paper button { border-color:transparent; font-weight:bold; color:var(--indigo); font-size:1rem }
 #lh-paper button:focus-visible,#lh-paper input:focus-visible { outline-color:#aa3228 }
-#lh-paper button:hover:not(:disabled) { background:#a6442821 }
+#lh-paper button:hover:not(:disabled) { color:var(--indigo); background:#a6442821 }
 .lh-letterhead { text-align:center }
 #lh-tag {
   display:flex; justify-content:center; align-items:center; gap:12px;
@@ -118,8 +118,8 @@
 #lh-insert .lh-item strong { font:700 1.2rem/1.22 var(--book); color:var(--milk); overflow-wrap:anywhere }
 #lh-insert p,#lh-message { font:.91rem/1.4 var(--type); margin:0; color:#cde4ed; text-wrap:pretty }
 #lh-message:not(:empty) { margin-top:14px; color:var(--brass) }
-#lh-insert input,#lh-insert select { width:100%; padding:10px 9px; color:var(--paper); border-radius:7px; border:1px solid #ffd38885; background:#0b1b2a; font-size:1rem }
-#lh-insert label { display:grid; gap:6px; color:#ffd890; font-weight:bold }
+#lh-insert input,#lh-insert select { min-width:0; width:100%; padding:10px 9px; color:var(--paper); border-radius:7px; border:1px solid #ffd38885; background:#0b1b2a; font-size:1rem }
+#lh-insert label { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; color:#ffd890; font-weight:bold }
 .lh-actions { flex-wrap:wrap; justify-content:center }
 .lh-actions button { flex:1 0 auto }
 .lh-results { display:grid; gap:4px; max-height:44svh; overflow:auto; padding:6px }
@@ -154,6 +154,10 @@
   #lh-paper .lh-ink { min-height:44px; font-size:1.16rem }
   #lh-paper .lh-foot div button { font-size:.93rem; padding:6px }
   #lh-scene { width:min(100%,52svh); margin:auto }
+  #lh-paper:has(#lh-tuning:not([hidden])) .lh-ticks { margin:3px 0 }
+  #lh-tuning .lh-aid button { min-height:35px }
+  #lh-paper:has(#lh-tuning:not([hidden])) { gap:5px }
+  #lh-copy:has(+ #lh-tuning:not([hidden])) p:first-child { display:none }
   #lh-paper:before { inset:7px }
   #lh-paper:after { inset:11px }
 }

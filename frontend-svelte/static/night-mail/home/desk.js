@@ -1,5 +1,5 @@
 import { button, node } from '../post/controls.js'
-import { byJourney, calendar, channels, timestamp } from '../post/directory.js'
+import { byJourney, calendar, channels, details, timestamp } from '../post/directory.js'
 import { town } from '../same-sky/picker.js'
 import { download } from '../album/drawer.js'
 import { address } from './postbag.js'
@@ -41,7 +41,10 @@ export function chooseAddress(index,cards,letter,show,note,commit) {
   let sender=letter.record, target=letter.plan.pair[1], source=letter.source
   const recorded=byJourney(cards)
   const name=r=>index.get(r.site).label
-  const description=r=>channels[r.kind].title+(r.date?' · '+calendar(r.date):'')
+  function description(r) {
+    const {title,line}=details(index,r)
+    return [channels[r.kind].title,calendar(r.date),title,line].filter(Boolean).join(' · ')
+  }
   const city=p=>town(index,p)
   const book=p=>{
     sender=p
@@ -55,7 +58,15 @@ export function chooseAddress(index,cards,letter,show,note,commit) {
       select.append(node('option',(i+1)+'. '+name(r)+' · '+description(r)))
     }
     label.append(select)
-    show('Carry a postcard',label,tools(button('Back',setup),
+    // A native select may clip the distinguishing part of long labels on a phone.
+    const reading=help('')
+    reading.setAttribute('role','status')
+    const describe=()=>{reading.textContent=select.options[select.selectedIndex]?.textContent??''}
+    const current=recorded.indexOf(sender)
+    if(current>=0)select.selectedIndex=current
+    select.onchange=describe
+    describe()
+    show('Carry a postcard',label,reading,tools(button('Back',setup),
       button('Use card',()=>book(recorded[select.selectedIndex]),'main-btn')))
     select.focus()
   }
@@ -105,14 +116,21 @@ export function chooseAddress(index,cards,letter,show,note,commit) {
     day.max='2099-12-31'
     day.autocomplete='off'
     day.value=sender.date
-    day.oninput=()=>{
-      if(day.validity.valid){
+    // Validate before swapping the form for a town picker, too. An unfinished
+    // or out-of-range date must never silently become an undated journey.
+    const checked=fn=>()=>{
+      if(source!=='book'){
+        if(!day.validity.valid){
+          note('Choose a date from 1970 to 2099 or leave it blank.')
+          day.focus()
+          return
+        }
         sender=index.tune(sender.site,'station',day.value)
         source='atlas'
       }
+      fn()
     }
     function finish() {
-      if(!day.validity.valid){note('Choose a date from 1970 to 2099 or leave it blank.');return}
       try{
         const next=address(index,sender,target,source==='sample'?'atlas':source)
         commit(next)
@@ -120,16 +138,16 @@ export function chooseAddress(index,cards,letter,show,note,commit) {
     }
     const label=node('label','Trip date · optional')
     label.append(day)
-    const info=source==='book'?'From your book · '+description(sender):'New radio postcard'
-    const extra=recorded.length?[button('Choose from my book',list)]:[]
-    const upper=item(from.label,'From · '+info,()=>browse(true))
-    const lower=item(target.label,'To · Find a station near here',()=>browse(false))
+    const info=source==='book'?'My book · '+description(sender):'New radio postcard'
+    const extra=recorded.length?[button('Choose from my book',checked(list))]:[]
+    const upper=item(from.label,'From · '+info,checked(()=>browse(true)))
+    const lower=item(target.label,'To · Find a station near here',checked(()=>browse(false)))
     const caution=letter.progress||letter.session.last?'Starting over replaces your letter and its stamps. ':''
     show('Address a letter',upper,lower,...extra,
       ...(source==='book'?[]:[label]),
       help('Sky at 03:15 UTC on the trip date or Dec 27, 2026 if undated.'),
       help(caution+'Your travel book stays unchanged.'),
-      tools(button('Cancel',()=>commit(null)),button('Start new letter',finish,'main-btn')))
+      tools(button('Cancel',()=>commit(null)),button('Start new letter',checked(finish),'main-btn')))
   }
   setup()
 }

@@ -107,7 +107,7 @@ afterEach(()=>{
   vi.unstubAllGlobals()
 })
 
-function play(progress=0) {
+function play(progress=0,cards=[]) {
   const doc=new DOMParser().parseFromString(page,'text/html')
   document.body.replaceChildren(...doc.body.children)
   for(const id of ['homebound','lh-slip','window','starling','st-log','same-sky','ss-panel']){
@@ -130,12 +130,52 @@ function play(progress=0) {
   caller.focus()
   const visit=vi.fn(),exit=vi.fn()
   const chart={paint:vi.fn(),stateAt:()=>null}
-  homebound({bag,index,chart,panel:panels(()=>{}),samples:towns,cards:()=>[],paused:true,visit,exit})
+  homebound({bag,index,chart,panel:panels(()=>{}),samples:towns,cards:()=>cards,paused:true,visit,exit})
   expect(el('homebound',HTMLDialogElement).open).toBe(true)
   return {bag,caller,visit,exit,chart}
 }
 
 describe('A Letter Home at the post office',()=>{
+  it('keeps an invalid date visible through picker attempts and preserves a corrected leap day',()=>{
+    const {bag}=play(1,[route])
+    tap('towns')
+    const input=el('lh-insert').querySelector('input')
+    const buttons=()=>Array.from(el('lh-insert').querySelectorAll('button'))
+    const pick=text=>buttons().find(v=>v.textContent===text).click()
+    input.value='1968-02-20'
+    for(const b of buttons().filter(b=>b.textContent!=='Cancel')){
+      b.click()
+      expect(input.isConnected).toBe(true)
+      expect(el('lh-message').textContent).toContain('1970')
+      expect(input.value).toBe('1968-02-20')
+      expect(bag.letter.progress).toBe(1)
+    }
+    input.value=route.date
+    pick('Start new letter')
+    expect(bag.letter.record.date).toBe(route.date)
+  })
+
+  it('distinguishes two tapped rhythms from the same place and day before replacing the route',()=>{
+    const second=Object.freeze({...route,beats:'.--.'})
+    const original=Object.freeze([route,second])
+    const {bag}=play(1,original)
+    const pick=text=>Array.from(el('lh-insert').querySelectorAll('button')).find(v=>v.textContent===text).click()
+    tap('towns')
+    pick('Choose from my book')
+    const select=el('lh-insert').querySelector('select')
+    expect(select.textContent).toContain('━ ━ • •')
+    const other=Array.from(select.options).find(v=>v.textContent.includes('• ━ ━ •'))
+    select.selectedIndex=other.index
+    select.dispatchEvent(new Event('change'))
+    expect(el('lh-insert').querySelector('[role=status]').textContent).toContain('• ━ ━ •')
+    pick('Use card')
+    expect(el('lh-insert').textContent).toContain('• ━ ━ •')
+    expect(bag.letter.progress).toBe(1)
+    pick('Start new letter')
+    expect(bag.letter.record).toEqual(second)
+    expect(original).toEqual([route,second])
+  })
+
   it('returns from the train without a stamp until the passenger accepts it',async()=>{
     const {bag}=play()
     class Ctx {canvas=document.createElement('canvas')}
@@ -195,6 +235,11 @@ describe('A Letter Home at the post office',()=>{
     vi.spyOn(HTMLCanvasElement.prototype,'getContext').mockReturnValue(null)
     const {bag}=play(2)
     tap('next')
+    control('ss-help').click()
+    expect(el('ss-mail-guide').hidden).toBe(false)
+    expect(el('ss-clock-guide').hidden).toBe(true)
+    expect(el('ss-slider-guide').hidden).toBe(true)
+    control('ss-understood').click()
     expect(control('ss-places').hidden).toBe(true)
     expect(control('ss-time').disabled).toBe(true)
     control('ss-spool-2').click()
