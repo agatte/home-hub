@@ -28,6 +28,7 @@ export function timetable(show,visit) {
     ['book','Travel book','Open your saved postcards.'],
     ['port','Gannet Harbour','Balance the mail on the deck.'],
     ['sail','Two Knocks','Exchange letters across the water.'],
+    ['sort','The Sorting Car','Find the towns on six rain-smudged letters.'],
     ['rail','Midnight Local','Send a train through the hills.'],
     ['air','The Starling','Guide an airship through the night.'],
     ['sky','Same Sky','Turn two skies on one clock.'],

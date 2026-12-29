@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="../harbor/wharf.css">
   <link rel="stylesheet" href="../same-sky/sky.css">
   <link rel="stylesheet" href="../home/letter.css">
+  <link rel="stylesheet" href="../sort/car.css">
 </head>
 <body>
   <svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -102,6 +103,7 @@
       <div id="status" role="status"></div>
       <div class="options">
         <button id="open-letter" disabled><svg aria-hidden="true"><use href="#mail"/></svg>A Letter Home</button>
+        <button id="open-sorting" disabled><svg aria-hidden="true"><use href="#mail"/></svg>The Sorting Car</button>
         <button id="open-harbor" disabled><svg aria-hidden="true"><use href="#water"/></svg>Gannet Harbour</button>
         <button id="open-sky" disabled><svg aria-hidden="true"><use href="#wh-night"/></svg>Same Sky</button>
         <button id="open-album" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path stroke-dasharray="2 3" d="M3 2h18v20H3Z"/><path d="M6 6h12v12H6zM7 15l4-4 5 5"/></svg>Stamp album</button>
@@ -318,6 +320,7 @@
     <p>Open <b>Stamp album</b> to spot Fig on a print from every state and Washington, D.C. Choose <b>Find Fig</b> on a postcard to see its stamp. Touch the picture to zoom in and drag to look around. With the keyboard, press Enter to zoom and use arrows to explore. Enter again finds Fig in a detail with a purring clue.</p>
     <p><b>Browse stamps</b> shows the whole set, one print for each state or district in your book, or just the ones where you found Fig in this tab. Save sheet makes a picture showing those states. It leaves out the town, dates and codes. Playing never adds a trip.</p>
     <p>To keep your finds between visits, open <b>My pass</b> and choose <b>Save pass</b>. Keep the original PNG. <b>Open pass</b> adds the finds marked by its gold stars. The pass has no towns or dates. You can collect all 51 without a book.</p>
+    <p>In <b>The Sorting Car</b>, deliver six fictional letters, then find which town sent a reply. Look in the ledger to reread a delivery. Choose <b>Mailbags</b> for a different run. For another day, choose <b>Mailbags → My ticket</b>. Keep the number and enter it in the same place to add the punches on a new copy. These letters never enter your travel book.</p>
     <p>In <b>The Starling</b>, line up the airship with a sun or moon, then bend the wind to send a letter. Fly a postcard or your whole book. On the main map, the flight visits six sample stops.</p>
     <p>Open <b>Night Watch</b> from a postcard or your book to see its lights in the lighthouse window. Try the clock, the envelope and the cat. The watch on the main map uses six examples.</p>
     <p>Choose <b>Sail this card</b> to make a paper boat. The postcard sets five lights on the water. After you arrive, Picture can save a radio WAV with your postmark and the course you sailed. To watch a crossing, open the WAV in Receive.</p>
@@ -336,6 +339,52 @@
       <p>Town points and outlines come from the U.S. Census Bureau’s 2024 <a href="https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.2024.html" target="_blank" rel="noreferrer">gazetteer</a> and <a href="https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html" target="_blank" rel="noreferrer">boundary files</a>. A state-only card uses its capital for local calculations.</p>
     </details>
   </template>
+  <dialog id="sorting-car" aria-labelledby="sc-title">
+    <div class="sc-frame">
+      <div class="sc-header">
+        <button id="sc-exit" type="button"><svg aria-hidden="true"><use href="#back"/></svg><span id="sc-back">Map</span></button>
+        <h2 id="sc-title">The Sorting Car</h2>
+        <div class="sc-options">
+          <button id="sc-bags" aria-haspopup="dialog">Mailbags</button>
+          <button id="sc-pause" aria-label="Pause view"></button>
+        </div>
+      </div>
+      <div class="sc-case">
+        <div class="sc-cabin">
+          <div id="sc-view">
+            <canvas id="sc-picture" width="1" height="1" aria-label="Fig rides the mail train on a green trunk." role="img"></canvas>
+            <button id="sc-pat" type="button" title="Pet Fig" aria-label="Pet Fig"></button>
+          </div>
+          <div class="sc-post">
+            <div class="sc-tag"><span id="sc-line"></span><span id="sc-count"></span></div>
+            <article id="sc-paper" tabindex="-1" aria-label="Letter" aria-live="polite" aria-atomic="true"></article>
+          </div>
+        </div>
+        <div class="sc-counter">
+          <div id="sc-slots" role="group" aria-label="Sorting slots" aria-describedby="sc-hint"></div>
+        </div>
+        <div class="sc-rail">
+          <p id="sc-hint" role="status" aria-atomic="true"></p>
+          <div id="sc-tools">
+            <button id="sc-next">Next letter</button>
+            <button id="sc-tip">Ask Fig</button>
+            <button id="sc-log" aria-haspopup="dialog">Ledger</button>
+            <button id="sc-print" aria-haspopup="dialog">Pocket book</button>
+            <button id="sc-onward" class="main-btn">Next bag</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <dialog id="sc-slip" aria-labelledby="sc-heading">
+      <div class="lh-bar">
+        <h3 id="sc-heading"></h3>
+        <button id="sc-close" aria-label="Back to sorting" title="Back to sorting"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+      </div>
+      <div id="sc-insert"></div>
+      <p id="sc-message" role="status"></p>
+    </dialog>
+  </dialog>
+
   <dialog id="homebound" aria-labelledby="lh-title">
     <div class="lh-hall">
       <div class="lh-nav">

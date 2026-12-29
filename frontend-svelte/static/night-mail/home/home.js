@@ -16,10 +16,10 @@ export function homebound(options) {
   if(modal.open)return
   const received=bag.letter?.source==='received'
   function reading(value) {
-    const caption=value?'Back to receiver':'Back to Listening Post'
+    const caption=value?'Back to '+(options.back||'receiver'):'Back to Listening Post'
     key('exit').setAttribute('aria-label',caption)
     key('exit').title=caption
-    write('back',value?'Receiver':'Map')
+    write('back',value?(options.back||'Receiver'):'Map')
     for(const id of ['trips','towns','card','seal'])key(id).hidden=value
   }
   const saved=document.activeElement, title=document.title

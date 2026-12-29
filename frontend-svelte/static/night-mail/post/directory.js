@@ -102,19 +102,24 @@ export function atlas(db) {
     return r
   }
   function receive(code) { return verify(decode(code)) }
-  function tune(site, kind, date = '', beats = '') {
+  // Imports replace tables, not rows. Keep a shallow view of the original
+  // four tables so the story can never copy a visitor's weather or sky.
+  const original = { air:db.air, water:db.water, orbit:db.orbit, sky:db.sky }
+  function readingAt(data, site, kind, date, beats) {
     const p = get(site)
     if (!p || !Object.hasOwn(channels,kind)) throw new Error('Choose a place and a channel.')
     let reading
     if (kind === 'station') reading = radioAt(p)
-    if (kind === 'orbit') reading = pass(db.orbit,p.lat,p.lon)
-    if (kind === 'sun') reading = field(db.sky)
-    if (kind === 'air' || kind === 'water') reading = nearest(db[kind],p.lat,p.lon)
+    if (kind === 'orbit') reading = pass(data.orbit,p.lat,p.lon)
+    if (kind === 'sun') reading = field(data.sky)
+    if (kind === 'air' || kind === 'water') reading = nearest(data[kind],p.lat,p.lon)
     if (kind === 'rail') reading = {tapped:!!beats, beats:beats || '--.-'}
     if (!reading) return null
     return receive(encode({...reading,site,date,kind}))
   }
-  return { states, places, calls, get, search, tune, receive, verify, db }
+  const tune = (site, kind, date = '', beats = '') => readingAt(db,site,kind,date,beats)
+  const example = (site, kind) => readingAt(original,site,kind,'','')
+  return { states, places, calls, get, search, tune, example, receive, verify, db }
 }
 
 // Last complete run of eight consecutive, unflagged one-minute samples.
