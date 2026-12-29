@@ -81,10 +81,9 @@ export function parseOrbit(obj) {
   return track
 }
 
-// Highest estimated sample above the geometric horizon. No interpolation,
-// terrain, refraction, illumination or visibility inference. Azimuth is
-// clockwise from true north (conventionally 0 at the exact zenith).
-export function pass(track, latDeg, lonDeg) {
+// Build the ground observer once. Negative elevations stay available
+// for replay, without changing which samples qualify for a postcard.
+function observer(track, latDeg, lonDeg) {
   if (!Number.isFinite(latDeg) || Math.abs(latDeg) > 90 ||
       !Number.isFinite(lonDeg) || Math.abs(lonDeg) > 180 || !validTrack(track)) return null
 
@@ -96,24 +95,55 @@ export function pass(track, latDeg, lonDeg) {
   const f = 1 / 298.257223563
   const e2 = f * (2 - f)
   const n = 6378.137 / Math.sqrt(1 - e2 * s * s)
-  let best = null
-  for (let i = 0; i < count; i++) {
+  return i => {
     const [x, y, z] = track.xyz[i]
     const along = cl * x + sl * y - n * c
     const dz = z - n * (1 - e2) * s
     const up = c * along + s * dz
-    if (up <= 0) continue
     const east = cl * y - sl * x
     const north = c * dz - s * along
     const horizontal = Math.hypot(east, north)
     const elevation = Math.atan2(up, horizontal) / deg
-    if (best && best.elevation >= elevation) continue
-    best = {
+    return {
       time: track.start + i * minute,
       elevation,
       azimuth: horizontal < 1e-9 ? 0 : (Math.atan2(east, north) / deg + 360) % 360,
       range: Math.hypot(horizontal, up)
     }
   }
+}
+
+// Highest estimated sample above the geometric horizon. No interpolation,
+// terrain, refraction, illumination or visibility inference. Azimuth is
+// clockwise from true north (conventionally 0 at the exact zenith).
+export function pass(track, latDeg, lonDeg) {
+  const read = observer(track, latDeg, lonDeg)
+  if (!read) return null
+  let best = null
+  for (let i = 0; i < count; i++) {
+    const sample = read(i)
+    if (sample.elevation > 0 && (!best || sample.elevation > best.elevation)) best = sample
+  }
   return best
+}
+
+// Use this edition's track. A postcard can refer to a different day.
+// Include one sample on either side of the horizon where available.
+export function crossing(track, lat, lon) {
+  const best = pass(track, lat, lon)
+  if (!best) return null
+  const read = observer(track, lat, lon)
+  if (!read) return null
+  const peak = (best.time - track.start) / minute
+  let lo = peak, hi = peak
+  while (lo > 0 && read(lo).elevation > 0 && lo > peak - 8) lo--
+  while (hi < count - 1 && read(hi).elevation > 0 && hi < peak + 8) hi++
+  const samples = Array.from({ length: hi - lo + 1 }, (_, j) => {
+    const i = lo + j
+    const [x, y, z] = track.xyz[i]
+    // GEO X is the prime meridian. The display uses east, north, prime.
+    const r = Math.hypot(x, y, z)
+    return { ...read(i), point: [y / r, z / r, x / r] }
+  })
+  return { samples, peak: peak - lo }
 }

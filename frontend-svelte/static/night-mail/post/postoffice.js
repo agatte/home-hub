@@ -314,6 +314,7 @@ export function postOffice(index, panel, desk) {
     on('store',downloadBook)
     on('map-print',()=>saveImage(contactSheet(index,list),'Night Mail route'))
     on('play-route',()=>{hide(); desk.play(list,false)})
+    on('globe-route',()=>{hide();desk.globe()})
     on('album-route',()=>desk.album('',true))
     on('fly-route',()=>desk.fly(list))
     on('watch-route',()=>desk.watch(list))
