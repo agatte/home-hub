@@ -372,11 +372,19 @@ proceed alongside the slice.
 
 ### Scene Curator and evolving atmosphere
 
-**SHIPPED/CURRENT.** Committed code provides curated, custom, and Hue-native
-scenes, manual activation, mode/time scene overrides, relax-only scene drift,
-weather overlays, and brightness-learning suggestions. It does not contain the
-target Scene Curator, contextual scene-ranking contract, or scoped scene
-feedback model.
+**SHIPPED/CURRENT.** Scene Browser shows manual choices from presets, saved
+scenes and the Hue bridge. A stale or unavailable bridge list leaves local
+choices available. The bridge list cannot establish which individual lamps
+will accept an action. Existing mode and time overrides, Relax drift,
+weather overlays and brightness suggestions retain their own rules.
+
+The optional living room curator ranks three atmospheres for a qualifying
+`physical_context_relax` session. The current pool includes Moss & Ember,
+Rainy Forest and Listening Glow. Ranking uses the period, available weather
+and music context, recent use and a stable priority. The
+`LIVING_ROOM_ATMOSPHERE_ENABLED` setting defaults to false. This pool is
+separate from the manual scene list. Broader ranking and scoped feedback
+remain with [#130](https://github.com/agatte/home-hub/issues/130).
 
 **DECIDED TARGET.** The Scene Curator classifies scenes by room, intent,
 Mood Context compatibility, time, weather, season/holiday,
@@ -1764,20 +1772,29 @@ Composite index on (status, fired_at) for "latest pending" lookup + history quer
 | confidence | Float | Nullable, prediction confidence |
 | decision_source | String(30) | One of: `fusion`, `ml`, `rule_engine`, `process`, `camera`, `audio_ml`, `lighting_learner`, `zone_posture_rule` (dormant since 2026-05-27 — historical rows only), `manual` |
 | factors | JSON | Nullable, reasoning chain for explainability |
+| quarantined | Boolean | Defaults to false. Retain untrusted decisions for review and exclude them from trust-filtered learning. |
 
 **ml_metrics** — Daily aggregate ML performance metrics
 | Column | Type | Notes |
 |--------|------|-------|
 | id | Integer | PK, auto-increment |
 | date | Date | Indexed |
-| metric_name | String(50) | e.g. `accuracy_process`, `accuracy_camera`, `accuracy_audio_ml`, `accuracy_rule_engine` |
+| metric_name | String(50) | Nightly names are `accuracy_process`, `accuracy_audio_ml`, and `accuracy_rule_engine` |
 | value | Float | Metric value |
 | extra | JSON | `{samples, correct, window_days}` for accuracy rows |
 
-Written nightly by `MLDecisionLogger.persist_accuracy_metrics()` from the
-3:30 AM `fusion_weight_tuning` cron (`backend/bootstrap.py:493-515`). One
-row per source per UTC day; idempotent via delete-then-insert on
-(date, metric_name).
+The `fusion_weight_tuning` task in `backend/bootstrap.py` runs at 3:30 AM.
+For each eligible source with data, `MLDecisionLogger.persist_accuracy_metrics()`
+replaces the row for that UTC date and metric name. Older `accuracy_camera`
+rows can remain, but the current writer excludes the camera from mode accuracy.
+
+For both tables, `init_db()` creates missing tables from `backend/models.py` before
+applying migrations. SQLAlchemy supplies the timestamp and quarantine defaults
+for new decisions. On older tables the upgrade adds `quarantined` with a SQLite
+default of zero. The duplicate SQL creation path allows null timestamps, adds
+database defaults and explicitly requests `AUTOINCREMENT` on both tables.
+[Issue #29](https://github.com/agatte/home-hub/issues/29) tracks retirement of
+that fallback after a separate production schema check.
 
 **mood_samples** — AI Personality Layer (Phase A) shadow log
 | Column | Type | Notes |
@@ -1872,7 +1889,7 @@ All messages are JSON with `type` + `data` fields.
 | `mode_suggestion_dismissed` | User dismissed nudge | `{}` |
 | `brightness_suggestion` | LightingLearner scanner emits a weather-aware brightness candidate only while the matching mode/period/weather/zone context is active; scanner requires at least 5 collapsed manual adjustment moments across at least 3 local days | `{id, kind, payload: {light_id, mode, period, weather_class, suggested_bri, suggested_multiplier, sample_count, distinct_days}, status, fired_at, confidence, sample_count}` |
 | `brightness_suggestion_dismissed` | Brightness suggestion resolved (accepted or dismissed) — optimistic dismiss so all open dashboards drop the card together | `{id}` |
-| `notification` | NotifierService threshold-cross — mode flip OR average per-light brightness Δ ≥ 15%. Suppressed during DND, within 10s coalesce window, and on user-initiated mode flips (`api:*` / `manual` / `alexa:*` / `guest:*`). Consumed by `desktop_notifier.py` on the Windows desktop and by `httpx` POST to `https://ntfy.sh/{NTFY_TOPIC}` for iOS push. Optional `actions[]` carries Accept / Dismiss button metadata (label, url, method, headers) for suggestion-bearing notifications — desktop toast renders a button row, ntfy.sh emits an `Actions` header with `http` action buttons. | `{title, subtitle, factors[{lane, label, value, impact}], output_delta, mode_changed, brightness_shifted, old_mode, new_mode, timestamp, correlation_id, actions?[{label, url, method, headers}], suggestion_id?, kind?}` |
+| `notification` | Routine notices require an eligible mode change. A relative brightness change of at least 15% can add an explanation. Operational alerts and suggestions have separate rules below. The Windows toast consumes the broadcast. A configured phone channel receives a separate request. Optional `actions[]` describes suggestion buttons. | `{title, subtitle, factors[{lane, label, value, impact}], output_delta, mode_changed, brightness_shifted, old_mode, new_mode, timestamp, correlation_id, actions?[{label, url, method, headers}], suggestion_id?, kind?}` |
 
 `build_id` is the short git SHA of the running backend, computed once at startup. The frontend stashes the first one it sees per page session and reloads `window.location` if a later `connection_status` (after a WS reconnect, e.g. post-deploy) reports a different value. This is what makes the kiosk dashboard auto-refresh after `scripts/deploy.sh` instead of needing a manual F5.
 
@@ -2313,28 +2330,52 @@ switch, GH#60) hardens before mainstream use. Full design:
 ESPN polling, play detection, and celebration orchestration. See `docs/GAMEDAY_SPEC.md` for the full interface contracts (`GameDayService`, `CelebrationOrchestrator`, `PlayEvent`, `GameDayState`) and the "Game Day Engine — shipped 2026-05-07" section below for the architecture summary.
 
 #### NotifierService (shipped 2026-05-17)
-Pushes "what just changed and why" through two surfaces: a `notification` WS broadcast consumed by `backend/services/pc_agent/desktop_notifier.py` (PyQt6 frameless toast on the Windows desktop, click-to-expand) AND an `httpx` POST to `https://ntfy.sh/{NTFY_TOPIC}` for iOS native push. The two surfaces share a single payload composed inside the service, so what you see on the desktop matches what lands on the phone.
+The service broadcasts a `notification` message for the Windows desktop toast
+and can request a phone notification through ntfy. Dispatch alone cannot
+establish receipt, display or acknowledgement. The dashboard has separate
+views for suggestions, health and remediation.
 
-Triggers: any mode flip (via `register_on_mode_change`), or an effective per-light brightness shift `|Δ| / last ≥ 0.15` (computed by averaging `bri` across the engine's `_last_applied_per_light` — captures camera lux mult, mode-brightness slider, posture overlays, zone overrides in one canonical signal). A 5s `poll_loop` catches brightness drift between mode flips. **Shift semantics are per-poll, not cumulative** — every check (firing or not) updates the snapshot so slow drift across many polls can't accumulate into a false-positive shift notification (2026-05-17 fix — pre-fix, non-firing checks returned without updating `last_brightness`).
+Routine notifications require a mode change. The mode callback and a
+five-second poll compare the current state with the latest snapshot. A
+relative change of at least 15% in average commanded brightness can appear
+in the mode notice. A brightness change alone updates the snapshot silently,
+so small shifts do not accumulate across polls. Learned suggestions and
+operational alerts follow separate paths.
 
 The "why" — top-3 factors — comes from flattening `engine._last_fusion_result.signals[].factors[]` across lanes and re-sorting by `impact` desc. No new reasoning logic; the fusion lanes were already computing those factors for analytics, the notifier is just the surface that puts them in front of a human.
 
 | Method | Signature | Purpose |
 |--------|-----------|---------|
-| `on_mode_change` | `(new_mode, **kwargs) → None` | Registered callback — fires the threshold-check path |
-| `poll_loop` | `() → None` | 5s loop; catches brightness shifts between mode flips |
+| `on_mode_change` | `(new_mode, **kwargs) → None` | Checks whether a mode change warrants a notice |
+| `poll_loop` | `() → None` | Checks for a missed mode change and updates the brightness baseline every five seconds |
 | `emit_synthetic` | `(title, body) → dict` | Verification path used by `POST /api/notification/test` — bypasses gating, exercises full dispatch |
-| `emit_alert` | `(*, title, body, kind, force) → bool` | Operational-alert path (watchdogs / health). Honors DND (returns `False` if suppressed) unlike `emit_synthetic`; reuses the same `_dispatch`. Used by `AgentHealthMonitor`. |
+| `emit_alert` | `(*, title, body, kind, force) → bool` | Operational alerts use the same dispatcher. DND suppresses them unless forced. Callers own deduplication and recovery. |
 | `close` | `() → None` | Releases the httpx client on shutdown |
 
-**Suppression rules:** DND active (consults `engine.is_dnd_active()`); inside the 10s coalesce window after a previous emit (next emit collapses into the most recent state); first 30s after backend boot (skip fusion-settling noise); mode flips whose source starts with `api:` / `alexa:` / `guest:` or equals `manual` (Anthony pressed it — no toast).
+The routine path skips the first 30 seconds after startup and seeds the
+first snapshot silently. DND, changes within the ten-second suppression
+window, and sources equal to `manual` or beginning with `api:`, `alexa:`
+or `guest:` can suppress notices. Suppressed changes advance the baseline
+without a delayed send. A manual change can start the ten-second window.
 
 **Config:** `NTFY_TOPIC` doubles as the auth boundary on hosted ntfy.sh (topic name = secret). Unset → desktop toast still works, phone push silently skipped. `NTFY_SERVER` defaults to `https://ntfy.sh`; override for self-hosting.
 
 **Desktop wiring (2026-05-17).** The `desktop_notifier.py` widget is PyInstaller-built (`--onefile --windowed`) via `scripts/build_desktop_notifier.ps1` and installed to `%LOCALAPPDATA%\HomeHub\HomeHubNotifier.exe`. Autostart is a dedicated Task Scheduler entry `"Home Hub Desktop Notifier"` (At-Logon for the desktop user, `RestartCount=3` on crash, working-directory pinned to the install path so `logs\desktop_notifier.log` lives alongside the exe rather than in the repo). Kept separate from the PC Agent Supervisor because PyQt6 requires the main thread — the supervisor's thread-per-agent model can't host it.
 
 #### AgentHealthMonitor (shipped 2026-06-03)
-Latitude-side watchdog over the desktop agent-supervisor's heartbeats (POSTed to `/api/automation/agent-health` every ~30s). Closes the gap the in-supervisor self-heal can't cover — the supervisor going silent *entirely* (process crash, desktop asleep/off, network drop), which on 2026-06-03 degraded desktop presence for hours with no alert. A 60s `poll_loop` fires a DND-respecting `notifier.emit_alert` when the supervisor has been silent > 5 min, or when an individual agent stays `stopped`/`hung` > 3 min (the supervisor's own restart isn't clearing it). Alerts are edge-triggered — one per incident plus a recovery notice — and suppressed while the desktop is *expected* offline (`current_mode == "sleeping"` or the apartment-empty `_external_off_detected` state); DND gates the phone push. `GET /api/automation/agent-health` returns a `watchdog` freshness snapshot (`online`, `silent_for_seconds`, `stuck_agents`, …) for the check-back sweep + deploy-verifier. The watchdog registers its own `agent_health_monitor` heartbeat (60s) in the `HeartbeatRegistry`, so a hung watchdog is itself surfaced as stale in `/health`. `GET /api/automation/agent-health` stores reports by origin so Latitude agents do not overwrite desktop-supervisor health.
+The server checks for missed desktop supervisor reports every minute.
+Monitoring starts after the first desktop report. More than five minutes
+of silence can trigger an alert. Sleeping or the external Off flag can
+suppress it. A later report can trigger a recovery notice even when a
+child is still hung. The recovery log can include whole minutes between
+reports within the same backend lifetime. Unreliable intervals remain
+unknown. A stopped or hung agent has a separate three-minute threshold
+and clears silently on a healthy report.
+
+`GET /api/automation/agent-health` reports current watchdog status and
+distinguishes desktop and Latitude reports. The monitor also publishes
+its own heartbeat for `/health`. [#74](https://github.com/agatte/home-hub/issues/74)
+tracks the evidence needed to distinguish an outage from a restart.
 
 #### LatitudeStreamingDetector (shipped 2026-07-04; authority retraction hardened 2026-09-05)
 Standalone systemd user service on the Latitude (`home-hub-latitude-streaming.service`). Polls MPRIS and PipeWire via `gdbus`/`wpctl`; reports `mode=watching`, `source=process`, `device=latitude` only when media playback is active. A merely open Stremio window is not enough. On playback stop, reports `idle` after a short dwell so brief pauses/buffering do not churn the room. Health posts to `/api/automation/agent-health` with `origin=latitude` so it does not overwrite or reset desktop-supervisor watchdog state.

@@ -1,24 +1,15 @@
 """
-Notifier service — pushes "what just changed and why" to desktop + phone.
+Send mode changes and separate operational alerts to the desktop and phone.
 
-The apartment makes autonomous decisions all day (late-night rescue,
-zone+posture rule, fusion lane reweighting, watching-sleep-guard, camera
-lux multiplier shifts) that the user can't see from across the room.
-This service watches the automation engine's effective output and pushes
-a structured notification on threshold-crossing changes:
+The mode callback and periodic poll compare the current mode to the previous
+observation. A relative brightness change of at least 15% can add context to a
+mode notice. Brightness alone never triggers a routine notice. During the
+first 30 seconds the service skips this comparison. The first observation
+sets a baseline. DND, a recent change or a user-initiated mode change can
+suppress a notice.
 
-    Trigger:  mode flip
-              OR average per-light brightness shift |Δ| / last >= 0.15
-
-    Suppress: DND active
-              OR within 10s of the previous emit (coalesce burst events)
-              OR within 30s of backend startup (skip boot noise)
-              OR mode flip whose source is user-initiated (api:* / manual
-                 / alexa:* / guest:*) — the user caused it
-
-Two surfaces consume each notification:
-  * WebSocket broadcast "notification" → desktop_notifier toast widget.
-  * httpx POST https://ntfy.sh/{NTFY_TOPIC} → ntfy iOS app native push.
+Operational alerts follow emit_alert's own DND rule. The desktop WebSocket
+broadcast and the optional ntfy request are separate delivery attempts.
 
 Top-3 "why" factors come from ``automation._last_fusion_result.signals[]
 .factors[]``, flattened across lanes and re-sorted by impact desc. No
@@ -46,19 +37,13 @@ logger = logging.getLogger("home_hub.notifier")
 # first real notification noticeably.
 BOOT_SUPPRESS_S = 30.0
 
-# Coalesce window — collapse bursts (mode-flip + brightness-shift cascade)
-# into a single notification. 10s matches the "good night" + sleeping-mode
-# cascade where ambient brightness and mode shift within a few seconds.
+# Suppress additional routine notices during a rapid series of changes.
 COALESCE_WINDOW_S = 10.0
 
-# Brightness shift threshold (relative). 15% is roughly one slider notch
-# in the mode_brightness settings UI — small enough to catch camera-lux
-# multiplier moves, large enough to not fire on every IES reconcile.
+# Append a brightness note to an eligible mode change at this relative shift.
 BRIGHTNESS_DELTA_THRESHOLD = 0.15
 
-# How often the poll loop walks the engine state checking for shifts.
-# Mode changes fire immediately via the callback hook; this poll only
-# catches brightness drift between mode changes (camera lux, posture).
+# Refresh the mode and brightness baseline between callbacks.
 POLL_INTERVAL_S = 5.0
 
 # Sources for which a mode change is "the user did it" and shouldn't fire
@@ -134,7 +119,7 @@ class NotifierService:
             self._http = None
 
     async def poll_loop(self) -> None:
-        """Periodic brightness-shift check. Mode flips fire via callback."""
+        """Refresh the snapshot and catch mode changes between callbacks."""
         while True:
             try:
                 await self._maybe_emit(reason="poll")
@@ -162,10 +147,7 @@ class NotifierService:
                 return
 
             if self._engine.is_dnd_active():
-                # Refresh the snapshot so the first post-DND poll compares
-                # against the now-baseline, not the pre-DND values. Without
-                # this, any brightness drift during the DND window crosses
-                # the shift threshold on lift and fires a spurious notification.
+                # Suppressed changes establish the next comparison baseline.
                 self._state.last_mode = self._engine.current_mode
                 self._state.last_brightness = self._effective_brightness()
                 return

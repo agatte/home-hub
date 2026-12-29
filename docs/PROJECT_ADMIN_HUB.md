@@ -25,8 +25,9 @@ Take a short request through the next usable outcome. “Continue #504” means 
 
 ### Using the project board
 
-Start with [Needs attention](https://github.com/users/agatte/projects/1/views/1)
-for current work and checks. [Needs Approval](https://github.com/users/agatte/projects/1/views/4)
+Start with [Active & Review](https://github.com/users/agatte/projects/1/views/1)
+for work in progress. Use [Needs attention](https://github.com/users/agatte/projects/1/views/3)
+for the wider queue. [Needs Approval](https://github.com/users/agatte/projects/1/views/4)
 shows explicit approval requests. Check [Full inventory](https://github.com/users/agatte/projects/1/views/8)
 before opening a new issue. For a deferred idea, check the [roadmap](https://github.com/agatte/home-hub/issues/142)
 and its linked proposals first. A proposal closed after consolidation still
@@ -156,9 +157,9 @@ Keep **one project across workstreams** using existing GitHub issues, with these
 
 The board has eight **saved views**.
 
-- **Needs attention** — `is:open -status:Backlog,Done -next-gate:Dependency`.
-- **Ready to Start** — `status:Ready`.
 - **Active & Review** — board view, `status:"In Progress","In Review"`.
+- **Ready to Start** — `status:Ready`.
+- **Needs attention** — `is:open -status:Backlog,Done -next-gate:Dependency`.
 - **Needs Approval** — `is:open next-gate:Approval`.
 - **Release & Physical Acceptance** — `is:open next-gate:Deployment,"Physical Acceptance"`.
 - **Waiting & Gates** — `status:Waiting` (all waiting items, including evidence, dependency, deployment, and physical acceptance).
