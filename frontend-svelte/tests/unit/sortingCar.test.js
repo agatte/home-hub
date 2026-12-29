@@ -164,7 +164,7 @@ function open(paused=true,directory=index) {
   vi.spyOn(document,'hidden','get').mockReturnValue(false)
   const motion=Object.assign(new EventTarget(),{matches:paused})
   vi.stubGlobal('matchMedia',()=>motion)
-  vi.spyOn(HTMLCanvasElement.prototype,'getContext').mockImplementation(function(){
+  vi.spyOn(HTMLCanvasElement.prototype,'getContext').mockImplementation(/** @this {HTMLCanvasElement} */ function(){
     return this.id==='sc-picture'&&!paused?
       /** @type {CanvasRenderingContext2D} */ (/** @type {unknown} */ ({scale:vi.fn()})):null
   })
@@ -228,7 +228,7 @@ describe('A sorting shift without illustrations',()=>{
     expect(sorting.run).toBe(1)
     tap('bags')
     expect(el('sc-insert').textContent).toContain('First collectionSorted')
-    el('sc-insert').querySelector('.sc-index button')?.click()
+    el('sc-insert').querySelector('.sc-index')?.querySelector('button')?.click()
     expect(sorting.run).toBe(0)
     expect(sorting.log[0].done).toBe(true)
     address('Santa Claus, IN').click()
