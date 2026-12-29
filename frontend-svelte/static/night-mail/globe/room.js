@@ -7,12 +7,13 @@ import { peakMatch, focused, receiving, route } from './route.js'
 import { viewport } from './viewport.js'
 import { stopList } from './list.js'
 import { keepsake } from './print.js'
+import { lantern } from './lantern/room.js'
 
 const write=(id,s)=>say('ng-'+id,s)
 const key=id=>control('ng-'+id)
 const focus=id=>key(id).focus({preventScroll:true})
 
-export function nightGlobe({index,desk,stars,paused,from,exit}){
+export function nightGlobe({index,desk,stars,paused,from,exit,foldFirst=false}){
   const modal=el('night-globe',HTMLDialogElement)
   if(modal.open)return
   const saved=document.activeElement,title=document.title
@@ -20,10 +21,12 @@ export function nightGlobe({index,desk,stars,paused,from,exit}){
   const menu=el('ng-site',HTMLSelectElement)
   const time=el('ng-time',HTMLInputElement)
   const sheet=el('ng-sheet',HTMLDialogElement)
+  const studio=el('tl-room',HTMLDialogElement)
   const guide=el('ng-details',HTMLDetailsElement)
   const life=new AbortController(),{signal}=life
   const reduce=matchMedia('(prefers-reduced-motion: reduce)')
-  const active=()=>modal.open&&!signal.aborted&&!sheet.open&&!away&&!document.hidden
+  const awake=()=>modal.open&&!signal.aborted&&!sheet.open&&!away&&!document.hidden
+  const active=()=>awake()&&!studio.open
   const moves=()=>!paused&&!reduce.matches
   const sample=()=>!desk.cards.length
   const proofs=()=>sample()?stars.samples:stars.visits
@@ -33,7 +36,7 @@ export function nightGlobe({index,desk,stars,paused,from,exit}){
   const news=text=>write('news',text)
   const post=r=>leave('post',r)
   const fail=()=>leave('failed')
-  let chart,sites=[],list=[],pos=0,sky,table,tour,visitor,printID=0,away=false
+  let chart,sites=[],list=[],pos=0,sky,table,tour,visitor,model,printID=0,away=false
   const once=(id,fn)=>on(key(id),'click',()=>{
     if(active())fn()
   })
@@ -47,6 +50,7 @@ export function nightGlobe({index,desk,stars,paused,from,exit}){
     if(signal.aborted)return
     life.abort()
     cancelTour()
+    model?.dispose()
     visitor?.wipe()
     table?.dispose()
     if(modal.open)modal.close()
@@ -113,7 +117,8 @@ export function nightGlobe({index,desk,stars,paused,from,exit}){
     key('tour').disabled=list.length===1
     el('ng-turn').hidden=el('ng-route').hidden=!!sky
     el('ng-lens').hidden=el('ng-sky').hidden=!sky
-    key('save').hidden=!!sky&&!sky.caught
+    key('lantern').hidden=key('save').hidden=!!sky&&!sky.caught
+    write('lantern',sky?'See lantern':'Fold a lantern')
     key('save').disabled=false
     canvas.setAttribute('aria-label',sky?'One minute per dot on the ISS ground track over '+name:
       'Globe with '+sites.length+' stops. Star at '+name+'. Drag or use the arrow keys to turn. Tap a pin to visit.')
@@ -250,9 +255,42 @@ export function nightGlobe({index,desk,stars,paused,from,exit}){
     table?.end()
     if(key('save').disabled){key('save').disabled=false;news('')}
   }
+  function hitPass(i){
+    go(i,false,false,true)
+    if(sky&&!sky.caught)time.focus({preventScroll:true})
+    else focus(sky?'letter':'pass')
+  }
+  function closeModel(chosen){
+    model?.dispose()
+    model=null
+    if(chosen!=null){
+      hitPass(chosen)
+      modal.scrollTop=0
+    }else{
+      table.reset()
+      focus('lantern')
+    }
+  }
+  function failedModel(){
+    closeModel(null)
+    news('The lantern couldn’t open. The globe and your book are still here.')
+  }
+  function openModel(){
+    foldFirst=false
+    retire()
+    news('')
+    try{
+      model=lantern(index,sites,chart,pos,{awake,moves,sample:sample(),close:closeModel,fail:failedModel})
+    }catch{failedModel()}
+  }
   function toggle(){
-    if(active())table.reset()
-    else retire()
+    if(active()){
+      if(foldFirst)openModel()
+      else table.reset()
+    }else{
+      retire()
+      model?.rest()
+    }
   }
   function zoom(z){
     key('out').disabled=z<=1
@@ -282,11 +320,8 @@ export function nightGlobe({index,desk,stars,paused,from,exit}){
     once('out',()=>table.change(0,0,1/1.32))
     once('prev',()=>go(pos-1))
     once('next',()=>go(pos+1))
-    once('pass',()=>{
-      go(pos,false,false,true)
-      if(sky&&!sky.caught)time.focus({preventScroll:true})
-      else focus(sky?'letter':'pass')
-    })
+    once('pass',()=>hitPass(pos))
+    once('lantern',openModel)
     once('catch',()=>receive(false))
     once('help',()=>receive(true))
     once('less',()=>tune(sky.minute-1))
@@ -297,9 +332,9 @@ export function nightGlobe({index,desk,stars,paused,from,exit}){
     on(menu,'change',()=>{if(active())go(menu.selectedIndex)})
     on(time,'input',()=>{if(active())tune(time.valueAsNumber)})
     on(guide,'toggle',()=>{if(guide.open)cancelTour()})
-    on(modal,'cancel',e=>{e.preventDefault();if(!sheet.open)leave(from)})
+    on(modal,'cancel',e=>{e.preventDefault();if(!sheet.open&&!studio.open)leave(from)})
     on(document,'visibilitychange',toggle)
-    on(window,'pagehide',()=>{away=true;retire();visitor.wipe()})
+    on(window,'pagehide',()=>{away=true;retire();model?.rest();visitor.wipe()})
     on(window,'pageshow',()=>{away=false;toggle()})
     on(reduce,'change',()=>{retire();toggle()})
     modal.showModal()
@@ -307,5 +342,6 @@ export function nightGlobe({index,desk,stars,paused,from,exit}){
     modal.scrollTop=0
     table=viewport(index,canvas,{on,active,moves,fail,fit,zoom,stop:cancelTour,go})
     display(stars.last)
+    if(foldFirst&&active())openModel()
   }catch{fail()}
 }
