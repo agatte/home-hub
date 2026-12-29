@@ -168,7 +168,12 @@ export function ticket(log,show,message,back,returned) {
     const keep=button('Save ticket',()=>{
       if(!opened()||keep.disabled)return
       keep.disabled=true
-      const fail=()=>{keep.disabled=false;message('Copy the ticket number instead.')}
+      panel.setAttribute('aria-busy','true')
+      const finish=()=>{
+        keep.disabled=false
+        panel.removeAttribute('aria-busy')
+      }
+      const fail=()=>{finish();message('Copy the ticket number instead.')}
       try {
         copy.toBlob(blob=>{
           if(!opened())return
@@ -176,7 +181,7 @@ export function ticket(log,show,message,back,returned) {
           try {
             save(blob,'Night Mail - Sorting Car.png')
             message('Keep the original picture. Enter the number under Mailbags → My ticket to continue on another copy.')
-            keep.disabled=false
+            finish()
           }catch{fail()}
         },'image/png')
       }catch{fail()}

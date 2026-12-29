@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import page from '../../static/night-mail/post/index.html?raw'
 import { control, el, isOpen } from '../../static/night-mail/post/controls.js'
+import { parseReports } from '../../static/night-mail/post/earth.js'
+import * as windowArt from '../../static/night-mail/sort/window.js'
 import { atlas } from '../../static/night-mail/post/directory.js'
 import { receiveLetter } from '../../static/night-mail/home/airmail.js'
 import { story } from '../../static/night-mail/home/postbag.js'
@@ -52,6 +54,19 @@ describe('Nine bags of night mail',()=>{
     expect(log.map(b=>b.bundle.reply.title[0]).join('')).toBe('HOMEAGAIN')
   })
 
+  it('does not import a personal reading into the fictional routes',()=>{
+    const switched=atlas({...index.db})
+    switched.db.air=parseReports('station_id,latitude,longitude,wind_dir_degrees,wind_speed_kt,temp_c,observation_time\nTEST,36.06,-75.70,320,11,19,2026-10-21T01:15:00Z')
+    switched.db.water=[]
+    switched.db.orbit=null
+    switched.db.sky=[]
+    expect(switched.tune(town(switched,'Kitty Hawk, NC').site,'air')?.id).toBe('TEST')
+    for(const bag of shift().log)for(const l of bag.bundle.letters) {
+      const place=town(index,l.from).site
+      expect(switched.example(place,l.kind)).toEqual(index.tune(place,l.kind))
+    }
+  })
+
   it('does not mark a second item on stale clicks, wrong towns, rotating or rereading a reply',()=>{
     const work=shift()
     for(const b of work.log) {
@@ -84,6 +99,7 @@ describe('Nine bags of night mail',()=>{
       expect(marks.map(i=>body[i]).join('').toUpperCase()).toBe(town.split(',')[0].toUpperCase())
       expect(marks.at(-1)-marks[0]).toBeGreaterThan(marks.length-1)
       expect(emphasis(0,body,town)).toEqual([])
+      if(n===2)expect(newBag(n).bundle.letters.filter(l=>emphasis(n,body,l.town).length)).toHaveLength(1)
     }
   })
 })
@@ -137,7 +153,7 @@ const address=name=>{
   return b
 }
 
-function open(paused=true) {
+function open(paused=true,directory=index) {
   const doc=new DOMParser().parseFromString(page,'text/html')
   document.body.replaceChildren(...doc.body.children)
   for(const id of ['homebound','lh-slip','sc-slip','sorting-car']){
@@ -146,17 +162,23 @@ function open(paused=true) {
     dialog.close=()=>{dialog.open=false}
   }
   vi.spyOn(document,'hidden','get').mockReturnValue(false)
-  vi.spyOn(HTMLCanvasElement.prototype,'getContext').mockReturnValue(null)
+  const motion=Object.assign(new EventTarget(),{matches:paused})
+  vi.stubGlobal('matchMedia',()=>motion)
+  vi.spyOn(HTMLCanvasElement.prototype,'getContext').mockImplementation(function(){
+    return this.id==='sc-picture'&&!paused?
+      /** @type {CanvasRenderingContext2D} */ (/** @type {unknown} */ ({scale:vi.fn()})):null
+  })
+  vi.spyOn(windowArt,'carriage').mockReturnValue(vi.fn())
   vi.stubGlobal('ResizeObserver',class {observe(){} disconnect(){}})
   vi.spyOn(stage,'illustration').mockReturnValue({
     mount:vi.fn(),sync:vi.fn(),unload:vi.fn(),paintOnce:vi.fn(),stop:vi.fn(),paused:()=>true
   })
   vi.spyOn(stage,'marks').mockImplementation(()=>{})
   const sorting=shift(),exit=vi.fn()
-  const launch=()=>sortingCar({index,sorting,fromLetter:true,paused,exit})
+  const launch=()=>sortingCar({index:directory,sorting,fromLetter:true,paused,exit})
   const close=launch()
   expect(typeof close).toBe('function')
-  return {sorting,exit,launch,close}
+  return {sorting,exit,launch,close,motion}
 }
 
 afterEach(()=>{
@@ -214,6 +236,50 @@ describe('A sorting shift without illustrations',()=>{
     expect(el('homebound',HTMLDialogElement).open).toBe(false)
     window.dispatchEvent(new Event('pageshow'))
     expect(sorting.log[0].done).toBe(true)
+  })
+
+  it('still tunes the fictional route when the signal library has no nearby airport',()=>{
+    const changed=atlas({...index.db})
+    open(true,changed)
+    changed.db.air=parseReports('station_id,latitude,longitude,wind_dir_degrees,wind_speed_kt,temp_c,observation_time\nKSEA,47.45,-122.31,320,11,19,2026-12-21T01:15:00Z')
+    expect(changed.db.air).toHaveLength(1)
+    expect(changed.tune(town(changed,'Kitty Hawk, NC').site,'air')).toBe(null)
+    for(const name of ['Harmony','Star City','Long Beach','Aurora','Hope','Santa Claus','Hope','Hope'])
+      address(name+', IN').click()
+    expect(el('lh-route').textContent).toContain('Kitty Hawk, NC')
+  })
+
+  it('retires the ticket proof on hide and leaves the rest of the shift available',()=>{
+    open()
+    address('Harmony, IN').click()
+    tap('bags')
+    el('sc-insert').querySelector('button')?.click()
+    expect(el('sc-heading').textContent).toBe('My ticket')
+    const visibility=vi.spyOn(document,'hidden','get')
+    visibility.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    visibility.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(el('sc-slip',HTMLDialogElement).open).toBe(true)
+    window.dispatchEvent(new Event('pagehide'))
+    window.dispatchEvent(new Event('pageshow'))
+    expect(el('sc-slip',HTMLDialogElement).open).toBe(false)
+    expect(el('sc-insert').childElementCount).toBe(0)
+    expect(el('sc-count').textContent).toBe('2 / 6')
+  })
+
+  it('settles one flying letter when reduced motion is enabled and respects a later play request',()=>{
+    const {motion}=open(false)
+    address('Harmony, IN').click()
+    expect(control('sc-next').disabled).toBe(true)
+    motion.matches=true
+    motion.dispatchEvent(new Event('change'))
+    expect(el('sc-count').textContent).toBe('2 / 6')
+    expect(control('sc-pause').title).toBe('Play scenery')
+    address('Star City, IN').click()
+    expect(el('sc-count').textContent).toBe('3 / 6')
+    tap('pause')
+    expect(control('sc-pause').title).toBe('Pause scenery')
   })
 
   it('only imports a ticket on request and ignores abandoned controls',()=>{

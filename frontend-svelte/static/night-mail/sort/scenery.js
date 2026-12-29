@@ -63,6 +63,10 @@ export function scenery(active,run,paused,signal) {
   function stroke() {
     if(active()&&!paused&&!signal.aborted)touch=time
   }
+  function still() {
+    paused=true
+    sync()
+  }
   function toggle() {
     if(!active()||signal.aborted)return
     paused=!paused
@@ -78,5 +82,5 @@ export function scenery(active,run,paused,signal) {
     draw=null
     canvas.width=canvas.height=1
   },{once:true})
-  return {sync,cancel,stroke,toggle,stopped:()=>paused||fallback}
+  return {sync,cancel,stroke,toggle,still,stopped:()=>paused||fallback}
 }

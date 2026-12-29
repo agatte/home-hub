@@ -147,7 +147,7 @@ export function sortingCar({index,sorting,fromLetter,paused,exit}) {
     tuning=true
     view.cancel()
     try {
-      const record=index.tune(town(index,l.from).site,l.kind)
+      const record=index.example(town(index,l.from).site,l.kind)
       const letter=receiveLetter(index,record,town(index,l.town).site)
       child=homebound({bag:{letter},index,back:'Sorting Car',paused:view.stopped(),exit:returned})
       if(!child)returned(true)
@@ -233,7 +233,10 @@ export function sortingCar({index,sorting,fromLetter,paused,exit}) {
   }
   function sync() {
     if(away||document.hidden) {
-      if(slip.open&&slip.classList.contains('lh-proof'))dismiss()
+      // A player may switch tabs to copy a number. Keep that form but
+      // retire any pending print or ticket download before it can resume.
+      const pass=insert.querySelector('.sc-ticket')
+      if(slip.open&&(slip.classList.contains('lh-proof')||pass&&(away||pass.getAttribute('aria-busy')==='true')))dismiss()
       settle()
     }
     view.sync()
@@ -268,6 +271,10 @@ export function sortingCar({index,sorting,fromLetter,paused,exit}) {
     listen(window,'pagehide',()=>{away=true;sync()})
     listen(window,'pageshow',()=>{away=false;sync()})
     listen(document,'visibilitychange',sync)
+    const reduce=matchMedia('(prefers-reduced-motion: reduce)')
+    listen(reduce,'change',()=>{
+      if(reduce.matches){view.still();settle()}
+    })
     spread(true)
     return ()=>leave()
   }catch{leave(true)}

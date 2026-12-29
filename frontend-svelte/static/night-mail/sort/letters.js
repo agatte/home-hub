@@ -82,7 +82,7 @@ export const bags=[
         'Set a place for Angel at the window. He makes a little spiral out of the peel and wears it like a watch.',
         'Look inside “for Angel”. Think of citrus.'),
       letter('Newark, NJ', 'Chili, NM', 'orbit', 'Lou', 'June',
-        'At the beach I like a bowl so hot my glasses steam up. Put the beans in twice, please.',
+        'At the beach I like a bowl so hot my glasses fog up. Put the beans in twice, please.',
         'Find the order in “beach I like”.')
     ],
     reply:{
