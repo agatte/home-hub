@@ -258,7 +258,7 @@ function start(index, skyReader, edition){
     }
   }
 
-  function globe(from='map') {
+  function globe(from='map',foldFirst=false) {
     if(port||isOpen())return
     end()
     resetKey()
@@ -273,7 +273,7 @@ function start(index, skyReader, edition){
     }
     try{
       el('loading').hidden=true
-      nightGlobe({index,desk,stars,paused,from,exit})
+      nightGlobe({index,desk,stars,paused,from,exit,foldFirst})
       animate()
     }catch{exit('failed')}
   }
@@ -655,7 +655,8 @@ function start(index, skyReader, edition){
     suspend(){ cancelAnimationFrame(request); resetKey() },
     resume(){ setMotion(paused) }
   })
-  if(location.hash==='#night-globe')globe()
+  if(location.hash==='#travel-lantern')globe('map',true)
+  else if(location.hash==='#night-globe')globe()
   else if(location.hash==='#sorting-car')sortMail()
   else if(location.hash==='#radio-mail')post.receive()
   else if(location.hash==='#letter-home' || document.getElementById('first-letter'))openLetter()

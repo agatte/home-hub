@@ -411,6 +411,7 @@
             </div>
             <button id="ng-back"><svg aria-hidden="true"><use href="#back"/></svg>Route</button>
           </div>
+          <button id="ng-lantern">Fold a lantern</button>
           <div class="ng-print">
             <button id="ng-save">Save print · PNG</button>
             <details id="ng-details">
@@ -426,6 +427,49 @@
         </div>
       </div>
     </div>
+    <dialog id="tl-room" aria-labelledby="tl-heading">
+      <div class="tl-wrapper">
+        <div class="tl-mast">
+          <button id="tl-exit"><svg aria-hidden="true"><use href="#back"/></svg>Globe</button>
+          <h2 id="tl-heading">The travel lantern</h2>
+          <span>Night Mail</span>
+        </div>
+        <div class="tl-main">
+          <div class="tl-theatre">
+            <canvas width="1120" height="940" id="tl-print" role="img" tabindex="0"
+              aria-label="A six-sided paper lantern. Drag or use the arrow keys to turn it."></canvas>
+          </div>
+          <div class="tl-tools">
+            <div class="ng-guide">
+              <span id="tl-kind"></span><span id="tl-part"></span>
+            </div>
+            <div id="tl-front" aria-live="polite" aria-atomic="true">
+              <div id="tl-titles"><h3 id="tl-place"></h3></div>
+              <p id="tl-note"></p>
+            </div>
+            <div class="tl-turn" id="tl-turn">
+              <button id="tl-left" aria-label="Previous window"><svg aria-hidden="true"><use href="#back"/></svg></button>
+              <button id="tl-play">Turn once</button>
+              <button id="tl-right" aria-label="Next window"><svg aria-hidden="true"><use href="#back"/></svg></button>
+            </div>
+            <div class="ng-pair" id="tl-pair">
+              <button id="tl-fold">Unfold</button>
+              <button id="tl-pass">Catch a star</button>
+            </div>
+            <button id="tl-peek" hidden>Look inside</button>
+            <label id="tl-groups" hidden>Choose a lantern
+              <select id="tl-select"></select>
+            </label>
+            <p class="tl-help" id="tl-hint"></p>
+            <div class="tl-paper">
+              <button class="ng-key" id="tl-save">Save model · PDF</button>
+              <p id="tl-privacy">One sheet with these place names. No dates. The paper model stays empty.</p>
+              <p role="status" id="tl-news"></p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </dialog>
     <dialog id="ng-sheet" aria-labelledby="ng-heading">
       <div class="ng-cap">
         <h2 id="ng-heading">Add my stops</h2>
