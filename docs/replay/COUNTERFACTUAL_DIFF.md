@@ -18,8 +18,19 @@ Use the diff only when both runs:
 - preserve the same trace certainty class;
 - run through the reviewed offline replay boundary.
 
-The implementation additionally compares the trace `FACT` streams and refuses a fixed-evidence
-comparison when those captured facts differ.
+The diff checks each trace for a single nonempty `run_id`, compares the captured
+`FACT` streams, and rejects mismatched run IDs. Navigation v1 derives this ID from
+the original bundle manifest, including its recorded implementation. Two
+executables replaying the same bundle produce the same ID. Two checkpoints can
+produce the same visible facts while carrying different remaining posture times.
+
+Before comparing, validate the original bundle for **each** run. Match the full
+`manifest_sha256` values and compare the canonical digest of each
+`initial.adapter.value.result_policy`. Check each trace against the `ReplayTrace`
+ID derived from its own validated manifest. Record the two executable revisions
+separately. If a bundle or response policy is missing, leave the comparison
+unverified. A matching short run ID alone cannot establish those prerequisites.
+
 ## API
 
 ```python

@@ -80,6 +80,8 @@ def _parse_trace_jsonl(value: str, *, label: str) -> list[dict[str, Any]]:
             raise ReplayTraceDiffError(
                 f"{label} trace line {line_number} has unsupported trace_version"
             )
+        if not isinstance(record["run_id"], str) or not record["run_id"].strip():
+            raise ReplayTraceDiffError(f"{label} trace line {line_number} has invalid run_id")
         if not isinstance(record["record_id"], str) or not record["record_id"]:
             raise ReplayTraceDiffError(f"{label} trace line {line_number} has invalid record_id")
         if not isinstance(record["participant"], str) or not record["participant"]:
@@ -253,6 +255,11 @@ def compare_fixed_evidence_traces(
         raise ReplayTraceDiffError(
             "fixed-evidence comparison requires identical FACT evidence streams"
         )
+
+    # Navigation v1 derives this from the captured manifest, including the
+    # original checkpoint. Different executables can replay the same bundle.
+    if baseline_records[0]["run_id"] != candidate_records[0]["run_id"]:
+        raise ReplayTraceDiffError("fixed-evidence comparison requires matching run_id values")
 
     baseline_index, baseline_positions = _index_records(baseline_records)
     candidate_index, candidate_positions = _index_records(candidate_records)

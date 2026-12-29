@@ -289,6 +289,43 @@ def test_fixed_evidence_diff_rejects_different_fact_streams():
         )
 
 
+@pytest.mark.parametrize("run_id", [None, 1, [], "", "   "])
+def test_rejects_missing_run_identity_even_for_matching_labels(run_id):
+    trace = _jsonl([{**_record(record_id="one"), "run_id": run_id}])
+    with pytest.raises(ReplayTraceDiffError, match="invalid run_id"):
+        compare_fixed_evidence_traces(
+            trace, trace, evidence_identity="fixture:one", response_policy_identity="policy:one"
+        )
+
+
+def test_same_fact_and_labels_cannot_join_different_posture_windows(tmp_path):
+    def posture(remaining_ns):
+        def scenario(parts):
+            parts["inputs"] = []
+            initial = parts["initial"]
+            fusion = initial["fusion"]["value"]
+            fusion["readings"]["latitude"]["posture"] = "reclined"
+            initial["working_context"]["value"]["zone_posture"]["posture"] = "reclined"
+            fusion["posture_window"] = {
+                "version": 1, "offset_us": 0, "remaining_ns": {"latitude": remaining_ns},
+            }
+
+        return scenario
+
+    left = _root(tmp_path / "short", posture(900_000_000))
+    right = _root(tmp_path / "long", posture(7_000_000_000))
+    for replay in (left, right):
+        replay.clock.advance_to(replay.clock.monotonic_ns() + 1_000_000_000)
+    assert left.fusion.latest_zone_posture() == ("couch", None)
+    assert right.fusion.latest_zone_posture() == ("couch", "reclined")
+    assert left.trace.run_id != right.trace.run_id
+    with pytest.raises(ReplayTraceDiffError, match="matching run_id"):
+        compare_fixed_evidence_traces(
+            left.trace.to_jsonl(), right.trace.to_jsonl(),
+            evidence_identity="fixture:one", response_policy_identity="policy:one",
+        )
+
+
 def test_trace_parser_rejects_unsupported_trace_version():
     bad = _record(record_id="r000001")
     bad["trace_version"] = 999
