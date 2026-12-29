@@ -101,14 +101,16 @@ def _desk_sample(row: dict, start: datetime, end: datetime) -> dict:
     def number(value, maximum):
         return value if type(value) in (int, float) and 0 <= value <= maximum else None
 
-    def lamp(data):
+    def lamp(data, *, gradient=False):
         if data.get("available") is not True or type(data.get("on")) is not bool:
             return None
-        ct = data.get("ct")
+        native_fire = gradient and data["on"] and data.get("effect") == "fire"
+        ct = None if native_fire else data.get("ct")
         return {
             "on": data["on"], "brightness": number(data.get("brightness"), 100),
             "ct": ct if type(ct) is int and 153 <= ct <= 500 else None,
-            "points": colors(data.get("points"), 1) if data["on"] and ct is None else [],
+            "points": colors(data.get("points"), 1) if data["on"] and ct is None and not native_fire else [],
+            **({"effect": "fire"} if native_fire else {}),
         }
 
     room, desk, screen, hue = (row[key] for key in ("room", "desk", "screen", "hue"))
@@ -155,7 +157,8 @@ def _desk_sample(row: dict, start: datetime, end: datetime) -> dict:
         "hue": {
             "fresh": hue_fresh, "age_s": hue_age,
             "observed_at": observed.isoformat() if hue_fresh else None,
-            **{key: lamp(hue.get(key) or {}) if hue_fresh else None for key in ("shade", "glass", "gradient")},
+            **{key: lamp(hue.get(key) or {}, gradient=key == "gradient") if hue_fresh else None
+               for key in ("shade", "glass", "gradient")},
         },
     }
 
