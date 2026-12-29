@@ -1,10 +1,11 @@
 <script>
   import { onDestroy } from 'svelte'
   import { apiGet, apiPost } from '$lib/api.js'
-  import { reviewSceneDraft } from '$lib/quietAtlas/controlDraft.js'
+  import { reviewSceneDraft, sceneListPath, hueLifetime } from '$lib/quietAtlas/controlDraft.js'
 
   /** @type {ReturnType<typeof reviewSceneDraft>} */
   export let scene = null
+  export let onHueLost = () => {}
   export let connected = false
   export let pending = false
   export let onApplied = () => {}
@@ -20,10 +21,17 @@
     try {
       // Re-read the inventory before every explicit apply. No URL query,
       // draft slider, mount, or browse operation can activate a scene.
-      const result = await apiGet('/api/scenes')
-      if (!active || !connected || document.visibilityState !== 'visible' || scene !== intended) return
+      const started = Date.now()
+      const hue = intended.source === 'bridge'
+      const result = await apiGet(sceneListPath(hue))
+      if (!active || !connected || document.visibilityState !== 'visible' || scene !== intended) {
+        if (active) feedback = 'Scene was not applied.'
+        return
+      }
       const current = reviewSceneDraft(intended.id, result?.scenes, { connected, loading: false, error: '' })
-      if (!current || current.activationKey !== intended.activationKey) {
+      if (!current || current.activationKey !== intended.activationKey ||
+          (hue && !hueLifetime(result, started, Date.now()))) {
+        if (hue) onHueLost()
         feedback = 'Scene changed or is unavailable. Refresh the library before applying.'
         return
       }
@@ -34,6 +42,7 @@
         : 'Couldn’t confirm the scene change. Check your lights before trying again.'
       if (response?.status === 'ok') onApplied()
     } catch {
+      if (active && scene === intended && intended.source === 'bridge') onHueLost()
       if (active) feedback = 'Scene could not be confirmed. Check your lights before trying again.'
     } finally {
       pending = false

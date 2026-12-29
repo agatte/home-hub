@@ -569,7 +569,7 @@ async def test_filter_legacy_inventory_effects_and_native_scenes(room):
     assert {str(n) for n, _ in r.bulbs} == set(ALL_LIGHT_IDS)
     assert await r.v2.observe_no_effects(set(ALL_LIGHT_IDS))
     assert r.calls == []
-    allowed = {"type": "scene", "id": uid(900),
+    allowed = {"type": "scene", "id": uid(900), "metadata": {"name": "Dawn"},
                "actions": [{"target": {"rid": uid(1), "rtype": "light"}}]}
     r.scenes = [deepcopy(allowed)]
     assert (await r.v2.get_scenes())[0]["id"] == uid(900)
@@ -663,7 +663,7 @@ async def test_legacy_v2_commands_recheck_the_exact_targets(room, change, operat
     r = room
     await r.enroll()
     scene = uid(501)
-    r.scenes = [{"type": "scene", "id": scene, "actions": [
+    r.scenes = [{"type": "scene", "id": scene, "metadata": {"name": "Dusk"}, "actions": [
         {"target": {"rtype": "light", "rid": uid(1)}},
         {"target": {"rtype": "light", "rid": uid(2)}},
     ]}]

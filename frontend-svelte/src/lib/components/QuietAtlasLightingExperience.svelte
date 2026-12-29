@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { goto } from '$app/navigation'
   import { apiGet } from '$lib/api.js'
+  import { sceneListPath, hueLifetime } from '$lib/quietAtlas/controlDraft.js'
   import { connected } from '$lib/stores/connection.js'
   import { newReadOnlySnapshot, connectionChanged, invalidateLightRead, beginLightRead, acceptLightRead, failLightRead, readStatus } from '$lib/quietAtlas/lightSnapshot.js'
   import { buildLightingOverview, normalizeSceneList } from '$lib/quietAtlas/lightingModel.js'
@@ -28,6 +29,9 @@
   // A stale GET may finish after reconnect; it must never repopulate review state.
   let sceneGeneration = 0
   let sceneReceivedAt = 0
+  let hueListStatus = ''
+  /** @type {number | undefined} */
+  let hueExpiry
   let isMounted = false
   let lightReadFailures = 0
   let nextAutomaticLightReadAt = 0
@@ -90,6 +94,8 @@
 
   function invalidateScenes() {
     sceneGeneration += 1
+    window.clearTimeout(hueExpiry)
+    hueListStatus = ''
     sceneList = []
     sceneReceivedAt = 0
     scenesLoading = false
@@ -135,20 +141,36 @@
     }
   }
 
-  async function refreshScenes() {
+  function dropHue(status = 'expired') {
+    window.clearTimeout(hueExpiry)
+    sceneList = sceneList.filter(scene => scene?.source !== 'bridge')
+    hueListStatus = status
+  }
+
+  async function refreshScenes(refreshHue = false) {
     if (!isMounted || !snapshot.connected || document.visibilityState !== 'visible') return
-    const generation = ++sceneGeneration
+    invalidateScenes()
+    const generation = sceneGeneration
+    const startedAt = Date.now()
     scenesLoading = true
-    sceneList = []
-    sceneReceivedAt = 0
-    sceneError = ''
     try {
-      const result = await apiGet('/api/scenes')
+      const result = await apiGet(sceneListPath(refreshHue))
       if (!Array.isArray(result?.scenes)) throw new Error('Scene response unavailable')
       if (isMounted && snapshot.connected && generation === sceneGeneration &&
           document.visibilityState === 'visible') {
-        sceneList = result.scenes
         sceneReceivedAt = Date.now()
+        // The server reports the remaining lifetime of its list, not a new
+        // five minutes on every read. Include time spent in transit.
+        const remaining = hueLifetime(result, startedAt, sceneReceivedAt)
+        sceneList = result.scenes
+        if (remaining > 0) {
+          hueListStatus = 'ready'
+          hueExpiry = window.setTimeout(() => {
+            if (isMounted && generation === sceneGeneration) dropHue()
+          }, remaining)
+        } else {
+          dropHue(result.hue_valid_for_ms > 0 ? 'expired' : 'unavailable')
+        }
       }
     } catch {
       if (isMounted && generation === sceneGeneration) {
@@ -210,8 +232,9 @@
     onOpenGroup={openGroup} onBrowseScenes={browseScenes} onOpenScene={openSpecificScene} />
 </div>
 {#if sceneBrowserOpen}
-  <QuietAtlasSceneBrowser {functional} onApplied={refreshLights} {sceneList} loading={scenesLoading} error={sceneError} connected={$connected}
-    selectedSceneId={focusSceneId} onRetry={refreshScenes} onClose={closeScenes} />
+  <QuietAtlasSceneBrowser {functional} onApplied={refreshLights} {sceneList} {hueListStatus} loading={scenesLoading} error={sceneError} connected={$connected}
+    selectedSceneId={focusSceneId} onRetry={() => refreshScenes()} onRefreshHue={() => refreshScenes(true)}
+    onHueLost={() => dropHue()} onClose={closeScenes} />
 {/if}
 
 <style>

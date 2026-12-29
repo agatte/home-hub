@@ -9,6 +9,8 @@
   import CustomSceneEditor from './CustomSceneEditor.svelte'
 
   export let sceneList = []
+  export let hueListStatus = ''
+  $: hueMissing = hueListStatus === 'unavailable' || hueListStatus === 'expired'
   export let loading = false
   export let error = ''
   export let connected = false
@@ -37,12 +39,27 @@
   export let selectedSceneId = null
   export let onClose = () => {}
   export let onRetry = () => {}
+  export let onRefreshHue = () => {}
+  export let onHueLost = () => {}
 
   let category = 'all'
   let search = ''
   /** @type {string | null} */
   let requestedReviewId = null
-  $: reviewedScene = reviewSceneDraft(requestedReviewId, sceneList, { connected, loading, error })
+  /** @type {ReturnType<typeof reviewSceneDraft>} */
+  let reviewedScene = null
+  let reviewedRow = null
+  // Apply and Try track the exact review object while they recheck a choice.
+  // Hue expiry filters the list but leaves each local row untouched.
+  function updateReview(id, rows, status) {
+    const next = reviewSceneDraft(id, rows, status)
+    const row = next && rows.find(item => item?.id === next.id)
+    if (row && row === reviewedRow && next.source !== 'bridge' &&
+        next.activationKey === reviewedScene?.activationKey) return
+    reviewedRow = row
+    reviewedScene = next
+  }
+  $: updateReview(requestedReviewId, sceneList, { connected, loading, error })
   // Never resurrect a cached review after disconnect or a failed library read.
   $: if (!connected || loading || error) requestedReviewId = null
   /** @type {HTMLElement | null} */
@@ -133,6 +150,16 @@
     {#if loading}<p class="notice" role="status">Loading scene names…</p>{/if}
     {#if error}<p class="warning" role="alert">{error} <button type="button" on:click={onRetry}>Retry</button></p>{/if}
     {#if !loading && !error}
+      {#if connected && (category === 'bridge' || (category === 'all' && hueMissing))}
+        <div class="hue-status" class:warning={hueMissing} role="status">
+          {#if hueMissing}
+            <span>{hueListStatus === 'expired' ? 'The Hue scene list needs a refresh.' : 'Hue scenes are unavailable.'}</span>
+          {:else if hueListStatus === 'ready'}
+            <span>HomeHub checked this list within the last five minutes.</span>
+          {/if}
+          <button type="button" disabled={busy || editorOpen} on:click={onRefreshHue}>Refresh Hue scenes</button>
+        </div>
+      {/if}
       {#if visible.length}
         <div class="scene-grid">
           {#each shown as scene (scene.key)}
@@ -142,7 +169,7 @@
               {/if}
               <div class="scene-heading">
                 <h3>{scene.name}</h3>
-                <p>{scene.source === 'preset' ? (scene.category || 'Curated') : scene.source === 'bridge' ? 'Hue bridge' : 'Custom scene'}</p>
+                <p>{scene.source === 'preset' ? 'HomeHub' + (scene.category ? ' · ' + scene.category : '') : scene.source === 'bridge' ? 'Hue bridge' : 'Custom scene'}</p>
               </div>
               {#if scene.variants.length > 1}
                 <details class="variants">
@@ -165,7 +192,11 @@
         {#if shown.length < visible.length}
           <button type="button" class="show-more" on:click={() => visibleLimit += PAGE_SIZE}>Show {Math.min(PAGE_SIZE, visible.length - shown.length)} more scenes</button>
         {/if}
-      {:else}<p class="notice">No scenes match this selection.</p>{/if}
+      {:else if category === 'bridge' && !search && hueListStatus === 'ready'}
+        <p class="notice">No Hue scenes for these lights.</p>
+      {:else if category !== 'bridge' || !hueMissing}
+        <p class="notice">No scenes match this selection.</p>
+      {/if}
     {/if}
     {#if reviewedScene}
       <div class="review-panel" role="status">
@@ -189,8 +220,8 @@
       </div>
     {/if}
     {#if functional}
-      <QuietAtlasSceneApply scene={reviewedScene} connected={connected && !loading && !error && !toolsPending && !editorOpen} bind:pending={applying} {onApplied} />
-      <QuietAtlasSceneTools scene={reviewedScene} {connected} blocked={applying || editorOpen} bind:pending={toolsPending} onChanged={onApplied} />
+      <QuietAtlasSceneApply {onHueLost} scene={reviewedScene} connected={connected && !loading && !error && !toolsPending && !editorOpen} bind:pending={applying} {onApplied} />
+      <QuietAtlasSceneTools {onHueLost} scene={reviewedScene} {connected} blocked={applying || editorOpen} bind:pending={toolsPending} onChanged={onApplied} />
       <p class="footer-note">Save custom scenes before trying them. Previewing a saved scene uses HomeHub's timed restore rather than permanent manual light changes.</p>
     {:else}
       <p class="footer-note">Scene activation, Try It/cancel, custom editing, and effects remain in the existing Control experience until reviewed separately. This preview sends no device commands.</p>
@@ -206,8 +237,8 @@
   .copy,.footer-note{color:#b9cabd;font-size:13px;line-height:1.5;margin:0 0 18px;}.footer-note{margin-top:20px;}
   label{display:block;color:#dde9d9;font-size:12px;margin:0 0 7px;}.search{width:100%;height:46px;box-sizing:border-box;border:1px solid #5b7962;border-radius:10px;background:var(--hh-control,#202a26);color:var(--hh-ink,#f1eee7);padding:0 14px;font:inherit;font-size:15px;}
   .mobile-category-label,.mobile-category-select{display:none;}
-  .filters{display:flex;gap:7px;overflow-x:auto;margin:17px 0;padding:1px 0 10px;scrollbar-width:thin;}
-  .filters button{flex:0 0 auto;border:1px solid #526656;border-radius:999px;background:#24362a;color:#d6e4d3;padding:10px 15px;min-height:44px;cursor:pointer;font-size:13px;}
+  .filters{display:flex;flex-wrap:wrap;gap:7px;margin:17px 0;padding:1px 0;}
+  .filters button{flex:0 0 auto;border:1px solid #526656;border-radius:999px;background:#24362a;color:#d6e4d3;padding:10px;min-width:44px;min-height:44px;cursor:pointer;font-size:13px;}
   .filters button.active{background:var(--hh-accent,#e4c99e);color:#19201b;border-color:var(--hh-accent,#e4c99e);font-weight:700;}
   .library-summary{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;color:#bacfbe;font-size:12px;margin:10px 0;}
   .scene-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start;}
@@ -224,6 +255,8 @@
   .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}
   .scene-review,.review-panel button{min-height:44px;border:1px solid #7b967c;border-radius:10px;background:var(--hh-control,#202a26);color:var(--hh-ink,#f1eee7);padding:9px 11px;font-size:12px;cursor:pointer;}
   .editor-toolbar{margin-bottom:14px;}
+  .hue-status{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:14px;margin:12px 0;}
+  .hue-status button{border:1px solid currentColor;background:transparent;color:inherit;min-height:44px;padding:8px 12px;border-radius:10px;font:inherit;cursor:pointer;}
   .scene-review:disabled{opacity:.5;cursor:not-allowed;}
   .review-panel{border:1px solid #a98e58;border-radius:14px;background:#392f21;color:#f1e3c4;margin:15px 0;padding:16px;}
   .review-panel strong{font-size:15px;}.review-panel p{font-size:12px;line-height:1.55;}

@@ -13,7 +13,7 @@ import logging
 import uuid
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import select
 
 from backend.api._guards import _check_hue_available
@@ -498,8 +498,14 @@ async def _saved_scenes() -> list[dict[str, Any]]:
         ]
 
 
+# Leave ample room inside the dashboard's eight-second request budget.
+_HUE_SCENE_TIMEOUT = 3.0
+
+
 @router.get("")
-async def list_scenes(request: Request) -> dict:
+async def list_scenes(
+    request: Request, response: Response = None, refresh_hue: bool = False,
+) -> dict:
     """
     List all available scenes — curated presets, custom user scenes, and bridge scenes.
 
@@ -535,16 +541,27 @@ async def list_scenes(request: Request) -> dict:
     except Exception as e:
         logger.debug(f"No custom scenes or table not ready: {e}")
 
-    # Native bridge scenes via v2 API
+    # Keep the local library available when the bridge cannot confirm its list.
     bridge_scenes = []
+    hue_valid_for_ms = 0
     hue_v2 = getattr(request.app.state, "hue_v2", None)
     if hue_v2 and hue_v2.connected:
         try:
-            bridge_scenes = await hue_v2.get_scenes()
-        except Exception as e:
-            logger.error(f"Error fetching bridge scenes: {e}")
-
-    return {"scenes": presets + custom_scenes + bridge_scenes}
+            rows, lifetime = await asyncio.wait_for(
+                hue_v2.scene_inventory(force_refresh=refresh_hue), timeout=_HUE_SCENE_TIMEOUT,
+            )
+            if hue_v2 is request.app.state.hue_v2 and hue_v2.connected:
+                bridge_scenes, hue_valid_for_ms = rows, lifetime
+        except asyncio.TimeoutError:
+            logger.debug("Hue scene inventory timed out")
+        except Exception:
+            logger.error("Hue scene inventory unavailable")
+    if response is not None:
+        response.headers["Cache-Control"] = "no-store"
+    return {
+        "scenes": presets + custom_scenes + bridge_scenes,
+        "hue_valid_for_ms": hue_valid_for_ms,
+    }
 
 
 async def _log_scene_activation(
