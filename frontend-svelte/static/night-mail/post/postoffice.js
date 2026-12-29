@@ -1,4 +1,6 @@
 import { openPicture } from './book-png.js'
+import { inspectBag, pack, tally } from './satchel.js'
+import { bagPanel, figures } from './baggage.js'
 import { printShop } from './print-shop.js'
 import { dialPicture, receiveLetter, signalFor } from '../home/airmail.js'
 import { homebound } from '../home/home.js'
@@ -30,11 +32,11 @@ export function postOffice(index, panel, desk) {
     confirmCopy(raw,'travel book')
   }
 
-  function confirmCopy(raw,name) {
+  function confirmCopy(raw,name,valid=()=>true) {
     // A click cannot tell us whether the browser wrote the file.
     const area=isOpen()?'notice':'status'
     const confirm=button('I have my copy',()=>{
-      if(raw!==saveBook(desk.cards))return
+      if(!valid()||raw!==saveBook(desk.cards))return
       desk.downloaded(raw)
       say(area,'This copy is up to date.')
     },'link')
@@ -225,19 +227,73 @@ export function postOffice(index, panel, desk) {
     else pages.append(button('View book',()=>book(),'raised'))
   }
 
+  function saveForTravel(current,bag) {
+    const raw=JSON.stringify(bag)
+    if(!current()||raw!==JSON.stringify(pack(index,desk)))return
+    try {
+      save(new Blob([raw],{type:'application/json'}),'Night Mail - Travel bag.json')
+      confirmCopy(saveBook(desk.cards),'travel bag',()=>current()&&raw===JSON.stringify(pack(index,desk)))
+    }catch{notice('The bag couldn’t be saved. Your progress is still here.')}
+  }
+
+  function packTools(current) {
+    const bag=pack(index,desk)
+    const any=Object.values(tally(bag)).some(Boolean)
+    const load=control('load')
+    const buttons=[]
+    load.className=any?'':'main-btn'
+    if(any)buttons.push(button('Save bag',()=>saveForTravel(current,bag),'main-btn'))
+    buttons.push(load)
+    const detail=!any?'Earn a sticker with your first card, find, sorted letter or star. Come back to save them together.':
+      (bag.cards.length?'Includes places, dates and readings. Keep the file private. ':'You can save progress without any postcards. ')+
+      (bag.visits.length||bag.samples.length?'Stars need the same ISS track.':'')
+    el('bag-tools').replaceChildren(bagPanel(bag,'One file for the road',detail,buttons))
+  }
+
+  function arrival(review) {
+    const current=open('Open travel bag',undefined,true)
+    const {list,added,bag,matching,fresh}=review
+    const places=[...new Set(list.map(r=>index.get(r.site).label))]
+    const who=places.slice(0,6).join(' · ')+(places.length>6?' and '+(places.length-6)+' more':'')
+    const pages=el('content')
+    const caption=fresh?'New here · '+figures(added,true):
+      matching?'You already have everything in this bag.':'There’s nothing else to add.'
+    const heading=who?'Inside the bag':'Game progress only'
+    const add=button('Add to this tab',()=>{
+      if(!current())return
+      if(!review.accept()){notice('The book or sky changed. Open the file again to compare it.');return}
+      book()
+      notice('Added '+figures(added,true)+'.')
+    },'main-btn')
+    const actions=[button('Back to book',()=>book())]
+    if(fresh)actions.unshift(add)
+    const note=matching?'':'These stars belong to another ISS track. They’ll stay in the file. '
+    pages.append(bagPanel(bag,heading,who,[]),node('p',caption,'bag-change'),
+      node('p',note+(fresh?'Your current progress stays. Matching items count once.':''),'small'))
+    const row=node('div','','row')
+    row.append(...actions)
+    pages.append(row)
+  }
+
   function importBook(current) {
     chooseFile('.json,application/json,.png,image/png',async file=>{
       const load=control('load')
       if(load.disabled)return
       const picture=file.type==='image/png'||/\.png$/i.test(file.name)
-      if(!picture && file.size>48000){notice('This travel book is too large.'); return}
+      if(!picture && file.size>48000){notice('This book or bag is too large.'); return}
       load.disabled=true
       try {
         let rows
         if(picture){
           notice('Reading the lights in your picture book…')
           rows=await openPicture(index,file)
-        }else rows=openBook(index,await file.text())
+        }else{
+          const raw=await file.text()
+          if(!current())return
+          const review=inspectBag(index,desk,raw)
+          if(review){arrival(review);return}
+          rows=openBook(index,raw)
+        }
         if(current())merge(rows,picture)
       }catch(err) {
         if(current())notice(err instanceof Error ? err.message : 'Unable to add these cards.')
@@ -299,6 +355,13 @@ export function postOffice(index, panel, desk) {
 
   function book(page=lastPage) {
     const current=open('Travel book','book-page',true)
+    if(desk.progress){
+      packTools(current)
+      // Keep the save confirmation by the buttons, even on a long page of cards.
+      const status=el('notice')
+      el('bag-tools').after(status)
+      dispose(()=>el('content').after(status))
+    }
     const list=byJourney(desk.cards)
     const {states,dc,count,places}=totals(list,index)
     const pages=Math.max(1,Math.ceil(count/pageSize))
@@ -315,7 +378,11 @@ export function postOffice(index, panel, desk) {
     on('map-print',()=>saveImage(contactSheet(index,list),'Night Mail route'))
     on('play-route',()=>{hide(); desk.play(list,false)})
     on('globe-route',()=>{hide();desk.globe()})
-    on('album-route',()=>desk.album('',true))
+    on('album-route',()=>desk.album('',true,()=>{
+      if(!current()||!desk.progress)return
+      notice('')
+      packTools(current)
+    }))
     on('fly-route',()=>desk.fly(list))
     on('watch-route',()=>desk.watch(list))
     on('sail-route',()=>desk.sail(list,()=>book(page)))

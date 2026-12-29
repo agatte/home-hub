@@ -306,7 +306,7 @@ export function nightGlobe({index,desk,stars,paused,from,exit,foldFirst=false}){
     write('return',from==='book'?'Book':from==='letter'?'Letter':'Map')
     visitor=stopList(index,desk,{on,refresh:toggle,added:added=>{
       display(encode(added[0]))
-      news('Added '+added.length+' to this tab. Choose Travel book → Save book to keep a copy.')
+      news('Added '+added.length+' to this tab. Choose Travel book → Save bag to keep your trip and stars.')
       focus('book')
     }})
     once('book',()=>leave('book'))

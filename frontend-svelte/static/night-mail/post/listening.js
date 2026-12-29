@@ -167,11 +167,13 @@ function start(index, skyReader, edition){
 
   const finds = new Set()
   let lastStamp = ''
-  function album(preferred = '', fromBook = false) {
+  function album(preferred = '', fromBook = false, updated = () => {}) {
+    const previous=finds.size
     const area=feedback()
     const failure='The stamp album couldn’t open here. Your book is still available.'
     function covered(failed){
       animate()
+      if(finds.size!==previous)updated()
       if(failed) {
         say(area,failure)
         el(area).hidden=false
@@ -192,6 +194,7 @@ function start(index, skyReader, edition){
     sail, watch, fly, album, globe:()=>{port?.leave();globe('book')},
     get cards(){return cards}, get date(){return date},
     practice, play, change, kept, moving:moves, samples:records,
+    progress:{finds,sorting,stars},
     search:()=>{port?.leave();tools.choose()},
     downloaded(copy){lastSaved=copy},
     locate(p){

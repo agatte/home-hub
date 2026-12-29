@@ -232,6 +232,29 @@ summary { margin-top:19px; color:var(--brass); cursor:pointer; padding:7px 0 }
 #inventory dt { font-weight:bold; color:var(--ice) }
 #inventory dd { color:var(--mist) }
 
+.travel-bag {
+  display:flex; align-items:center; gap:20px; padding:14px; margin-bottom:20px;
+  border:1px solid #eeb57562; border-radius:12px;
+  background:linear-gradient(121deg,#162c42,#0c2135 72%,#123242);
+}
+.travel-bag canvas { flex:none; width:32%; height:auto; border-radius:8px; box-shadow:0 4px 14px #01081880 }
+.travel-bag > div { min-width:0; flex:1 }
+.travel-bag h3 { margin:0; font:italic 1.53rem/1.15 var(--book) }
+.travel-bag p { margin:5px 0 0; line-height:1.38; overflow-wrap:anywhere }
+.travel-bag p.bag-total,.sheet .bag-change { color:var(--brass) }
+.bag-total span { display:block; font-size:.86rem; color:var(--mist) }
+.travel-bag .row { margin:12px 0 }
+@media(max-width:760px) {
+  .travel-bag { gap:12px; padding:12px }
+  .travel-bag canvas { width:28% }
+}
+@media(max-width:625px){
+  .travel-bag { display:block; margin-bottom:14px; text-align:center }
+  .travel-bag canvas { display:block; width:min(170px,66%); margin:0 auto 11px }
+  .travel-bag .row { justify-content:center }
+  .travel-bag p.bag-total { font-size:.89rem }
+  .travel-bag h3 { font-size:1.38rem }
+}
 #book-tools { display:flex; flex-wrap:wrap; align-items:center; gap:10px }
 #book-tools.empty :disabled:not(#load) { display:none }
 #open-shop { color:var(--brass) }

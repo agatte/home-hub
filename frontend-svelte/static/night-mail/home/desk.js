@@ -25,7 +25,7 @@ export function timetable(show,visit) {
   for(const [id,name,copy] of [
     ['post','Listening Post','Make a postcard from a signal.'],
     ['receive','Receive mail','Read a letter code or open a radio picture.'],
-    ['book','Travel book','Open your saved postcards.'],
+    ['book','Travel book','Save your progress or open a travel bag.'],
     ['port','Gannet Harbour','Balance the mail on the deck.'],
     ['sail','Two Knocks','Exchange letters across the water.'],
     ['sort','The Sorting Car','Find the towns on six rain-smudged letters.'],
