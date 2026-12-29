@@ -4,6 +4,7 @@ import { byJourney, calendar, channels, details, timestamp } from '../post/direc
 import { town } from '../same-sky/picker.js'
 import { download } from '../album/drawer.js'
 import { address } from './postbag.js'
+import { radioDesk } from './airmail.js'
 import { keepsake } from './press.js'
 
 function item(title,sub,enter) {
@@ -23,6 +24,7 @@ export function timetable(show,visit) {
   const list=node('div','','lh-choices')
   for(const [id,name,copy] of [
     ['post','Listening Post','Make a postcard from a signal.'],
+    ['receive','Receive mail','Read a letter code or open a radio picture.'],
     ['book','Travel book','Open your saved postcards.'],
     ['port','Gannet Harbour','Balance the mail on the deck.'],
     ['sail','Two Knocks','Exchange letters across the water.'],
@@ -161,20 +163,25 @@ export function proof(letter,show,note,index,paused) {
   image.setAttribute('aria-label','Fig on the radio and his letter. '+label)
   const save=button('Save PNG',()=>{
     if(!current()||save.disabled)return
-    save.disabled=true
+    pocket.disabled=radio.disabled=save.disabled=true
     try{
       download(image,'A Letter Home',current,message=>{
         note(message)
-        save.disabled=false
+        pocket.disabled=radio.disabled=save.disabled=false
       })
     }catch{
       note('The print could not be saved here.')
-      save.disabled=false
+      pocket.disabled=radio.disabled=save.disabled=false
     }
   },'main-btn')
+  const radio=button('Radio letter',()=>{
+    if(!current()||save.disabled||pocket.disabled)return
+    try{radioDesk(letter,index,show,note,()=>proof(letter,show,note,index,paused))}
+    catch{note('Couldn’t set up the radio. You can still save the print.')}
+  })
   const pocket=button('Read pocket book',async()=>{
     if(!current()||pocket.disabled||save.disabled)return
-    pocket.disabled=save.disabled=true
+    radio.disabled=pocket.disabled=save.disabled=true
     note('Binding eight pages…')
     try {
       const {read}=await import('./pocket.js')
@@ -182,9 +189,9 @@ export function proof(letter,show,note,index,paused) {
     }catch {
       if(current())note('The book couldn’t open. You can still save the picture.')
     }finally{
-      if(current())pocket.disabled=save.disabled=false
+      if(current())radio.disabled=pocket.disabled=save.disabled=false
     }
   })
   const current=show('Return post',image,help('The print and pocket book show '+label+
-    ', the three stars and the station. Neither file can reopen a trip.'),tools(save,pocket))
+    ', the three stars and the station. To reopen the letter elsewhere, choose Radio letter.'),tools(save,pocket,radio))
 }

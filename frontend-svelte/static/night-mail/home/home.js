@@ -10,9 +10,18 @@ const key=k=>control('lh-'+k)
 const sayNote=s=>write('note',s)
 const brass=['Take the midnight train','Board the Starling','Stitch the sky','Open my letter']
 
-export function homebound({bag,index,chart,panel,samples,cards,paused,visit,exit}) {
+export function homebound(options) {
+  const {bag,index,chart,panel,samples,cards,paused,visit,exit}=options
   const modal=el('homebound',HTMLDialogElement), slip=el('lh-slip',HTMLDialogElement)
   if(modal.open)return
+  const received=bag.letter?.source==='received'
+  function reading(value) {
+    const caption=value?'Back to receiver':'Back to Listening Post'
+    key('exit').setAttribute('aria-label',caption)
+    key('exit').title=caption
+    write('back',value?'Receiver':'Map')
+    for(const id of ['trips','towns','card','seal'])key(id).hidden=value
+  }
   const saved=document.activeElement, title=document.title
   const life=new AbortController(),{signal}=life
   const slider=el('lh-slider',HTMLInputElement)
@@ -41,6 +50,7 @@ export function homebound({bag,index,chart,panel,samples,cards,paused,visit,exit
     slider.value='0'
     slider.removeAttribute('aria-valuetext')
     el('lh-picture').setAttribute('aria-label','Fig by the window')
+    if(received)reading(false)
     document.title=title
     if(saved instanceof HTMLElement&&saved.isConnected)saved.focus({preventScroll:true})
     exit(failed)
@@ -52,7 +62,7 @@ export function homebound({bag,index,chart,panel,samples,cards,paused,visit,exit
     message('')
     part('insert').replaceChildren(...items)
     write('heading',heading)
-    slip.classList.toggle('lh-proof',items[0] instanceof HTMLCanvasElement||items[0]?.classList.contains('lh-pocket'))
+    slip.classList.toggle('lh-proof',items[0] instanceof HTMLCanvasElement||items[0]?.matches('.lh-pocket,.lh-signal'))
     if(!slip.open)slip.showModal()
     slip.scrollTop=0
     stage.stop()
@@ -70,6 +80,7 @@ export function homebound({bag,index,chart,panel,samples,cards,paused,visit,exit
     stage.sync()
   }
   function syncPage() {
+    if(received&&(away||document.hidden)){leave();return}
     // Discard any visible print or booklet and cancel its pending export.
     // Other slips (especially an unfinished address) may stay in this tab.
     if((away||document.hidden)&&slip.open&&slip.classList.contains('lh-proof'))dismiss()
@@ -112,7 +123,7 @@ export function homebound({bag,index,chart,panel,samples,cards,paused,visit,exit
     const tuning=progress===3&&!opened
     stage.unload()
     const from=source==='sample'?'Example':source==='book'?'My book':'My route'
-    write('tag','Night Mail · '+(opened?'Delivered':from))
+    write('tag','Night Mail · '+(received?'Received':opened?'Delivered':from))
     write('route',plan.pair.map(p=>p.label).join('  →  '))
     const [first,second,third,who]=story(letter)
     const copy=part('copy')
@@ -122,7 +133,9 @@ export function homebound({bag,index,chart,panel,samples,cards,paused,visit,exit
     marks(progress)
     write('next',opened?'Preview my print':brass[progress])
     write('towns',opened?'Another letter':'Change towns')
-    write('private',tuning?'Simulated dial · NOAA station directory':'This letter stays in this tab.')
+    write('private',tuning?'Simulated dial · NOAA station directory':
+      received?'Reading a copy. Your own letter and book are unchanged.':
+      opened?'To keep this letter, choose Preview my print.':'This letter stays in this tab.')
     sayNote('')
     const seal=key('seal')
     seal.title=tuning?'Tune to the frequency on the envelope':'View postcard in the envelope'
@@ -169,18 +182,21 @@ export function homebound({bag,index,chart,panel,samples,cards,paused,visit,exit
 
   try {
     bag.letter??=practice(index,samples)
+    if(received)reading(true)
     modal.showModal()
     document.title='A Letter Home · Night Mail'
     stage=illustration({listen,active,signal,paused,onTune,sayNote})
     press('exit',()=>leave())
     press('close',dismiss)
-    press('towns',address)
-    press('trips',()=>timetable(show,out))
-    press('card',()=>out('card'))
-    press('seal',()=>{
-      if(part('tuning').hidden)out('card')
-      else onTune(bag.letter.station.channel)
-    })
+    if(!received){
+      press('towns',address)
+      press('trips',()=>timetable(show,out))
+      press('card',()=>out('card'))
+      press('seal',()=>{
+        if(part('tuning').hidden)out('card')
+        else onTune(bag.letter.station.channel)
+      })
+    }
     press('next',travel)
     press('find',()=>onTune(bag.letter.station.channel))
     press('lower',()=>onTune(bag.letter.step-1))
@@ -197,5 +213,6 @@ export function homebound({bag,index,chart,panel,samples,cards,paused,visit,exit
     listen(window,'pagehide',()=>{away=true;syncPage()})
     listen(window,'pageshow',()=>{away=false;syncPage()})
     spread()
+    return ()=>leave()
   }catch{fail()}
 }

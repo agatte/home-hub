@@ -146,9 +146,9 @@
   </template>
 
   <template id="catch">
-    <p>Enter a Night Mail code or open a signal. You’ll see what’s inside before you add it to your book.</p>
+    <p>Enter a postcard or letter code, or open a signal. Reading a letter leaves your own trip and book unchanged.</p>
     <form id="postmark" autocomplete="off">
-      <label>Postmark code<input placeholder="LP1-…" type="text" id="entry" autocomplete="off" autocorrect="off" maxlength="60" required spellcheck="false" autocapitalize="characters"></label>
+      <label>Postcard or letter code<input placeholder="LP1-… or LH1-…" type="text" id="entry" autocomplete="off" autocorrect="off" maxlength="60" required spellcheck="false" autocapitalize="characters"></label>
       <button class="main-btn" type="submit">Read code</button>
     </form>
     <h3>Open a file</h3>
@@ -157,7 +157,10 @@
       <button id="load" class="raised">Travel book · JSON or PNG</button>
     </div>
     <p class="small">One Robot36 signal in 16-bit PCM WAV, 44.1 or 48 kHz, up to 45 seconds and 9 MiB. Pictures from other senders can appear here. Only a Night Mail postmark adds a place.</p>
-    <button class="link" id="practice">Try a practice signal</button>
+    <div class="row">
+      <button class="link" id="practice">Try a practice signal</button>
+      <button class="link" id="practice-letter">Try Fig’s letter</button>
+    </div>
   </template>
 
   <template id="saving">
@@ -299,6 +302,9 @@
     </div>
     <h3>Bring a place home</h3>
     <p>Choose a state on the map or search a town. Add a trip date for the stars overhead that night. Tune a channel, make a postcard and turn it over. Keep your favorites in the travel book.</p>
+    <h3>Radio letters</h3>
+    <p>Finish <b>A Letter Home</b> and choose <b>Preview my print → Radio letter</b>. A code starting with LH1 or the original WAV carries the two places, optional date and the complete reading on the first postcard. Keep it private.</p>
+    <p>Choose <b>Receive</b> to type the code, open the WAV or try Fig’s letter. Two extra rows of light carry the address. Tune the dial or ask Fig. You can read and print a copy without adding anything to your book. A damaged signal or an older receiver may show only the first postcard.</p>
     <h3>Two Knocks</h3>
     <p>Pick <b>Sail this card</b> on a postcard or <b>Sail route</b> in your book. Each postmark chooses a five-light crossing. The boats, visitors and the stories they tell are imaginary. Each night, two real places that share a name get a new crossing, too.</p>
     <p>Gold marks places you kept. Select a gold pin to revisit its latest card. Teal marks the current selection. The dotted lights are 32,041 Census places. Lines connect your stops in date order, then undated stops in book order. They’re drawn between points, including Alaska and Hawaii insets.</p>
@@ -333,7 +339,7 @@
   <dialog id="homebound" aria-labelledby="lh-title">
     <div class="lh-hall">
       <div class="lh-nav">
-        <button id="lh-exit" title="Back to Listening Post" aria-label="Back to Listening Post"><svg aria-hidden="true"><use href="#back"/></svg>Map</button>
+        <button id="lh-exit" title="Back to Listening Post" aria-label="Back to Listening Post"><svg aria-hidden="true"><use href="#back"/></svg><span id="lh-back">Map</span></button>
         <div>
           <button id="lh-trips" aria-haspopup="dialog">All journeys</button>
           <button id="lh-pause" aria-label="Pause illustration"></button>

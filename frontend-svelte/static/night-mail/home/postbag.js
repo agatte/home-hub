@@ -60,13 +60,43 @@ export function openLetter(letter) {
   return true
 }
 
-export function story(letter) {
-  if(letter.opened)return [
+// Both desks know the same six replies. The radio letter carries the
+// original signal kind, never arbitrary text for the reader to display.
+const replies={
+  station:[
     'I saved you the warm end.',
     'There are a thousand voices in this little box.',
-    'I’d trade the lot for the sound of your key in the door.',
-    'Fig'
+    'I’d trade the lot for the sound of your key in the door.'
+  ],
+  air:[
+    'I waved at your plane.',
+    'I wasn’t sure which one it was.',
+    'You should see how tired my paw is.'
+  ],
+  rail:[
+    'I know your knock.',
+    'A train went by. The cups all rattled.',
+    'I ran to the door anyway, just in case.'
+  ],
+  orbit:[
+    'I saw it too.',
+    'A light slipped between the chimneys.',
+    'Did we look up at the very same time?'
+  ],
+  water:[
+    'Your letter floats.',
+    'I sailed it round the bowl with one paw.',
+    'Nell would like her soup back now.'
+  ],
+  sun:[
+    'I saved you a sunbeam.',
+    'It tried to slip off the rug at three.',
+    'I’ve been sitting on one end ever since.'
   ]
+}
+
+export function story(letter) {
+  if(letter.opened)return [...replies[letter.record.kind],'Fig']
   switch(letter.progress) {
     case 0:return [
       'Dear Captain,',

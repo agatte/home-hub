@@ -254,6 +254,7 @@ function start(index, skyReader, edition){
     function visit(key,card,sample) {
       switch(key){
         case 'card': post.card(card,sample?'Sample card':'');break
+        case 'receive': post.receive();break
         case 'book': post.book();break
         case 'port': landing();break
         case 'sail': sail();break
@@ -599,7 +600,8 @@ function start(index, skyReader, edition){
     suspend(){ cancelAnimationFrame(request); resetKey() },
     resume(){ setMotion(paused) }
   })
-  if(location.hash==='#letter-home' || document.getElementById('first-letter'))openLetter()
+  if(location.hash==='#radio-mail')post.receive()
+  else if(location.hash==='#letter-home' || document.getElementById('first-letter'))openLetter()
   else if(location.hash==='#harbor' || document.getElementById('first-harbor'))landing()
   else if(location.hash==='#same-sky' || document.getElementById('first-sky'))sameSky()
   else if(location.hash==='#stamp-album' || document.getElementById('first-album'))album()
