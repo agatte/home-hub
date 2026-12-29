@@ -83,6 +83,19 @@ export function declaredSceneTargets(raw) {
   return rows
 }
 
+/** @param {boolean} refreshHue */
+export function sceneListPath(refreshHue) {
+  return refreshHue ? '/api/scenes?refresh_hue=true' : '/api/scenes'
+}
+
+/** @param {{hue_valid_for_ms?:number}} result @param {number} started @param {number} now */
+export function hueLifetime(result, started, now) {
+  const ms = result?.hue_valid_for_ms
+  const elapsed = now - started
+  return typeof ms === 'number' && Number.isInteger(ms) && ms <= 300000 && elapsed >= 0 && elapsed < ms
+    ? ms - elapsed : 0
+}
+
 /** Scene listing metadata is not proof of actual device effects, readiness or permission.
  * @param {string | null} sceneId
  * @param {unknown} sceneList

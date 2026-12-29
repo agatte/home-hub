@@ -100,8 +100,9 @@ class HueV2Service:
         self._v1_to_v2: dict[str, str] = {}
         self._v2_to_v1: dict[str, str] = {}
         self._legacy_ids: frozenset[str] | None = None
-        # Scene cache (5-minute TTL)
-        self._scene_cache: list[dict[str, Any]] = []
+        # Share one inventory read across concurrent library requests.
+        self._scene_lock = asyncio.Lock()
+        self._scene_cache: list[dict[str, Any]] | None = None
         self._scene_cache_time: float = 0
         self._scene_cache_ttl: float = 300  # 5 minutes
         # Heartbeat registry — injected via set_heartbeat_registry (same
@@ -119,7 +120,7 @@ class HueV2Service:
         self._legacy_ids = frozenset(light_ids)
         self._v1_to_v2 = {k: v for k, v in self._v1_to_v2.items() if k in self._legacy_ids}
         self._v2_to_v1 = {v: k for k, v in self._v1_to_v2.items()}
-        self._scene_cache = []
+        self._scene_cache = None
 
     @property
     def bridge_id(self) -> str | None:
@@ -191,6 +192,7 @@ class HueV2Service:
         # rebuilt pair so removed fixtures cannot leave stale reverse entries.
         self._v1_to_v2 = v1_to_v2
         self._v2_to_v1 = v2_to_v1
+        self._scene_cache = None
 
     def v1_to_v2_id(self, v1_id: str) -> Optional[str]:
         """Convert a v1 light ID to its v2 UUID."""
@@ -238,54 +240,71 @@ class HueV2Service:
         )
 
     async def get_scenes(self, force_refresh: bool = False) -> list[dict[str, Any]]:
-        """
-        List all native scenes stored on the Hue bridge (5-min cache).
+        """Return only choices from a current inventory."""
+        scenes, _ = await self.scene_inventory(force_refresh)
+        return scenes
 
-        These scenes are visible to Alexa and the Hue app.
+    async def scene_inventory(self, force_refresh: bool = False) -> tuple[list[dict[str, Any]], int]:
+        """Return scenes and remaining cache lifetime in ms. Zero means unavailable."""
+        client = self._client
+        mapping = self._v2_to_v1
 
-        Args:
-            force_refresh: Bypass cache and fetch from bridge.
+        def current() -> bool:
+            return bool(self._connected and client is self._client and mapping is self._v2_to_v1)
 
-        Returns:
-            List of scene dicts with id, name, group, and status.
-        """
-        if not self._connected or not self._client:
-            return []
+        if not client or not self._connected:
+            return [], 0
 
-        if (
-            not force_refresh
-            and self._scene_cache
-            and (time.monotonic() - self._scene_cache_time) < self._scene_cache_ttl
-        ):
-            return self._scene_cache
+        # Ordinary readers can share an empty inventory or a failed read.
+        # An explicit preflight must start its own fetch after the user tap.
+        waiting = not force_refresh and self._scene_lock.locked()
+        async with self._scene_lock:
+            if not current() or (waiting and self._scene_cache is None):
+                return [], 0
+            age = time.monotonic() - self._scene_cache_time
+            remaining = int(1000 * (self._scene_cache_ttl - age))
+            if (not force_refresh and self._scene_cache is not None
+                    and age >= 0 and remaining > 0):
+                return self._scene_cache, remaining
 
-        try:
-            resp = await self._client.get("/scene")
-            resp.raise_for_status()
-            data = resp.json()
+            # A failed refresh revokes the old choices, even on a forced read.
+            self._scene_cache = None
+            try:
+                resp = await client.get("/scene")
+                resp.raise_for_status()
+                if not current() or resp.status_code != 200:
+                    return [], 0
+                data = resp.json()
+                if data.get("errors") != [] or not isinstance(data.get("data"), list):
+                    return [], 0
+                scenes = []
+                seen = set()
+                for scene in data["data"]:
+                    if not isinstance(scene, dict) or not _resource_id(scene.get("id")):
+                        return [], 0
+                    if scene["id"] in seen:
+                        return [], 0
+                    seen.add(scene["id"])
+                    if not self._scene_allowed(scene):
+                        continue
+                    name = scene.get("metadata", {}).get("name")
+                    if not isinstance(name, str) or not name.strip():
+                        return [], 0
+                    scenes.append({
+                        "id": scene["id"],
+                        "name": name,
+                        "group_id": scene.get("group", {}).get("rid", ""),
+                        "status": scene.get("status", {}).get("active", "inactive"),
+                        "source": "bridge",
+                    })
+                scenes.sort(key=lambda s: s["name"])
+            except Exception:
+                logger.error("Hue v2 scene inventory request failed")
+                return [], 0
 
-            if resp.status_code != 200 or data.get("errors") != []:
-                return []
-            scenes = []
-            for scene in data.get("data", []):
-                if not self._scene_allowed(scene):
-                    continue
-                group_ref = scene.get("group", {}).get("rid", "")
-                scenes.append({
-                    "id": scene.get("id", ""),
-                    "name": scene.get("metadata", {}).get("name", "Unknown"),
-                    "group_id": group_ref,
-                    "status": scene.get("status", {}).get("active", "inactive"),
-                    "source": "bridge",
-                })
-
-            scenes.sort(key=lambda s: s["name"])
             self._scene_cache = scenes
             self._scene_cache_time = time.monotonic()
-            return scenes
-        except Exception:
-            logger.error("Hue v2 scene inventory request failed")
-            return self._scene_cache if self._scene_cache else []
+            return scenes, int(1000 * self._scene_cache_ttl)
 
     async def activate_scene(self, scene_id: str) -> bool:
         """
@@ -583,6 +602,7 @@ class HueV2Service:
         """Close both HTTPS clients (REST + EventStream)."""
         self._connected = False
         self._verified_id = None
+        self._scene_cache = None
         if self._client:
             await self._client.aclose()
             self._client = None

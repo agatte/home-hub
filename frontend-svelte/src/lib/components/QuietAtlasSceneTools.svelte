@@ -1,10 +1,11 @@
 <script>
   import { onMount, onDestroy } from 'svelte'
   import { apiGet, apiPost } from '$lib/api.js'
-  import { reviewSceneDraft } from '$lib/quietAtlas/controlDraft.js'
+  import { reviewSceneDraft, sceneListPath, hueLifetime } from '$lib/quietAtlas/controlDraft.js'
 
   /** @type {ReturnType<typeof reviewSceneDraft>} */
   export let scene = null
+  export let onHueLost = () => {}
   export let connected = false
   export let blocked = false
   export let pending = false
@@ -66,13 +67,17 @@
     pending = true
     feedback = 'Checking scene…'
     try {
-      const result = await apiGet('/api/scenes')
+      const started = Date.now()
+      const hue = intended.source === 'bridge'
+      const result = await apiGet(sceneListPath(hue))
       if (!active || !connected || blocked || document.visibilityState !== 'visible' || scene !== intended) {
         feedback = 'Scene preview not started.'
         return
       }
       const current = reviewSceneDraft(intended.id, result?.scenes, { connected, loading: false, error: '' })
-      if (!current || current.activationKey !== intended.activationKey) {
+      if (!current || current.activationKey !== intended.activationKey ||
+          (hue && !hueLifetime(result, started, Date.now()))) {
+        if (hue) onHueLost()
         feedback = 'Scene changed. Refresh the library before trying it.'
         return
       }
@@ -88,6 +93,7 @@
       feedback = 'HomeHub will try to restore your previous lighting after 30 seconds.'
       onChanged()
     } catch {
+      if (active && scene === intended && intended.source === 'bridge') onHueLost()
       if (active) feedback = 'Couldn’t confirm the preview. Check your lights or end the preview if needed.'
     } finally { pending = false }
   }
