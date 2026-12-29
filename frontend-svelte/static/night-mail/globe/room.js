@@ -301,8 +301,10 @@ export function nightGlobe({index,desk,stars,paused,from,exit,foldFirst=false,so
   }
 
   try{
-    write('return',from==='book'?'Book':from==='letter'?'Letter':'Map')
-    visitor=stopList(index,desk,{...sources,on,refresh:toggle,added:added=>{
+    const adding=from==='travels'
+    write('return',adding?'My travels':from==='book'?'Book':from==='letter'?'Letter':'Map')
+    visitor=stopList(index,desk,{...sources,on,refresh:adding?()=>leave(from):toggle,added:added=>{
+      if(adding){leave(from,added.find(r=>r.date)||added[0]);return}
       display(encode(added[0]))
       news('Added '+added.length+' to this tab. Choose Travel book → Save bag to keep your trip and stars.')
       focus('book')
@@ -340,6 +342,7 @@ export function nightGlobe({index,desk,stars,paused,from,exit,foldFirst=false,so
     modal.scrollTop=0
     table=viewport(index,canvas,{on,active,moves,fail,fit,zoom,stop:cancelTour,go})
     display(stars.last)
-    if(foldFirst&&active())openModel()
+    if(adding&&active()){retire();visitor.open()}
+    else if(foldFirst&&active())openModel()
   }catch{fail()}
 }

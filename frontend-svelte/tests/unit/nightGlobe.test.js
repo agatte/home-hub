@@ -137,7 +137,7 @@ describe('The instrument',()=>{
 
 const tap=id=>control('ng-'+id).click()
 const content=id=>el('ng-'+id).textContent
-function setup(cards=[]) {
+function setup(cards=[],from='map') {
   const doc=new DOMParser().parseFromString(page,'text/html')
   document.body.replaceChildren(...doc.body.children)
   for(const id of ['night-globe','ng-sheet']){
@@ -153,7 +153,7 @@ function setup(cards=[]) {
   const desk={samples:trip,cards,change:vi.fn(next=>{desk.cards=next})}
   const stars={samples:new Map(),visits:new Map(),last:''}
   const exit=vi.fn()
-  const enter=()=>nightGlobe({index,desk,stars,paused:false,from:'map',exit})
+  const enter=()=>nightGlobe({index,desk,stars,paused:false,from,exit})
   enter()
   expect(isOpen()).toBe(true)
   return {panel,hide,stars,desk,enter,exit,motion}
@@ -168,6 +168,23 @@ afterEach(()=>{
 })
 
 describe('A night in the chart room',()=>{
+  it('returns directly to My travels on cancel or to the first new dated letter on save',()=>{
+    const {desk,enter,exit}=setup([],'travels')
+    expect(el('ng-sheet').hasAttribute('open')).toBe(true)
+    tap('cancel')
+    expect(isOpen()).toBe(false)
+    expect(exit).toHaveBeenCalledWith('travels',undefined,true)
+    expect(desk.change).not.toHaveBeenCalled()
+    enter()
+    el('ng-lines',HTMLTextAreaElement).value='IN\n2024-02-29 Seattle, WA'
+    tap('check')
+    tap('commit')
+    expect(isOpen()).toBe(false)
+    expect(el('ng-sheet').hasAttribute('open')).toBe(false)
+    expect(desk.cards).toHaveLength(2)
+    expect(exit).toHaveBeenLastCalledWith('travels',desk.cards[1],false)
+  })
+
   it('can play the example to the end without writing the book, then return with the same lights',()=>{
     const {desk,panel,stars,enter,exit}=setup()
     tap('pass')

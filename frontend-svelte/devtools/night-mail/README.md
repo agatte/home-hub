@@ -6,6 +6,18 @@ On the Night Globe, **Add my stops** makes radio cards. In the travel book each 
 
 **A parcel from home** is on the Listening Post below the map. Untie the ribbon, pet Fig to turn the tag over, or roll the yarn. Tap the illustration or use the buttons with a keyboard. **Save print** keeps the chosen pose as a PNG without trip details. The parcel works with an empty book and with animation paused. It has no effect on your progress.
 
+## My travels
+
+Open **Travel book → My travels**. An empty book shows a fictional year with 42 stops. Choose **Add my stops** for your own places, or go back to **Travel book → Open book or bag** for a previous volume. The example never joins your cards.
+
+The map opens on the latest year with a date. Choose another year, all years or the undated section when available. A star marks a town. A ring means the town appears on more than one date in the selection. State-only cards light the state without placing a star at its capital. Tap a star again to cycle through overlapping entries. The month list also reaches every stop.
+
+A stop groups one place on one calendar date. Three channels in one town on Tuesday make three cards and one letter. Wednesday in the same town gives you another letter, even on the same trip. A link takes you to the previous date there, including across years. A book can’t tell if you left and came back the same day.
+
+Fig has 104 short letters. He deals them in filing order, then starts over. Adding an older stop leaves the letters you already have in place. Removing cards or combining volumes in a different order can change which letter goes where. A book or bag in its original order reproduces the letters. Undated cards have their own section and use no letters.
+
+**Letter & stars** pairs the selected note with the same calculated sky as the postcard. **See print** shows the map for the selection and up to 60 entries per sheet. Each PNG records the places or date shown. Save the sheets you want separately and keep them private. A PNG from this view can’t restore a game. **Travel book → Save bag** keeps progress and up to 500 distinct cards before you close the tab.
+
 ## Add past and present stops
 
 In **Listening Post → Night Globe → Add my stops**, put one U.S. town and state on each line. A state alone works. Leave the date off if you don't remember it.

@@ -22,7 +22,7 @@ const replies={
   rail:['We heard the wheels in your letter.','The tailor and I laid the spoons out','like tracks along the breakfast table.']
 }
 
-function wheel(c,stars) {
+export function wheel(c,stars) {
   c.save()
   c.translate(345,390)
   const R=253

@@ -220,9 +220,69 @@
     </div>
   </template>
 
+  <template id="travels-page">
+    <div id="travels">
+      <div class="dispatch-tools">
+        <div id="travel-totals">
+          <select id="travel-year" aria-label="Show travel year"></select>
+          <span id="travel-summary"></span>
+        </div>
+        <button id="travel-print" class="raised">See print</button>
+        <button id="travel-add">Add my stops</button>
+        <button id="travel-book">Travel book</button>
+      </div>
+      <div id="travel-demo" hidden>These stops are fictional. Add your own or open a saved bag.</div>
+      <div id="travel-desk">
+        <div id="travel-chart">
+          <canvas id="travel-map" width="1600" height="960" role="img" aria-label="Map of recorded places. Pick any stop in the list below."></canvas>
+          <div id="travel-key"></div>
+        </div>
+        <section id="travel-mail" aria-label="Mail for this stop">
+          <article id="travel-note" aria-live="polite" aria-atomic="true" tabindex="-1">
+            <canvas id="travel-seal" width="320" height="320" aria-hidden="true"></canvas>
+            <div id="travel-date"></div>
+            <h3 id="travel-place"></h3>
+            <p id="travel-body"></p>
+            <div id="travel-foot">
+              <button id="travel-stars">✦ Letter &amp; stars</button>
+              <div id="travel-signed">Fig</div>
+            </div>
+          </article>
+          <div id="travel-more"></div>
+          <div class="dispatch-tools" id="travel-actions">
+            <button id="travel-earlier" aria-label="Earlier stop">←</button>
+            <button id="travel-position" title="Find this stop in the list"></button>
+            <button id="travel-later" aria-label="Later stop">→</button>
+          </div>
+        </section>
+      </div>
+      <div class="dispatch-tools" id="travel-index">
+        <h3>Postmarks</h3>
+        <span id="travel-count"></span>
+      </div>
+      <div id="travel-register"></div>
+      <p class="small">Each place gets one letter per date, even with several cards. Dates can belong to the same trip. Choose <b>Travel book → Save bag</b> before closing.</p>
+    </div>
+  </template>
+
+  <template id="travel-proof">
+    <div class="dispatch-tools" id="travel-sheet">
+      <button id="travel-again">My travels</button>
+      <span id="folio" role="status"></span>
+      <button id="travel-save" class="main-btn">Save print · PNG</button>
+    </div>
+    <p class="small" id="travel-warning">The picture shows places and dates. Keep it private. Save your bag separately.</p>
+    <div id="travel-picture"></div>
+  </template>
+
   <template id="book-page">
     <div id="bag-tools"><button id="load">Open book or bag</button></div>
     <p id="summary"></p>
+    <button id="my-travels">
+      <svg aria-hidden="true"><use href="#book"/></svg>
+      <span><b>My travels</b><span id="my-travels-tip">See each year on a map and read Fig’s letters.</span></span>
+      <span aria-hidden="true">→</span>
+    </button>
     <div id="book-tools">
       <button id="store" class="raised">Save book</button>
       <button id="map-print">Save map</button>
@@ -329,6 +389,7 @@
     <p>Use <b>Open book or bag</b> to check a file before adding it to your current game. A stop keeps one star for the last ISS pass you caught there. It lights up again on a matching track. On a new track, try another catch. The six example stops stay separate from your own visits.</p>
     <p>Open <b>Night Globe → Add my stops</b> to type earlier trips or import a TripLibre visits.csv file. Check the suggested towns and dates before adding the cards.</p>
     <h3>Bring a place home</h3>
+    <p>Open <b>Travel book → My travels</b> to see one year, the whole book or undated cards. Pick a star to cycle through its dates. Fig has 104 letters for dated stops, assigned in the order you file them. After the last one he starts over. Changing the order of the book can reassign the letters.</p>
     <p>Choose a state on the map or search a town. Add a trip date for the stars overhead that night. Tune a channel, make a postcard and turn it over. Keep your favorites in the travel book.</p>
     <h3>Radio letters</h3>
     <p>Finish <b>A Letter Home</b> and choose <b>Preview my print → Radio letter</b>. A code starting with LH1 or the original WAV carries the two places, optional date and the complete reading on the first postcard. Keep it private.</p>
@@ -346,7 +407,7 @@
     <p>Open <b>Stamp album</b> to spot Fig on a print from every state and Washington, D.C. Choose <b>Find Fig</b> on a postcard to see its stamp. Touch the picture to zoom in and drag to look around. With the keyboard, press Enter to zoom and use arrows to explore. Enter again finds Fig in a detail with a purring clue.</p>
     <p><b>Browse stamps</b> shows the whole set, one print for each state or district in your book, or just the ones where you found Fig in this tab. Save sheet makes a picture showing those states. It leaves out the town, dates and codes. Playing never adds a trip.</p>
     <p>To keep your finds between visits, open <b>My pass</b> and choose <b>Save pass</b>. You can also use <b>Travel book → Save bag</b>. Keep the original PNG for your pass. <b>Open pass</b> adds the finds marked by its gold stars. The pass has no towns or dates. You can collect all 51 without a book.</p>
-    <p>In <b>The Sorting Car</b>, deliver six fictional letters, then find which town sent a reply. Look in the ledger to reread a delivery. Choose <b>Mailbags</b> for a different run. For another day, choose <b>Mailbags → My ticket</b>. Keep the number and enter it in the same place to add the punches on a new copy. These letters never enter your travel book.</p>
+    <p>In <b>The Sorting Car</b>, each of nine mailbags holds six letters and one reply. Deliver the letters, then find which town wrote back. Look in the ledger to reread a delivery. Choose <b>Mailbags</b> for a different run. For another day, choose <b>Mailbags → My ticket</b>. Keep the number and enter it in the same place to add the punches on a new copy. These letters never enter your travel book.</p>
     <p>In <b>The Starling</b>, line up the airship with a sun or moon, then bend the wind to send a letter. Fly a postcard or your whole book. On the main map, the flight visits six sample stops.</p>
     <p>Open <b>Night Watch</b> from a postcard or your book to see its lights in the lighthouse window. Try the clock, the envelope and the cat. The watch on the main map uses six examples.</p>
     <p>Choose <b>Sail this card</b> to make a paper boat. The postcard sets five lights on the water. After you arrive, Picture can save a radio WAV with your postmark and the course you sailed. To watch a crossing, open the WAV in Receive.</p>
