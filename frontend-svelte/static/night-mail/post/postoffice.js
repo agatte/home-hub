@@ -1,5 +1,5 @@
 import { openPicture } from './book-png.js'
-import { inspectBag, pack, tally } from './satchel.js'
+import { inspectBag, pack, tally, trackId } from './satchel.js'
 import { bagPanel, figures } from './baggage.js'
 import { printShop } from './print-shop.js'
 import { dialPicture, receiveLetter, signalFor } from '../home/airmail.js'
@@ -194,10 +194,18 @@ export function postOffice(index, panel, desk) {
       el('unfile').hidden=false
       on('unfile',()=>{
         const original=desk.cards
+        const stamps=desk.progress?.stars.visits
+        const previous=stamps?.get(r.site)
         desk.change(original.filter(item=>encode(item)!==code))
         book(page)
         notice('Unpinned from this tab. Saved files stay the same. ')
-        el('notice').append(button('Undo',()=>{desk.change(original); book(page)},'link'))
+        const undo=button('Undo',()=>{
+          if(!undo.isConnected)return
+          desk.change(original)
+          if(previous)stamps.set(r.site,previous)
+          book(page)
+        },'link')
+        el('notice').append(undo)
       })
     }else {
       on('keep',()=>{
@@ -227,17 +235,25 @@ export function postOffice(index, panel, desk) {
     else pages.append(button('View book',()=>book(),'raised'))
   }
 
+  function earlier(bag) {
+    if(!bag.visits.length&&!bag.samples.length)return ''
+    const sky=trackId(index.db.orbit)
+    const count=[...bag.visits,...bag.samples].filter(([,pass])=>pass!==sky).length
+    if(!count)return ''
+    return count+(count===1?' star is':' stars are')+' from a different sky. Catch a new pass to light each stop here.'
+  }
+
   function saveForTravel(current,bag) {
     const raw=JSON.stringify(bag)
-    if(!current()||raw!==JSON.stringify(pack(index,desk)))return
+    if(!current()||raw!==JSON.stringify(pack(desk)))return
     try {
       save(new Blob([raw],{type:'application/json'}),'Night Mail - Travel bag.json')
-      confirmCopy(saveBook(desk.cards),'travel bag',()=>current()&&raw===JSON.stringify(pack(index,desk)))
+      confirmCopy(saveBook(desk.cards),'travel bag',()=>current()&&raw===JSON.stringify(pack(desk)))
     }catch{notice('The bag couldn’t be saved. Your progress is still here.')}
   }
 
   function packTools(current) {
-    const bag=pack(index,desk)
+    const bag=pack(desk)
     const any=Object.values(tally(bag)).some(Boolean)
     const load=control('load')
     const buttons=[]
@@ -246,30 +262,30 @@ export function postOffice(index, panel, desk) {
     buttons.push(load)
     const detail=!any?'Earn a sticker with your first card, find, sorted letter or star. Come back to save them together.':
       (bag.cards.length?'Includes places, dates and readings. Keep the file private. ':'You can save progress without any postcards. ')+
-      (bag.visits.length||bag.samples.length?'Stars need the same ISS track.':'')
+      earlier(bag)
     el('bag-tools').replaceChildren(bagPanel(bag,'One file for the road',detail,buttons))
   }
 
   function arrival(review) {
     const current=open('Open travel bag',undefined,true)
-    const {list,added,bag,matching,fresh}=review
+    const {list,added,bag,relit,fresh}=review
     const places=[...new Set(list.map(r=>index.get(r.site).label))]
     const who=places.slice(0,6).join(' · ')+(places.length>6?' and '+(places.length-6)+' more':'')
     const pages=el('content')
-    const caption=fresh?'New here · '+figures(added,true):
-      matching?'You already have everything in this bag.':'There’s nothing else to add.'
+    const changed=[figures(added,true),relit?relit+(relit===1?' star relit':' stars relit'):''].filter(Boolean).join(' · ')
+    const caption=fresh?'New here · '+changed:'You already have everything in this bag.'
     const heading=who?'Inside the bag':'Game progress only'
     const add=button('Add to this tab',()=>{
       if(!current())return
       if(!review.accept()){notice('The book or sky changed. Open the file again to compare it.');return}
       book()
-      notice('Added '+figures(added,true)+'.')
+      notice('Travel bag updated · '+changed+'.')
     },'main-btn')
     const actions=[button('Back to book',()=>book())]
     if(fresh)actions.unshift(add)
-    const note=matching?'':'These stars belong to another ISS track. They’ll stay in the file. '
+    const note=[earlier(bag),fresh?'Matching items count once.':''].filter(Boolean).join(' ')
     pages.append(bagPanel(bag,heading,who,[]),node('p',caption,'bag-change'),
-      node('p',note+(fresh?'Your current progress stays. Matching items count once.':''),'small'))
+      node('p',note,'small'))
     const row=node('div','','row')
     row.append(...actions)
     pages.append(row)

@@ -3,6 +3,7 @@ import { encode } from '../post/code.js'
 import { control, el, node, save, say, symbol } from '../post/controls.js'
 import { byJourney, calendar, channels, direction, timestamp } from '../post/directory.js'
 import { crossing } from '../post/orbit.js'
+import { trackId } from '../post/satchel.js'
 import { peakMatch, focused, receiving, route } from './route.js'
 import { viewport } from './viewport.js'
 import { stopList } from './list.js'
@@ -29,7 +30,9 @@ export function nightGlobe({index,desk,stars,paused,from,exit,foldFirst=false}){
   const active=()=>awake()&&!studio.open
   const moves=()=>!paused&&!reduce.matches
   const sample=()=>!desk.cards.length
+  const track=trackId(index.db.orbit)
   const proofs=()=>sample()?stars.samples:stars.visits
+  const litHere=id=>proofs().get(id)===track
   const site=()=>sites[pos]
   const card=()=>list[pos]
   const orbitCard=()=>index.tune(card().site,'orbit',card().date)
@@ -93,10 +96,9 @@ export function nightGlobe({index,desk,stars,paused,from,exit,foldFirst=false}){
     table.open(chart,pos,chart.home,null,true)
   }
   function score(){
-    const known=proofs()
     const pins=new Set(sites.map(p=>p.site))
     const lit=new Set()
-    for(const id of pins)if(known.has(id))lit.add(id)
+    for(const id of pins)if(litHere(id))lit.add(id)
     chart.lit=sites.map(p=>lit.has(p.site))
     write('score','✦ '+lit.size+' / '+pins.size+' lit')
     return lit.size===pins.size
@@ -136,9 +138,10 @@ export function nightGlobe({index,desk,stars,paused,from,exit,foldFirst=false}){
       const n=chart.miles
       write('summary',n?n.toLocaleString('en-US')+' mi between pins':list.length>1?'Less than 1 mi between pins':'The first light on the route')
       write('story',all?'You caught the station at every stop. Save the print to keep it.':
+        proofs().has(site().site)&&!litHere(site().site)?'You earned a star here on another sky. Catch this pass to light the stop again.':
         sample()?'Try six stops or add your own. Catch the space station above each place to light your route.':
           'Catch the station at each stop to light the route. Use Travel book to save your cards before you leave.')
-      key('pass').replaceChildren(symbol('orbit'),proofs().has(site().site)?'View ISS pass':'Catch the ISS')
+      key('pass').replaceChildren(symbol('orbit'),litHere(site().site)?'View ISS pass':'Catch the ISS')
       key('pass').disabled=!index.db.orbit
     }
   }
@@ -150,7 +153,7 @@ export function nightGlobe({index,desk,stars,paused,from,exit,foldFirst=false}){
     if(withPass){
       const pass=crossing(index.db.orbit,site().lat,site().lon)
       if(pass){
-        const caught=proofs().has(site().site)
+        const caught=litHere(site().site)
         sky={pass,minute:caught?pass.peak:0,caught,progress:1}
       }else{
         sky=null
@@ -204,7 +207,7 @@ export function nightGlobe({index,desk,stars,paused,from,exit,foldFirst=false}){
     }
     sky.minute=pass.peak
     sky.caught=true
-    proofs().add(site().site)
+    proofs().set(site().site,track)
     ready()
     table.pulse()
     focus('letter')
@@ -217,7 +220,7 @@ export function nightGlobe({index,desk,stars,paused,from,exit,foldFirst=false}){
   function nextPass(){
     for(let i=1;i<list.length;i++){
       const next=(pos+i)%list.length
-      if(!proofs().has(list[next].site)){
+      if(!litHere(list[next].site)){
         go(next)
         if(sky)time.focus({preventScroll:true})
         return
@@ -298,11 +301,6 @@ export function nightGlobe({index,desk,stars,paused,from,exit,foldFirst=false}){
   }
 
   try{
-    if(stars.orbit!==index.db.orbit){
-      stars.orbit=index.db.orbit
-      stars.samples.clear()
-      stars.visits.clear()
-    }
     write('return',from==='book'?'Book':from==='letter'?'Letter':'Map')
     visitor=stopList(index,desk,{on,refresh:toggle,added:added=>{
       display(encode(added[0]))

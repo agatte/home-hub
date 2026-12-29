@@ -215,7 +215,7 @@
       <button id="fly-route">Fly route</button>
       <button id="watch-route">Night Watch</button>
     </div>
-    <p class="small" id="lifetime"><b>Save book</b> keeps cards only. <b>Save bag</b> also keeps Fig finds, sorted letters and stars. Save before closing this tab.</p>
+    <p class="small" id="lifetime"><b>Save book</b> keeps cards only. <b>Save bag</b> also keeps Fig finds, sorted letters and stars. Save before closing this tab, even if you don’t see a warning.</p>
     <div id="sheets"></div>
     <div class="row center" id="pages"></div>
   </template>
@@ -290,7 +290,7 @@
     <dl id="inventory"></dl>
     <section id="sky-refresh" hidden>
       <h3>Today’s sky</h3>
-      <p>Fetch a global 24-hour ISS track and recent GOES readings. NASA and NOAA will see your IP address. Your place, visit dates and book stay here.</p>
+      <p>Fetch a global 24-hour ISS track and recent GOES readings. NASA and NOAA will see your IP address. Your place, visit dates and book stay here. A different track gives you fresh passes to catch. Earlier stars stay in your travel bag.</p>
       <button id="pull" class="raised">Fetch sky readings</button>
     </section>
     <h3>Airport and marine observations</h3>
@@ -307,7 +307,7 @@
     </div>
     <h3>Take it with you</h3>
     <p>Choose <b>Travel book → Save bag</b> to keep your cards, stamp finds, Sorting Car punches and stars in one private JSON file. It includes your pinned places, dates and readings. Print a story separately. A bag leaves out unfinished journeys and unpinned letters.</p>
-    <p>Use <b>Open book or bag</b> to check a file before adding it to your current game. Stars need the same ISS track. A different track leaves them in the file. The six example stops stay separate from your own visits.</p>
+    <p>Use <b>Open book or bag</b> to check a file before adding it to your current game. A stop keeps one star for the last ISS pass you caught there. It lights up again on a matching track. On a new track, try another catch. The six example stops stay separate from your own visits.</p>
     <h3>Bring a place home</h3>
     <p>Choose a state on the map or search a town. Add a trip date for the stars overhead that night. Tune a channel, make a postcard and turn it over. Keep your favorites in the travel book.</p>
     <h3>Radio letters</h3>
@@ -423,7 +423,7 @@
               <p>Each stop is a card in date order, then undated cards. Gold lines take the shortest path between stops, independent of roads. State pins use capital cities for reference.</p>
               <p>One dot per minute along a replay of the International Space Station. Find the highest angle above the horizon. The pointer shows its ground track. The station drawing and beam are make-believe.</p>
               <p>The replay uses the NASA SSCWeb day in this copy, even for an older trip. It can’t tell you if you could see or hear the station. Coastlines by Natural Earth. Town lights are decorative.</p>
-              <p>Prints show places and may include dates. Type the code in Receive to open the featured postcard. Save book keeps the trip. Save bag also keeps your stars for this ISS track.</p>
+              <p>Prints show places and may include dates. Type the code in Receive to open the featured postcard. Save book keeps the trip. Save bag keeps your stars. Catch a new pass to light a stop on a different ISS track.</p>
             </details>
           </div>
           <p id="ng-news" role="status"></p>

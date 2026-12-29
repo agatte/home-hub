@@ -4,7 +4,7 @@ import { places } from '../../static/night-mail/album/punch.js'
 import { panels } from '../../static/night-mail/post/controls.js'
 import { atlas, openBook, saveBook } from '../../static/night-mail/post/directory.js'
 import { postOffice } from '../../static/night-mail/post/postoffice.js'
-import { inspectBag, pack, tally } from '../../static/night-mail/post/satchel.js'
+import { inspectBag, pack, tally, trackId } from '../../static/night-mail/post/satchel.js'
 import { current, post, shift } from '../../static/night-mail/sort/mail.js'
 
 const { readFileSync } =
@@ -15,6 +15,7 @@ const db = JSON.parse(new TextDecoder().decode(gunzipSync(readFileSync('static/n
 const index = atlas(db)
 const cards = Array.from({length:501}, (_,i) => index.tune(index.places[i*64].site,'station','2026-10-01'))
 const samples = cards.slice(0,6)
+const sky=trackId(db.orbit)
 
 /** @param {typeof cards} [list] */
 function session(list=[]) {
@@ -22,7 +23,7 @@ function session(list=[]) {
     cards:list, samples, downloaded:vi.fn(), album:vi.fn(),
     change(next) { this.cards=next },
     progress:{
-      stars:{orbit:db.orbit,samples:new Set(),visits:new Set()},
+      stars:{samples:new Map(),visits:new Map()},
       finds:new Set(), sorting:shift()
     }
   }
@@ -32,14 +33,14 @@ function review(world,desk,raw) {
   if(!copy)throw new Error('Expected a travel bag')
   return copy
 }
-const snapshot = desk => JSON.stringify(pack(index,desk))
+const snapshot = desk => JSON.stringify(pack(desk))
 
 function mailing() {
   const desk=session(cards.slice(0,2))
   const {finds,sorting,stars}=desk.progress
   finds.add('IN')
-  stars.visits.add(cards[1].site)
-  stars.samples.add(samples[0].site)
+  stars.visits.set(cards[1].site,sky)
+  stars.samples.set(samples[0].site,sky)
   const first=sorting.log[0]
   post(first,current(first),first.pile[0])
   return desk
@@ -56,8 +57,8 @@ describe('a private Night Mail travel bag', () => {
     const desk=session(cards.slice(0,500))
     const {finds,stars,sorting}=desk.progress
     places.forEach(p => finds.add(p))
-    desk.cards.forEach(r => stars.visits.add(r.site))
-    samples.forEach(r => stars.samples.add(r.site))
+    desk.cards.forEach(r => stars.visits.set(r.site,sky))
+    samples.forEach(r => stars.samples.set(r.site,sky))
     for (const row of sorting.log) {
       for (const id of [...row.pile]) post(row,current(row),id)
       post(row,current(row),row.bundle.reply.index)
@@ -79,23 +80,23 @@ describe('a private Night Mail travel bag', () => {
   it('adds only new items and never turns sample stars into personal visits', () => {
     const here=session([cards[2],cards[0]])
     here.progress.finds.add('KY')
-    here.progress.stars.visits.add(cards[0].site)
+    here.progress.stars.visits.set(cards[0].site,sky)
     const copy=review(index,here,snapshot(mailing()))
     expect(copy.added).toEqual({cards:1,finds:1,letters:1,stars:2})
     expect(copy.accept()).toBe(true)
     expect(here.cards).toEqual([cards[2],cards[0],cards[1]])
     expect(here.progress.finds).toEqual(new Set(['KY','IN']))
-    expect(here.progress.stars.samples).toEqual(new Set([cards[0].site]))
+    expect(here.progress.stars.samples).toEqual(new Map([[cards[0].site,sky]]))
     const row=here.progress.sorting.log[0]
     expect(post(row,current(row),row.pile[0])).toBe('sent')
     expect(review(index,here,snapshot(mailing())).fresh).toBe(false)
     here.cards=[cards[1]]
-    expect(pack(index,here).visits).toEqual([cards[1].site])
+    expect(pack(here).visits).toEqual([[cards[1].site,sky]])
   })
 
   it('takes progress without a single pinned card and keeps older LP1 books separate', () => {
     const desk=session()
-    desk.progress.stars.samples.add(samples[2].site)
+    desk.progress.stars.samples.set(samples[2].site,sky)
     const here=session()
     expect(review(index,here,snapshot(desk)).accept()).toBe(true)
     expect(snapshot(here)).toBe(snapshot(desk))
@@ -105,22 +106,30 @@ describe('a private Night Mail travel bag', () => {
     expect(() => openBook(index,snapshot(desk))).toThrow()
   })
 
-  it('leaves stars in the file if even one coordinate of the track changed', () => {
-    const xyz=JSON.parse(JSON.stringify(db.orbit.xyz))
-    xyz[0][0]++
-    const other={...index,db:{...db,orbit:{...db.orbit,xyz}}}
+  it('keeps every earned star while distinguishing different tracks and identical copies', () => {
+    const other={...index,db:{...db,orbit:JSON.parse(JSON.stringify(db.orbit))}}
     const here=session()
-    here.progress.stars.orbit=other.db.orbit
-    here.progress.stars.samples.add(samples[2].site)
     const raw=snapshot(mailing())
-    const copy=review(other,here,raw)
-    expect(copy.matching).toBe(false)
-    expect(copy.added).toEqual({cards:2,finds:1,letters:1,stars:0})
-    expect(copy.accept()).toBe(true)
-    expect(pack(other,here).samples).toEqual([samples[2].site])
-    expect(review(other,here,raw).fresh).toBe(false)
-    expect(review(index,here,raw).accept()).toBe(true)
+    expect(trackId(other.db.orbit)).toBe(sky)
+    expect(review(other,here,raw).accept()).toBe(true)
     expect(snapshot(here)).toBe(raw)
+
+    other.db.orbit.xyz[0][0]++
+    const another=trackId(other.db.orbit)
+    expect(another).not.toBe(sky)
+    here.progress.stars.samples.set(samples[0].site,another)
+    expect(review(other,here,raw).fresh).toBe(false)
+    expect(pack(here).samples).toEqual([[samples[0].site,another]])
+    const light=review(index,here,raw)
+    expect(light.relit).toBe(1)
+    expect(light.added.stars).toBe(0)
+    expect(light.accept()).toBe(true)
+    expect(snapshot(here)).toBe(raw)
+
+    const blank=session()
+    const missing={...index,db:{...db,orbit:null}}
+    expect(review(missing,blank,raw).accept()).toBe(true)
+    expect(snapshot(blank)).toBe(raw)
   })
 
   it('rejects interrupted reviews, damage and overfull unions without partial progress', () => {
@@ -128,7 +137,7 @@ describe('a private Night Mail travel bag', () => {
     const raw=snapshot(mailing())
     const view={...index,db:{...db}}
     const stale=review(view,here,raw)
-    view.db.orbit={...db.orbit}
+    view.db.orbit={...db.orbit,start:db.orbit.start+60000}
     expect(stale.accept()).toBe(false)
     const retry=review(index,here,raw)
     here.progress.finds.add('MD')
@@ -141,7 +150,8 @@ describe('a private Night Mail travel bag', () => {
     for(const patch of [
       {extra:1},{check:'x'},{cards:[data.cards[0],data.cards[0]]},{ticket:'invalid'},
       {cards:[null]},{cards:[data.cards[0].toLowerCase()]},{finds:['XX']},
-      {visits:[cards[5].site]},{samples:[cards[7].site]},{track:null},{finds:['AL']}
+      {visits:[[cards[5].site,sky]]},{samples:[[cards[7].site,sky]]},
+      {visits:[[cards[1].site,'']]},{visits:[...data.visits,...data.visits]},{finds:['AL']}
     ]) expect(() => review(index,here,JSON.stringify({...data,...patch}))).toThrow()
     expect(() => review(index,here,' '.repeat(48001))).toThrow()
     expect(snapshot(here)).toBe(original)
@@ -194,7 +204,7 @@ describe('Travel book controls', () => {
     await open(text)
     item('#content .main-btn').click()
     expect(snapshot(here)).toBe(await text())
-    expect(doc.querySelector('#notice')?.textContent).toContain('Added 2 cards')
+    expect(doc.querySelector('#notice')?.textContent).toContain('2 cards')
     await open(text)
     expect(doc.querySelector('#content .main-btn')).toBeNull()
     expect(doc.querySelector('.bag-change')?.textContent).toContain('already')

@@ -40,7 +40,7 @@ function start(index, skyReader, edition){
   /** @type {{letter:any}} */
   const bag={letter:null}
   const sorting=shift()
-  const stars={samples:new Set(),visits:new Set(),last:'',orbit:index.db.orbit}
+  const stars={samples:new Map(),visits:new Map(),last:''}
   let port=null
   const dial=el('channels')
   const cabinet=el('receiver')
@@ -78,7 +78,7 @@ function start(index, skyReader, edition){
     }
     if((cloth.last?.book||stars.visits.size||stars.last)&&lostCards(cards,next)){
       const keep=new Set(next.map(r=>r.site))
-      for(const id of stars.visits)if(!keep.has(id))stars.visits.delete(id)
+      for(const id of stars.visits.keys())if(!keep.has(id))stars.visits.delete(id)
       if(stars.last&&!next.some(r=>encode(r)===stars.last))stars.last=''
       if(cloth.last?.book)cloth.last=null
     }
