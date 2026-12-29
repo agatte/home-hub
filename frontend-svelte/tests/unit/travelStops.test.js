@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { atlas, saveBook } from '../../static/night-mail/post/directory.js'
 import { itinerary, stationList } from '../../static/night-mail/globe/stops.js'
 import { localStop, visitFile, visitLimit } from '../../static/night-mail/globe/visits.js'
-import { askOnce } from '../../devtools/night-mail/here.js'
+import { localPosition } from '../../devtools/night-mail/here.js'
 import { stopList } from '../../static/night-mail/globe/list.js'
 import page from '../../static/night-mail/post/index.html?raw'
 import { control, el } from '../../static/night-mail/post/controls.js'
@@ -213,17 +213,30 @@ describe('Adding stops to the open draft',()=>{
     expect(lines.value).toBe('OR\n2026-09-14 Chicago, IL\n2026-08-07 Chicago, IL')
     expect(desk.change).not.toHaveBeenCalled()
   })
-  it('requires a trusted click and a secure context for a single fresh device request',()=>{
-    const getCurrentPosition=vi.fn(), done=vi.fn()
-    vi.stubGlobal('navigator',{geolocation:{getCurrentPosition}})
-    vi.stubGlobal('isSecureContext',false)
-    askOnce({isTrusted:true},done)
-    vi.stubGlobal('isSecureContext',true)
-    askOnce({isTrusted:false},done)
+  it('offers no location action at a download URL, even over secure HTTP',()=>{
+    const getCurrentPosition=vi.fn()
+    const device={location:{protocol:'https:'},isSecureContext:true,navigator:{geolocation:{getCurrentPosition}}}
+    for(const protocol of ['https:','http:','blob:','data:']){
+      device.location.protocol=protocol
+      expect(localPosition(device)).toBeUndefined()
+    }
     expect(getCurrentPosition).not.toHaveBeenCalled()
-    askOnce({isTrusted:true},done)
+  })
+  it('requires a trusted local file action for one fresh fix',()=>{
+    const getCurrentPosition=vi.fn(), done=vi.fn()
+    const device={location:{protocol:'file:'},isSecureContext:false,navigator:{geolocation:{getCurrentPosition}}}
+    const ask=localPosition(device)
+    if(!ask)throw new Error('Missing portable action')
+    ask({isTrusted:true},done)
+    device.isSecureContext=true
+    ask({isTrusted:false},done)
+    device.location.protocol='https:'
+    ask({isTrusted:true},done)
+    expect(getCurrentPosition).not.toHaveBeenCalled()
+    device.location.protocol='file:'
+    ask({isTrusted:true},done)
     expect(getCurrentPosition).toHaveBeenCalledOnce()
-    expect(getCurrentPosition.mock.calls[0][2]).toMatchObject({maximumAge:0,enableHighAccuracy:false})
+    expect(getCurrentPosition.mock.calls[0][2]).toMatchObject({maximumAge:0,timeout:12000,enableHighAccuracy:false})
     getCurrentPosition.mock.calls[0][1]({message:'Sensitive error text'})
     expect(done).toHaveBeenLastCalledWith(null)
   })
