@@ -1,5 +1,6 @@
 import { homebound } from '../home/home.js'
 import { sortingCar } from '../sort/sorting.js'
+import { encode } from './code.js'
 import { nightGlobe } from '../globe/room.js'
 import { shift } from '../sort/mail.js'
 import { retained } from '../home/postbag.js'
@@ -76,8 +77,9 @@ function start(index, skyReader, edition){
       bookmark()
     }
     if((cloth.last?.book||stars.visits.size||stars.last)&&lostCards(cards,next)){
-      stars.visits.clear()
-      stars.last=''
+      const keep=new Set(next.map(r=>r.site))
+      for(const id of stars.visits)if(!keep.has(id))stars.visits.delete(id)
+      if(stars.last&&!next.some(r=>encode(r)===stars.last))stars.last=''
       if(cloth.last?.book)cloth.last=null
     }
     refile(quay.shift,index,records,cards,next)

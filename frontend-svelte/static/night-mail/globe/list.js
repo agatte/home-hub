@@ -42,6 +42,17 @@ export function stopList(index,desk,ui){
       if(row.error){
         note.className='ng-error'
         note.append('Line '+row.n+' · '+row.error)
+        if(row.options?.length){
+          const group=node('span','','ng-suggestions')
+          for(const label of row.options){
+            const offer=node('button',label)
+            offer.type='button'
+            offer.dataset.line=String(row.n)
+            offer.setAttribute('aria-label','Use '+label+' on line '+row.n)
+            group.append(offer)
+          }
+          note.append(group)
+        }
       }else{
         const {place,card}=row
         const where=place.label+(place.region?' (state pin at '+place.reference+')':'')
@@ -67,6 +78,18 @@ export function stopList(index,desk,ui){
     const results=wrap.hidden?el('ng-count'):wrap
     results.scrollIntoView?.({block:'nearest'})
   }
+  ui.on(wrap,'click',e=>{
+    if(!paper.open||document.hidden||!preview||lines.value!==preview.input)return
+    const choice=e.target.closest('button')
+    if(!choice)return
+    const row=preview.plan.rows.find(r=>r.n===Number(choice.dataset.line))
+    if(!row?.options?.includes(choice.textContent))return
+    const entries=lines.value.split('\n')
+    entries[row.n-1]=[row.date,choice.textContent].filter(Boolean).join(' ')
+    lines.value=entries.join('\n')
+    check()
+    control('ng-check').focus({preventScroll:true})
+  })
   ui.on(lines,'input',invalidate)
   ui.on(control('ng-check'),'click',check)
   ui.on(control('ng-cancel'),'click',cancel)

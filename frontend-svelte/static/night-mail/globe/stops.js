@@ -6,7 +6,10 @@ import { addRecords, bookLimit, norm } from '../post/directory.js'
 // guessed one. Full labels may contain commas of their own.
 export function stationList(index) {
   const states = new Map(), towns = new Map()
-  const key = (name, ab) => ab+'|'+norm(name)
+  // A comma can be part of the name, or the user may have put two
+  // towns on one line. Never turn "Liberty, Center" into "Liberty Center".
+  const key = (name, ab) => ab+'|'+name.normalize('NFD').replace(/\p{M}/gu,'')
+    .replace(/[A-Za-z0-9. ’ʻ']+/g,word=>norm(word))
   for (const state of index.states) {
     const p=index.get(state.site)
     states.set(norm(state.name), p)
@@ -42,7 +45,7 @@ function placeOnLine(input,resolve) {
   } else if (/^\d+[-/.]\d+/.test(input)) return {error:invalidDate}
   const name=(m?.[2]||input).replace(/\s+/g,' ')
   const place=resolve(name)
-  return place ? {place,date} : {error:'Use a state, or a full town name followed by a comma and state.'}
+  return place ? {place,date} : {name,date,error:'Use one state or one full town and state per line.'}
 }
 
 // This only prepares a preview. Nothing is added if even one line needs
@@ -60,7 +63,15 @@ export function itinerary(index,resolve,book,text) {
   const rows=lines.map(({n,input})=>{
     const parsed=input.length>128?{error:'Use a shorter place name.'}:placeOnLine(input,resolve)
     const {place,date,error}=parsed
-    if(!place){errors++;return {n,error}}
+    if(!place){
+      errors++
+      const name=parsed.name
+      // Offer explicit corrections, only on the first few bad lines.
+      // Never preselect an alternative or use a ranking as a match.
+      const options=errors<=3 && name && norm(name).length>=3 && name.length<=96 ?
+        index.search(name).filter(p=>resolve(p.label)?.site===p.site).slice(0,3).map(p=>p.label) : []
+      return {n,error,options,date}
+    }
     const card=index.tune(place.site,'station',date)
     if(!card){errors++;return {n,error:'No station in this edition.'}}
     const mark=encode(card)

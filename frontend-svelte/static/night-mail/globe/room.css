@@ -85,6 +85,8 @@
 #ng-rows p:nth-child(even) { background:#07132957 }
 #ng-rows b { font-size:.8rem; color:var(--ng-ice); display:block; letter-spacing:.025em }
 #ng-rows p.ng-error { color:#ffb298 }
+.ng-suggestions { display:flex; gap:5px; flex-wrap:wrap; margin-top:8px }
+#ng-rows .ng-suggestions button { color:var(--ng-ice); font-size:.86rem }
 @media(max-width:880px) {
   .ng-main { grid-template-columns:minmax(0,1fr) min(45%,397px); gap:13px }
   .ng-room { padding-inline:max(15px,env(safe-area-inset-left)) max(15px,env(safe-area-inset-right)) }
