@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="../same-sky/sky.css">
   <link rel="stylesheet" href="../home/letter.css">
   <link rel="stylesheet" href="../sort/car.css">
+  <link rel="stylesheet" href="../globe/room.css">
 </head>
 <body>
   <svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -103,6 +104,7 @@
       <div id="status" role="status"></div>
       <div class="options">
         <button id="open-letter" disabled><svg aria-hidden="true"><use href="#mail"/></svg>A Letter Home</button>
+        <button id="open-globe" disabled><svg aria-hidden="true"><use href="#orbit"/></svg>Night Globe</button>
         <button id="open-sorting" disabled><svg aria-hidden="true"><use href="#mail"/></svg>The Sorting Car</button>
         <button id="open-harbor" disabled><svg aria-hidden="true"><use href="#water"/></svg>Gannet Harbour</button>
         <button id="open-sky" disabled><svg aria-hidden="true"><use href="#wh-night"/></svg>Same Sky</button>
@@ -205,6 +207,7 @@
       <button id="store" class="main-btn">Save book</button>
       <button id="load">Open book</button>
       <button id="map-print">Save map</button>
+      <button id="globe-route" class="raised">Night Globe</button>
       <button id="album-route" class="raised">Stamp album</button>
       <button id="open-shop" class="raised">Picture book</button>
       <button id="play-route">Replay route</button>
@@ -339,6 +342,110 @@
       <p>Town points and outlines come from the U.S. Census Bureau’s 2024 <a href="https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.2024.html" target="_blank" rel="noreferrer">gazetteer</a> and <a href="https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html" target="_blank" rel="noreferrer">boundary files</a>. A state-only card uses its capital for local calculations.</p>
     </details>
   </template>
+  <dialog id="night-globe" aria-labelledby="ng-title">
+    <div class="ng-room">
+      <div class="ng-bar">
+        <button id="ng-exit"><svg aria-hidden="true"><use href="#back"/></svg><span id="ng-return">Map</span></button>
+        <h2 id="ng-title">The Night Globe</h2>
+        <button id="ng-book">Travel book</button>
+      </div>
+
+      <div class="ng-main">
+        <div class="ng-world">
+          <canvas id="ng-glass" width="960" height="920" role="img" tabindex="0"
+            aria-label="Globe. Drag to turn, tap a pin to visit, or use the arrow keys to rotate."></canvas>
+          <div id="ng-turn">
+            <button id="ng-out" aria-label="Zoom out" title="Zoom out">−</button>
+            <button id="ng-fit">Fit route</button>
+            <button id="ng-in" aria-label="Zoom in" title="Zoom in">+</button>
+          </div>
+          <div id="ng-lens" hidden>ISS replay · NASA SSCWeb</div>
+        </div>
+
+        <div class="ng-strip">
+          <div class="ng-guide">
+            <span id="ng-journey"></span>
+            <span id="ng-score"></span>
+          </div>
+          <div id="ng-address" aria-live="polite" aria-atomic="true">
+            <h3 id="ng-place"></h3>
+            <p id="ng-date"></p>
+          </div>
+          <div class="ng-jump">
+            <button id="ng-prev" aria-label="Previous stop"><svg aria-hidden="true"><use href="#back"/></svg></button>
+            <select id="ng-site" aria-label="Choose a stop"></select>
+            <button id="ng-next" aria-label="Next stop"><svg aria-hidden="true"><use href="#back"/></svg></button>
+          </div>
+          <div id="ng-route">
+            <div class="ng-notice">
+              <p id="ng-summary"></p>
+              <p id="ng-story"></p>
+            </div>
+            <div class="ng-pair">
+              <button id="ng-pass" class="ng-key"><svg aria-hidden="true"><use href="#orbit"/></svg>Catch the ISS</button>
+              <button id="ng-tour">Play trip</button>
+            </div>
+            <div class="ng-pair">
+              <button id="ng-add">Add my stops</button>
+              <button id="ng-post">View postcard</button>
+            </div>
+          </div>
+          <div id="ng-sky" hidden>
+            <div class="ng-meter">
+              <span id="ng-clock"></span>
+              <div><b id="ng-angle"></b><span id="ng-range"></span></div>
+            </div>
+            <div id="ng-tune">
+              <button id="ng-less" aria-label="One minute earlier">−</button>
+              <input id="ng-time" type="range" aria-label="ISS replay minute" min="0" max="1" step="1" value="0">
+              <button id="ng-more" aria-label="One minute later">+</button>
+            </div>
+            <p id="ng-tip" role="status"></p>
+            <div class="ng-pair" id="ng-find">
+              <button id="ng-catch" class="ng-key">Catch signal</button>
+              <button id="ng-help">Show peak</button>
+            </div>
+            <div class="ng-pair" id="ng-got" hidden>
+              <button id="ng-letter" class="ng-key">ISS postcard</button>
+              <button id="ng-another">Next pass</button>
+            </div>
+            <button id="ng-back"><svg aria-hidden="true"><use href="#back"/></svg>Route</button>
+          </div>
+          <div class="ng-print">
+            <button id="ng-save">Save print · PNG</button>
+            <details id="ng-details">
+              <summary>Field notes</summary>
+              <p>Drag the globe or use its arrow keys. Tap a pin to center it. The gold star marks your stop. Try the trip menu for overlapping pins.</p>
+              <p>Each stop is a card in date order, then undated cards. Gold lines take the shortest path between stops, independent of roads. State pins use capital cities for reference.</p>
+              <p>One dot per minute along a replay of the International Space Station. Find the highest angle above the horizon. The pointer shows its ground track. The station drawing and beam are make-believe.</p>
+              <p>The replay uses the NASA SSCWeb day in this copy, even for an older trip. It can’t tell you if you could see or hear the station. Coastlines by Natural Earth. Town lights are decorative.</p>
+              <p>Prints show places and may include dates. Type the code in Receive to open the featured postcard. Save book keeps the trip. The stars you light here last for this tab and sky edition.</p>
+            </details>
+          </div>
+          <p id="ng-news" role="status"></p>
+        </div>
+      </div>
+    </div>
+    <dialog id="ng-sheet" aria-labelledby="ng-heading">
+      <div class="ng-cap">
+        <h2 id="ng-heading">Add my stops</h2>
+        <button id="ng-cancel" aria-label="Close list"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+      </div>
+      <p>One U.S. town and state per line, or just a state. Add a date first if you remember it. A state alone uses the capital as a reference.</p>
+      <label for="ng-lines">Your stops</label>
+      <textarea id="ng-lines" rows="5" spellcheck="false" autocomplete="off" data-1p-ignore
+        placeholder="2025-08-14 Portland, OR&#10;New Mexico&#10;Portland, ME"></textarea>
+      <p>Each stop gets a card for the nearest station in the NOAA weather radio directory. Dates sort first. Repeated cards count once.</p>
+      <p>Only in this tab. After adding, open Travel book and save a copy to keep your trip.</p>
+      <div class="ng-pair">
+        <button id="ng-check" class="ng-key">Preview stops</button>
+        <button id="ng-commit" disabled>Add to book</button>
+      </div>
+      <p id="ng-count" role="status"></p>
+      <div id="ng-rows" tabindex="0" aria-label="Stop preview" role="region" hidden></div>
+    </dialog>
+  </dialog>
+
   <dialog id="sorting-car" aria-labelledby="sc-title">
     <div class="sc-frame">
       <div class="sc-header">

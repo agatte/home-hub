@@ -1,5 +1,7 @@
 import { homebound } from '../home/home.js'
 import { sortingCar } from '../sort/sorting.js'
+import { encode } from './code.js'
+import { nightGlobe } from '../globe/room.js'
 import { shift } from '../sort/mail.js'
 import { retained } from '../home/postbag.js'
 import { openSky } from '../same-sky/game.js'
@@ -38,6 +40,7 @@ function start(index, skyReader, edition){
   /** @type {{letter:any}} */
   const bag={letter:null}
   const sorting=shift()
+  const stars={samples:new Set(),visits:new Set(),last:'',orbit:index.db.orbit}
   let port=null
   const dial=el('channels')
   const cabinet=el('receiver')
@@ -73,7 +76,12 @@ function start(index, skyReader, edition){
       bag.letter=null
       bookmark()
     }
-    if(cloth.last?.book && lostCards(cards,next))cloth.last=null
+    if((cloth.last?.book||stars.visits.size||stars.last)&&lostCards(cards,next)){
+      const keep=new Set(next.map(r=>r.site))
+      for(const id of stars.visits)if(!keep.has(id))stars.visits.delete(id)
+      if(stars.last&&!next.some(r=>encode(r)===stars.last))stars.last=''
+      if(cloth.last?.book)cloth.last=null
+    }
     refile(quay.shift,index,records,cards,next)
     cards=next
     port?.update()
@@ -181,7 +189,7 @@ function start(index, skyReader, edition){
   }
 
   const desk={
-    sail, watch, fly, album,
+    sail, watch, fly, album, globe:()=>{port?.leave();globe('book')},
     get cards(){return cards}, get date(){return date},
     practice, play, change, kept, moving:moves, samples:records,
     search:()=>{port?.leave();tools.choose()},
@@ -250,6 +258,26 @@ function start(index, skyReader, edition){
     }
   }
 
+  function globe(from='map') {
+    if(port||isOpen())return
+    end()
+    resetKey()
+    function exit(to,card,sample) {
+      animate()
+      if(to==='failed'){
+        say('loading','The Night Globe couldn’t open. The map and your book are still here.')
+        el('loading').hidden=false
+      }else if(to==='book')post.book()
+      else if(to==='letter')openLetter()
+      else if(to==='post')post.card(card,sample?'Sample card':'')
+    }
+    try{
+      el('loading').hidden=true
+      nightGlobe({index,desk,stars,paused,from,exit})
+      animate()
+    }catch{exit('failed')}
+  }
+
   function sortMail(fromLetter=false) {
     if(port||isOpen())return
     end()
@@ -280,6 +308,7 @@ function start(index, skyReader, edition){
         case 'port': landing();break
         case 'sail': sail();break
         case 'sort': sortMail(true);break
+        case 'globe': globe('letter');break
         case 'rail': post.train();break
         case 'air': fly();break
         case 'watch': watch();break
@@ -602,6 +631,8 @@ function start(index, skyReader, edition){
   tune()
   setMotion(paused)
   el('loading').hidden=true
+  on('open-globe',()=>globe())
+  control('open-globe').disabled=false
   on('open-sorting',()=>sortMail())
   control('open-sorting').disabled=false
   on('open-letter',openLetter)
@@ -624,7 +655,8 @@ function start(index, skyReader, edition){
     suspend(){ cancelAnimationFrame(request); resetKey() },
     resume(){ setMotion(paused) }
   })
-  if(location.hash==='#sorting-car')sortMail()
+  if(location.hash==='#night-globe')globe()
+  else if(location.hash==='#sorting-car')sortMail()
   else if(location.hash==='#radio-mail')post.receive()
   else if(location.hash==='#letter-home' || document.getElementById('first-letter'))openLetter()
   else if(location.hash==='#harbor' || document.getElementById('first-harbor'))landing()

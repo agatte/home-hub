@@ -34,7 +34,8 @@ export function timetable(show,visit) {
     ['sky','Same Sky','Turn two skies on one clock.'],
     ['watch','Night Watch','Rest at the lighthouse with Fig.'],
     ['album','Stamp album','Find a cat in every state.'],
-    ['isles','Lantern Isles','Sail to five sleepy harbours.']
+    ['isles','Lantern Isles','Sail to five sleepy harbours.'],
+    ['globe','The Night Globe','Trace a trip. Catch the space station at each stop.']
   ])list.append(item(name,copy,()=>visit(id)))
   show('All journeys',help('Play on your own. Return to A Letter Home from the map in this tab.'),list)
 }

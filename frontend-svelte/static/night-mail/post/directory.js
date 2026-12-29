@@ -19,7 +19,7 @@ export const timestamp = time => calendar(time) + ' · ' + new Date(time).toISOS
 export const direction = n => ['N','NE','E','SE','S','SW','W','NW'][Math.round(n / 45) % 8]
 export const miles = km => Math.round(km * .621371)
 const mi = km => (km < .805 ? '<1' : miles(km)) + ' mi'
-const norm = s => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
+export const norm = s => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
   .replace(/[’ʻ'\x60.-]/g,'').replace(/[^a-z0-9]+/g,' ').trim()
   .replace(/\bsaint\b/g, 'st').replace(/\bmount\b/g, 'mt').replace(/\bfort\b/g, 'ft')
 
