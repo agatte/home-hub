@@ -327,8 +327,9 @@ fixture readiness therefore remains **EVIDENCE_GATED**.
 `backend/replay/diff.py` implements the deterministic
 **FIXED-EVIDENCE COUNTERFACTUAL** comparison layer. The diff requires explicit
 shared evidence and recording-adapter response-policy identities and refuses to
-compare traces with different certainty classes or different captured `FACT`
-streams.
+compare traces with different certainty classes, captured `FACT` streams or
+manifest-derived run IDs. Verify both original manifests and adapter policies
+independently before using the diff.
 
 Alignment is causal rather than positional: dispatch identity (or a stable
 cause/evidence anchor when no dispatch sequence exists), participant, trace
