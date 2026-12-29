@@ -1,6 +1,7 @@
 import { openPicture } from './book-png.js'
 import { inspectBag, pack, tally, trackId } from './satchel.js'
 import { bagPanel, figures } from './baggage.js'
+import { travelDesk } from './travel-desk.js'
 import { printShop } from './print-shop.js'
 import { dialPicture, receiveLetter, signalFor } from '../home/airmail.js'
 import { homebound } from '../home/home.js'
@@ -120,7 +121,13 @@ export function postOffice(index, panel, desk) {
     dispose(()=>clearTimeout(timer))
   }
 
-  function card(r, origin='') {
+  /** @param {{record:any,year?:string,fresh?:boolean}|null} [start] */
+  function travels(start=null) {
+    travelDesk(index,panel,desk,()=>book(),card,start)
+  }
+
+  /** @param {(() => void) | null} [returnTo] */
+  function card(r, origin='', returnTo=null) {
     const place=index.get(r.site)
     const current=open(place.label,'mailpiece',true)
     const code=encode(r)
@@ -150,7 +157,7 @@ export function postOffice(index, panel, desk) {
     on('album-card',()=>{quiet();desk.album(place.state.ab)})
     on('fly-card',()=>{quiet();desk.fly([r])})
     on('watch-card',()=>{quiet();desk.watch([r])})
-    on('sail-card',()=>desk.sail([r],()=>card(r,origin)))
+    on('sail-card',()=>desk.sail([r],()=>card(r,origin,returnTo)))
     face()
     const printed=el('print-code', HTMLInputElement)
     printed.value=code
@@ -188,6 +195,8 @@ export function postOffice(index, panel, desk) {
     })
     if(kept) {
       const page=pageOf(code)
+      if(returnTo)el('keep').before(button('Back to travels',returnTo,'raised'))
+      else if(desk.map)el('keep').after(button('My travels',()=>travels({record:r})))
       say('keep','View book')
       on('keep',()=>book(page))
       el('unfile').hidden=false
@@ -385,6 +394,8 @@ export function postOffice(index, panel, desk) {
     const howMany=(n,unit)=>n+' '+unit+(n===1?'':'s')
     say('summary',states+' of 50 states'+(dc?' + DC':'')+'  ·  '+howMany(places,'town')+'  ·  '+howMany(count,'card'))
     on('load',()=>importBook(current))
+    on('my-travels',()=>travels())
+    if(!count)say('my-travels-tip','Try a sample year with 42 stops and letters from Fig.')
     for(const id of ['store','map-print','play-route','sail-route','watch-route','fly-route'])control(id).disabled=!count
     el('book-tools').classList.toggle('empty',!count)
     on('open-shop',()=>printShop(index,panel,desk,()=>book(page),confirmCopy))
@@ -453,5 +464,5 @@ export function postOffice(index, panel, desk) {
     printShop(index,panel,source,()=>book(),confirmCopy,position,true)
   }
 
-  return { receive, book, card, transmit, train }
+  return { receive, book, card, transmit, train, travels }
 }

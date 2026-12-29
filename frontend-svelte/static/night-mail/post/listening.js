@@ -192,7 +192,7 @@ function start(index, skyReader, edition){
   }
 
   const desk={
-    sail, watch, fly, album, globe:()=>{port?.leave();globe('book')},
+    sail, watch, fly, album, map:states, globe:(back=undefined)=>{port?.leave();globe(back?'travels':'book',false,back)},
     get cards(){return cards}, get date(){return date},
     practice, play, change, kept, moving:moves, samples:records,
     progress:{finds,sorting,stars},
@@ -262,7 +262,8 @@ function start(index, skyReader, edition){
     }
   }
 
-  function globe(from='map',foldFirst=false) {
+  /** @param {{record:any,year?:string}} [back] */
+  function globe(from='map',foldFirst=false,back=undefined) {
     if(port||isOpen())return
     end()
     resetKey()
@@ -272,6 +273,7 @@ function start(index, skyReader, edition){
         say('loading','The Night Globe couldn’t open. The map and your book are still here.')
         el('loading').hidden=false
       }else if(to==='book')post.book()
+      else if(to==='travels')post.travels(card?{record:card,fresh:true}:back)
       else if(to==='letter')openLetter()
       else if(to==='post')post.card(card,sample?'Sample card':'')
     }
@@ -667,6 +669,7 @@ function start(index, skyReader, edition){
     resume(){ setMotion(paused) }
   })
   if(location.hash==='#special-delivery')delivery()
+  else if(location.hash==='#my-travels')post.travels()
   else if(location.hash==='#travel-lantern')globe('map',true)
   else if(location.hash==='#night-globe')globe()
   else if(location.hash==='#sorting-car')sortMail()

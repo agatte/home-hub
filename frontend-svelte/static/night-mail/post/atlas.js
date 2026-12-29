@@ -248,5 +248,44 @@ export function chart(index, density=1) {
       if (label)placeFlag(c,focus,focus.label,small)
     }
   }
-  return { paint, stateAt }
+  // The year print shows recorded places. A state alone lights its outline
+  // without implying a visit to the capital. Never draw guessed journeys.
+  /** @param {{place:{state:{ab:string}, x:number, y:number, region?:boolean}} | null} [focus] */
+  function lights(c, stops, focus=null){
+    c.save()
+    c.drawImage(base,0,0,2000,1200)
+    if(focus)rect(c,'#03122450',0,0,2000,1200)
+    const lit=new Set(), towns=new Map()
+    for(const {place:p,date} of stops){
+      if(!lit.has(p.state.ab))stamp(c,paths.get(p.state.ab))
+      lit.add(p.state.ab)
+      if(p.region)continue
+      if(!towns.has(p))towns.set(p,0)
+      if(date)towns.set(p,towns.get(p)+1)
+    }
+    if(focus)stamp(c,paths.get(focus.place.state.ab),true)
+    for(const [p,n] of towns){
+      halo(c,p.x,p.y,n>1?80:54,amber,.79)
+      oval(c,ink,p.x,p.y,13)
+      star(c,p.x,p.y,23,'#ffdb83',.85)
+      oval(c,'#fffad9',p.x,p.y,7)
+      if(n>1){
+        c.beginPath()
+        c.arc(p.x,p.y,28,0,TAU)
+        c.strokeStyle=warm
+        c.lineWidth=4
+        c.stroke()
+      }
+    }
+    if(focus&&!focus.place.region){
+      const {x,y}=focus.place
+      halo(c,x,y,104,'138,232,220',.8)
+      if(towns.get(focus.place)>1)oval(c,warm,x,y,37)
+      oval(c,ink,x,y,31)
+      star(c,x,y,31,cool,.94)
+      oval(c,'#f3ffff',x,y,10)
+    }
+    c.restore()
+  }
+  return { paint, stateAt, lights }
 }

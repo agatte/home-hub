@@ -555,3 +555,113 @@ dialog:has(#on-the-line) #close { width:36px; height:36px; min-height:36px }
   #board { height:185px }
   #signal-line { padding-block:5px; font-size:.87rem }
 }
+
+/* My travels. The illuminated chart and the letter share a writing desk. */
+#my-travels {
+  width:100%; justify-content:flex-start; text-align:left; padding:12px 15px;
+  margin:0 0 15px; gap:15px; background:linear-gradient(115deg,#183e54,#12303d);
+  border-color:#e8b5759c; box-shadow:inset 0 0 0 4px #0a1c2e66
+}
+#my-travels b { display:block; color:var(--brass); font:italic bold 1.36rem var(--book) }
+#my-travels-tip { color:var(--paper); font-size:.92rem }
+#my-travels svg,#my-travels>span:last-child { color:var(--brass); font-size:1.44rem }
+#my-travels>span:last-child { margin-left:auto }
+dialog:has(#travels) { width:min(1124px,calc(100% - 22px)); max-height:95svh; background:linear-gradient(155deg,#183949,#0a1a2d 50%,#12273a) }
+dialog:has(#travels) .sheet, dialog:has(#travel-sheet) .sheet { padding:12px clamp(11px,2vw,22px) 18px }
+dialog:has(#travels) .pane-title, dialog:has(#travel-sheet) .pane-title { margin:0 0 9px; padding:0; border:none }
+dialog:has(#travels) #heading, dialog:has(#travel-sheet) #heading { font:bold italic clamp(1.5rem,3.1vw,2rem)/1.1 var(--book); color:var(--brass) }
+.dispatch-tools { display:flex; gap:8px; flex-wrap:wrap; align-items:center }
+.dispatch-tools button, #travel-more button, .dispatch-tools select, #travel-more select { min-height:42px; padding:8px 10px; font-size:.92rem }
+#travel-year { width:auto; min-width:5.8em; color:var(--brass); font-weight:bold }
+#travel-year:disabled { opacity:1; appearance:none; min-width:0; background:#061929; border:1px solid var(--rim) }
+#travel-totals { display:flex; flex:1; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between }
+#travel-summary { flex:1; min-width:150px; color:var(--paper); font-size:.95rem; text-wrap:balance }
+#travel-demo { margin-top:10px; color:var(--ice); font-size:.92rem }
+#travel-desk { display:grid; grid-template-columns:1.65fr 1fr; gap:18px; margin:14px 0 20px; align-items:center }
+#travel-chart { min-width:0 }
+#travel-map, #travel-picture canvas { display:block; width:100%; height:auto; border:1px solid #e8b57596; box-shadow:0 10px 19px #010d184a }
+#travel-map { border-radius:6px; cursor:pointer; aspect-ratio:5 / 3; touch-action:manipulation }
+#travel-key { color:var(--mist); margin:8px 0 0; text-align:center; font-size:.89rem }
+#travel-mail { min-width:0 }
+#travel-note {
+  display:flow-root; padding:22px 23px 17px; color:#1e3043; min-height:265px;
+  border-radius:4px; overflow-wrap:anywhere; position:relative; isolation:isolate;
+  background:linear-gradient(112deg,#efd29e,#ffefcd 25%,#fff0ce 76%,#e7c68d);
+  box-shadow:inset 0 0 0 4px #ebd2a7,inset 0 0 0 5px #a7784c88,0 10px 19px #010d1855
+}
+#travel-note:before {
+  content:""; position:absolute; inset:7px 7px auto; height:5px; z-index:-1;
+  background:repeating-linear-gradient(128deg,#aa4230 0 9px,transparent 9px 18px,#224567 18px 27px,transparent 27px 36px)
+}
+#travel-note:focus-visible { outline:3px solid var(--ice); outline-offset:3px }
+#travel-seal { width:clamp(67px,7vw,86px); height:auto; float:right; margin:-3px -6px 5px 9px }
+#travel-date { color:#903727; text-transform:uppercase; font:bold .84rem/1.3 var(--type); letter-spacing:.08em; margin:6px 0 4px }
+#travel-place { margin:0; color:#19334c; font:bold 1.57rem/1.06 var(--book) }
+#travel-note #travel-body { clear:both; color:#24364a; padding-top:10px; margin:0; font:1.15rem/1.35 var(--book) }
+#travel-foot { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; margin-top:5px; gap:3px }
+#travel-foot #travel-stars { color:#1c5161; font:bold .95rem var(--book); text-decoration:underline; text-underline-offset:4px; padding:3px 4px; border:0 }
+#travel-foot #travel-stars:hover { background:#10557813 }
+#travel-foot #travel-stars:focus-visible { outline-color:#175569 }
+#travel-signed { font:italic bold 1.48rem/1.2 var(--book); color:#883b28; text-align:right }
+#travel-signed:before { content:"— " }
+#travel-more { display:flex; flex-wrap:wrap; gap:6px; align-items:center; justify-content:center; margin-top:10px }
+#travel-more:empty { margin:0 }
+#travel-more select { width:auto; max-width:10em }
+#travel-more button.link { color:var(--ice); font-size:.88rem; text-decoration:underline; text-underline-offset:3px }
+#travel-actions { justify-content:center; margin-top:9px }
+#travel-earlier,#travel-later { flex:1; font-size:1.24rem; line-height:1; color:var(--brass) }
+#travel-position { color:var(--brass); border-color:transparent }
+#travel-index { justify-content:space-between; padding:12px 0; border-top:1px solid var(--rim) }
+#travel-index h3 { margin:0; font:italic 1.45rem var(--book) }
+#travel-count { font-size:.93rem; color:var(--mist) }
+#travel-register { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr)); gap:1.1rem }
+#travel-register section { min-width:0 }
+#travel-register h4 { margin:0 0 4px; padding:4px 9px; color:var(--brass); border-bottom:1px solid #d8aa7273; font:bold .92rem var(--type) }
+#travel-register button { justify-content:start; width:100%; text-align:left; padding:7px 9px; min-height:42px; font-size:.96rem; border:none; gap:12px }
+#travel-register b { font-weight:normal; overflow-wrap:anywhere }
+#travel-register button span { color:var(--ice); font:normal .86rem var(--meter) }
+#travel-register button[aria-current] { background:#e1ac6329; box-shadow:inset 0 0 0 1px #efc68e8a; color:#ffde98 }
+#travel-register section:only-child { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr)); column-gap:1.05rem }
+#travel-register section:only-child h4 { grid-column:1/-1 }
+#travel-save { margin-left:auto }
+#folio:empty { display:none }
+#travel-picture { max-width:720px; margin:auto }
+@media(max-width:960px) {
+  #travel-summary { font-size:.9rem; line-height:1.3 }
+  #travel-totals { min-width:270px }
+  #travel-desk { grid-template-columns:1.34fr 1fr; gap:12px }
+  #travel-note { padding:19px 17px 12px; min-height:220px }
+  #travel-place { font-size:1.36rem }
+  #travel-note #travel-body { font-size:1.08rem }
+}
+@media(max-width:740px) {
+  #travel-desk { grid-template-columns:1fr; max-width:520px; margin:12px auto; gap:9px }
+  #travel-note { min-height:0 }
+  #travel-key { font-size:.82rem; margin-top:5px }
+  #travel-seal { width:63px }
+  #travel-signed { font-size:1.25rem; margin-top:3px }
+  #travel-more,#travel-actions { margin-top:7px }
+  #travel-register { grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr)); gap:10px }
+}
+@media(max-width:520px) {
+  #travel-year { min-width:0; font-size:.91rem }
+  .dispatch-tools { gap:6px }
+  .dispatch-tools button, .dispatch-tools select { padding:6px 8px; font-size:.86rem }
+  #travel-totals { flex:1 0 100%; min-width:0 }
+  #travel-summary { font-size:.84rem; text-align:right }
+  #travel-print { margin:0 }
+  #travel-print,#travel-add,#travel-book { flex:1 0 auto }
+  #travel-demo { font-size:.84rem; line-height:1.25 }
+  #travel-year[disabled] { border:0; padding:0; background:transparent; font-size:1.1rem }
+  #travel-foot #travel-stars { font-size:.9rem; padding-inline:0 }
+  #travel-index { gap:5px }
+  #travel-count { font-size:.84rem }
+  #travel-note #travel-body { font-size:1.05rem; padding-top:6px }
+  #travel-register button { min-height:44px }
+  #travel-desk { margin-top:9px }
+  #travel-note { padding-bottom:7px }
+  #travel-demo { margin-top:7px }
+  #travel-key { line-height:1.25 }
+  dialog:has(#travels) .pane-title { margin-bottom:5px }
+  #travel-mail #travel-more button { font-size:.85rem; padding:6px 8px }
+}
