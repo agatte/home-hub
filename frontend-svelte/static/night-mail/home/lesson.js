@@ -19,7 +19,7 @@ const chapters=[
   step(41,42.25,'Close the book','Press 2 against 3, 4 against 5, and 6 against 7. The cover and the stamp stay on the outside.'),
   step(46.2,49.8,'Front cover','Pinch the spine. Fig should be facing you.'),
   step(51.6,53.5,'Back cover','Find Fig in the stamp on the back. The two lines are for a dedication.'),
-  step(55.5,58.6,'Yours to keep','One letter, eight pages. Slip it into a pocket for the journey home.')
+  step(55.5,58.6,'Yours to keep','Eight pages from one sheet. Slip it into a pocket for the journey home.')
 ]
 const end=58.6
 

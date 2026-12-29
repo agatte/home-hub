@@ -100,12 +100,12 @@
 .lh-aid { font:.94rem var(--type); color:#703525 }
 #lh-paper #lh-find { font-size:.96rem; padding:3px; white-space:nowrap; text-decoration:underline; text-underline-offset:3px }
 .lh-bar { margin-bottom:12px }
-#lh-slip {
+:is(#lh-slip,#sc-slip) {
   width:min(512px,calc(100vw - 24px)); max-height:calc(100dvh - 28px); padding:18px;
   color:var(--paper); background:linear-gradient(160deg,#19344a,#0b1c30);
   border:1px solid #f7c78177; border-radius:18px; overscroll-behavior:contain;
 }
-#lh-slip.lh-proof { width:min(900px,calc(100vw - 24px)) }
+:is(#lh-slip,#sc-slip).lh-proof { width:min(900px,calc(100vw - 24px)) }
 #lh-slip:has(.lh-signal) { width:min(512px,calc(100vw - 24px)) }
 .lh-signal { display:grid; grid-template-columns:minmax(0,1fr); gap:12px }
 .lh-signal strong { color:var(--milk); font:700 1.18rem/1.3 var(--book); overflow-wrap:anywhere }
@@ -117,9 +117,9 @@
 @media(max-width:380px) { #lh-insert .lh-signal textarea { min-height:5.25rem } }
 .preview .main-btn+#reveal { margin:8px }
 #lh-slip .lh-signal canvas { width:min(320px,100%); height:auto; max-height:none }
-#lh-slip canvas { display:block; max-width:100%; max-height:58svh; margin:auto; border-radius:4px }
-#lh-heading { margin:0; font:italic bold 1.78rem/1.14 var(--book); color:var(--milk) }
-#lh-insert { display:grid; gap:12px; min-width:0; grid-template-columns:minmax(0,1fr) }
+:is(#lh-slip,#sc-slip) canvas { display:block; max-width:100%; max-height:58svh; margin:auto; border-radius:4px }
+:is(#lh-heading,#sc-heading) { margin:0; font:italic bold 1.78rem/1.14 var(--book); color:var(--milk) }
+:is(#lh-insert,#sc-insert) { display:grid; gap:12px; min-width:0; grid-template-columns:minmax(0,1fr) }
 #lh-insert .lh-item {
   justify-content:flex-start; display:grid; gap:3px; text-align:left; width:100%;
   background:#08152852; border:1px solid #ffedc540; border-radius:10px; padding:11px 14px;
@@ -127,8 +127,8 @@
 #lh-insert button.lh-item:hover { background:#314963 }
 #lh-insert .lh-item small { color:#e7c098; font-size:.85rem }
 #lh-insert .lh-item strong { font:700 1.2rem/1.22 var(--book); color:var(--milk); overflow-wrap:anywhere }
-#lh-insert p,#lh-message { font:.91rem/1.4 var(--type); margin:0; color:#cde4ed; text-wrap:pretty }
-#lh-message:not(:empty) { margin-top:14px; color:var(--brass) }
+:is(#lh-insert,#sc-insert) p,:is(#lh-message,#sc-message) { font:.91rem/1.4 var(--type); margin:0; color:#cde4ed; text-wrap:pretty }
+:is(#lh-message,#sc-message):not(:empty) { margin-top:14px; color:var(--brass) }
 #lh-insert input,#lh-insert select { min-width:0; width:100%; padding:10px 9px; color:var(--paper); border-radius:7px; border:1px solid #ffd38885; background:#0b1b2a; font-size:1rem }
 #lh-insert label { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; color:#ffd890; font-weight:bold }
 .lh-actions { flex-wrap:wrap; justify-content:center }
@@ -196,7 +196,7 @@
 }
 .pk-reader { width:100% }
 .lh-pocket [hidden] { display:none }
-#lh-slip:has(.lh-pocket) { background:radial-gradient(ellipse at 50% 36%,#315069,#122a41 64%,#0a1d31) }
+:is(#lh-slip,#sc-slip):has(.lh-pocket) { background:radial-gradient(ellipse at 50% 36%,#315069,#122a41 64%,#0a1d31) }
 .pk-frame {
   position:relative; width:min(100%,766px, max(425px,calc(129svh - 398px)));
   aspect-ratio:792/612; overflow-x:clip; user-select:none; touch-action:pan-y pinch-zoom; cursor:pointer;
@@ -216,12 +216,12 @@
   transition:transform .56s cubic-bezier(.32,.08,.35,1),z-index .56s;
 }
 .pk-leaf.pk-over { transform:rotateY(-180deg) }
-#lh-slip .pk-leaf canvas,.pk-leaf:before,.pk-leaf:after {
+:is(#lh-slip,#sc-slip) .pk-leaf canvas,.pk-leaf:before,.pk-leaf:after {
   width:100%; height:100%; max-height:none; border-radius:0 4px 4px 0;
   position:absolute; inset:0; backface-visibility:hidden; pointer-events:none;
 }
-#lh-slip .pk-leaf canvas { background:#fff; box-shadow:inset 0 0 0 1px #decbb2 }
-#lh-slip .pk-leaf canvas+canvas,.pk-leaf:after {
+:is(#lh-slip,#sc-slip) .pk-leaf canvas { background:#fff; box-shadow:inset 0 0 0 1px #decbb2 }
+:is(#lh-slip,#sc-slip) .pk-leaf canvas+canvas,.pk-leaf:after {
   transform:rotateY(180deg); border-radius:4px 0 0 4px;
 }
 .pk-leaf:before,.pk-leaf:after {
@@ -240,8 +240,8 @@
 }
 .pk-turns button[aria-disabled=true] { opacity:.46; cursor:default }
 .lh-pocket .pk-text { max-width:59ch; text-align:left; margin:0; padding:0 }
-#lh-slip .pk-text summary { margin:0; cursor:pointer; color:#ffda9f; font-size:.95rem; text-align:center }
-#lh-insert .pk-text p { margin-top:8px; font:1.1rem/1.45 var(--book) }
+:is(#lh-slip,#sc-slip) .pk-text summary { margin:0; cursor:pointer; color:#ffda9f; font-size:.95rem; text-align:center }
+:is(#lh-insert,#sc-insert) .pk-text p { margin-top:8px; font:1.1rem/1.45 var(--book) }
 .pk-steps { width:min(832px,100%); min-width:0 }
 .pk-steps summary {
   margin:4px auto; cursor:pointer; color:#ffda9f; font-size:.95rem; text-align:center;
@@ -250,39 +250,39 @@
   display:grid; grid-template-columns:minmax(0,1.42fr) minmax(274px,1fr);
   align-items:center; gap:18px; padding-bottom:12px;
 }
-#lh-slip .pk-lesson canvas {
+:is(#lh-slip,#sc-slip) .pk-lesson canvas {
   width:min(100%,max(305px,calc(127svh - 312px))); max-height:none; height:auto;
   background:radial-gradient(ellipse at 50% 47%,#34556c,#0a2036);
   border-radius:10px; box-shadow:inset 0 0 0 1px #fff1bc20;
 }
 .pk-caption { display:grid; grid-template-columns:minmax(0,1fr); gap:10px }
-#lh-insert .pk-caption select { padding:9px; color:#ffe1ac; font:700 1.15rem var(--book) }
-#lh-insert .pk-caption p { min-height:5.4em; text-align:left; font:1.04rem/1.35 var(--book); color:var(--milk) }
-#lh-insert .pk-caption input {
+:is(#lh-insert,#sc-insert) .pk-caption select { padding:9px; color:#ffe1ac; font:700 1.15rem var(--book) }
+:is(#lh-insert,#sc-insert) .pk-caption p { min-height:5.4em; text-align:left; font:1.04rem/1.35 var(--book); color:var(--milk) }
+:is(#lh-insert,#sc-insert) .pk-caption input {
   padding:0; margin:0; height:32px; border:none; accent-color:#ffca79; cursor:pointer; background:none;
 }
-#lh-slip .pk-caption button { min-width:0; padding-inline:4px; font-size:.92rem }
+:is(#lh-slip,#sc-slip) .pk-caption button { min-width:0; padding-inline:4px; font-size:.92rem }
 .pk-cards {
   display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px;
   margin:12px auto 0; padding:0; list-style:none; width:min(780px,100%);
 }
 .pk-cards li { padding:12px 16px 15px; border-radius:8px; background:#0c2339; line-height:1.36 }
 .pk-cards strong { display:block; color:#ffe1ac; font:700 1.14rem/1.55 var(--book) }
-#lh-slip .pk-cards canvas { width:164px; height:auto; margin:4px auto 12px }
-#lh-insert .lh-pocket>p { text-align:center }
+:is(#lh-slip,#sc-slip) .pk-cards canvas { width:164px; height:auto; margin:4px auto 12px }
+:is(#lh-insert,#sc-insert) .lh-pocket>p { text-align:center }
 .lh-pocket .lh-actions { width:min(396px,100%) }
 @media(max-width:660px) {
-  #lh-slip:has(.lh-pocket) { padding:12px }
-  #lh-slip:has(.lh-pocket) .lh-bar { margin-bottom:7px }
+  :is(#lh-slip,#sc-slip):has(.lh-pocket) { padding:12px }
+  :is(#lh-slip,#sc-slip):has(.lh-pocket) .lh-bar { margin-bottom:7px }
   .pk-turns { gap:3px; font-size:.83rem }
-  #lh-slip .pk-turns button { padding-inline:6px }
+  :is(#lh-slip,#sc-slip) .pk-turns button { padding-inline:6px }
   .pk-cards { grid-template-columns:1fr }
   .pk-lesson { grid-template-columns:1fr; gap:10px; max-width:396px; margin:auto }
-  #lh-slip .pk-lesson canvas { width:min(100%,max(248px,calc(127svh - 522px))) }
+  :is(#lh-slip,#sc-slip) .pk-lesson canvas { width:min(100%,max(248px,calc(127svh - 522px))) }
   .pk-caption { gap:4px }
-  #lh-insert .pk-caption p { min-height:4.05em; font-size:1rem }
-  #lh-insert .pk-caption select { font-size:1.06rem }
+  :is(#lh-insert,#sc-insert) .pk-caption p { min-height:4.05em; font-size:1rem }
+  :is(#lh-insert,#sc-insert) .pk-caption select { font-size:1.06rem }
   .pk-cards li { padding:11px 13px }
-  #lh-slip .pk-cards canvas { width:136px; margin-bottom:7px }
+  :is(#lh-slip,#sc-slip) .pk-cards canvas { width:136px; margin-bottom:7px }
   .lh-pocket .lh-actions button { padding-inline:9px }
 }

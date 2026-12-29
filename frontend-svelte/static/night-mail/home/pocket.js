@@ -79,7 +79,7 @@ function instructions() {
     ['Make eight panels','Print one side of US Letter, landscape, at actual size. Fold top to bottom, then unfold. Fold left to right and unfold. Bring each short edge to the center crease and open flat.'],
     ['Cut the red line','Fold left to right again. Cut from the middle of the folded edge along the crease to the first vertical crease. Open flat. Only the middle two panels should be slit.'],
     ['Open a diamond','Fold the top half behind the bottom half, pictures outside and slit on top. Push the short ends together. The slit opens into a diamond, then closes into a cross.'],
-    ['Give Fig the cover','Keep the blue cover facing you. Bring pages 2 and 3 face to face, then 4 and 5, then 6 and 7. The state stamp goes on the back. Pinch the spine.']
+    ['Give Fig the cover','Keep the blue cover facing you. Bring pages 2 and 3 face to face, then 4 and 5, then 6 and 7. The stamp goes on the back. Pinch the spine.']
   ]
   for(const [i,[label,copy]] of steps.entries()){
     const row=node('li')
@@ -102,6 +102,12 @@ export function read(index,letter,show,note,paused) {
   const print=editions(index,[]).all.find(p=>p.ab===destination)
   const pages=paintBook(letter,print)
   const paragraphs=transcript(letter,print)
+  readerBook({pages,paragraphs,show,note,paused,
+    filename:'Night Mail - Pocket book.pdf',
+    caption:'One sheet · US Letter. The PDF shows both towns, sky date, stars and station.'})
+}
+
+export function readerBook({pages,paragraphs,show,note,paused,filename,caption}) {
   const single=matchMedia('(max-width: 660px)')
   const panel=node('div','','lh-pocket')
   const reader=node('div','','pk-reader')
@@ -153,7 +159,7 @@ export function read(index,letter,show,note,paused) {
     try {
       const pdf=await fold(pages)
       if(current()) {
-        save(pdf,'Night Mail - Pocket book.pdf')
+        save(pdf,filename)
         note('PDF ready. Check your downloads.')
       }
     }catch{
@@ -163,7 +169,7 @@ export function read(index,letter,show,note,paused) {
     }
   },'main-btn')
   tools.append(guide,download)
-  panel.append(reader,steps,tools,node('p','One sheet · US Letter. The PDF shows both towns, sky date, stars and station.'))
+  panel.append(reader,steps,tools,node('p',caption))
   const current=show('Pocket book',panel)
   let page=0, start=null
   function paint() {

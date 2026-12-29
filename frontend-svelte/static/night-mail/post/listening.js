@@ -1,4 +1,6 @@
 import { homebound } from '../home/home.js'
+import { sortingCar } from '../sort/sorting.js'
+import { shift } from '../sort/mail.js'
 import { retained } from '../home/postbag.js'
 import { openSky } from '../same-sky/game.js'
 import { harbor, harborSession } from '../harbor/wharf.js'
@@ -35,6 +37,7 @@ function start(index, skyReader, edition){
   const cloth={last:null}
   /** @type {{letter:any}} */
   const bag={letter:null}
+  const sorting=shift()
   let port=null
   const dial=el('channels')
   const cabinet=el('receiver')
@@ -247,6 +250,24 @@ function start(index, skyReader, edition){
     }
   }
 
+  function sortMail(fromLetter=false) {
+    if(port||isOpen())return
+    end()
+    resetKey()
+    function exit(failed) {
+      animate()
+      if(failed){
+        say('loading','The Sorting Car couldn’t open. The map and your book are still here.')
+        el('loading').hidden=false
+      }else if(fromLetter)openLetter()
+    }
+    try {
+      el('loading').hidden=true
+      sortingCar({index,sorting,fromLetter,paused,exit})
+      animate()
+    }catch{exit(true)}
+  }
+
   function openLetter() {
     if(port||isOpen())return
     end()
@@ -258,6 +279,7 @@ function start(index, skyReader, edition){
         case 'book': post.book();break
         case 'port': landing();break
         case 'sail': sail();break
+        case 'sort': sortMail(true);break
         case 'rail': post.train();break
         case 'air': fly();break
         case 'watch': watch();break
@@ -580,6 +602,8 @@ function start(index, skyReader, edition){
   tune()
   setMotion(paused)
   el('loading').hidden=true
+  on('open-sorting',()=>sortMail())
+  control('open-sorting').disabled=false
   on('open-letter',openLetter)
   on('back-to-letter',openLetter)
   control('open-letter').disabled=false
@@ -600,7 +624,8 @@ function start(index, skyReader, edition){
     suspend(){ cancelAnimationFrame(request); resetKey() },
     resume(){ setMotion(paused) }
   })
-  if(location.hash==='#radio-mail')post.receive()
+  if(location.hash==='#sorting-car')sortMail()
+  else if(location.hash==='#radio-mail')post.receive()
   else if(location.hash==='#letter-home' || document.getElementById('first-letter'))openLetter()
   else if(location.hash==='#harbor' || document.getElementById('first-harbor'))landing()
   else if(location.hash==='#same-sky' || document.getElementById('first-sky'))sameSky()
