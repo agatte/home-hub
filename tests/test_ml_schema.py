@@ -44,6 +44,11 @@ async def test_ml_creation_paths(startup_db, db_engine, fallback):
         for table in tables:
             model, indexes = await reference.run_sync(layout, table.name)
             actual, actual_indexes = await conn.run_sync(layout, table.name)
+            # table_info omits the SQLite rule for reusing deleted row IDs.
+            ddl = await conn.exec_driver_sql(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table.name,)
+            )
+            assert ("AUTOINCREMENT" in ddl.scalar_one().upper()) == fallback, table.name
             assert actual_indexes == indexes
             assert actual.keys() == model.keys()
             # Historical differences in type, nullability, default and primary key.
