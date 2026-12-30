@@ -342,6 +342,20 @@ class AgentSupervisor:
             self._register_emotion_capture()
         with _startup_stage("register_monitor_brightness"):
             self._register_monitor_brightness()
+        with _startup_stage("register_night_mail"):
+            self._register_night_mail()
+
+    def _register_night_mail(self) -> None:
+        if sys.platform != "win32":
+            return
+        try:
+            from backend.services.pc_agent.night_mail_sync import enabled, run_agent
+        except ImportError:
+            logger.warning("Night Mail agent unavailable. Check desktop dependencies.")
+            return
+
+        if enabled(self._server_url):
+            self._agents["night_mail"] = AgentState(name="night_mail", target=run_agent)
 
     # ── Agent registration ────────────────────────────────────────────
 

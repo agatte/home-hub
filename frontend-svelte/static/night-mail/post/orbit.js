@@ -87,6 +87,12 @@ function observer(track, latDeg, lonDeg) {
   if (!Number.isFinite(latDeg) || Math.abs(latDeg) > 90 ||
       !Number.isFinite(lonDeg) || Math.abs(lonDeg) > 180 || !validTrack(track)) return null
 
+  return observerForSeries(track, latDeg, lonDeg)
+}
+
+// For trusted slices of the atlas and forecast. Both can span a UTC boundary.
+// The caller skips gaps in the series before reading a sample.
+export function observerForSeries(track, latDeg, lonDeg) {
   // WGS84 geodetic site at zero ellipsoidal height. SSC GEO is Earth-fixed.
   const phi = latDeg * deg
   const lambda = lonDeg * deg

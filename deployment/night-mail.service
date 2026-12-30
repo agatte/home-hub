@@ -1,0 +1,18 @@
+[Unit]
+Description=Night Mail during Travel Mode
+ConditionPathExists=%h/.local/state/home-hub/travel-mode
+ConditionPathExists=!%h/.local/state/home-hub/returning-home
+After=network-online.target home-hub.service
+
+[Service]
+WorkingDirectory=%h/home-hub
+Environment=HOME_HUB_OWNER_ALLOWED_ORIGINS=http://127.0.0.1:8001
+EnvironmentFile=-%h/.config/home-hub/night-mail.env
+ExecStart=%h/home-hub/venv/bin/python -m backend.night_mail_travel
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

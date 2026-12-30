@@ -12,7 +12,7 @@ import {
 describe('Night Mail', () => {
   it('is a separate document off More tools and starts with sound off', () => {
     expect(home).toContain('href="/quiet-atlas/household"')
-    expect(household).toContain('href="/night-mail/index.html" data-sveltekit-reload')
+    expect(household).toContain('href="/night-mail/travels/index.html" data-sveltekit-reload')
     const page = new DOMParser().parseFromString(cover, 'text/html')
     expect(page.querySelector('#home')?.getAttribute('href')).toBe('/quiet-atlas/household')
     expect(page.querySelector('script[type=module]')?.getAttribute('src')).toBe('./game.js')

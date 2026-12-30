@@ -1,0 +1,9 @@
+[Unit]
+Description=Open Night Mail when entering Travel Mode
+
+[Path]
+PathChanged=%h/.local/state/home-hub/travel-mode
+Unit=night-mail.service
+
+[Install]
+WantedBy=default.target
