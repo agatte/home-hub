@@ -79,6 +79,19 @@ class DualTransportServer(uvicorn.Server):
         await super().startup(sockets=sockets)
         if not self.started:
             return
+        try:
+            listener = await self.tls_listener()
+        except BaseException as exc:
+            # Uvicorn's normal shutdown closes the first socket and drains its
+            # connections before terminating the single application lifespan.
+            await self.shutdown()
+            self.started = False
+            if isinstance(exc, Exception):
+                raise SystemExit("Direct TLS listener could not bind") from None
+            raise
+        self.servers.append(listener)
+
+    async def tls_listener(self):
         # Config.is_ssl controls the ASGI scheme in both HTTP and WS protocols.
         # Share the loaded application and lifespan state, changing only TLS.
         secure_config = copy.copy(self.config)
@@ -91,20 +104,10 @@ class DualTransportServer(uvicorn.Server):
                 app_state=self.lifespan.state,
             )
 
-        try:
-            listener = await asyncio.get_running_loop().create_server(
-                protocol, host=self.tls_host, port=self.tls_port,
-                ssl=self.tls_context, backlog=secure_config.backlog,
-            )
-        except BaseException as exc:
-            # Uvicorn's normal shutdown closes the first socket and drains its
-            # connections before terminating the single application lifespan.
-            await self.shutdown()
-            self.started = False
-            if isinstance(exc, Exception):
-                raise SystemExit("Direct TLS listener could not bind") from None
-            raise
-        self.servers.append(listener)
+        return await asyncio.get_running_loop().create_server(
+            protocol, host=self.tls_host, port=self.tls_port,
+            ssl=self.tls_context, backlog=secure_config.backlog,
+        )
 
 
 def main() -> None:

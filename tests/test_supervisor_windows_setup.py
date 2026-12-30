@@ -128,6 +128,7 @@ assert {"activity_detector", "ambient_monitor", "emotion_capture"} <= supervisor
         "register_sleep_watcher begin",
         "register_emotion_capture begin",
         "register_monitor_brightness begin",
+        "register_night_mail begin",
     ]
     assert startup_stages[7] == "register_screen_sync end elapsed=13.000s"
 

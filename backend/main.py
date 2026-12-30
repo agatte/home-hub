@@ -27,6 +27,7 @@ from slowapi.errors import RateLimitExceeded
 from backend.api.auth import TUNNEL_ORIGIN_HEADER, TUNNEL_ORIGIN_VALUE
 from backend.api.desk_diagnostics import router as desk_diagnostics_router
 from backend.api.night_mail import router as night_mail_router
+from backend.api.night_mail_game import router as night_mail_game_router
 from backend.api.routes.automation import router as automation_router
 from backend.api.routes.health import router as health_router
 from backend.api.routes.sleep_evidence import router as sleep_evidence_router
@@ -348,6 +349,7 @@ app.include_router(sleep_evidence_router)
 app.include_router(host_router)
 app.include_router(owner_router)
 app.include_router(night_mail_router)
+app.include_router(night_mail_game_router)
 app.include_router(apartment_walkthrough_router)
 app.include_router(apartment_motion_router)
 app.include_router(presence_lite_router)

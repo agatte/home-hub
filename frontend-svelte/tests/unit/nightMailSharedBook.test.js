@@ -1,0 +1,213 @@
+import { readFileSync } from 'node:fs'
+import { Blob } from 'node:buffer'
+import { createContext, runInContext } from 'node:vm'
+import { gzipSync } from 'node:zlib'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import page from '../../static/night-mail/travels/index.html?raw'
+
+const pack = value => gzipSync(value).toString('base64')
+const atlas = {
+  placeData: pack(JSON.stringify({
+    states: { OR: { name: 'Oregon', fips: 41 } },
+    places: [[4159000, 'Portland', 45500, -122670, 0, 0]],
+    zones: [['America/Los_Angeles'], [0]], radio: []
+  })),
+  trackData: pack(Buffer.alloc(6 * (182 * 1440 + 1)))
+}
+const scan = {
+  files: 1, held: [], warnings: [],
+  stays: [{ city: 'Portland, OR', a: '2023-01-01', z: '2023-01-04', source: 'a'.repeat(24) }]
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  document.body.replaceChildren()
+})
+
+// Execute the shipped classic scripts, in document order, with inert canvas and radio.
+function game(handler, protocol = 'https:', confirm = () => false) {
+  document.body.innerHTML = new DOMParser().parseFromString(page, 'text/html').body.innerHTML
+  for (const dialog of document.querySelectorAll('dialog')) {
+    dialog.showModal = () => { dialog.open = true }
+    dialog.close = () => { dialog.open = false }
+  }
+  const $ = id => document.getElementById(id)
+  const paint = new Proxy({}, { get: () => () => paint })
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => paint)
+  vi.stubGlobal('Path2D', class {})
+  Object.defineProperties($('view'), { clientWidth: { value: 375 }, clientHeight: { value: 301 } })
+  const context = createContext({
+    document, window, Option, Blob, Response, DecompressionStream, TextDecoder, atob, Path2D,
+    location: { protocol, hostname: 'hub.test' }, devicePixelRatio: 2,
+    addEventListener() {}, requestAnimationFrame() {}, matchMedia: () => ({ matches: true }),
+    setInterval() {}, setTimeout() {}, clearTimeout() {},
+    load: file => import('../../static/night-mail/' + file.slice(3)),
+    fetch: handler, confirm,
+  })
+  const run = source => runInContext(source, context)
+  let ready
+  for (const script of document.querySelectorAll('script[src]')) {
+    const name = script.getAttribute('src')
+    const code = readFileSync('static/night-mail/travels/' + name, 'utf8')
+    ready = run(code.replaceAll('import(', 'load('))
+  }
+  return { $, run, ready }
+}
+
+function stub() {
+  const state = { scan, rev: 0, version: 'v1', signals: [], sky: '', syncedAt: 1000 }
+  const calls = []
+  const send = async (url, options) => {
+    const route = url.split('/').at(-1)
+    const body = options.body && JSON.parse(options.body)
+    calls.push({ url, options, route, body })
+    const reply = (data, status = 200) => Response.json(data, { status })
+    switch (route) {
+      case 'atlas': return reply(atlas)
+      case 'open': return reply(state)
+      case 'save':
+        if (body.rev !== state.rev) return reply({}, 409)
+        state.doc = body.doc
+        return reply({ rev: ++state.rev })
+      case 'check': return reply({ rev: state.rev, syncedAt: state.syncedAt })
+      case 'health': return reply({ usb: 'detected', available: { air: true } })
+      case 'report': return reply({ status: 'idle' })
+      case 'listen': return reply({ ...body, generation: 8, status: 'listening', elapsed: 0, count: 0 })
+      case 'stop': return reply({})
+      default: throw Error(route)
+    }
+  }
+  return { state, calls, send }
+}
+
+describe('HomeHub travel book', () => {
+  it('loads the atlas privately, saves an imported trip and follows newer progress when idle', async () => {
+    const { state, calls, send } = stub()
+    const { $, run, ready } = game(send)
+    await ready
+    await run('inFlight')
+    expect($('name').textContent, $('prompt').textContent).toBe('Portland')
+    expect($('saved').textContent).toBe('Saved to HomeHub')
+    expect(calls.map(c => c.route)).toEqual(['open', 'atlas', 'save'])
+    for (const { route, url, options } of calls) {
+      expect(url).toBe('/api/night-mail/' + route)
+      expect(options).toMatchObject({
+        credentials: 'same-origin', mode: 'same-origin', cache: 'no-store', redirect: 'error',
+        method: route === 'atlas' ? 'GET' : 'POST', headers: { 'X-Night-Mail': 'window-2' }
+      })
+    }
+    expect(state.doc.stays).toHaveLength(1)
+    expect($('home').getAttribute('href')).toBe('/quiet-atlas/household')
+    state.rev++
+    state.doc.stays[0].night = 1
+    state.doc.stays[0].z = '2023-01-03'
+    state.doc.stays[0].manual = true
+    $('edit').showModal()
+    await run('refresh()')
+    expect(run('version')).toBe(1)
+    $('edit').close()
+    await run('refresh()')
+    expect(run('version')).toBe(2)
+    expect(run('trip.z')).toBe('2023-01-03')
+    expect(calls.filter(c => c.route === 'save')).toHaveLength(1)
+    // Invalid concurrent edit must never advance the revision used for writes.
+    state.rev++
+    state.doc.stays[0].night = 5
+    await run('refresh()')
+    expect(run('version')).toBe(2)
+    await run('saveNow()')
+    expect($('fixSave').hidden).toBe(false)
+    expect($('saveWarning').textContent).toContain('Another window')
+  })
+
+  it('controls one server receiver by generation, with no recording transfers', async () => {
+    const { state, calls, send } = stub()
+    state.fieldMode = true
+    const { $, run, ready } = game(send)
+    await ready
+    await run('inFlight')
+    expect($('home').hasAttribute('href')).toBe(false)
+    expect($('earlier').hidden).toBe(true)
+    await $('radioMenu').onclick()
+    expect($('listen').disabled, $('portName').textContent).toBe(false)
+    await $('listen').onclick()
+    expect($('stop').hidden).toBe(false)
+    expect($('listen').disabled).toBe(true)
+    expect(calls.at(-1).body).toEqual({ mode: 'air', frequency: 1090000000, seconds: 30, site: 0 })
+    await $('stop').onclick()
+    expect(calls.at(-1)).toMatchObject({ route: 'stop', body: { generation: 8 } })
+    expect(document.querySelector('#receiver input[type=file]')).toBeNull()
+  })
+
+  it('imports a PC snapshot into an initially empty book without requiring a reload', async () => {
+    const { state, send } = stub()
+    state.scan = { files: 0, held: [], warnings: [], stays: [] }
+    state.syncedAt = null
+    const { $, run, ready } = game(async (url, opts) => {
+      if (url.endsWith('/check')) return Response.json({ rev: state.rev, version: 'v2', syncedAt: 2000, scan })
+      return send(url, opts)
+    })
+    await ready
+    await run('inFlight')
+    expect($('next').textContent).toBe('Open receiver')
+    await run('refresh()')
+    await run('inFlight')
+    expect($('name').textContent, $('prompt').textContent).toBe('Portland')
+    expect(state.doc.stays).toHaveLength(1)
+    await run('refresh()')
+    expect(state.doc.stays).toHaveLength(1)
+  })
+
+  it('retries a lost review and only replaces the exact recording after confirmation', async () => {
+    const { send } = stub()
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true)
+    const commands = []
+    let downloads = 0
+    const { $, run, ready } = game(async (url, options) => {
+      if (url.endsWith('/report')) return Response.json({
+        status: 'review', generation: 7, mode: 'weather', frequency: 162400000, site: 0
+      })
+      if (url.endsWith('/review')) {
+        if (++downloads === 1) return Response.json({}, { status: 503 })
+        return new Response(new Uint8Array([1, 2, 3]))
+      }
+      if (url.endsWith('/listen')) {
+        commands.push(JSON.parse(options.body))
+        if (commands.length === 1) return Response.json({}, { status: 409 })
+      }
+      return send(url, options)
+    }, 'https:', confirm)
+    await ready
+    await run('inFlight')
+    await $('radioMenu').onclick()
+    expect($('playPending').hidden).toBe(true)
+    await run('checkListening()')
+    expect($('playPending').hidden).toBe(false)
+    $('band').value = 'air'
+    $('band').onchange()
+    await $('listen').onclick()
+    expect(commands).toHaveLength(0)
+    await $('listen').onclick()
+    expect(commands[0].replaceGeneration).toBe(7)
+    expect($('playPending').hidden).toBe(false)
+    expect(downloads).toBe(2)
+    await $('listen').onclick()
+    expect(commands[1].replaceGeneration).toBe(7)
+    expect($('playPending').hidden).toBe(true)
+    expect($('stop').hidden).toBe(false)
+  })
+
+  it('asks for owner unlock only over a secure connection', async () => {
+    const forbidden = vi.fn(async () => Response.json({}, { status: 403 }))
+    const locked = game(forbidden)
+    await locked.ready
+    expect(locked.$('owner').open).toBe(true)
+    expect(locked.$('login').hidden).toBe(false)
+    forbidden.mockClear()
+    const insecure = game(forbidden, 'http:')
+    await insecure.ready
+    expect(insecure.$('login').hidden).toBe(true)
+    expect(forbidden).not.toHaveBeenCalled()
+  })
+})

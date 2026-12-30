@@ -1,0 +1,207 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data: blob:; media-src 'self' blob:; worker-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'self'">
+<title>Night Mail · Travels with Fig</title>
+<style>
+*{box-sizing:border-box} [hidden]{display:none!important}
+:root{color-scheme:dark;--cream:#ffedcb;--apricot:#ffbe7b;--aqua:#9be0d8;--dim:#b6c5d0;--rule:#afc8de33;--night:#0c1625;--serif:Georgia,'Times New Roman',serif;--mono:'Cascadia Mono',Consolas,monospace}
+body{margin:0;background:radial-gradient(ellipse at 50% 10%,#20354b,#0b1422 62%,#080f1b);color:var(--cream);font:16px/1.42 'Segoe UI',system-ui,sans-serif;min-height:100vh}
+main{max-width:1160px;width:93%;margin:auto;padding-bottom:20px}header,.bar,.row,.right,.top,.stack,.tools{display:flex;align-items:center;gap:16px}header,.bar,.top{justify-content:space-between}header{min-height:70px}header svg{width:42px;height:34px;display:block}header .row{gap:10px;font:italic 29px var(--serif);letter-spacing:-.6px}button,select,input,textarea,.file{font:inherit;color:inherit}button,.file{border:1px solid var(--rule);border-radius:30px;background:#18273a;min-height:42px;padding:8px 18px;cursor:pointer;transition:background .15s ease,border-color .15s ease;display:inline-flex;gap:8px;align-items:center;justify-content:center;font-weight:550;font-size:15px}
+button:hover,.file:hover{background:#243d53;border-color:#9ec9d599}button:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible,.file:focus-within{outline:3px solid #8fe4e5;outline-offset:4px}button.primary{background:var(--apricot);color:#211B23;font-size:16px;border-color:#ffe0b5;padding:12px 24px;font-weight:700;box-shadow:0 6px 24px #df805421}button.primary:hover{background:#ffd29d}
+button.quiet{background:none;border-color:transparent;color:var(--dim);font-size:14px;padding-inline:8px}button.quiet:hover{color:var(--cream);text-decoration:underline}
+.letterpress,.kicker,small{font:600 12px/1.5 var(--mono);text-transform:uppercase;letter-spacing:1.7px;color:var(--apricot)}.kicker{color:var(--aqua)}.right{gap:10px}
+#glass{position:relative;overflow:hidden;border-radius:21px 21px 0 0;isolation:isolate;background:#102339;border:1px solid #9fc9ed42;border-bottom:0}
+#view{width:100%;display:block;height:clamp(330px,min(49vh,42vw),494px)}
+#sign{position:absolute;inset:0;pointer-events:none;padding:clamp(16px,2vw,36px);background:linear-gradient(170deg,#06112499,transparent 45%);text-shadow:0 1px 8px #02142c}
+h1,h2,h3,p{margin:0} h1,h2,h3{font-family:var(--serif);font-weight:400;text-wrap:balance}h1{font-size:clamp(31px,min(4.5vw,7.2vh),65px);line-height:1.08;letter-spacing:-.038em;margin:9px 0 10px;max-width:49%}#date{font-size:16px;color:#f7e6c9}#sceneTag{position:absolute;bottom:15px;right:21px;color:#efe4ce;font-size:11px;text-shadow:0 2px 3px #000;letter-spacing:1px}
+#console{background:linear-gradient(140deg,#1c2b40,#101d31 70%);border:1px solid var(--rule);border-top:2px solid #93674a;border-radius:0 0 21px 21px;padding:24px clamp(18px,3vw,42px) 26px;box-shadow:0 18px 55px #0003}h2{font-size:clamp(25px,2.6vw,34px);line-height:1.16;letter-spacing:-.025em;margin:5px 0 8px}h3{font-size:24px}#story{max-width:730px}#story p,dialog p,#readout,.muted,.hint{color:var(--dim)}#story p{max-width:64ch;line-height:1.5}#next{min-width:162px;max-width:278px;text-wrap:balance}#actions{display:flex;flex-direction:column;align-items:center;gap:4px}#tune{margin:18px 0 0;border-top:1px solid var(--rule);padding-top:15px}#tune .row{gap:14px}
+input[type=range]{width:100%;margin:4px 0 0;cursor:ew-resize;height:34px;accent-color:#ffbf78}#readout{font:14px var(--mono);font-variant-numeric:tabular-nums}#readout strong{color:var(--aqua);font-weight:normal}#meter{flex:1;min-width:0}#play{min-width:100px}.bar{gap:16px}#footer{margin:10px 6px 0;color:#aabecd;font-size:13px}.tools{gap:10px;flex-wrap:wrap}#footer .tools{gap:6px}
+#post{border:1px solid #d7b58a;background:linear-gradient(112deg,#ffedc8,#f1d9b1);color:#262331;padding:24px 32px 26px;position:relative;border-radius:6px;box-shadow:0 6px 20px #06091444;transform:rotate(-.4deg);margin-bottom:23px}#post p{font:italic 21px/1.45 var(--serif);max-width:68ch;white-space:pre-line}#seal{width:112px;float:right;margin:0 0 10px 14px}#post .kicker{color:#8c4129;margin-bottom:10px}
+dialog{background:#111f32;border:1px solid #8cabc76b;border-radius:20px;width:min(640px,94vw);color:var(--cream);padding:clamp(18px,3vw,30px);max-height:90dvh;box-shadow:0 25px 80px #04091580}dialog::backdrop{background:#030a16bd;backdrop-filter:blur(5px)}dialog p{font-size:15px;margin:9px 0 14px}dialog strong{color:var(--cream)}.top{margin-bottom:12px}.close{font-size:20px;min-width:40px;padding:4px 12px}label{display:block;color:var(--dim);font-size:14px}input:not([type=range],[type=checkbox]),select,textarea{background:#0b1625;border:1px solid #7488a6;border-radius:7px;width:100%;padding:9px 10px;color:#ffefd5;min-width:0;font-size:16px}
+#form{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}#form label{min-width:0}#form label:first-child{grid-column:1/-1}summary{cursor:pointer;color:var(--aqua);padding:12px 0}details{border-top:1px solid var(--rule);margin-top:14px}textarea{min-height:88px;resize:vertical}#itins button,#draft label{width:100%;justify-content:space-between;margin:4px 0;border-radius:9px;text-align:left;gap:8px}#itins button span{color:var(--dim);font:13px var(--mono)}#draft label{display:flex;justify-content:start;align-items:center;min-height:36px}#draft input{width:18px;height:18px;accent-color:var(--apricot)}#draft{max-height:200px;overflow:auto}#error{color:#ffc091}#error:empty{display:none}.file input{position:absolute;opacity:0;width:1px!important;height:1px}#month{font-size:13px}.note{font-size:13px!important}#saveLine{border-top:1px solid var(--rule);padding-top:14px;margin-top:14px}
+@media(max-width:760px){
+ main{width:96%}header{min-height:58px;padding:0 5px}header .row{font-size:24px;gap:7px}header svg{width:31px}.right{gap:4px}header button{font-size:13px;min-height:36px;padding:6px 11px}
+ #view{height:clamp(310px,45vh,440px)}#sign{padding:18px;background:linear-gradient(165deg,#061124c9,transparent 56%)}h1{font-size:clamp(30px,7.5vw,43px);margin:4px 0;max-width:95%}#date{font-size:14px}#sceneTag{font-size:9px;bottom:8px;right:12px}.letterpress,.kicker{font-size:11px;letter-spacing:1.2px}
+ #console{padding:17px 17px 16px}#console>.bar{display:block}#story p{font-size:15px}#actions{flex-direction:row;flex-wrap:wrap;margin-top:15px;gap:8px}#next{padding:10px 17px;min-width:140px;flex:1}#play{min-width:76px;padding-inline:10px}#readout{flex-wrap:wrap;font-size:12px;gap:3px}#tune .row{gap:9px}#tune{margin-top:12px;padding-top:10px}#footer{gap:2px;flex-wrap:wrap;margin-top:6px}#footer .quiet{font-size:13px;min-height:33px}#footer .tools{gap:0}#post{padding:15px}#seal{width:80px}#post p{font-size:18px}#form{gap:7px}#form input{padding:8px 4px}
+}
+@media(max-width:365px){header svg{display:none}header .row{font-size:21px}#view{height:295px}.right button{padding:5px 8px}#readout{display:block}#readout strong{display:block}#form{display:block}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}#post{transform:none}}
+
+#itins{position:relative;max-height:30dvh;overflow:auto;padding-right:5px;scrollbar-color:#736355 #0b1625}#itins section{margin:10px 0 16px}#itins button{padding:9px 12px}#itins button.current{border-color:#e99f56}#itins button.finished{color:var(--aqua)}
+#itins .kicker{font-size:11px}#itins button span{max-width:54%;text-align:right;line-height:1.25}
+#route{width:100%;height:auto;display:block;border-radius:10px;background:#0c1829}
+#post p{font-size:clamp(18px,1.8vw,22px);line-height:1.34}
+#form .primary{padding:9px 12px;font-size:15px}
+#itins:empty{display:none}
+@media(max-width:760px){#date{font-size:13px}#sign{padding-top:15px}#itins{max-height:36dvh}#post p{font-size:17px}}
+#picture{display:flex;align-items:center;gap:24px;clear:both;margin-top:20px;border-top:1px solid #98734166;padding-top:15px}#picture canvas{max-width:230px;width:43%;border:6px solid #fff4d5;box-shadow:0 3px 12px #51291255;transform:rotate(-1deg)}#picture p{font:15px/1.4 'Segoe UI',sans-serif;color:#483938;margin:5px 0 10px;max-width:52ch}#picture button{color:#ffeacc;min-height:38px;font-size:14px}#picture h3{font-size:23px}#picture .kicker{font-size:11px;margin-bottom:4px}
+@media(max-width:600px){#picture{display:block}#picture canvas{width:100%;display:block;margin:0 auto 16px}#picture p{font-size:14px}}
+#under{font:12px var(--mono);margin:14px 12px -8px;color:#a4c5c5}#switchMute{min-height:26px;font-size:12px;padding:3px 10px}
+#footer{margin-top:11px}#saved.problem,.warn,#warnings{color:#ffc078;white-space:pre-line}p:empty{display:none}
+#itins{max-height:47dvh;overflow:auto;padding:4px 9px 0 0}#itins section{margin:14px 0 16px}
+.booking{display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:8px;align-items:center}#itins button.cityrow{flex-direction:column;align-items:flex-start;gap:2px}
+#itins .cityrow span{max-width:100%;text-align:left;font:13px/1.35 'Segoe UI',sans-serif}
+i.spark{font-style:normal;color:#ffd48b;font-size:13px}.cityrow div{overflow-wrap:anywhere}#book{width:min(720px,95vw)}
+.banner{border:1px solid #ebbc7544;padding:9px 15px;background:#42343a;color:#ffe0a9;margin-bottom:12px;border-radius:12px;font-size:14px}
+#edit .close:not([aria-label]){font-size:15px}
+.dateGrid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px}
+.dateGrid label{min-width:0}dialog select,dialog input{margin-top:5px}
+.checkline{display:flex;align-items:center;gap:9px;margin:6px 0}.checkline input{width:17px;height:17px;accent-color:var(--apricot)}
+#choices{display:grid;gap:8px;max-height:58vh;overflow:auto}#choices button{border-radius:11px;justify-content:space-between;text-align:left}
+#levels{margin:20px 0;display:grid;gap:6px}#levels label{display:grid;align-items:center;gap:13px;grid-template-columns:minmax(105px,1fr) 2fr 3em}#levels output{text-align:right;font:14px var(--mono);color:var(--cream)}
+#radioMenu.has{border-color:var(--aqua)}#signalSheet,#watch{padding:15px 18px;margin:0 0 18px;border:1px solid #ffce872f;border-radius:11px;background:linear-gradient(110deg,#102536,#0b1c2c)}
+#bandTime,#bandNote{font:13px/1.45 var(--mono);color:#dbd7c1}
+#spectrum,#watch{width:100%;display:block;height:clamp(76px,13vh,154px);margin:10px 0}
+#radioPrint,#candidate{display:block;margin:12px auto;border:4px solid #ffedcc;width:min(320px,93%);height:auto}
+#signalSheet .kicker{letter-spacing:1.1px}
+.line{border-top:1px solid var(--rule);margin-top:13px;padding-top:14px}#captures p{margin:2px 0 9px}#captures section{border-top:1px solid var(--rule);margin:9px 0;padding:13px 0}
+#captures button{min-height:36px;font-size:14px}
+#rxStatus{font-size:15px;color:var(--apricot);white-space:pre-line}#listen{font-size:15px}
+#connection,#explainer a{color:var(--aqua)}#explainer a{text-decoration:underline;text-underline-offset:3px}
+#whereLabel select{width:100%}#editTrouble,.warn{font-size:14px}
+#post .inkStrip{display:block;max-height:58px;width:100%}
+#signalStamp{clear:both;color:#744737;font-size:14px;padding:12px 0 0;margin:10px 0 0;border-top:1px solid #9d7146}
+#signatureLine{font-style:italic}
+#shade{font-size:13px}
+#itins button.edit{padding:6px 10px;font-size:13px;min-height:38px}
+#showMap{margin-top:7px}
+#itins .dim{opacity:.68}#itins .linkage{color:#ecbe8e;font-size:13px}
+#sampleNote{font-size:12px;padding:7px 13px}#choices button.chosen{border-color:var(--apricot)}
+@media(max-width:720px){
+header .row{font-size:21px}header svg{width:29px}header{gap:6px}.right{gap:4px}.right button{min-height:36px;font-size:13px;padding:7px 10px}#signalSheet .bar,#bandRow{align-items:flex-start;flex-wrap:wrap;gap:4px}#signalSheet{padding:12px 10px}#choices button{font-size:14px}#view{height:clamp(306px,48dvh,400px)}#itins .cityrow span{font-size:12px}#itins button.edit{padding:6px}#itins button.cityrow{padding:9px}#under{margin-top:13px}
+}
+@media(max-width:480px){.dateGrid{grid-template-columns:1fr;gap:10px}header .row{font-size:20px;white-space:nowrap;gap:5px}header svg{display:none}.right button{font-size:12px;padding:7px 8px}.right{gap:5px}#book{padding:15px}#itins{max-height:43dvh}#saved{font-size:11px}#actions{gap:3px}#under{margin-inline:4px}#source{font-size:12px}}
+body:has(#signalSheet:not([hidden])) #view{height:clamp(265px,34vh,380px)}body:has(#signalSheet:not([hidden])) #console{padding-top:17px}
+body:has(#signalSheet:not([hidden])) #spectrum{height:clamp(58px,9vh,108px);margin:3px 0}
+body:has(#signalSheet:not([hidden])) #signalSheet{padding:10px 17px;margin-bottom:12px}
+body:has(#signalSheet:not([hidden])) #tune{margin-top:8px;padding-top:8px}
+#signalStamp button{margin-top:10px;color:#fff2d3;background:#172d43}
+#signalStamp button:is(:hover,:focus-visible){background:#2d5160;color:white;outline-color:#613822}
+body:has(#signalSheet:not([hidden])) #sign{padding-top:16px}
+body:has(#signalSheet:not([hidden])) #sign h1{margin:4px 0 5px;max-width:52%;font-size:clamp(27px,4.7vh,40px)!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body:has(#signalSheet:not([hidden])) #date{font-size:14px}
+@media(max-width:720px){body:has(#signalSheet:not([hidden])) #sign h1{max-width:80%;font-size:clamp(24px,7vw,32px)!important}body:has(#signalSheet:not([hidden])) #date{font-size:13px}}
+.framePrint{width:min(280px,100%);height:auto;display:block;border:5px solid #fff9e4;margin:10px 0 15px;box-shadow:0 3px 12px #43322755;transform:rotate(-1.7deg)}
+.fromReceiver{color:#57392b;font-size:13px}
+#tuning{margin-top:16px}#tuning .tools{align-items:end;flex-wrap:wrap;gap:9px}#lookupLabel{flex:1;min-width:166px}
+#tuning button{min-height:40px}#tuneResult{font-size:15px;line-height:1.48;color:var(--aqua)}
+#tuneResult:not(:empty){border-left:2px solid #7dc7b4;padding:4px 0 4px 13px;margin:10px 0}
+#tuneResult .note{margin:2px 0 5px;color:var(--dim);font-size:14px}#tuning a{color:var(--apricot)}
+.sharedMinute{background:#86462812;border-left:3px solid #9d542f;color:#512e27;padding:9px 15px;font:16px/1.5 var(--serif);margin-top:9px}
+.sharedMinute strong{display:block;margin-bottom:3px}
+@media(max-width:415px){header{flex-wrap:wrap;justify-content:center;padding:9px 0}header .right{flex-wrap:wrap;justify-content:center}}
+.signalWords{font:italic 18px/1.45 var(--serif);margin:10px 0 0;color:#6e3b26}
+#signalStamp{line-height:1.4}
+#signalStamp .inkStrip{margin:7px 0 4px}
+#post+#signalSheet[hidden]{display:none}
+#stampMeta{letter-spacing:1px}
+@media(max-width:720px){body:has(#signalSheet:not([hidden])) #view{height:clamp(270px,38dvh,356px)}}
+body:has(#owner[open])>:not(#owner){visibility:hidden}
+#owner{width:min(430px,94vw)}
+#owner::backdrop{background:#081525}
+#owner form{display:grid;gap:12px}
+#home{color:inherit;text-decoration:none}
+#home[href]:hover{text-decoration:underline}
+#receiver .listenRow{position:sticky;bottom:0;background:#111f32;padding:8px 0;z-index:1}
+#receiver #stop{background:var(--cream);color:#111f32}
+@media(max-width:720px){
+ dialog button,.right button{min-height:44px}
+ input,select{font-size:16px}
+ #receiver .listenRow button{flex:1 1 auto}
+ #receiver .listenRow{padding-bottom:max(8px,env(safe-area-inset-bottom))}
+}
+</style></head><body><main>
+<header><a id="home" class="row"><svg viewBox="0 0 56 40" aria-hidden="true"><path d="M1 23h10M4 16h12M5 30h6" stroke="#ffb373" stroke-width="2"/><g transform="rotate(-10 30 18)" fill="none" stroke="#ffdfa8" stroke-width="2"><rect x="15" y="8" width="36" height="25" rx="3"/><path d="m16 9 17 13L50 9M16 32l12-13m22 13L38 19"/></g><path d="m11 0 1.7 5.2L18 7l-5.3 1.8L11 14 9.4 8.8 4 7l5.4-1.8Z" fill="#82dcd9"/></svg>Night Mail</a><div class="right"><button id="sound" disabled title="Audio levels and mute">Audio</button><button id="radioMenu" disabled>Receiver</button><button id="trips" disabled>Trips</button></div></header>
+<div id="fixSave" class="banner" hidden><span id="saveWarning"></span><button id="retry">Retry save</button> <button id="spare">Back up</button> <button id="fresh">Open current book</button></div>
+<div id="glass"><canvas id="view" aria-label="Fig at the window, looking out across an illustrated town and a calculated night sky"></canvas>
+<div id="sign"><div class="kicker" id="kind">Night Mail</div><h1 id="name">Opening the sky…</h1><div id="date"></div></div><div id="sceneTag" class="letterpress"></div></div>
+<section id="console"><article id="post" hidden><canvas id="seal" width="300" height="280" aria-hidden="true"></canvas><div class="kicker" id="postmark"></div><p id="letter"></p><div id="signalStamp" hidden></div></article>
+<section id="signalSheet" hidden>
+<div class="bar"><div class="kicker" id="bandTitle"></div><span id="bandTime"></span></div>
+<canvas id="spectrum" width="1040" height="126" role="img" aria-label="Measured values from a saved radio recording"></canvas>
+<div id="radioVisual" hidden><canvas id="radioPrint" width="320" height="240"></canvas></div>
+<div class="bar" id="bandRow"><span id="bandNote"></span><button id="bandPlay" hidden>Listen</button></div>
+</section>
+<div class="bar"><div id="story" aria-live="polite"><div id="stage" class="letterpress"></div><h2 id="title"></h2><p id="prompt">Looking up the stars and the space station in the shared atlas.</p></div>
+<div id="actions"><button id="next" class="primary" disabled>One moment</button><button id="hint" class="quiet" hidden>Ask Fig</button></div></div>
+<div id="tune" hidden><div class="bar" id="readout"><span id="when"></span><strong id="status"></strong></div><div class="row"><button id="play">Replay</button><div id="meter"><input type="range" id="scrub" aria-label="Move through the pass" min="0" max="1000" step="1" value="0"></div></div></div>
+</section>
+<div id="under" class="bar"><span id="saved" role="status">Opening private book…</span><button id="switchMute" hidden>Mute</button></div>
+<div class="bar" id="footer"><span id="source"></span><div class="tools"><button class="quiet" id="info" hidden>How this night works</button><button class="quiet" id="more" hidden>Change night</button></div></div>
+</main>
+<dialog id="details"><div class="top"><h3>Inside this night</h3><button aria-label="Close explanation" class="close">×</button></div><div id="explainer"></div></dialog>
+<dialog id="nights"><div class="top"><h3>Nights in this town</h3><button aria-label="Close nights" class="close">×</button></div><p>A gold star marks something rare. Each night you finish keeps its own postmark.</p><div id="choices" class="tools"></div></dialog>
+<dialog id="book"><div class="top"><h3>Work trips</h3><button aria-label="Close trips" class="close">×</button></div>
+
+<div class="bar"><span class="kicker" id="totals"></span><button id="rescan" class="quiet">Refresh trips</button></div>
+<p id="syncStatus" class="note"></p><p id="warnings" class="warn"></p>
+<details id="showMap"><summary>View route map</summary><canvas id="route" width="1100" height="430" aria-label="Map with gold marks for completed letters" hidden></canvas></details>
+<div id="itins"></div><p id="privacy" class="note"></p>
+<details id="manual"><summary>Add a work stay by hand</summary><div id="form">
+<label>US city and state<input id="city" placeholder="City, ST" maxlength="110" autocomplete="off" spellcheck="false"></label>
+<label>Arrive<input type="date" min="1970-01-01" max="2099-12-31" id="arrive"></label>
+<label>Leave<input type="date" min="1970-01-01" max="2099-12-31" id="leave"></label>
+<label>Time zone<select id="zone"><option value="">Use the town’s time</option></select></label>
+<div style="align-self:end"><button id="add" class="primary">Add work stay</button></div></div></details>
+<details><summary>Back up or restore progress</summary>
+<p class="note">Night Mail saves your dates, letters and sound settings automatically in HomeHub. An optional backup includes your progress and dates. It leaves out recordings. Keep it private.</p>
+<div id="saveLine" class="tools"><button id="save">Export backup</button><label class="file">Open backup<input id="load" type="file" accept=".json"></label></div></details>
+<p role="status" id="error"></p>
+<details id="earlier" hidden><summary>Earlier games</summary><div class="tools"><a href="../index.html">Original crossing</a><a href="../post/index.html">Listening Post</a></div></details></dialog>
+<dialog id="restore"><div class="top"><h3>Open backup</h3><button aria-label="Cancel restore" class="close">×</button></div><p id="restoreInfo"></p><p class="note">Keep current dates to add missing letters and new trips. Restoring backup settings also uses its dates, skipped stays, sound mix and reading position when available. Your source PDFs stay as they are.</p>
+<div class="tools"><button class="primary" id="mergeOnly">Keep current dates</button><button id="useBackup">Restore backup settings</button></div>
+<p class="warn" id="restoreError" role="status"></p></dialog><dialog id="edit"><div class="top"><h3 id="editTitle">Edit dates</h3><button class="close" aria-label="Close date editor">×</button></div>
+<p id="oldBooking"></p><p class="note">Use the day you actually left. The final night starts the day before. You can choose the same day for both dates.</p>
+<div class="dateGrid"><label>Arrived<input type="date" id="editA" min="1970-01-01" max="2099-12-31"></label><label>Left<input type="date" id="editZ" min="1970-01-01" max="2099-12-31"></label></div>
+<label>Town time zone<select id="editZone"></select></label>
+<p id="revised" hidden></p><button id="useBooking" class="quiet">Use booked dates</button>
+<label class="checkline"><input type="checkbox" id="exclude"> Skip this stay, for example if it was cancelled</label>
+<p class="note" id="editNote"></p><p id="editTrouble" class="warn" role="status"></p>
+<div class="tools"><button id="confirmEdit" class="primary">Save dates</button><button class="close">Cancel</button></div></dialog>
+<dialog id="soundPanel"><div class="top"><h3>Sound at the window</h3><button class="close" aria-label="Close sound settings">×</button></div>
+<p>Music plays under letters. It fades away when you tune the sky or play a recording.</p>
+<div id="levels"></div><div class="tools"><button id="testAudio">Preview letter music</button><button id="muteAll">Mute all</button></div><p id="soundNote" class="note" role="status"></p></dialog>
+<dialog id="receiver"><div class="top"><h3>Fig’s receiver</h3><button class="close" aria-label="Close receiver">×</button></div>
+<div class="kicker" id="portName"></div><p id="portInfo"></p>
+<div class="dateGrid">
+<label>Listen for<select id="band"><option value="air">Aircraft · ADS-B</option><option value="weather">Weather forecast</option><option value="picture">Radio picture · Robot 36</option><option value="sea">Ships · AIS</option></select></label>
+<label>Frequency<select id="frequency"></select></label></div>
+<p id="antenna"></p>
+<label id="whereLabel">Where is the receiver?<select id="where"></select></label>
+<div id="tuning" hidden>
+<div class="tools"><label id="lookupLabel">US town for tuning only<input id="lookupTown" autocomplete="off" spellcheck="false" placeholder="City, ST" maxlength="110"></label><button type="button" id="planTune">Find a channel</button></div>
+<p id="pictureHelp" class="note">A pass gives you a chance to listen. Check the <a target="_blank" rel="noreferrer noopener" href="https://www.ariss.org/upcoming-sstv-events.html">ARISS schedule</a> for a public picture event. This checks NASA’s worldwide forecast. Your town stays here.</p>
+<div id="tuneResult" role="status"></div>
+</div>
+<p class="note" id="captureRules"></p>
+<div class="tools listenRow"><button class="primary" id="listen">Start listening</button><button id="stop" hidden>Stop</button><button id="detect">Check USB</button></div>
+<canvas id="watch" width="900" height="130" hidden aria-label="Received data over time"></canvas>
+<p id="rxStatus" role="status"></p>
+<canvas id="candidate" width="320" height="240" hidden aria-label="Decoded radio picture"></canvas>
+<div class="tools"><button id="playPending" hidden>Review recording</button><button id="keep" hidden>Keep this public forecast</button></div>
+<details id="setup"><summary>First listen with the Nooelec</summary>
+<p id="connectGuide"></p><p>Start with the short black whip upright by a window. Choose Aircraft and listen for half a minute. A count means valid broadcasts. Each aircraft can send many. A quiet result adds nothing. For weather, change to the telescoping antenna and try one of the seven channels.</p>
+<p class="note">Keep the Latitude awake and connected. One band can be active at a time. If the phone sleeps, reopen Receiver to check the result.</p>
+<button id="practice">Try a practice picture</button></details>
+<div id="fieldBank"><div class="bar line"><h3>Field recordings</h3></div><p id="moveTip" class="note"></p><div id="captures"></div>
+<p id="importStatus" class="warn" role="status"></p></div></dialog>
+<dialog id="owner" aria-labelledby="ownerTitle">
+<h3 id="ownerTitle">Open Night Mail</h3>
+<p id="loginHelp">Unlock HomeHub to open your private travel book and use the receiver.</p>
+<form id="login">
+<label>HomeHub owner password<input type="password" autocomplete="current-password" id="password" required></label>
+<button class="primary" id="unlock">Unlock HomeHub</button>
+</form>
+<p class="warn" role="alert" id="loginError"></p>
+
+</dialog>
+<script defer src="./core.js"></script>
+<script defer src="./lore.js"></script>
+<script defer src="./art.js"></script>
+<script defer src="./records.js"></script>
+<script defer src="./mixer.js"></script>
+<script defer src="./waves.js"></script>
+<script defer src="./signals.js"></script>
+<script defer src="./planning.js"></script>
+<script defer src="./ui.js"></script>
+<script defer src="./book.js"></script>
+</body></html>
