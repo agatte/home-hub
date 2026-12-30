@@ -249,9 +249,9 @@ async def calibrate_exposure(request: Request) -> dict:
     """Calibrate fixed exposure so gray.mean() ≈ 100 under current room light.
 
     Must be called with the camera enabled and during lighting representative
-    of your typical usage (normal evening room light works well). Binary-
-    searches ``CAP_PROP_EXPOSURE`` until the calibration target is hit, then
-    persists the result to ``app_settings`` so future restarts re-apply it.
+    of your typical usage (normal evening room light works well). Wait for a committed
+    couch observation. Linux measures a verified manual V4L2 exposure and
+    saves the baseline for subsequent camera opens.
     """
     service = getattr(request.app.state, "camera_service", None)
     if service is None or not service.enabled:

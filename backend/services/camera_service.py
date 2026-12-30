@@ -253,7 +253,7 @@ LUX_EMA_ALPHA = 0.3         # Smoothing factor (α*raw + (1-α)*ema) — ~20s to
 # and the multiplier swings the full +30%/-15% range while the EMA catches up.
 LUX_EMA_STALE_RESET_SECONDS = 300
 LUX_CALIBRATION_SETTING_KEY = "lux_calibration_config"
-# OpenCV DirectShow/V4L2 auto-exposure magic numbers:
+# Legacy DirectShow auto-exposure values only:
 #   0.25 = manual exposure, 0.75 = auto (on Windows DShow backend)
 CAP_AUTO_EXPOSURE_MANUAL = 0.25
 
@@ -431,7 +431,9 @@ class CameraService:
         # capture handle.
         self._poll_task: Optional[asyncio.Task] = None
 
-        # Ambient lux calibration + smoothing
+        # Only saved controls survive capture replacement. Live lux belongs to one handle.
+        self._saved_calibration: Optional[dict] = None
+        self._restoring_revision: Optional[int] = None
         self._calibrated: bool = False
         self._exposure_value: Optional[float] = None
         self._baseline_lux: Optional[float] = None
@@ -635,6 +637,7 @@ class CameraService:
                 engine.set_camera_service(previous)
             if not self._enabled and revision == self._capture_revision:
                 cap, self._cap = self._cap, None
+                self._reset_lux()
                 if cap is not None:
                     await self._discard_async(cap)
 
@@ -899,85 +902,109 @@ class CameraService:
         )
         return False
 
-    async def _load_calibration(self) -> None:
-        """Load persisted exposure calibration and apply it to the webcam.
+    def _reset_lux(self) -> None:
+        self._last_ambient_lux = 0.0
+        self._calibrated = False
+        self._exposure_value = self._baseline_lux = None
+        self._ema_lux = self._last_lux_update = None
 
-        If no calibration exists, auto-exposure stays on and ambient_lux is
-        effectively uncalibrated (the room-brightness signal compresses to
-        ~80–140 regardless of actual conditions). The automation engine's
-        lux multiplier guards against this via the ``calibrated`` flag.
-        """
+    async def _load_calibration(self) -> None:
+        """Read once at startup. Each later handle must reapply the saved controls."""
         from backend.api.routes.routines import load_setting
 
-        revision = self._capture_revision
+        cap, revision = self._cap, self._capture_revision
+        self._reset_lux()
+        self._saved_calibration = None
         config = await load_setting(LUX_CALIBRATION_SETTING_KEY)
-        if self._open_invalid(revision):
+        if cap is None or cap is not self._cap or self._open_invalid(revision):
             return
-        self._calibrated = False
-        if not config or "exposure_value" not in config:
-            logger.warning(
-                "Ambient lux uncalibrated — POST /api/camera/calibrate to enable "
-                "brightness adaptation (working / relax modes)"
-            )
+        if not isinstance(config, dict) or "exposure_value" not in config:
+            logger.warning("Ambient lux uncalibrated — POST /api/camera/calibrate to enable adaptation")
+            return
+        self._saved_calibration = config
+        await self._restore_calibration(cap, revision)
+
+    async def _restore_calibration(self, cap: Any, revision: int) -> None:
+        from backend.services import camera_exposure
+
+        config = self._saved_calibration
+        if not config:
+            return
+        baseline = config.get("baseline_lux")
+        exposure = config.get("exposure_value")
+        units = config.get("exposure_units")
+        if type(baseline) not in (float, int) or not 0 < baseline <= 255:
+            logger.warning("Invalid stored lux baseline — recalibration required")
             return
 
-        try:
+        def current() -> bool:
+            return cap is self._cap and not self._open_invalid(revision)
+
+        def apply() -> bool:
             import cv2
-            exposure = float(config["exposure_value"])
-            if not (
-                self._cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, CAP_AUTO_EXPOSURE_MANUAL)
-                and self._cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
-            ):
-                logger.warning("Camera refused stored exposure; lux uncalibrated")
-                return
-            self._exposure_value = exposure
-            baseline = config.get("baseline_lux")
-            self._baseline_lux = float(baseline) if baseline is not None else None
-            self._calibrated = True
-            zone_sampled = config.get("zone_sampled")
-            logger.info(
-                "Applied lux calibration: exposure=%.2f, baseline_lux=%s, zone=%s",
-                exposure,
-                f"{self._baseline_lux:.1f}" if self._baseline_lux is not None else "unset",
-                zone_sampled if zone_sampled is not None else "pre-roi",
-            )
-            if zone_sampled is None:
-                # Persisted config predates the zone-weighted ROI metric. Live
-                # readings are now sliced by zone but the baseline reflects a
-                # full-frame mean — the multiplier will be biased until the
-                # user re-runs POST /api/camera/calibrate while zone-committed.
-                logger.warning(
-                    "Pre-ROI calibration loaded — multiplier will be biased "
-                    "until re-calibration. POST /api/camera/calibrate while "
-                    "seated at the desk (or in bed) to capture a "
-                    "zone-matched baseline."
+
+            with self._cap_lock:
+                if not current():
+                    return False
+                if camera_exposure.is_v4l2(cap, current):
+                    return units == camera_exposure.V4L2_UNITS and camera_exposure.restore_v4l2(
+                        cap, exposure, current,
+                    )
+                return (
+                    "exposure_units" not in config and type(exposure) in (int, float) and -12 <= exposure <= 0
+                    and current() and cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, CAP_AUTO_EXPOSURE_MANUAL)
+                    and current() and cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
                 )
-        except Exception as exc:
-            logger.error("Failed to apply lux calibration: %s", exc, exc_info=True)
+
+        self._restoring_revision = revision
+        try:
+            accepted = await asyncio.wait_for(
+                asyncio.to_thread(apply), timeout=CAP_OPEN_WATCHDOG_SECONDS,
+            )
+        except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+            # A driver call may still be running. Never publish its handle to polling.
+            if cap is self._cap and revision == self._capture_revision:
+                self._capture_revision += 1
+                self._cap = None
+                await self._discard_async(cap)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            logger.warning("Camera exposure restore timed out")
+            return
+        except Exception:
+            logger.warning("Could not verify stored exposure — lux uncalibrated", exc_info=True)
+            return
+        finally:
+            if self._restoring_revision == revision:
+                self._restoring_revision = None
+
+        if not current():
+            return
+        if not accepted:
+            logger.warning("Camera refused stored exposure; lux uncalibrated — recalibration required")
+            return
+        self._exposure_value = exposure
+        self._baseline_lux = float(baseline)
+        self._calibrated = True
+        logger.info("Applied lux calibration: exposure=%.2f, baseline_lux=%.1f", exposure, baseline)
+        if config.get("zone_sampled") is None:
+            logger.warning("Pre-ROI calibration loaded — recalibrate while zone-committed")
 
     async def calibrate_exposure(self) -> dict:
-        """Binary-search webcam exposure until gray.mean() ≈ EXPOSURE_TARGET_LUX.
+        """Measure a steady baseline with fixed exposure on the active camera.
 
-        Runs the blocking OpenCV loop in a thread pool. Persists the discovered
-        exposure value to ``app_settings`` under ``lux_calibration_config`` so
-        subsequent service restarts can re-apply it without re-calibrating.
-
-        Requires a committed zone — baseline must reflect the same surface
-        the live poll loop reads. With ``_last_zone == None`` we'd capture a
-        full-frame baseline against zone-sliced live readings, structurally
-        inflating the multiplier. Caller fix: sit at the desk (or in bed)
-        for ~20s so zone commits, then re-trigger.
-
-        Returns:
-            ``{status, exposure_value, measured_lux, zone_sampled, detail}``.
+        Wait for a committed couch observation before starting. Only a
+        successful, persisted measurement can enable light compensation.
         """
+        if self._restoring_revision == self._capture_revision:
+            return {"status": "error", "detail": "camera is restoring exposure"}
         if not self._enabled or self._cap is None or not self._cap.isOpened():
             return {"status": "error", "detail": "camera not available"}
         if self._paused:
             return {"status": "error", "detail": "camera paused (sleeping mode)"}
         if self._calibrating:
             return {"status": "error", "detail": "calibration already in progress"}
-        if self._last_zone is None:
+        if self._last_zone != "couch":
             return {
                 "status": "error",
                 "detail": (
@@ -990,20 +1017,46 @@ class CameraService:
         self._calibrating = True
         # The sweep changes the hardware. The previous baseline no longer
         # describes it, even if a measurement or the subsequent save fails.
-        self._calibrated = False
+        self._saved_calibration = None
+        self._reset_lux()
         zone_at_start = self._last_zone
         cap, revision = self._cap, self._capture_revision
         cancelled = threading.Event()
         interrupted = {"status": "error", "detail": "camera changed during calibration"}
 
+        def same_handle() -> bool:
+            return self._capture_current(cap, revision)
+
         def current() -> bool:
-            return not cancelled.is_set() and self._capture_current(cap, revision)
+            return not cancelled.is_set() and same_handle()
+
+        from backend.services.camera_exposure import V4L2_UNITS, rollback_v4l2
+
+        def undo(previous) -> None:
+            with self._cap_lock:
+                if same_handle() and not rollback_v4l2(cap, previous, same_handle):
+                    logger.warning("Could not restore camera exposure after calibration")
 
         try:
             loop = asyncio.get_running_loop()
-            result = await loop.run_in_executor(
-                None, self._calibrate_exposure_sync, cap, zone_at_start, current,
+            worker = loop.run_in_executor(
+                None, self._calibrate_exposure_sync, cap, zone_at_start, current, same_handle,
             )
+            # Cancelling an executor future does not stop its driver calls.
+            # Keep other sweeps excluded until this worker has left the handle.
+            while True:
+                try:
+                    result = await asyncio.shield(worker)
+                    break
+                except asyncio.CancelledError:
+                    cancelled.set()
+                    if worker.cancelled():
+                        raise
+            previous = result.pop("_previous", None)
+            if cancelled.is_set():
+                if previous is not None and same_handle():
+                    await asyncio.to_thread(undo, previous)
+                raise asyncio.CancelledError
             if not current():
                 return interrupted
             if result.get("status") != "ok":
@@ -1013,20 +1066,27 @@ class CameraService:
 
             now = datetime.now(timezone.utc).isoformat()
             baseline = float(result["measured_lux"])
-            await save_setting(
-                LUX_CALIBRATION_SETTING_KEY,
-                {
-                    "exposure_value": result["exposure_value"],
-                    "target_lux": EXPOSURE_TARGET_LUX,
-                    "baseline_lux": baseline,
-                    "calibrated_at": now,
-                    "zone_sampled": zone_at_start,
-                },
-            )
+            config = {
+                "exposure_value": result["exposure_value"],
+                "target_lux": EXPOSURE_TARGET_LUX,
+                "baseline_lux": baseline,
+                "calibrated_at": now,
+                "zone_sampled": zone_at_start,
+            }
+            if previous is not None:
+                config["exposure_units"] = V4L2_UNITS
+
+            try:
+                await save_setting(LUX_CALIBRATION_SETTING_KEY, config)
+            except (Exception, asyncio.CancelledError):
+                if previous is not None and current():
+                    await asyncio.to_thread(undo, previous)
+                raise
             # A valid measurement may already have been saved during a mode change.
             # Never apply it to the replacement camera's live readings.
             if not current():
                 return interrupted
+            self._saved_calibration = config
             self._exposure_value = result["exposure_value"]
             self._baseline_lux = baseline
             # Reset EMA to the fresh baseline so the multiplier reports 1.00
@@ -1049,7 +1109,7 @@ class CameraService:
             self._calibrating = False
 
     def _calibrate_exposure_sync(
-        self, cap: Any, zone: str, current: Callable[[], bool],
+        self, cap: Any, zone: str, current: Callable[[], bool], same_handle: Callable[[], bool],
     ) -> dict:
         """Blocking calibration. Runs in executor.
 
@@ -1066,6 +1126,54 @@ class CameraService:
 
         import cv2
 
+        from backend.services.camera_exposure import calibrate_v4l2, is_v4l2
+
+        with self._cap_lock:
+            if not current():
+                return {"status": "error", "detail": "camera unavailable"}
+            try:
+                native = is_v4l2(cap, current)
+            except ValueError:
+                return {"status": "error", "detail": "unknown camera backend"}
+
+        AGC_SETTLE_S = 3.0                  # Sleep so auto-gain reaches idle
+        FRAME_INTERVAL_S = 0.5              # Spacing between baseline frames
+        BASELINE_FRAMES = 3
+
+        def measure() -> float | None:
+            time.sleep(AGC_SETTLE_S)
+            with self._cap_lock:
+                if not current():
+                    return None
+                # V4L2 can still have frames queued from the preceding setting.
+                if native:
+                    depth = cap.get(cv2.CAP_PROP_BUFFERSIZE)
+                    if not 1 <= depth <= 32:
+                        return None
+                    for _ in range(int(depth)):
+                        if not current() or not cap.grab():
+                            return None
+                elif not cap.read()[0]:
+                    return None
+            readings: list[float] = []
+            for _ in range(BASELINE_FRAMES):
+                with self._cap_lock:
+                    if not current():
+                        return None
+                    ret, frame = cap.read()
+                if ret and frame is not None:
+                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                    readings.append(_zone_weighted_lux(gray, zone))
+                    del gray
+                del frame
+                time.sleep(FRAME_INTERVAL_S)
+            if len(readings) != BASELINE_FRAMES:
+                return None
+            return sum(readings) / len(readings)
+
+        if native:
+            return calibrate_v4l2(cap, measure, current, self._cap_lock, cleanup_current=same_handle)
+
         # Switch to manual exposure so our writes take effect.
         with self._cap_lock:
             if not current():
@@ -1079,9 +1187,6 @@ class CameraService:
         EXPOSURE_MIN = -12.0
         EXPOSURE_MAX = 0.0
         ACCEPT_LO, ACCEPT_HI = 60.0, 180.0  # Range we'll stop searching in
-        AGC_SETTLE_S = 3.0                  # Sleep so auto-gain reaches idle
-        FRAME_INTERVAL_S = 0.5              # Spacing between baseline frames
-        BASELINE_FRAMES = 3
 
         def steady_measure(exposure: float) -> float:
             """Set exposure, wait for AGC, take a poll-cadence measurement."""
@@ -1090,26 +1195,8 @@ class CameraService:
                     return -1.0
                 if not cap.set(cv2.CAP_PROP_EXPOSURE, exposure):
                     return -1.0
-            time.sleep(AGC_SETTLE_S)
-            with self._cap_lock:
-                if not current():
-                    return -1.0
-                cap.read()  # Drop the first frame after settle
-            readings: list[float] = []
-            for _ in range(BASELINE_FRAMES):
-                with self._cap_lock:
-                    if not current():
-                        return -1.0
-                    ret, frame = cap.read()
-                if ret and frame is not None:
-                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                    # Match poll-loop metric: sample the user's zone half
-                    # so baseline reflects the same surface as live reads.
-                    readings.append(_zone_weighted_lux(gray, zone))
-                time.sleep(FRAME_INTERVAL_S)
-            if not readings:
-                return -1.0
-            return sum(readings) / len(readings)
+            reading = measure()
+            return -1.0 if reading is None else reading
 
         # Start at a sensible middle and adjust by ±2 stops until the steady
         # reading sits in [60, 180]. Worst case: 6 attempts × ~5s = 30s.
@@ -1425,6 +1512,7 @@ class CameraService:
     def _capture_current(self, cap: Any, revision: int) -> bool:
         return (
             self._enabled and not self._paused and not self._closed and not self._sleeping()
+            and self._restoring_revision != revision
             and self._capture_revision == revision and self._cap is cap and cap is not None
         )
 
@@ -1453,6 +1541,7 @@ class CameraService:
         self._capture_revision += 1
         revision = self._capture_revision
         old, self._cap = self._cap, None
+        self._reset_lux()
         if self._shadow_coordinator is not None and old is not None:
             self._shadow_lifecycle(self._shadow_coordinator.invalidate_capture)
         if old is None:
@@ -1466,7 +1555,9 @@ class CameraService:
                 await self._discard_async(cap)
             return False
         self._cap = cap
-        return True
+        if self._enabled:
+            await self._restore_calibration(cap, revision)
+        return not self._open_invalid(revision) and self._cap is cap
 
     async def _discard_async(self, cap: Any) -> None:
         # Bound the caller's wait without cancelling cleanup queued behind a busy worker.
@@ -2769,6 +2860,7 @@ class CameraService:
             if not self._paused:
                 self._capture_revision += 1
                 self._paused = True
+                self._reset_lux()
                 old, self._cap = self._cap, None
                 try:
                     if self._shadow_coordinator is not None:
@@ -2811,6 +2903,7 @@ class CameraService:
         race with the old loop's next iteration.
         """
         self._closed = True
+        self._reset_lux()
         self._capture_revision += 1
         self._enabled = False
         if self._shadow_coordinator is not None:

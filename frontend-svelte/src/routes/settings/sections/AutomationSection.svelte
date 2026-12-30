@@ -194,11 +194,11 @@
     saving = 'calibrate'
     calibrateResult = null
     try {
-      calibrateResult = await apiPost('/api/camera/calibrate', {})
-      if (!disposed) await loadCameraStatus()
+      calibrateResult = await apiPost('/api/camera/calibrate', {}, { timeout: 45000 })
     } catch (err) {
       calibrateResult = { status: 'error', detail: err instanceof Error ? err.message : 'failed' }
     }
+    if (!disposed) await loadCameraStatus()
     saving = null
   }
 
@@ -331,7 +331,7 @@
             return `lux ${($cameraStore.ema_lux ?? $cameraStore.ambient_lux ?? 0).toFixed(0)} / baseline ${$cameraStore.baseline_lux.toFixed(0)} → ×${($cameraStore.current_multiplier ?? 1).toFixed(2)}`
           }
           if ($cameraStore.calibrated) return 'Calibrated (pre-baseline) — recalibrate to anchor curve'
-          return 'Uncalibrated — auto-exposure defeats the signal'
+          return 'Uncalibrated — ambient light adjustment is inactive'
         })()}
       >
         <span class="value-chip mono">
@@ -346,7 +346,7 @@
             return `Calibrated: exposure ${calibrateResult.exposure_value?.toFixed(2)}, lux ~${calibrateResult.measured_lux?.toFixed(0)}`
           }
           if (calibrateResult?.status === 'error') return `Failed: ${calibrateResult.detail}`
-          return 'Run once under typical lighting. Calibrate at comfortable bright, not a "feels dim" moment.'
+          return 'Sit on the couch for about 20 seconds in comfortable room light. Then tap Calibrate and keep the lighting steady for up to 45 seconds.'
         })()}
       >
         <SettingButton
