@@ -1,16 +1,20 @@
-"""View-only, short-lived subscription for a directly signed-in owner."""
+"""Short-lived Lite viewer and explicit zone edits for a directly signed-in owner."""
 
 import asyncio
 from ipaddress import IPv4Address, IPv4Network
+import json
+import re
 import time
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
+from starlette.requests import ClientDisconnect
 
 from backend.api import owner_session
 from backend.api.auth import TUNNEL_ORIGIN_HEADER
 from backend.api.routes import host
 from backend.config import settings
+from backend.services.lite_geometry import valid_polygon
 
 router = APIRouter(prefix="/api/owner", include_in_schema=False)
 _HEADERS = {
@@ -23,6 +27,8 @@ _LAN = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 _IDLE = 5.0
 _CHECK = 0.5
 _TIMEOUT = 4.0
+_EDITOR_TIMEOUT = 12.0
+_SLOTS = {"zone_1", "zone_2", "zone_3", "zone_4", "entry_1", "entry_2"}
 
 
 def _owner(request: Request) -> str:
@@ -34,7 +40,8 @@ def _owner(request: Request) -> str:
         or headers.getlist("sec-fetch-dest") != ["empty"]
         or len(headers.getlist("origin")) > 1
         or len(headers.getlist("host")) != 1
-        or not owner_session.valid_same_origin_owner_read(request)
+        or not (owner_session.valid_session(request) if request.method == "POST"
+                else owner_session.valid_same_origin_owner_read(request))
     ):
         raise HTTPException(404, "Not Found", headers=_HEADERS)
     return request.cookies[owner_session.COOKIE]
@@ -75,6 +82,8 @@ class _View:
         self.reader = _new_reader(address)
         self.viewers = {}
         self.pending = None
+        self.editor = None
+        self.editor_token = None
         self.closing = None
         self.watch = asyncio.create_task(self._watch())
 
@@ -94,8 +103,14 @@ class _View:
 
     async def _watch(self):
         while self.active():
+            if self.editor is not None and self.editor_token not in self.viewers:
+                self.cancel_editor()
             await asyncio.sleep(_CHECK)
         await self.close()
+
+    def cancel_editor(self):
+        if self.editor is not None and not self.editor.cancelling():
+            self.editor.cancel()
 
     async def close(self):
         if self.state.lite_view is not self:
@@ -106,11 +121,14 @@ class _View:
                 self.watch.cancel()
             if self.pending is not None:
                 self.pending.cancel()
+            self.cancel_editor()
             self.closing = asyncio.create_task(self._disconnect())
         await asyncio.shield(self.closing)
 
     async def _disconnect(self):
         try:
+            if self.editor is not None:
+                await asyncio.gather(self.editor, return_exceptions=True)
             await self.reader.close()
         finally:
             self.state.lite_view = None
@@ -178,3 +196,129 @@ async def presence_lite(request: Request):
     if result.get("status") == "offline":
         await view.close()
     return JSONResponse(result, headers=_HEADERS)
+
+
+def _valid_revision(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError
+    return fields
+
+
+async def _edit_body(request):
+    # Keep private outlines out of framework validation errors and logs.
+    if request.headers.getlist("content-type") != ["application/json"]:
+        return None
+    raw = bytearray()
+    try:
+        async with asyncio.timeout(_TIMEOUT):
+            async for chunk in request.stream():
+                if len(raw) + len(chunk) > 2048:
+                    return None
+                raw.extend(chunk)
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
+    except (ClientDisconnect, ValueError, RecursionError, TimeoutError):
+        return None
+    if (isinstance(data, dict) and data.keys() == {"slot", "points", "revision", "confirmed"}
+            and data["confirmed"] is True and isinstance(data["slot"], str)
+            and data["slot"] in _SLOTS and valid_polygon(data["points"])
+            and _valid_revision(data["revision"])):
+        return data
+    return None
+
+
+def _reply(status):
+    return JSONResponse({"status": status}, headers=_HEADERS)
+
+
+async def _editor(request, *, write):
+    token = _owner(request)
+    view = getattr(request.app.state, "lite_view", None)
+
+    def current():
+        try:
+            return (view is not None and view.active() and token in view.viewers
+                    and _owner(request) == token)
+        except HTTPException:
+            return False
+
+    # Neither opening the editor nor posting an edit starts or extends a view.
+    if not current() or view.editor is not None:
+        return _reply("unavailable")
+    if write:
+        data = await _edit_body(request)
+        if data is None:
+            return _reply("invalid")
+        if not current() or view.editor is not None:
+            return _reply("unavailable")
+
+    async def run():
+        if not current():
+            return _reply("unavailable")
+        async with asyncio.timeout(_EDITOR_TIMEOUT):
+            if write:
+                status = await view.reader.apply_zone(
+                    data["slot"], data["points"], data["revision"], current
+                )
+                if current() and status in ("confirmed", "stale", "invalid", "unavailable"):
+                    return _reply(status)
+                return _reply("unconfirmed")
+            layout = await view.reader.layout()
+            if current() and isinstance(layout, dict) and _valid_revision(layout.get("revision")):
+                outlines = layout.get("outlines")
+                if isinstance(outlines, dict) and outlines.keys() == _SLOTS and all(
+                    points is None or points == [] or valid_polygon(points)
+                    for points in outlines.values()
+                ):
+                    return JSONResponse(
+                        {"revision": layout["revision"], "outlines": outlines}, headers=_HEADERS
+                    )
+            return _reply("unavailable")
+
+    # Reserve the reader without awaiting or queueing another owner's stale edit.
+    view.editor_token = token
+    view.editor = task = asyncio.create_task(run())
+
+    async def watch_client():
+        # Aborting a fetch need not cancel an ASGI handler. Stop any remaining
+        # work even if another open tab keeps the underlying viewer alive.
+        try:
+            while (await request.receive())["type"] == "http.request":
+                continue
+        except (ClientDisconnect, OSError):
+            pass
+        if view.editor is task:
+            view.cancel_editor()
+
+    watcher = asyncio.create_task(watch_client())
+    try:
+        result = await task
+    except asyncio.CancelledError:
+        if asyncio.current_task().cancelling():
+            raise
+        result = None
+    except Exception:
+        # A failed confirmation may still have changed the device. Never retry.
+        result = None
+    finally:
+        watcher.cancel()
+        view.editor = view.editor_token = None
+        await asyncio.gather(watcher, return_exceptions=True)
+    _owner(request)
+    if result is None or not current():
+        return _reply("unconfirmed" if write else "unavailable")
+    return result
+
+
+@router.get("/presence-lite/layout")
+async def presence_lite_layout(request: Request):
+    return await _editor(request, write=False)
+
+
+@router.post("/presence-lite/zone")
+async def presence_lite_zone(request: Request):
+    return await _editor(request, write=True)

@@ -177,7 +177,7 @@ feeds `PresenceFusion` directly, while the off-host camera observation API is
 scoped to the Windows `desktop` source. That migration work is now deferred,
 not part of the accepted current-hardware solution.
 
-### Everything Presence Lite preview (#137)
+### Everything Presence Lite viewer and zone editor (#137)
 
 Settings → Automation → Everything Presence Lite opens an owner-only placement
 view. Set `PRESENCE_LITE_HOST` to a private IPv4 address on the trusted LAN.
@@ -190,25 +190,41 @@ A visible viewer requests snapshots twice a second. The first request starts a
 shared, read-only subscription. Closing the panel clears the display. The
 server disconnects after five idle seconds, on owner expiry or when leaving the
 eligible Home state. No automatic connection at startup, tracking history,
-device commands, lighting input or camera substitution. Pausing this connection
+lighting input or camera substitution. Pausing this connection
 does not power down the sensor.
 
 The map uses sensor-relative millimeters. Slots can switch people. Both axes
 must be fresh within three seconds. Occupancy describes the most recent report,
-which may include the sensor's off delay. A zero-area zone is unconfigured.
+which may include the sensor's off delay. An empty rectangle is unconfigured.
 Do not infer a departure from missing positions. Lux is the device's own reading,
 independent of camera brightness. Firmware without Assumed Present exposes no
 such signal. Before naming zones, check orientation, seated stillness, passing
 traffic, several people, empty-room behavior and network loss.
 
 Legacy devices report rectangular boundaries. For polygon-only firmware,
-the reader reduces the four occupancy outlines to setup flags in memory.
-No vertices go to the browser or history. An unreadable outline means setup
-is unknown. The viewer does not configure zones or entry paths. During an
+the ordinary viewer reduces occupancy outlines to setup flags in memory.
+An unreadable outline means setup is unknown. During an
 Assumed Present hold the sensor may keep its last zone occupied. Suppress
 positions until the hold ends and both axes report again. A missing hold
 report does not prove that the firmware lacks this feature. Small shifts in
 reported position do not establish movement between rooms.
+
+**Edit zones** opens a private layout for the active owner on Lite 1.6.0.
+The separate uncached `GET /api/owner/presence-lite/layout` reads four occupancy
+and two entry outlines. A reported empty initial text permits a first outline.
+A missing report does not. Coordinates stay in sensor-relative millimetres.
+Room labels are suggestions. Drafts live in the open panel only. The preview
+checks whether a reported position falls in a shape, independently of firmware
+occupancy and holds. Closing, hiding or locking the panel discards drafts.
+
+Review and confirm one replacement at a time. Only an explicit same-origin
+owner `POST /api/owner/presence-lite/zone` can submit a simple polygon with
+3–20 distinct corners. HomeHub checks the device, latest layout and active
+owner again before sending. A matching live value confirms the sensor response,
+not persistence after a power cycle. On uncertainty, reopen and inspect the
+layout before making another change. There is no automatic retry, erase,
+entry/exit switch, firmware update or automatic room assignment. Outlines
+are private and are not written to HomeHub history.
 
 Check a seated baseline, a walk through the kitchen and an actual exit
 before comparing a hold with camera observations. Measure total clear time

@@ -166,3 +166,84 @@ it('clears and waits through missing samples without inventing an empty room', a
   expect(screen.getByText('Room').parentNode).toHaveTextContent('Unknown')
   expect(screen.getByText('Illuminance').parentNode).toHaveTextContent('Unknown')
 })
+
+const firmware = { ...snapshot, firmware: '1.6.0' }
+const layout = {
+  revision: 'a'.repeat(64),
+  outlines: { zone_1: [], zone_2: [], zone_3: [], zone_4: [], entry_1: [], entry_2: [] },
+}
+const button = name => screen.getByRole('button', { name })
+
+async function openLayout(post, config = /** @type {unknown} */ (layout)) {
+  request.mockImplementation(async (path, opts) => {
+    if (path.endsWith('/layout')) return reply(config)
+    if (path.endsWith('/zone')) return post(opts)
+    return reply(firmware)
+  })
+  render(PresenceLite)
+  await tap()
+  await tick()
+  expect(request).toHaveBeenCalledTimes(1)
+  await fireEvent.click(button('Edit zones'))
+  await tick()
+}
+
+async function previewTriangle() {
+  const map = button('Place corner on radar')
+  vi.spyOn(map, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 680))
+  for (const [clientX, clientY] of [[540,540],[740,540],[640,340]]) {
+    await fireEvent.click(map, { detail: 1, clientX, clientY })
+  }
+  await fireEvent.click(button('Review'))
+}
+
+it('opens a separate map only on request and submits exactly the reviewed slot once', async () => {
+  const post = vi.fn((_opts) => reply({status:'confirmed'}))
+  await openLayout(post)
+  await previewTriangle()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(post).not.toHaveBeenCalled()
+  expect(request.mock.calls.filter(([path]) => path.endsWith('/layout'))).toHaveLength(1)
+  await fireEvent.click(button('Confirm on sensor'))
+  await tick()
+  expect(post).toHaveBeenCalledTimes(1)
+  const options = post.mock.calls[0][0]
+  expect(options).toMatchObject({ method: 'POST', cache: 'no-store', mode: 'same-origin',
+    redirect: 'error', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' } })
+  expect(JSON.parse(options.body)).toEqual({ slot:'zone_1', revision:layout.revision, confirmed:true,
+    points:[[-1000,1000],[1000,1000],[0,3000]] })
+  expect(readout()).toHaveTextContent('Sensor confirmed')
+  expect(button('Edit zones')).toBeEnabled()
+})
+
+it.each(['stale', 'unconfirmed', 'unavailable'])('disables retries on %s until a new preview', async status => {
+  const post = vi.fn(() => reply({status}))
+  await openLayout(post)
+  await previewTriangle()
+  await fireEvent.click(button('Confirm on sensor'))
+  await vi.advanceTimersByTimeAsync(1600)
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(button('Review')).toBeDisabled()
+  expect(readout()).toHaveTextContent(/reopen/i)
+})
+
+it('discards late private outlines when the owner locks during loading', async () => {
+  const pending = Promise.withResolvers()
+  request.mockResolvedValueOnce(reply(firmware)).mockReturnValueOnce(pending.promise)
+  render(PresenceLite)
+  await tap()
+  await tick()
+  await fireEvent.click(button('Edit zones'))
+  window.dispatchEvent(new Event(ownerLockEvent))
+  expect(request.mock.calls[1][1].signal.aborted).toBe(true)
+  pending.resolve(reply(layout))
+  await vi.advanceTimersByTimeAsync(1200)
+  expect(readout()).toBeNull()
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('withholds a malformed layout', async () => {
+  await openLayout(vi.fn(), { ...layout, outlines: { ...layout.outlines, zone_2: [[0,0]] } })
+  expect(readout()).toHaveTextContent('Could not read')
+  expect(screen.queryByLabelText('Zone editor')).toBeNull()
+})
