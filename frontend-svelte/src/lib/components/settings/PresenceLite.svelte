@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { ownerLoginTransport } from '$lib/quietAtlas/brightnessSuggestionReview.js'
   import { ownerLockChannelName, ownerLockEvent } from '$lib/quietAtlas/ownerLockEvents.js'
+  import LiteDiagnostics from './LiteDiagnostics.svelte'
   import LiteZoneEditor from './LiteZoneEditor.svelte'
   import { polygonError } from '$lib/liteGeometry.js'
   import SettingGroup from './SettingGroup.svelte'
@@ -9,9 +10,24 @@
   import SettingButton from './SettingButton.svelte'
 
   /** @typedef {{slot:number, x_mm:number, y_mm:number}} Target */
-  /** @typedef {{occupied:boolean|null, assumed:boolean|null, lux:number|null, firmware:string|null, zones:(boolean|null)[], configured:(boolean|null)[], targets:Target[]}} Snapshot */
+  /** @typedef {{slot:number, state:string, x_mm:number|null, y_mm:number|null, age_ms:number|null, updated_axis:string}} Track */
+  /** @typedef {{tracks:Track[], occupied:boolean|null, assumed:boolean|null, lux:number|null, firmware:string|null, zones:(boolean|null)[], configured:(boolean|null)[], targets:Target[]}} Snapshot */
   /** @type {Snapshot|null} */
   let sample = null
+  let diagnostics = false
+  /** @type {Target[]} */
+  let trail = []
+
+  function endTrace() {
+    diagnostics = false
+    trail = []
+  }
+
+  function held(view) {
+    return view.tracks.filter(t => t.state === 'active' && t.x_mm !== null &&
+      !view.targets.some(point => point.slot === t.slot))
+  }
+
   let live = false
   let note = ''
   let locked = false
@@ -65,6 +81,7 @@
       if (editRequest !== controller || controller.signal.aborted || document.hidden) throw new Error()
       if (!writing) {
         if (!validLayout(data)) throw new Error()
+        endTrace()
         layout = data
         editMessage = ''
       } else if (data.status === 'confirmed') {
@@ -95,6 +112,7 @@
 
   function stop(message = '') {
     closeEditor()
+    endTrace()
     live = false
     sample = null
     note = message
@@ -143,8 +161,21 @@
           Number.isFinite(t.y_mm) && t.y_mm >= 0 && t.y_mm <= 6000)) {
       throw new Error('Invalid radar coordinates')
     }
+    const tracks = data.tracks ?? []
+    if (!Array.isArray(tracks) || tracks.length > 3 ||
+        new Set(tracks.map(t => t?.slot)).size !== tracks.length ||
+        !tracks.every(t => [1, 2, 3].includes(t?.slot) &&
+          ['active', 'inactive', 'unknown'].includes(t.state) &&
+          ['both', 'x', 'y', 'none'].includes(t.updated_axis) &&
+          ((t.x_mm === null && t.y_mm === null && t.age_ms === null) ||
+            (t.state === 'active' && data.assumed !== true &&
+             Number.isInteger(t.age_ms) && t.age_ms >= 0 && t.age_ms <= 60000 &&
+             Number.isInteger(t.x_mm) && Math.abs(t.x_mm) <= 6000 &&
+             Number.isInteger(t.y_mm) && t.y_mm >= 0 && t.y_mm <= 6000)))) {
+      throw new Error('Invalid radar status')
+    }
     return {
-      targets,
+      tracks, targets,
       occupied: flag(data.occupied),
       assumed: flag(data.assumed),
       zones: Array.from({ length: 4 }, (_, i) => flag(data.zones?.[i])),
@@ -182,6 +213,7 @@
       if (data.status === 'offline') return stop('Sensor offline. Check its power and Wi-Fi.')
       if (data.status === 'waiting') {
         closeEditor()
+        endTrace()
         sample = null
         note = 'Waiting for readingsâ€¦'
       } else if (data.status === 'ok') {
@@ -242,6 +274,18 @@
           <text x="230" y="39">Right +X</text>
           <text x="0" y="39">Sensor</text>
           <path fill="#c3dbd7" d="M0 -12L11 7 0 4 -11 7Z"/>
+          {#if diagnostics}
+            {#each trail as point, i}
+              <circle class="trail" cx={point.x_mm / 20} cy={-point.y_mm / 20}
+                r="5" fill="#85dfd0" opacity={0.25 + 0.7 * (i + 1) / trail.length}/>
+            {/each}
+          {/if}
+          {#each held(sample) as point (point.slot)}
+            <g transform={`translate(${point.x_mm / 20} ${-point.y_mm / 20})`}>
+              <circle r="19" fill="#102421" stroke="#ffcc7d" stroke-width="3" stroke-dasharray="6 4"/>
+              <text y="8">{point.slot}</text>
+            </g>
+          {/each}
           {#each sample.targets as target (target.slot)}
             <g transform={`translate(${target.x_mm / 20} ${-target.y_mm / 20})`}>
               <circle r="27" fill="#ffcc7d" opacity=".22"/>
@@ -254,10 +298,18 @@
       <div class="targets">
         {#each sample.targets as target (target.slot)}
           <div><b>{target.slot}</b> {lateral(target.x_mm)} Â· {(target.y_mm / 1000).toFixed(2)} m ahead</div>
-        {:else}
-          <div>No positions reported</div>
         {/each}
+        {#each held(sample) as point}
+          <div>Slot {point.slot} · Last known · {lateral(point.x_mm)} · {(point.y_mm / 1000).toFixed(2)} m ahead</div>
+        {/each}
+        {#if !sample.targets.length && !held(sample).length}<div>No positions reported</div>{/if}
       </div>
+      {#if sample.tracks.length}
+        <SettingButton on:click={() => diagnostics ? endTrace() : diagnostics = true}>
+          {diagnostics ? 'Close diagnostics' : 'Show diagnostics'}
+        </SettingButton>
+        {#if diagnostics}<LiteDiagnostics {sample} bind:trail />{/if}
+      {/if}
       {#if sample.firmware === '1.6.0'}
         <div class="edit">
           <SettingButton disabled={!!editRequest} on:click={() => edit()}>Edit zones</SettingButton>
@@ -277,7 +329,7 @@
       {#if sample.assumed}
         <p>The sensor is holding occupancy. A zone may show the last known location even when tracking stops.</p>
       {/if}
-      <p>Room and zone labels show the last reported state. Dots leave the map after three seconds without a fresh position. Numbers are tracking slots and can switch.
+      <p>Room and zone labels show the last reported state. Solid dots have both coordinates updated within three seconds. Dashed rings show the last known position of an active slot. Numbers are tracking slots and can switch.
       </p>
       <p>
         {#if sample.firmware}Firmware {sample.firmware} Â· {/if}
