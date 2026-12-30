@@ -436,6 +436,7 @@ async def control(client, data=_START):
 async def rooms(editor):
     client, reader = editor
     reader._viewing = Mock(return_value=True)
+    reader._split = False
     reader._closed = False
     reader._firmware = "1.6.0"
     reader._values = dict(assumed_present=False, occupancy=True, target_1_active=True,
@@ -548,3 +549,11 @@ async def test_shadow_reports_confirmed_positions_and_only_counts_confirmed_time
     assert (await client.get(_SHADOW)).json() == dict(
         status="running", remaining_s=894, couch_s=1, kitchen_s=1, unknown_s=4, room="hold_kitchen"
     )
+
+
+async def test_shadow_status_rechecks_connection_before_next_poll(rooms):
+    client, reader = rooms
+    assert (await control(client))["status"] == "running"
+    reader._viewing.return_value = False
+    assert (await client.get(_SHADOW)).json() == {"status": "idle"}
+    reader.close.assert_awaited_once()

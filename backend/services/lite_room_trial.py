@@ -95,7 +95,6 @@ class LiteRoomObserver:
         self._shapes = [tuple(map(tuple, shape)) for shape in (couch, kitchen)]
         self._trial = LiteRoomTrial()
         self._reader = None
-        self._conflict = False
         self._slot = self._accepted = None
 
     def sample(self, reader, now):
@@ -106,7 +105,6 @@ class LiteRoomObserver:
         if not _timestamp(now) or reader is None or reader._closed or reader._firmware != "1.6.0":
             return clear()
         if self._reader is not None and reader is not self._reader:
-            self._conflict = False
             clear()
         self._reader = reader
         values, times = reader._values, reader._times
@@ -118,17 +116,14 @@ class LiteRoomObserver:
 
         active = [key for key in slots if values[key + "active"]]
         # A lingering slot after a split may be a ghost. Require a clean break.
-        if len(active) > 1:
-            self._conflict = True
         if values["assumed_present"]:
             return clear()
         if not active:
-            self._conflict = False
             if (not values["occupancy"] or not self._slot
                     or times[self._slot + "active"] < max(self._accepted[0])):
                 return clear()
             return self._trial.observe(now, eligible=True)
-        if self._conflict or not values["occupancy"]:
+        if reader._split or len(active) > 1 or not values["occupancy"]:
             return clear()
 
         key = active[0]

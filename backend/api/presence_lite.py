@@ -391,6 +391,9 @@ async def shadow_status(request: Request):
     token = _owner(request)
     view = getattr(request.app.state, "lite_view", None)
     if view and view.active() and view.shadow and view.shadow.token == token:
+        if not view.reader._viewing():
+            await view.close()
+            return _reply("idle")
         return view.shadow.result()
     return _reply("idle")
 

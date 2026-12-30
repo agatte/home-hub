@@ -99,12 +99,17 @@ KITCHEN = [[-2800, 1200], [-1000, 1200], [-1000, 3200], [-2800, 3200]]
 def source():
     flags = dict(assumed_present=False, occupancy=True, target_1_active=True,
                  target_2_active=False, target_3_active=False)
-    return SimpleNamespace(_firmware="1.6.0", _closed=False, _values=flags,
+    return SimpleNamespace(_split=False, _firmware="1.6.0", _closed=False, _values=flags,
                            _times=dict.fromkeys(flags, 0))
 
 
 def emit(reader, t, **updates):
     reader._values.update(updates)
+    flags = [reader._values.get(f"target_{i}_active") for i in (1, 2, 3)]
+    if flags.count(True) > 1:
+        reader._split = True
+    elif all(x is False for x in flags):
+        reader._split = False
     reader._times.update(dict.fromkeys(updates, t))
 
 
@@ -196,3 +201,34 @@ def test_observer_invalid_or_ambiguous_outlines():
     for t in (1, 2):
         emit(reader, t, target_1_x=900, target_1_y=2100)
         assert observer.sample(reader, t) == "unknown"
+
+
+def test_split_between_samples_blocks_until_fresh_confirmation(monkeypatch):
+    from backend.services import presence_lite
+
+    clock = 1.
+    monkeypatch.setattr(presence_lite, "monotonic", lambda: clock)
+    reader = presence_lite.LiteReader("unused")
+    reader._firmware = "1.6.0"
+    observer = LiteRoomObserver(COUCH, KITCHEN)
+
+    def report(t, **values):
+        nonlocal clock
+        clock = t
+        for name, value in values.items():
+            reader._fields[name] = name
+            reader._update(SimpleNamespace(key=name, state=value, missing_state=False))
+
+    report(1, **source()._values, target_1_x=900, target_1_y=2000)
+    assert observer.sample(reader, 1) == "unknown"
+    report(1.1, target_2_active=True)
+    report(1.3, target_2_active=False)
+    report(1.4, target_1_x=930, target_1_y=2050)
+    assert observer.sample(reader, 1.5) == "unknown"
+    report(1.8, target_1_x=940, target_1_y=2060)
+    assert observer.sample(reader, 2) == "unknown"
+    report(2.1, target_1_active=False)
+    report(2.2, target_1_active=True, target_1_x=930, target_1_y=2050)
+    assert observer.sample(reader, 2.5) == "unknown"
+    report(2.8, target_1_x=940, target_1_y=2060)
+    assert observer.sample(reader, 3) == "couch"

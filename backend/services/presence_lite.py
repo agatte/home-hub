@@ -122,6 +122,7 @@ class LiteReader:
         self._closed = False
         self._fields = {}
         self._values = {}
+        self._split = False
         self._times = {}
         self._firmware = None
         self._started = monotonic()
@@ -148,6 +149,13 @@ class LiteReader:
             for axis in _AXES:
                 self._values.pop(axis, None)
                 self._times.pop(axis, None)
+        if name.endswith("_active"):
+            # A second track can appear and disappear between viewer polls.
+            flags = [self._values.get(f"target_{slot}_active") for slot in _SLOTS]
+            if flags.count(True) > 1:
+                self._split = True
+            elif all(flag is False for flag in flags):
+                self._split = False
         if name.endswith("_active") and value is not True:
             for axis in ("x", "y"):
                 self._values.pop(name.removesuffix("active") + axis, None)
@@ -273,6 +281,7 @@ class LiteReader:
             if not self._editor.cancelling():
                 self._editor.cancel()
             await asyncio.gather(self._editor, return_exceptions=True)
+        self._split = False
         self._values.clear()
         self._times.clear()
         self._fields.clear()
