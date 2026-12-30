@@ -3,6 +3,7 @@
 import asyncio
 from ipaddress import IPv4Address, IPv4Network
 import json
+from math import ceil
 import re
 import time
 
@@ -71,6 +72,33 @@ def _new_reader(address):
     return LiteReader(address)
 
 
+class _Shadow:
+    """Bound to one owner session and one already connected reader."""
+
+    def __init__(self, token, observer):
+        self.token = token
+        self.observer = observer
+        self.last = time.monotonic()
+        self.until = self.last + 900
+        self.room = "unknown"
+        self.seconds = {"couch": 0., "kitchen": 0., "unknown": 0.}
+
+    def tick(self, reader):
+        now = time.monotonic()
+        elapsed = now - self.last
+        # Never credit a stalled loop or a held point as confirmed coverage.
+        key = self.room if elapsed <= 1 and self.room in self.seconds else "unknown"
+        self.seconds[key] += elapsed
+        self.last = now
+        self.room = self.observer.sample(reader, now)
+
+    def result(self):
+        return JSONResponse({
+            "status": "running", "remaining_s": ceil(self.until - time.monotonic()),
+            "room": self.room, **{k + "_s": int(v) for k, v in self.seconds.items()},
+        }, headers=_HEADERS)
+
+
 class _View:
     """One app-local stream. It never publishes observations to automation."""
 
@@ -81,6 +109,9 @@ class _View:
         self.address = address
         self.reader = _new_reader(address)
         self.viewers = {}
+        self.shadow = None
+        self.starting = None
+        self.stop_epoch = 0
         self.pending = None
         self.editor = None
         self.editor_token = None
@@ -95,8 +126,11 @@ class _View:
             token: until for token, until in self.viewers.items()
             if now < until and now < owner_session._sessions.get(token, 0)
         }
+        trial = self.shadow
+        if trial and (now >= trial.until or now >= owner_session._sessions.get(trial.token, 0)):
+            self.shadow = None
         return (
-            self.closing is None and bool(self.viewers) and self.state.lite_view is self
+            self.closing is None and (bool(self.viewers) or self.shadow is not None) and self.state.lite_view is self
             and settings.PRESENCE_LITE_HOST == self.address
             and _allowed(self.state, self.engine, self.revision)
         )
@@ -105,6 +139,13 @@ class _View:
         while self.active():
             if self.editor is not None and self.editor_token not in self.viewers:
                 self.cancel_editor()
+            if self.shadow:
+                try:
+                    if not self.reader._viewing():
+                        break
+                    self.shadow.tick(self.reader)
+                except Exception:
+                    break
             await asyncio.sleep(_CHECK)
         await self.close()
 
@@ -117,6 +158,7 @@ class _View:
             return
         if self.closing is None:
             self.viewers.clear()
+            self.shadow = None
             if self.watch is not asyncio.current_task():
                 self.watch.cancel()
             if self.pending is not None:
@@ -209,7 +251,7 @@ def _unique_fields(pairs):
     return fields
 
 
-async def _edit_body(request):
+async def _private_json(request):
     # Keep private outlines out of framework validation errors and logs.
     if request.headers.getlist("content-type") != ["application/json"]:
         return None
@@ -223,6 +265,11 @@ async def _edit_body(request):
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
     except (ClientDisconnect, ValueError, RecursionError, TimeoutError):
         return None
+    return data
+
+
+async def _edit_body(request):
+    data = await _private_json(request)
     if (isinstance(data, dict) and data.keys() == {"slot", "points", "revision", "confirmed"}
             and data["confirmed"] is True and isinstance(data["slot"], str)
             and data["slot"] in _SLOTS and valid_polygon(data["points"])
@@ -235,7 +282,7 @@ def _reply(status):
     return JSONResponse({"status": status}, headers=_HEADERS)
 
 
-async def _editor(request, *, write):
+async def _editor(request, *, write, rooms=None):
     token = _owner(request)
     view = getattr(request.app.state, "lite_view", None)
 
@@ -247,13 +294,13 @@ async def _editor(request, *, write):
             return False
 
     # Neither opening the editor nor posting an edit starts or extends a view.
-    if not current() or view.editor is not None:
+    if not current() or view.editor is not None or view.shadow is not None:
         return _reply("unavailable")
     if write:
         data = await _edit_body(request)
         if data is None:
             return _reply("invalid")
-        if not current() or view.editor is not None:
+        if not current() or view.editor is not None or view.shadow is not None:
             return _reply("unavailable")
 
     async def run():
@@ -274,12 +321,16 @@ async def _editor(request, *, write):
                     points is None or points == [] or valid_polygon(points)
                     for points in outlines.values()
                 ):
+                    if rooms:
+                        return tuple(outlines[name] for name in rooms)
                     return JSONResponse(
                         {"revision": layout["revision"], "outlines": outlines}, headers=_HEADERS
                     )
             return _reply("unavailable")
 
     # Reserve the reader without awaiting or queueing another owner's stale edit.
+    if rooms:
+        view.starting = token
     view.editor_token = token
     view.editor = task = asyncio.create_task(run())
 
@@ -306,11 +357,22 @@ async def _editor(request, *, write):
         result = None
     finally:
         watcher.cancel()
-        view.editor = view.editor_token = None
-        await asyncio.gather(watcher, return_exceptions=True)
+        try:
+            await asyncio.gather(watcher, return_exceptions=True)
+        finally:
+            view.editor = view.editor_token = None
     _owner(request)
     if result is None or not current():
         return _reply("unconfirmed" if write else "unavailable")
+    if rooms:
+        from backend.services.lite_room_trial import LiteRoomObserver
+
+        if (view.starting != token or not isinstance(result, tuple)
+                or not all(valid_polygon(points) for points in result)
+                or view.reader._firmware != "1.6.0" or not view.reader._viewing()):
+            return _reply("unavailable")
+        view.shadow = _Shadow(token, LiteRoomObserver(*result))
+        return view.shadow.result()
     return result
 
 
@@ -322,3 +384,46 @@ async def presence_lite_layout(request: Request):
 @router.post("/presence-lite/zone")
 async def presence_lite_zone(request: Request):
     return await _editor(request, write=True)
+
+
+@router.get("/presence-lite/shadow")
+async def shadow_status(request: Request):
+    token = _owner(request)
+    view = getattr(request.app.state, "lite_view", None)
+    if view and view.active() and view.shadow and view.shadow.token == token:
+        if not view.reader._viewing():
+            await view.close()
+            return _reply("idle")
+        return view.shadow.result()
+    return _reply("idle")
+
+
+@router.post("/presence-lite/shadow")
+async def shadow_control(request: Request):
+    token = _owner(request)
+    view = getattr(request.app.state, "lite_view", None)
+    epoch = view.stop_epoch if view else None
+    data = await _private_json(request)
+    if _owner(request) != token or view is not getattr(request.app.state, "lite_view", None):
+        return _reply("unavailable")
+    if data == {"action": "stop"}:
+        if view:
+            view.stop_epoch += 1
+        if view and view.starting == token:
+            view.starting = None
+        if view and view.shadow and view.shadow.token == token:
+            view.shadow = None
+            if not view.active():
+                await view.close()
+        return _reply("idle")
+    if (view and epoch == view.stop_epoch and isinstance(data, dict)
+            and data.keys() == {"action", "couch", "kitchen"}
+            and data["action"] == "start" and data["couch"] != data["kitchen"]
+            and all(isinstance(k, str) and k.startswith("zone_") and k in _SLOTS
+                    for k in (data["couch"], data["kitchen"]))):
+        try:
+            return await _editor(request, write=False, rooms=(data["couch"], data["kitchen"]))
+        finally:
+            if view and view.starting == token and view.editor is None:
+                view.starting = None
+    return _reply("unavailable")

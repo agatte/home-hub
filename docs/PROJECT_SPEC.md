@@ -188,10 +188,22 @@ unauthenticated requests cannot read `GET /api/owner/presence-lite`.
 
 A visible viewer requests snapshots twice a second. The first request starts a
 shared, read-only subscription. Closing the panel clears the display. The
-server disconnects after five idle seconds, on owner expiry or when leaving the
+server normally disconnects after five idle seconds, on owner expiry or when leaving the
 eligible Home state. No automatic connection at startup, tracking history,
 lighting input or camera substitution. Pausing this connection
 does not power down the sensor.
+
+The owner can explicitly start a **Room trial** from a live viewer with two
+distinct configured occupancy zones on Lite 1.6.0. This keeps the same subscription
+open for up to 15 minutes even with the page closed. Check or stop it from Room
+trial in the same owner session. The trial ends on stop, expiry, session loss,
+mode change, departure from eligible Home state, disconnect or service restart.
+No auto-resume. The trial uses the outlines read at start. Stop before editing.
+The owner-only GET and POST at `/api/owner/presence-lite/shadow` expose only
+status, remaining time, a room label and approximate totals. All trial state
+clears at the end. Two distinct fresh positions must agree. Stale, ambiguous
+and last-known positions count as unknown. This compares radar coverage only.
+It cannot identify a person, infer watching TV or authorize a light change.
 
 The map uses sensor-relative millimeters. Slots can switch people. Both axes
 must be fresh within three seconds. Occupancy describes the most recent report,

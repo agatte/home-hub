@@ -11,7 +11,7 @@ const snapshot = {
 }
 /** @param {unknown} [data] */
 const reply = (data = snapshot, status = 200) => ({ status, ok: status === 200, json: async () => data })
-const tap = () => fireEvent.click(screen.getByRole('button'))
+const tap = () => fireEvent.click(screen.getByRole('button', { name: /^(View sensor|Stop viewing)$/ }))
 const readout = () => screen.queryByRole('region', { name: 'Live sensor readings' })
 const request = vi.fn()
 let channel
@@ -121,7 +121,7 @@ it.each([
   await vi.advanceTimersByTimeAsync(6000)
   expect(readout()).toBeNull()
   expect(request).toHaveBeenCalledTimes(2)
-  expect(screen.getByRole('button')).toHaveTextContent('View sensor')
+  expect(screen.getByRole('button', { name: /^(View sensor|Stop viewing)$/ })).toHaveTextContent('View sensor')
 })
 
 it('separates unconfigured zones from clear zones and missing firmware features', async () => {
@@ -307,4 +307,85 @@ it('expires trail points without renewing them on repeated polls and clears on c
   expect(readout()?.querySelector('.trail')).toBeTruthy()
   await fireEvent.click(screen.getByText('Close diagnostics'))
   expect(readout()?.querySelector('.trail')).toBeNull()
+})
+
+const trialPath = '/api/owner/presence-lite/shadow'
+const activeTrial = {
+  status: 'running', remaining_s: 890, room: 'hold_couch', couch_s: 7, kitchen_s: 0, unknown_s: 3,
+}
+
+it('starts only with two different configured zones and keeps stop available without radar viewing', async () => {
+  const posts = []
+  let running = false
+  request.mockImplementation(async (path, options) => {
+    if (path !== trialPath) return reply({ ...firmware, zone_configured: [true, false, null, true] })
+    expect(options).toMatchObject({ mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
+    if (options.method === 'POST') {
+      const body = JSON.parse(options.body)
+      posts.push(body)
+      running = body.action === 'start'
+    }
+    return reply(running ? activeTrial : { status: 'idle' })
+  })
+  render(PresenceLite)
+  await tap()
+  await fireEvent.click(button('Room trial'))
+  await tick()
+  const start = button('Start 15-minute trial')
+  expect(start).toBeDisabled()
+  const kitchen = screen.getByLabelText('Kitchen')
+  expect(kitchen.querySelectorAll('option')).toHaveLength(3)
+  await fireEvent.change(screen.getByLabelText('Couch'), { target: { value: 'zone_1' } })
+  expect(kitchen.querySelector('[value="zone_1"]')).toBeDisabled()
+  expect(start).toBeDisabled()
+  await fireEvent.change(kitchen, { target: { value: 'zone_4' } })
+  await fireEvent.click(start)
+  await tick()
+  expect(posts).toEqual([{ action: 'start', couch: 'zone_1', kitchen: 'zone_4' }])
+  expect(screen.getByText(/Unknown · last seen at couch/)).toHaveTextContent('14:50 left')
+  expect(screen.getByText('Unknown 0:03')).toBeInTheDocument()
+  await tap()
+  expect(readout()).toBeNull()
+  await fireEvent.click(button('Close panel'))
+  await fireEvent.click(button('Room trial'))
+  await tick()
+  await fireEvent.click(button('Stop trial'))
+  await tick()
+  expect(posts[1]).toEqual({ action: 'stop' })
+  expect(screen.queryByText('Unknown 0:03')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Start 15-minute trial' })).toBeNull()
+})
+
+it.each(['lock', 'hidden'])('clears trial totals on %s and ignores delayed status', async reason => {
+  const late = Promise.withResolvers()
+  request.mockResolvedValueOnce(reply(activeTrial)).mockReturnValueOnce(late.promise)
+  render(PresenceLite)
+  await fireEvent.click(button('Room trial'))
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(screen.getByText('Couch 0:07')).toBeInTheDocument()
+  if (reason === 'lock') window.dispatchEvent(new Event(ownerLockEvent))
+  else {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  await tick()
+  expect(request.mock.calls[1][1].signal.aborted).toBe(true)
+  late.resolve(reply(activeTrial))
+  await vi.advanceTimersByTimeAsync(6000)
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(screen.queryByText('Couch 0:07')).toBeNull()
+})
+
+it('clears stale trial totals on bad data and allows a status check without restarting', async () => {
+  request.mockResolvedValueOnce(reply(activeTrial)).mockResolvedValueOnce(reply({ ...activeTrial, room: 'bad' }))
+    .mockResolvedValueOnce(reply({ status: 'idle' }))
+  render(PresenceLite)
+  await fireEvent.click(button('Room trial'))
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(screen.queryByText('Couch 0:07')).toBeNull()
+  expect(button('Stop trial')).toBeEnabled()
+  await fireEvent.click(button('Check again'))
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(screen.getByText(/No trial running/)).toBeInTheDocument()
+  expect(request.mock.calls.every(([path, options]) => path === trialPath && !options.method)).toBe(true)
 })
