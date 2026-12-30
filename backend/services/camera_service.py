@@ -23,6 +23,7 @@ import signal
 import time
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
@@ -528,16 +529,32 @@ class CameraService:
             except Exception:
                 logger.exception("failed to invalidate Latitude observation")
 
-    def _invalidate_live_detection_state(self) -> None:
-        """Drop pre-pause evidence that could authorize live decisions."""
+    def _capture_gap(self, reason: str) -> None:
+        """Break pending evidence immediately. A brief miss is not a departure."""
+        self._clear_pending_zone_candidacy(reason)
+        if self._yolo_presence_authority is not None:
+            self._yolo_presence_authority.reset()
+        if self._last_detection_at is not None:
+            age = (datetime.now(timezone.utc) - self._last_detection_at).total_seconds()
+            if age > FRAME_READ_TIMEOUT_S:
+                self._invalidate_live_detection_state(reason)
+
+    def _invalidate_live_detection_state(self, reason: str = "capture change") -> None:
+        """Require fresh person, location and departure evidence after a gap."""
+        self._consecutive_absent = 0
+        self._was_absent = False
         self._last_detection = "unknown"
         self._last_detection_at = None
         self._last_confidence = 0.0
         self._last_detection_source = None
-        self._face_anchor_at.clear()
+        # A timed-out worker can still finish. Give it no reference to the
+        # next handle's evidence, without blocking Sleep on native inference.
+        self._face_anchor_at = {}
         if self._yolo_presence_authority is not None:
-            self._yolo_presence_authority.reset()
-        self._invalidate_presence_observation("resume from sleeping")
+            self._yolo_presence_authority = replace(
+                self._yolo_presence_authority, _present_streak=0,
+            )
+        self._invalidate_presence_observation(reason)
 
     def set_emotion_enabled(self, enabled: bool) -> None:
         """Flip the per-frame FaceLandmarker pass on or off.
@@ -1541,6 +1558,8 @@ class CameraService:
         self._capture_revision += 1
         revision = self._capture_revision
         old, self._cap = self._cap, None
+        if old is not None or self._last_detection_at is not None:
+            self._invalidate_live_detection_state()
         self._reset_lux()
         if self._shadow_coordinator is not None and old is not None:
             self._shadow_lifecycle(self._shadow_coordinator.invalidate_capture)
@@ -1702,9 +1721,6 @@ class CameraService:
                         continue
                     logger.info("Camera capture reopened by poll loop")
 
-                if self._heartbeat is not None:
-                    self._heartbeat.tick("camera")
-
                 # Run blocking frame capture + inference in thread pool.
                 # Wrap in asyncio.wait_for so a hung V4L2 read can't park the
                 # poll loop indefinitely (heartbeat, lux refresh, fusion lane
@@ -1733,17 +1749,19 @@ class CameraService:
                 except Exception:
                     if not self._capture_current(cap, revision):
                         continue
-                    self._clear_pending_zone_candidacy("frame processing failure")
+                    self._capture_gap("frame processing failure")
                     raise
                 if not self._capture_current(cap, revision):
                     continue
                 if result is None:
-                    self._clear_pending_zone_candidacy("no frame result")
+                    self._capture_gap("no frame result")
                     continue
-                if not isinstance(result, dict) or result.get("status") not in {
-                    "present", "absent", "unknown",
-                }:
-                    self._clear_pending_zone_candidacy("invalid frame result")
+                if (
+                    not isinstance(result, dict)
+                    or result.get("status") not in ("present", "absent", "unknown")
+                    or "confidence" not in result or "ambient_lux" not in result
+                ):
+                    self._capture_gap("invalid frame result")
                     continue
 
                 status = result["status"]
@@ -1755,7 +1773,17 @@ class CameraService:
                 frame_posture = result.get("posture")
                 authority_reason = result.get("authority_reason")
 
+                # A valid frame can abstain. A closed handle, empty read or
+                # failed processing must not keep the watchdog green.
+                if self._heartbeat is not None:
+                    self._heartbeat.tick("camera")
+                captured_at = result.get("captured_at") or datetime.now(timezone.utc)
                 if status == "unknown":
+                    if not self._was_absent:
+                        self._consecutive_absent = 0
+                    if (self._yolo_presence_authority is not None
+                            and result.get("authority_reason") != "present_dwell"):
+                        self._yolo_presence_authority.reset()
                     prior_detection = self._last_detection
                     if prior_detection != "unknown":
                         logger.info(
@@ -1763,7 +1791,7 @@ class CameraService:
                             authority_reason,
                         )
                     self._last_detection = "unknown"
-                    self._last_detection_at = datetime.now(timezone.utc)
+                    self._last_detection_at = captured_at
                     self._last_confidence = confidence
                     self._last_detection_source = source
                     self._last_ambient_lux = ambient_lux
@@ -1793,7 +1821,7 @@ class CameraService:
                         self._last_detection, status, source, confidence,
                     )
                 self._last_detection = status
-                self._last_detection_at = datetime.now(timezone.utc)
+                self._last_detection_at = captured_at
                 self._last_confidence = confidence
                 self._last_detection_source = source
                 self._last_ambient_lux = ambient_lux
@@ -1855,15 +1883,20 @@ class CameraService:
                         from backend.services.presence_fusion import (
                             PresenceReading,
                         )
+                        # A YOLO person with no matching location support
+                        # cannot refresh a previous Couch observation in fusion.
+                        localized = source != "yolo" or (
+                            present_observed and frame_zone is not None
+                            and frame_zone == self._last_zone
+                        )
                         reading = PresenceReading(
                             source="latitude",
-                            captured_at=self._last_detection_at
-                            or datetime.now(timezone.utc),
+                            captured_at=captured_at,
                             face_present=(status == "present"),
                             face_confidence=confidence,
                             detection_source=source,
-                            zone=self._last_zone,
-                            posture=self._last_posture,
+                            zone=self._last_zone if localized else None,
+                            posture=self._last_posture if localized else None,
                             pose_visible_landmarks=pose_landmark_count or None,
                         )
                         for cb in list(self._observation_callbacks):
@@ -2379,9 +2412,11 @@ class CameraService:
     def _yolo_unknown_result(
         ambient_lux: float,
         reason: str,
+        captured_at: datetime,
         confidence: float | None = None,
     ) -> dict:
         return {
+            "captured_at": captured_at,
             "status": "unknown",
             "confidence": confidence or 0.0,
             "source": "yolo",
@@ -2427,6 +2462,8 @@ class CameraService:
             except Exception:
                 logger.debug("Optional camera ticket unavailable")
         cap, revision = self._cap, self._capture_revision
+        face_anchors = self._face_anchor_at
+        authority = self._yolo_presence_authority
         with self._cap_lock:
             if cap is None or cap is not self._cap or not cap.isOpened():
                 return None
@@ -2468,9 +2505,8 @@ class CameraService:
             yolo_confidence = None
             if self._yolo_authority_enabled:
                 adapter = self._yolo_authority_adapter
-                authority = self._yolo_presence_authority
                 if adapter is None or authority is None:
-                    return self._yolo_unknown_result(ambient_lux, "unavailable")
+                    return self._yolo_unknown_result(ambient_lux, "unavailable", captured_at)
                 try:
                     yolo_output = adapter.infer_frame(frame)
                     yolo_confidence = yolo_output.max_person_confidence
@@ -2479,7 +2515,7 @@ class CameraService:
                     yolo_decision = authority.evaluate(yolo_confidence)
                 except Exception:
                     logger.exception("YOLO26 Latitude authority inference failed")
-                    return self._yolo_unknown_result(ambient_lux, "inference_error")
+                    return self._yolo_unknown_result(ambient_lux, "inference_error", captured_at)
                 if yolo_decision == "unknown":
                     reason = "blinded"
                     if (
@@ -2488,10 +2524,11 @@ class CameraService:
                     ):
                         reason = "present_dwell"
                     return self._yolo_unknown_result(
-                        ambient_lux, reason, yolo_confidence
+                        ambient_lux, reason, captured_at, yolo_confidence
                     )
                 if yolo_decision == "absent":
                     return {
+                        "captured_at": captured_at,
                         "status": "absent", "confidence": yolo_confidence or 0.0,
                         "source": "yolo", "pose_landmark_count": 0,
                         "ambient_lux": ambient_lux, "zone": None,
@@ -2528,7 +2565,7 @@ class CameraService:
             ):
                 if cap is not self._cap or self._open_invalid(revision):
                     return None
-                self._face_anchor_at[face_zone] = datetime.now(timezone.utc)
+                face_anchors[face_zone] = captured_at
 
             # Face Landmarker (emotion only — ~20ms, ~3MB model). Conditional
             # on emotion_enabled AND a face already detected above with
@@ -2593,6 +2630,7 @@ class CameraService:
                     support_zone = pose_zone
                     support_posture = pose_posture
                 return {
+                    "captured_at": captured_at,
                     "status": "present",
                     "confidence": yolo_confidence or 0.0,
                     "source": "yolo",
@@ -2608,6 +2646,7 @@ class CameraService:
             # otherwise pose-strong overrules a weak face read.
             if face_best is not None and face_conf >= FACE_TRUST_THRESHOLD:
                 return {
+                    "captured_at": captured_at,
                     "status": "present",
                     "confidence": face_conf,
                     "source": "face",
@@ -2632,11 +2671,11 @@ class CameraService:
                 # about localization, not presence — a face seen anywhere
                 # recently is evidence of a real person who's now reoriented.
                 if pose_zone:
-                    anchor_at = self._face_anchor_at.get(pose_zone)
+                    anchor_at = face_anchors.get(pose_zone)
                 else:
                     anchor_at = (
-                        max(self._face_anchor_at.values())
-                        if self._face_anchor_at else None
+                        max(face_anchors.values())
+                        if face_anchors else None
                     )
                 anchor_age = (
                     (datetime.now(timezone.utc) - anchor_at).total_seconds()
@@ -2648,6 +2687,7 @@ class CameraService:
                 )
                 if anchor_fresh:
                     return {
+                        "captured_at": captured_at,
                         "status": "present",
                         "confidence": pose_mean_vis,
                         "source": "pose",
@@ -2672,6 +2712,7 @@ class CameraService:
                 and face_conf < LOW_LUX_FACE_FLOOR_CONF
             ):
                 return {
+                    "captured_at": captured_at,
                     "status": "present",
                     "confidence": face_conf,
                     "source": "face",
@@ -2683,6 +2724,7 @@ class CameraService:
                 }
 
             return {
+                "captured_at": captured_at,
                 "status": "absent",
                 "confidence": 0.0,
                 "source": None,
@@ -3261,9 +3303,8 @@ async def camera_watchdog_loop(app: "FastAPI") -> None:
        current top-level except guard, but defense in depth).
     3. The service is enabled but the heartbeat is stale beyond
        ``CAMERA_WATCHDOG_STALE_SECONDS`` (the documented failure mode:
-       V4L2 wedged after suspend/resume, ``_cap=None`` and the comment
-       at poll_loop's reopen block deliberately gates heartbeat ticks
-       on capture acquisition, so a wedged camera reads as a stale loop).
+       V4L2 wedged after suspend/resume). Only current, processed frames
+       renew the heartbeat, including valid unknown observations.
 
     Skips the ``_paused`` case (sleeping mode legitimately deregisters
     the heartbeat) and the camera-disabled case (no work to do).
