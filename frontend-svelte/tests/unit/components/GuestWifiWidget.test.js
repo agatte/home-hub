@@ -35,6 +35,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   vi.clearAllMocks()
 })
 
@@ -46,6 +47,20 @@ describe('GuestWifiWidget open action', () => {
     expect(apiGet).toHaveBeenCalledTimes(1)
     expect(apiGet).toHaveBeenCalledWith('/api/guest/wifi')
     expect(QRCode.toDataURL).toHaveBeenCalledWith(freshInfo.qr_payload, expect.any(Object))
+  })
+
+  it('makes a separate invitation per guest and hides a failed replacement', async () => {
+    const open = await mountWithOldData()
+    vi.mocked(apiGet).mockResolvedValue({ ...freshInfo, guest_app_configured: true })
+    const invite = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ join_url: 'https://guest.example/join' }) })
+      .mockResolvedValueOnce({ ok: false })
+    vi.stubGlobal('fetch', invite)
+    await fireEvent.click(open)
+    expect(await screen.findByAltText(/open the guest app/)).toBeVisible()
+    await fireEvent.click(screen.getByRole('button', { name: /next guest/ }))
+    expect(await screen.findByText(/invitation unavailable/)).toBeVisible()
+    expect(screen.queryByAltText(/open the guest app/)).toBeNull()
+    expect(invite).toHaveBeenCalledTimes(2)
   })
 
   it('fails closed instead of generating a stale QR when refresh fails', async () => {

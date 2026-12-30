@@ -1,0 +1,110 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { cleanup, render, screen, fireEvent } from '@testing-library/svelte'
+import GuestBar from '../../src/routes/guest/bar/+page.svelte'
+
+const menu = {
+  active: true, session_id: 4, name: 'Game night', last_call: true,
+  recipes: [{ id: 12, name: 'June cup', category: 'mocktail', glass_type: 'highball' }]
+}
+const receipt = { id: 7, recipe_name: 'June cup', status: 'pending' }
+const reply = (body, status = 200) => new Response(JSON.stringify(body), { status })
+let api
+
+beforeEach(() => {
+  sessionStorage.setItem('homehub.guest.bar.order', '0')
+  api = vi.fn(async () => reply(menu))
+  vi.stubGlobal('fetch', api)
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+async function choose() {
+  render(GuestBar)
+  await fireEvent.click(await screen.findByRole('button', { name: /June cup/ }))
+  const send = screen.getByRole('button', { name: 'Place order' })
+  expect(send).toBeDisabled()
+  await fireEvent.input(screen.getByLabelText('Your name'), { target: { value: ' Lee ' } })
+  await fireEvent.input(screen.getByLabelText(/Requests/), { target: { value: '  No ice ' } })
+  return send
+}
+
+it('orders the selected drink once and restores only the receipt through the guest gateway', async () => {
+  const send = await choose()
+  expect(screen.getByText(/Last call/)).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Music & lights' })).toHaveAttribute('href', '/guest/vibe')
+  api.mockResolvedValueOnce(reply(receipt))
+  await fireEvent.click(send)
+  expect(await screen.findByText('Order received')).toBeInTheDocument()
+  expect(api.mock.calls.map(call => call[0])).toEqual(['/api/guest/bar/menu', '/api/guest/bar/orders'])
+  expect(api.mock.calls[1][1].method).toBe('POST')
+  expect(JSON.parse(api.mock.calls[1][1].body)).toEqual({
+    session_id: 4, recipe_id: 12, guest_name: 'Lee', notes: 'No ice'
+  })
+  cleanup()
+  api.mockResolvedValueOnce(reply({ ...receipt, status: 'ready' }))
+  render(GuestBar)
+  expect(await screen.findByText('Ready for pickup')).toBeInTheDocument()
+  expect(api.mock.calls[2][0]).toBe('/api/guest/bar/orders/7')
+  expect(api.mock.calls.filter(([,o]) => o.method === 'POST')).toHaveLength(1)
+})
+
+it('preserves the ticket when switching to music before confirmation arrives', async () => {
+  const send = await choose()
+  /** @type {((result: Response) => void)} */
+  let complete = () => { throw new Error('Order has not started') }
+  api.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+  await fireEvent.click(send)
+  cleanup()
+  complete(reply(receipt))
+  await vi.waitFor(() => expect(sessionStorage.getItem('homehub.guest.bar.order')).toBe('7'))
+  api.mockResolvedValueOnce(reply({ ...receipt, status: 'making' }))
+  render(GuestBar)
+  expect(await screen.findByText('Being made')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /Back to menu/ })).toBeNull()
+})
+
+it('keeps a LAN preview informational and never renders a host-app link', async () => {
+  api.mockResolvedValueOnce(reply({}, 403)).mockResolvedValueOnce(reply({
+    bar_summary: { total_bottles: 6, makeable_count: 1 }, bar_app_url: 'http://host.invalid'
+  }))
+  render(GuestBar)
+  expect(await screen.findByText('Behind the bar')).toBeInTheDocument()
+  expect(document.querySelector('a[href^="http"]')).toBeNull()
+  expect(screen.queryByRole('button')).toBeNull()
+})
+
+it('clears order details on invitation expiry', async () => {
+  const send = await choose()
+  api.mockResolvedValueOnce(reply({}, 401))
+  await fireEvent.click(send)
+  expect(await screen.findByText(/new invitation/)).toBeInTheDocument()
+  expect(screen.queryByText('June cup')).toBeNull()
+  expect(screen.queryByRole('textbox')).toBeNull()
+})
+
+it('rejects a stale order and refreshes the menu without another POST', async () => {
+  const send = await choose()
+  api.mockResolvedValueOnce(reply({}, 409)).mockResolvedValueOnce(reply({ active: false, recipes: [] }))
+  await fireEvent.click(send)
+  expect(await screen.findByText('The bar is closed')).toBeInTheDocument()
+  expect(api.mock.calls.filter(([,o]) => o.method === 'POST')).toHaveLength(1)
+  expect(screen.queryByText('June cup')).toBeNull()
+})
+
+it('polls only the submitted drink until guest access ends', async () => {
+  const send = await choose()
+  vi.useFakeTimers()
+  api.mockResolvedValueOnce(reply(receipt)).mockResolvedValueOnce(reply({ ...receipt, status: 'making' }))
+    .mockResolvedValueOnce(reply({}, 401))
+  await fireEvent.click(send)
+  await vi.advanceTimersByTimeAsync(5100)
+  expect(screen.getByText('Being made')).toBeInTheDocument()
+  await vi.advanceTimersByTimeAsync(10000)
+  expect(screen.queryByText('June cup')).toBeNull()
+  expect(api.mock.calls.map(call => call[0])).toEqual([
+    '/api/guest/bar/menu', '/api/guest/bar/orders', '/api/guest/bar/orders/7', '/api/guest/bar/orders/7'
+  ])
+})

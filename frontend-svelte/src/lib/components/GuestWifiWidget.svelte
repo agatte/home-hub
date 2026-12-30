@@ -38,6 +38,7 @@
   export async function openModal() {
     if (opening) return
     opening = true
+    urlQrDataUrl = ''
     try {
       // Refresh on every open so a long-lived kiosk/browser can never reuse
       // stale SSID credentials or a stale WIFI: QR payload.
@@ -53,7 +54,6 @@
       } catch {
         qrDataUrl = ''
       }
-      urlQrDataUrl = ''
       const isGuestApp = window.location.pathname.startsWith('/guest')
       if (!isGuestApp && currentInfo.guest_app_configured) {
         try {
@@ -137,7 +137,7 @@
     </button>
     <div class="wifi-modal-content" role="dialog" aria-label="Guest WiFi">
       <div class="wifi-modal-title">Guest WiFi</div>
-      <div class="wifi-modal-subtitle">Point your camera at the code</div>
+      <div class="wifi-modal-subtitle">Scan to join guest Wi-Fi</div>
       {#if qrDataUrl}
         <img class="wifi-modal-image" src={qrDataUrl} alt="QR code to join guest WiFi" />
       {:else}
@@ -151,9 +151,16 @@
       </dl>
       {#if urlQrDataUrl}
         <div class="wifi-modal-step2">
-          <div class="wifi-modal-step2-label">Then scan to open guest controls</div>
+          <div class="wifi-modal-step2-label">Then scan once for drinks, music and lights</div>
           <img class="wifi-modal-image-small" src={urlQrDataUrl} alt="QR code to open the guest app" />
         </div>
+      {:else if info.guest_app_configured && !window.location.pathname.startsWith('/guest') && !opening}
+        <p role="status">Guest invitation unavailable. Wi-Fi still works.</p>
+      {/if}
+      {#if info.guest_app_configured && !window.location.pathname.startsWith('/guest')}
+        <button type="button" class="wifi-link" disabled={opening} on:click={openModal}>
+          {opening ? 'Creating invitation…' : urlQrDataUrl ? 'New code for next guest' : 'Retry invitation'}
+        </button>
       {/if}
     </div>
   </div>

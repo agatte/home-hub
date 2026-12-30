@@ -1028,7 +1028,18 @@ wake. Higher-consequence shutdown actions remain separately gated.
 
 **SHIPPED/CURRENT.** Social is manually startable; guest pages can select
 safelisted light scenes, choose mapped Sonos vibes, adjust brightness/effects,
-hand control back, and view Wi-Fi/Home Bar/plant information. Current guest
+hand control back, and view Wi-Fi/Home Bar/plant information.
+
+**Hosting (#140, #141).** An accepted owner Social request opens or reuses
+the party. A guest lighting or music change never opens ordering. Social
+uses normal lighting and music rules. The host can explicitly play a Sonos
+favorite and ends ordering separately in Home Bar. Start a curated menu
+before Social to limit the choices. Household offers a Wi-Fi code followed
+by one fresh guest invitation per phone. Only the invited gateway session
+can place an order and read its own ticket. A gateway restart requires
+fresh invitations. Live phone and device acceptance stays separate from CI.
+
+Current guest
 lighting is direct last-write-wins and there is no generic event record, guest
 music request queue, lighting queue, Showcase Mode, or hybrid Social detector.
 

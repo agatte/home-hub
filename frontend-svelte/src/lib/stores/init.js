@@ -340,15 +340,21 @@ export async function activateScene(sceneId) {
   await apiPost(`/api/scenes/${encodeURIComponent(sceneId)}/activate`)
 }
 
-/** @param {string} mode */
-export async function setManualMode(mode) {
+/**
+ * @param {string} mode
+ * @param {(opened: boolean) => void} [onBarResult]
+ */
+export async function setManualMode(mode, onBarResult) {
   if (modeRequestPending) return 'busy'
   modeRequestPending = true
   const session = automationSession
   try {
     const outcome = await apiPost('/api/automation/override', { mode })
     if (outcome?.status !== 'ok') return 'uncertain'
-    if (session === automationSession) await refreshAutomationStatus()
+    if (session === automationSession) {
+      if (mode === 'social') onBarResult?.(outcome.bar_opened === true)
+      await refreshAutomationStatus()
+    }
     return 'acknowledged'
   } catch (e) {
     console.error('Mode override not confirmed:', e)

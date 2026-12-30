@@ -5,15 +5,15 @@ page and the home dashboard's GuestWifiWidget.
 import asyncio
 import logging
 import time
-from typing import Optional
+from typing import Literal, Optional
 
 import httpx
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.api._guards import _check_hue_available
-from backend.api.auth import require_api_key
+from backend.api.auth import is_direct_localhost, require_api_key
 from backend.api.routes.scenes import (
     SCENE_PRESETS,
     _activate_scene_safely,
@@ -362,7 +362,87 @@ async def get_guest_bar(request: Request) -> dict:
     data = await service.get_status()
     if not data:
         raise HTTPException(status_code=502, detail="Bar app data unavailable")
-    return {"status": "ok", "bar_summary": data}
+    summary = {k: data.get(k) for k in ("total_bottles", "makeable_count", "party_mode")}
+    pick = data.get("suggested")
+    if isinstance(pick, dict) and isinstance(pick.get("name"), str):
+        summary["suggested"] = {"name": pick["name"]}
+    return {"status": "ok", "bar_summary": summary}
+
+
+class _BarDrink(BaseModel, strict=True):
+    id: int = Field(gt=0)
+    name: str
+    category: str
+    glass_type: str | None = None
+
+
+class _BarMenu(BaseModel, strict=True):
+    active: bool
+    session_id: int | None = Field(None, gt=0)
+    name: str | None = None
+    last_call: bool = False
+    recipes: list[_BarDrink] = Field(default_factory=list)
+
+
+class GuestDrinkOrder(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
+    session_id: int = Field(gt=0)
+    recipe_id: int = Field(gt=0)
+    guest_name: str = Field(min_length=1, max_length=80)
+    notes: str | None = Field(None, max_length=300)
+
+
+class _DrinkProgress(BaseModel, strict=True):
+    id: int = Field(gt=0)
+    recipe_name: str
+    status: Literal["pending", "making", "ready", "delivered", "cancelled"]
+
+
+def _guest_bar_service(request: Request):
+    # Only the isolated gateway verifies guest sessions and order ownership.
+    if not is_direct_localhost(request) or request.headers.get("X-Source") != "guest_gateway":
+        raise HTTPException(403, "Use the guest invitation to order")
+    service = getattr(request.app.state, "bar_service", None)
+    if not service:
+        raise HTTPException(503, "Bar unavailable")
+    return service
+
+
+@router.get("/bar/menu")
+async def guest_bar_menu(request: Request) -> _BarMenu:
+    data = await _guest_bar_service(request).guest_menu()
+    if data.get("active") is False:
+        return _BarMenu(active=False)
+    try:
+        menu = _BarMenu.model_validate(data)
+    except ValidationError as exc:
+        raise HTTPException(502, "Menu unavailable") from exc
+    if menu.session_id is None:
+        raise HTTPException(502, "Menu unavailable")
+    return menu
+
+
+def _drink_progress(data: dict) -> _DrinkProgress:
+    try:
+        return _DrinkProgress.model_validate(data)
+    except ValidationError as exc:
+        raise HTTPException(502, "Order unavailable") from exc
+
+
+@router.post("/bar/orders", status_code=201)
+async def guest_order_drink(body: GuestDrinkOrder, request: Request) -> _DrinkProgress:
+    data = await _guest_bar_service(request).place_guest_order(body.model_dump())
+    if data.get("session_id") != body.session_id:
+        raise HTTPException(409, "The party changed")
+    return _drink_progress(data)
+
+
+@router.get("/bar/orders/{order_id}")
+async def guest_drink_progress(order_id: int, request: Request) -> _DrinkProgress:
+    progress = _drink_progress(await _guest_bar_service(request).guest_progress(order_id))
+    if progress.id != order_id:
+        raise HTTPException(404, "Order unavailable")
+    return progress
 
 
 @router.get("/plants")
@@ -552,6 +632,16 @@ async def reset_guest_scene(name: str, request: Request) -> dict:
     return {"status": "ok", "scene": preset["display_name"]}
 
 
+def _playable_titles(favorites: list[dict]) -> set[str]:
+    """Prefer Sonos capability over display URIs, including for cloud shortcuts."""
+    return {
+        str(item.get("title", "")).casefold()
+        for item in favorites
+        if item.get("playback_supported", item.get("source") == "playlist"
+                    or (item.get("source") == "favorite" and item.get("uri")))
+    }
+
+
 @router.get("/vibes")
 async def list_guest_vibes(request: Request) -> dict:
     """Return the guest music vibes with their current playlist mapping.
@@ -566,12 +656,7 @@ async def list_guest_vibes(request: Request) -> dict:
     playable_titles: set[str] = set()
     if sonos and sonos.connected:
         favorites = await sonos.get_favorites()
-        playable_titles = {
-            str(item.get("title", "")).casefold()
-            for item in favorites
-            if item.get("source") == "playlist"
-            or (item.get("source") == "favorite" and item.get("uri"))
-        }
+        playable_titles = _playable_titles(favorites)
     return {
         "vibes": [
             {
@@ -628,12 +713,7 @@ async def activate_guest_vibe(name: str, request: Request) -> dict:
     mapping = await _resolve_vibe_mapping()
     favorite_title = mapping[name]
     favorites = await sonos.get_favorites()
-    playable_titles = {
-        str(item.get("title", "")).casefold()
-        for item in favorites
-        if item.get("source") == "playlist"
-        or (item.get("source") == "favorite" and item.get("uri"))
-    }
+    playable_titles = _playable_titles(favorites)
     if favorite_title.casefold() not in playable_titles:
         raise HTTPException(
             status_code=409,
