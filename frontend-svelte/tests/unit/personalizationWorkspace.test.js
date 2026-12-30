@@ -286,6 +286,17 @@ function renderAutomation(cameraStatus = cameraOff) {
   return render(AutomationSection)
 }
 
+it('allows the Latitude sweep to finish and checks the camera again', async () => {
+  renderAutomation(cameraOn)
+  const button = await screen.findByRole('button', { name: 'Calibrate' })
+  expect(screen.getByText(/Sit on the couch for about 20 seconds/)).toBeInTheDocument()
+  vi.mocked(apiPost).mockResolvedValueOnce({ status: 'ok', exposure_value: 120, measured_lux: 99 })
+  await fireEvent.click(button)
+  await waitFor(() => expect(apiPost).toHaveBeenCalledWith('/api/camera/calibrate', {}, { timeout: 45000 }))
+  expect(await screen.findByText(/Calibrated: exposure 120/)).toBeInTheDocument()
+  expect(vi.mocked(apiGet).mock.calls.filter(([path]) => path === cameraPath)).toHaveLength(2)
+})
+
 it.each([
   ['Desktop presence', 'desktop_presence_enabled', false],
   ['Desktop emotion detection', 'desktop_emotion_enabled', true],
