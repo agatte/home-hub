@@ -1603,6 +1603,8 @@ async def lifespan(app: FastAPI):
         app.state.bootstrap_ready = False
         # Revoke delayed/transient Hue work before the first shutdown await.
         lighting_transition_boundary.authority.close()
+        from backend.api.presence_lite import close_view
+        await _safe_shutdown("presence_lite", lambda: close_view(app.state))
         await _stop_desk_history(app.state, history_task)
         if replay_task is not None:
             replay_task.cancel()

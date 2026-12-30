@@ -13,6 +13,7 @@ python-multipart==0.0.9   # File/Form parsing for /api/camera/desktop/snapshot/u
                           # (transitive via fastapi[all], pinned for explicit version control)
 
 # Device control
+aioesphomeapi==45.7.0      # Read-only Lite preview, compatible with the pinned tzdata
 # Hue uses the same pinned HTTPX transport as the other HTTP clients.
 soco==0.31.0              # Sonos control via UPnP
 
