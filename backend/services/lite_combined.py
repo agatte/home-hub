@@ -116,6 +116,8 @@ class CombinedObserver:
         if not _timestamp(now) or now < self._now:
             return self._reset()
         self._now = now
+        if now - self._last_at >= RoomContinuity.HOLD_SECONDS:
+            self._last_room = None
         if camera is None:
             if camera_at is not None:
                 return self._reset()

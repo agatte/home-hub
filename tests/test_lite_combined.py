@@ -126,3 +126,10 @@ def test_desk_repeated_polls_never_extend_the_veto(step):
     for now in (1.5, 2, 2.5, 3, 3.5):
         assert step(now, "desk", 1) == "hold_desk"
     assert step(4, "couch", 3.3) == "couch"
+
+
+@pytest.mark.parametrize("now", [7, 31])
+def test_expired_room_cannot_conflict_with_outside_target(step, now):
+    assert step(1, **SEATED) == "couch"
+    assert step(2, target_1_active=False, zone_4_occupancy=False) == "hold_couch"
+    assert step(now, target_1_active=True, target_1_x=100, target_1_y=400) == "unknown"
