@@ -8,12 +8,15 @@
   // Bar app URL for iframe modal — read from the status response
   export let cardClickable = false
   let barAppUrl = ''
+  /** @type {number | undefined} */
+  let guests
+  $: validCount = guests == null || (Number.isInteger(guests) && guests >= 1 && guests <= 500)
   let securePage = false
   // A secure owner page cannot frame the local HTTP Bar app. This is
   // presentation only; the browser and server still enforce their policies.
   $: externalOnly = securePage && barAppUrl.startsWith('http:')
 
-  /** @type {{ total_bottles: number, low_stock_count: number, total_recipes: number, makeable_count: number, party_mode: boolean, pending_orders: number, session_name: string | null, cocktail_suggestion: { name: string, slug: string, image_url: string | null } | null } | null} */
+  /** @type {{ party_planning?: boolean, total_bottles: number, low_stock_count: number, total_recipes: number, makeable_count: number, party_mode: boolean, pending_orders: number, session_name: string | null, cocktail_suggestion: { name: string, slug: string, image_url: string | null } | null } | null} */
   let summary = null
   let error = false
   let latestRead = 0
@@ -131,6 +134,18 @@
 {#if !cardClickable}
   <button type="button" class="bar-link app-entry" disabled={opening} on:click={openModal}>{opening ? 'Opening…' : 'Open Home Bar →'}</button>
 {/if}
+{#if !cardClickable && barAppUrl && summary?.party_planning}
+  <div class="bar-plan">
+    <label>Guest count <input type="number" inputmode="numeric" placeholder="Optional" min="1" max="500" bind:value={guests} /></label>
+    {#if validCount}
+      <a href={new URL('/plan' + (guests ? '#guests=' + guests : ''), barAppUrl).href}
+        target="_blank" rel="noopener noreferrer">Plan a party ↗</a>
+    {:else}
+      <span role="alert">Enter 1–500 guests.</span>
+    {/if}
+    <p>Review the menu and shopping list in Home Bar. Start the menu there before selecting Social here.</p>
+  </div>
+{/if}
 {#if openError}
   <p class="bar-empty" role="status">Home Bar address unavailable. Try opening again when the service responds.</p>
 {/if}
@@ -173,6 +188,12 @@
 {/if}
 
 <style>
+  .bar-plan {display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;margin-top:12px}
+  .bar-plan label,.bar-plan a {display:flex;gap:8px;align-items:center;min-height:44px}
+  .bar-plan input {font:inherit;font-size:16px;min-height:44px;width:108px;border-radius:10px;padding:8px;color:inherit;background:transparent;border:1px solid currentColor}
+  .bar-plan a {color:var(--hh-accent);font-weight:600;text-decoration:underline}
+  .bar-plan p {font-size:14px;line-height:1.5;margin:0}
+
   .app-entry {display:inline-flex;align-items:center;min-height:44px;font-weight:650;text-decoration:underline;}
   .app-entry:disabled {opacity:.6;cursor:wait;}
   .app-external {position:fixed;top:16px;left:16px;z-index:1001;padding:10px 14px;border-radius:10px;background:#202a26;color:#f1eee7;font-size:13px;}
