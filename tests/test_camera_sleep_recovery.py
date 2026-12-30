@@ -516,3 +516,142 @@ async def test_calibration_stays_with_original_capture(service, monkeypatch, cha
         if change != "saving":
             save.assert_not_awaited()
             initial.read.assert_not_called()
+
+
+async def test_sleep_releases_without_waiting_for_shared_workers(service, monkeypatch):
+    """No other camera work needs to finish before the LED can go dark."""
+    loop = asyncio.get_running_loop()
+    submit = loop.run_in_executor
+    unblock = threading.Event()
+    cap = service._cap = MagicMock()
+    service._enabled = True
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        busy = submit(pool, unblock.wait, 5)
+        monkeypatch.setattr(
+            loop, "run_in_executor",
+            lambda executor, fn, *args: submit(pool if executor is None else executor, fn, *args),
+        )
+        try:
+            await asyncio.wait_for(service.on_mode_change("sleeping"), 1)
+            assert service._paused and service._cap is None
+            cap.release.assert_called_once_with()
+            assert not busy.done()
+        finally:
+            unblock.set()
+            await busy
+
+
+async def test_manual_sleep_releases_before_persistence_and_survives_activity(service, monkeypatch):
+    """A desktop report during the Sleep request must not reopen Latitude."""
+    from datetime import datetime, timedelta
+
+    import httpx
+
+    from backend.api.routes.automation import camera_sleep
+    from backend.services.automation_engine import AutomationEngine, TZ
+    from backend.services.pc_agent.camera_sleep import CameraHandle, SleepGate
+
+    engine = AutomationEngine(hue=MagicMock(), hue_v2=MagicMock(), ws_manager=AsyncMock())
+    service._automation = engine
+    service._enabled = True
+    cap = service._cap = MagicMock()
+    replacement = MagicMock()
+    monkeypatch.setattr(service, "_open_capture_async", AsyncMock(return_value=replacement))
+    engine.register_on_mode_change(service.on_mode_change)
+    engine.set_camera_service(service)
+    engine._apply_mode = AsyncMock()
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def delay_save():
+        entered.set()
+        await resume.wait()
+        return True
+
+    state = SimpleNamespace(automation=engine, bootstrap_ready=True)
+    gate = SleepGate()
+
+    async def refresh():
+        reply = await camera_sleep(SimpleNamespace(app=SimpleNamespace(state=state)))
+        url = "http://test/api/automation/camera-sleep"
+        response = httpx.Response(200, content=reply.body, request=httpx.Request("GET", url))
+        gate.poll(SimpleNamespace(get=lambda *a, **kw: response), url)
+        return gate.current()
+
+    awake = await refresh()
+    assert awake is not None
+    desktop = MagicMock()
+    closed = threading.Event()
+    desktop.release.side_effect = closed.set
+    handle = CameraHandle(gate, awake, lambda: desktop)
+    assert handle.isOpened()
+
+    class Clock(datetime):
+        offset = timedelta()
+
+        @classmethod
+        def now(cls, tz=None):
+            return super().now(tz) + cls.offset
+
+    monkeypatch.setattr("backend.services.automation_engine.datetime", Clock)
+    monkeypatch.setattr(engine, "_persist_override_state", delay_save)
+    task = asyncio.create_task(engine.set_manual_override("sleeping", source="api:test"))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        cap.release.assert_called_once_with()
+        assert service._paused and service._cap is None
+        assert await refresh() is None
+        assert await asyncio.to_thread(closed.wait, 1)
+        Clock.offset = timedelta(seconds=5.66)
+        await engine.report_activity(
+            "working", source="process", detected_at=Clock.now(tz=TZ).isoformat(),
+            factors=[
+                {"key": "device", "value": "desktop"},
+                {"key": "idle", "value": 0.0},
+                {"key": "input_idle_valid", "value": True},
+                {"key": "trusted_input_idle", "value": 0.0},
+                {"key": "trusted_input_valid", "value": True},
+            ],
+        )
+    finally:
+        handle.release()
+        resume.set()
+        assert await asyncio.wait_for(task, 2) is True
+    assert await refresh() is None
+    desktop.release.assert_called_once_with()
+    engine._apply_mode.assert_awaited_once_with("sleeping", force_resend=True)
+    assert engine.current_mode == "sleeping"
+    assert service._paused and service._cap is None
+    service._open_capture_async.assert_not_awaited()
+    await engine.clear_override(source="api:test", user_requested_auto=True)
+    assert await refresh() is not None
+    assert not service._paused and service._cap is replacement
+    service._open_capture_async.assert_awaited_once()
+
+
+async def test_stuck_release_cannot_block_next_sleep(service, monkeypatch):
+    """A superseded handle can wedge without monopolizing future closes."""
+    entered = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    resume = threading.Event()
+
+    def stall():
+        loop.call_soon_threadsafe(entered.set)
+        resume.wait(5)
+
+    old = service._cap = MagicMock()
+    old.release.side_effect = stall
+    service._enabled = True
+    replacement = MagicMock()
+    monkeypatch.setattr(service, "_open_capture_async", AsyncMock(return_value=replacement))
+    task = asyncio.create_task(service.on_mode_change("sleeping"))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        await service.on_mode_change("working")
+        assert service._cap is replacement
+        await asyncio.wait_for(service.on_mode_change("sleeping"), 1)
+        replacement.release.assert_called_once_with()
+        assert service._paused and service._cap is None
+    finally:
+        resume.set()
+        await asyncio.wait_for(task, 2)
+    old.release.assert_called_once_with()

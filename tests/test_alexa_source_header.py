@@ -100,7 +100,34 @@ async def test_override_route_threads_header_to_set_manual_override():
 
     result = await set_override(ManualOverride(mode="relax"), request)
     assert result == {"status": "ok", "mode": "relax", "source": "manual"}
-    engine.set_manual_override.assert_awaited_once_with("relax", source="alexa:SetModeIntent")
+    engine.set_manual_override.assert_awaited_once_with(
+        "relax", source="alexa:SetModeIntent", user_requested_mode=True,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["alexa:SetModeIntent", "internal", "watching_sleep_guard"])
+async def test_direct_override_owns_sleep_and_wake_regardless_of_telemetry(label):
+    from backend.api.routes.automation import set_override
+    from backend.api.schemas.automation import ManualOverride
+    from backend.services.automation_engine import AutomationEngine
+
+    engine = AutomationEngine(MagicMock(connected=False), MagicMock(connected=False), MagicMock())
+    engine._persist_override_state = AsyncMock(return_value=True)
+    engine._broadcast_mode = AsyncMock()
+    engine._apply_mode = AsyncMock()
+    request = _real_request(headers={"X-Source": label})
+    request.scope["app"] = MagicMock()
+    request.app.state.automation = engine
+    request.app.state.limiter = None
+
+    await set_override(ManualOverride(mode="sleeping"), request)
+    assert engine.current_mode == "sleeping"
+    assert engine.override_user_owned
+    await engine.clear_override(source="internal")
+    assert engine.current_mode == "sleeping"
+    await set_override(ManualOverride(mode="working"), request)
+    assert engine.current_mode == "working"
 
 
 @pytest.mark.asyncio
@@ -172,7 +199,9 @@ async def test_override_route_falls_back_to_api_ip():
     request.scope["app"].state.limiter = None
 
     await set_override(ManualOverride(mode="relax"), request)
-    engine.set_manual_override.assert_awaited_once_with("relax", source="api:192.168.1.30")
+    engine.set_manual_override.assert_awaited_once_with(
+        "relax", source="api:192.168.1.30", user_requested_mode=True,
+    )
 
 
 @pytest.mark.asyncio

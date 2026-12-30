@@ -151,7 +151,7 @@ async def test_awake_auto_pregame_to_game_day_and_clear_preserve_lights(engine, 
 
 async def test_explicit_manual_game_day_still_allowed(engine):
     _owner(engine, "sleeping", "alexa:SetModeIntent")
-    await engine.set_manual_override("gameday", source="api:test")
+    await engine.set_manual_override("gameday", source="api:test", user_requested_mode=True)
     assert engine.current_mode == "gameday"
     assert engine.override_source == "api:test"
     assert engine.override_user_owned

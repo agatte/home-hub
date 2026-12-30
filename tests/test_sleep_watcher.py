@@ -83,6 +83,15 @@ def _isolate_runtime(monkeypatch):
 class TestFetchMode:
     """``_fetch_mode`` returns the backend's current_mode or None on error."""
 
+    def test_uncertain_startup_cannot_arm_suspend(self):
+        client = MagicMock(spec=httpx.Client)
+        client.get.return_value.json.return_value = {
+            "current_mode": "sleeping", "override_source": "sleep_restore_failed",
+        }
+        assert _fetch_mode(client, "http://test") == "privacy_hold"
+        client.get.return_value.json.return_value["override_source"] = "api:test"
+        assert _fetch_mode(client, "http://test") == "sleeping"
+
     def test_returns_mode_on_success(self):
         client = MagicMock(spec=httpx.Client)
         resp = MagicMock()

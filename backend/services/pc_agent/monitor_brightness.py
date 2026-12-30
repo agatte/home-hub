@@ -995,7 +995,9 @@ class WsListener(threading.Thread):
                 continue
             if msg.get("type") != "mode_update":
                 continue
+            from backend.services.pc_agent.camera_sleep import mode_update
             data = msg.get("data") or {}
+            mode_update(data)  # Veto capture before any synchronous display IO.
             mode = data.get("mode")
             period = data.get("time_period")
             if self._state.update(mode, period):

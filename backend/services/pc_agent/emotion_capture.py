@@ -20,6 +20,9 @@ Privacy contract (mirrors camera_service.py):
     - Opt-in via desktop_emotion_enabled / desktop_presence_enabled
       app_settings (both default false). The agent polls them every 30s
       so toggles take effect without a supervisor restart.
+    - Supervisor capture also requires fresh awake confirmation. Sleep
+      revokes it through the monitor's existing mode feed and independently
+      through /api/automation/camera-sleep. Missing confirmation blocks capture.
     - Webcam LED activates when capturing (hardware-enforced).
 
 Usage (normally launched by supervisor.py, not directly):
@@ -40,6 +43,7 @@ from typing import Any, Callable, Optional
 
 import httpx
 
+from backend.services.pc_agent.camera_sleep import CameraHandle, CameraPaused, SleepGate
 from backend.services.pc_agent.watchdog import stage
 
 # Cadences. 2s capture stride matches the EmotionService EMA's expected
@@ -716,7 +720,7 @@ class EmotionCapture:
         self._blendshape_endpoint = f"{self._server_url}/api/personality/blendshape"
         self._observation_endpoint = f"{self._server_url}/api/camera/observation"
         self._settings_endpoint = f"{self._server_url}/api/personality/settings"
-        self._mode_endpoint = f"{self._server_url}/api/automation/activity"
+        self._mode_endpoint = f"{self._server_url}/api/automation/camera-sleep"
         # Bedroom-lux endpoints (D4). The agent POSTs lux samples (Part A),
         # POSTs calibration results, and polls the calibrate-pending flag.
         self._lux_endpoint = f"{self._server_url}/api/camera/desktop/lux"
@@ -736,7 +740,10 @@ class EmotionCapture:
         # Mirrors the Latitude camera_service "pause during sleeping" behavior
         # — when mode is sleeping we release the webcam regardless of toggles
         # so the user isn't broadcasting blendshapes / presence while in bed.
-        # Refreshed alongside the settings poll on the same 30s cadence.
+        # The supervisor uses a separate short-lived awake grant; no settings
+        # response or delayed WebSocket wake can re-enable capture.
+        self._privacy: Optional[SleepGate] = None
+        self._tick_epoch: Optional[int] = None
         self._mode_is_sleeping: bool = False
         self._enabled_lock = threading.Lock()
 
@@ -813,12 +820,7 @@ class EmotionCapture:
 
     def close(self) -> None:
         """Release the webcam handle + HTTP client. Idempotent."""
-        if self._cap is not None:
-            try:
-                self._cap.release()
-            except Exception:
-                pass
-            self._cap = None
+        self._release_cap()
         self._clear_lux_reopen_recovery()
         self._dispose_face_landmarker(reason="shutdown")
         if self._face_detector is not None:
@@ -888,6 +890,8 @@ class EmotionCapture:
 
     def is_capture_needed(self) -> bool:
         """True if any consumer is enabled AND mode isn't sleeping."""
+        if self._privacy is not None and self._privacy.current() is None:
+            return False
         with self._enabled_lock:
             if self._mode_is_sleeping:
                 return False
@@ -929,10 +933,17 @@ class EmotionCapture:
             # stream (the LED-cycling "can't see me" failure, 2026-06-01).
             # DSHOW opens reliably and is the only backend that controls
             # exposure on this cam — which the D4 lux work also needs.
-            cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+            self._check_tick()
+            if self._privacy is None:
+                return False
+            cap = CameraHandle(
+                self._privacy, self._tick_epoch,
+                lambda: cv2.VideoCapture(0, cv2.CAP_DSHOW),
+            )
+            self._cap = cap
             if not cap.isOpened():
                 self._note_webcam_unavailable("open_failed")
-                cap.release()
+                self._release_cap()
                 return False
             # Force AUTO exposure on every open. The Brio retains exposure
             # state in firmware across handle opens; the D4 exposure spike
@@ -945,11 +956,15 @@ class EmotionCapture:
                 cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, EXPOSURE_AUTO)
             except Exception:
                 pass
-            self._cap = cap
+            self._check_tick()
             logger.info("Webcam opened (cv2.VideoCapture(0, CAP_DSHOW))")
             self._last_unavailable_reason = None
             return True
+        except CameraPaused:
+            self._release_cap()
+            raise
         except Exception as exc:
+            self._release_cap()
             self._note_webcam_unavailable(f"open_exception:{type(exc).__name__}")
             return False
 
@@ -1275,14 +1290,37 @@ class EmotionCapture:
 
     def tick(self) -> None:
         """Run one capture cycle. Silent on the happy path; logs only anomalies."""
+        if self._privacy is not None:
+            epoch = self._privacy.current()
+            if epoch != self._tick_epoch or epoch is None:
+                self._reset_capture()
+                self._tick_epoch = epoch
+            if epoch is None:
+                return
+        try:
+            self._tick()
+        except CameraPaused:
+            self._reset_capture()
+
+    def _check_tick(self):
+        if self._privacy is not None and (
+            self._tick_epoch is None or self._privacy.current() != self._tick_epoch
+        ):
+            raise CameraPaused
+
+    def _reset_capture(self):
+        self._release_cap()
+        self._dispose_face_landmarker(reason="capture_inactive")
+        self._clear_lux_reopen_recovery()
+        self._reset_posture_state()
+
+    def _tick(self):
         if not self.is_capture_needed():
             # Release the webcam so other apps (Zoom, Discord) can grab it
             # while we're disabled.  This is a real capture lifecycle boundary:
             # a FaceLandmarker that survived a privacy/sleep release must not
             # be reused when capture becomes active again.
-            self._dispose_face_landmarker(reason="capture_inactive")
-            self._clear_lux_reopen_recovery()
-            self._release_cap()
+            self._reset_capture()
             return
 
         # Lazy-init landmarker on first enabled tick. On transient failure
@@ -1366,6 +1404,7 @@ class EmotionCapture:
                 logger.debug("FaceLandmarker.detect failed", exc_info=True)
                 return
 
+            self._check_tick()
             face_blendshapes = getattr(result, "face_blendshapes", None) or []
             face_sets = getattr(result, "face_landmarks", None) or []
             face_landmarks = face_sets[0] if face_sets else None
@@ -1523,6 +1562,7 @@ class EmotionCapture:
             pose_visible_landmarks: Optional[int] = None
             if self.is_presence_enabled():
                 pose_landmarks = self._detect_pose_landmarks(mp_image)
+                self._check_tick()
                 pose_visible_landmarks = _pose_visible_landmark_count(pose_landmarks)
                 segmenter_present, _segmenter_fraction = (
                     self._detect_segmented_person(mp_image)
@@ -1570,6 +1610,7 @@ class EmotionCapture:
                     # Startup/inference ambiguity is abstention, not absence.
                     return
 
+                self._check_tick()
                 self._post_observation(
                     face_present=face_present,
                     face_confidence=face_confidence,
@@ -1585,6 +1626,7 @@ class EmotionCapture:
                 return
 
             if self.is_emotion_enabled() and blendshape_dict:
+                self._check_tick()
                 self._post_blendshapes(
                     blendshape_dict, raw_face_confidence, captured_at=captured_at,
                 )
@@ -1942,6 +1984,7 @@ class EmotionCapture:
                 measured, LUX_ACCEPT_LO, LUX_ACCEPT_HI,
                 "dark" if measured < LUX_ACCEPT_LO else "bright",
             )
+        self._check_tick()
         confirmed = self._post_lux_calibration(exposure, measured)
         with self._enabled_lock:
             self._lux_revision += 1
@@ -2079,6 +2122,7 @@ class EmotionCapture:
         if lux is None:
             logger.debug("Lux sample skipped — no frame read")
             return
+        self._check_tick()
         self._post_lux(lux)
 
     def _post_lux(self, ambient_lux: float) -> None:
@@ -2105,8 +2149,7 @@ class EmotionCapture:
 
         On transient errors (network blip, backend restart) we leave the
         current flag alone — better than going silent during a deploy.
-        Also refreshes the sleeping-mode gate from /api/automation/activity
-        so the desktop cam releases when the apartment goes to sleep.
+        The independent Sleep gate never depends on this poll succeeding.
         """
         try:
             resp = self._client.get(self._settings_endpoint)
@@ -2128,22 +2171,6 @@ class EmotionCapture:
             emotion=personality and emotion_flag,
             presence=personality and presence_flag,
         )
-
-        # Sleeping-mode gate — /api/automation/activity returns a 2-field
-        # payload ({mode, source}) and is unauthenticated. Transient errors
-        # leave the prior gate state alone (same policy as settings above).
-        try:
-            mode_resp = self._client.get(self._mode_endpoint)
-            mode_resp.raise_for_status()
-            mode_data = mode_resp.json()
-        except httpx.HTTPError as exc:
-            logger.debug("Mode poll failed: %s", exc)
-            return
-        except ValueError:
-            logger.debug("Mode poll returned non-JSON")
-            return
-        mode = (mode_data.get("mode") or "").lower()
-        self.set_mode_sleeping(mode == "sleeping")
 
         # Bedroom-lux calibration request (D4 Part B). Cheap flag poll on the
         # same 30s cadence; the capture thread actually runs the sweep. Only
@@ -2202,6 +2229,7 @@ def run_agent(
     """
     _stop = stop_event or threading.Event()
     capture = EmotionCapture(server_url)
+    capture._privacy = SleepGate()
 
     logger.info(
         "Emotion capture started — POSTing to %s/api/personality/blendshape",
@@ -2224,15 +2252,16 @@ def run_agent(
     settings_thread.start()
 
     try:
-        while not _stop.is_set():
-            if heartbeat is not None:
-                heartbeat()
-            try:
-                stage("tick")
-                capture.tick()
-            except Exception:
-                logger.error("emotion_capture tick failed", exc_info=True)
-            _stop.wait(CAPTURE_INTERVAL)
+        with capture._privacy.watching(capture):
+            while not _stop.is_set():
+                if heartbeat is not None:
+                    heartbeat()
+                try:
+                    stage("tick")
+                    capture.tick()
+                except Exception:
+                    logger.error("emotion_capture tick failed", exc_info=True)
+                _stop.wait(CAPTURE_INTERVAL)
     finally:
         capture.close()
         settings_thread.join(timeout=2.0)

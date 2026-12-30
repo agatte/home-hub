@@ -606,6 +606,22 @@ async def get_desk_monitor(request: Request) -> JSONResponse:
     return JSONResponse(monitor.snapshot(engine, qualified, hue, reason), headers=_MONITOR_HEADERS)
 
 
+@router.get("/camera-sleep")
+async def camera_sleep(request: Request) -> JSONResponse:
+    """The desktop camera may resume only on a fresh, ready mode snapshot."""
+    state = request.app.state
+    engine = getattr(state, "automation", None)
+    sleeping = True
+    if engine is not None and getattr(state, "bootstrap_ready", False) is True:
+        # Away can mask Sleeping in house_state while the override still owns it.
+        sleeping = (
+            getattr(engine, "current_mode", None) in (None, "sleeping")
+            or getattr(engine, "override_mode", "sleeping") == "sleeping"
+            or getattr(engine, "house_state", None) in (None, "sleeping")
+        )
+    return JSONResponse({"sleeping": sleeping}, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/activity")
 async def get_activity(request: Request) -> dict:
     """Get the current detected activity mode."""
@@ -907,7 +923,9 @@ async def set_override(override: ManualOverride, request: Request) -> dict:
                 )
         return {"status": "ok", "message": "Override cleared — returning to auto"}
 
-    admitted = await engine.set_manual_override(override.mode, source=caller)
+    admitted = await engine.set_manual_override(
+        override.mode, source=caller, user_requested_mode=True,
+    )
     if admitted is not True:
         raise HTTPException(status_code=409, detail="Mode override not confirmed")
     return {"status": "ok", "mode": override.mode, "source": "manual"}
