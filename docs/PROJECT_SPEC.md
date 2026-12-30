@@ -199,11 +199,21 @@ open for up to 15 minutes even with the page closed. Check or stop it from Room
 trial in the same owner session. The trial ends on stop, expiry, session loss,
 mode change, departure from eligible Home state, disconnect or service restart.
 No auto-resume. The trial uses the outlines read at start. Stop before editing.
-The owner-only GET and POST at `/api/owner/presence-lite/shadow` expose only
-status, remaining time, a room label and approximate totals. All trial state
-clears at the end. Two distinct fresh positions must agree. Stale, ambiguous
-and last-known positions count as unknown. This compares radar coverage only.
-It cannot identify a person, infer watching TV or authorize a light change.
+The owner-only GET and POST at `/api/owner/presence-lite/shadow` return
+status, remaining time, a radar label and approximate totals. Two fresh
+positions must agree for this baseline. All trial state clears at the end.
+
+Only an explicit `combined: true` on start adds a side-by-side comparison.
+It reads existing camera decisions in memory and compares them with Lite
+zone flags and fresh coordinates. A second fresh track clearly outside both
+zones can be tolerated. Desk takes priority. Competing locations are flagged.
+Last-known labels expire within six seconds of observation and count as
+unknown. Totals measure evidence coverage, never accuracy. The current
+activity mode is context only. Two agreeing illuminance updates less than
+ten seconds apart give a diagnostic band (low up to 20 lx, bright from
+180 lx, mid between). It expires ten seconds after the last update.
+No frames, trails or source details are returned by the comparison.
+Neither trial identifies people, proves posture or controls automation.
 
 The map uses sensor-relative millimeters. Slots can switch people. Both axes
 must be fresh within three seconds. Occupancy describes the most recent report,

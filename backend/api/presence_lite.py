@@ -72,10 +72,59 @@ def _new_reader(address):
     return LiteReader(address)
 
 
+class _Comparison:
+    """Optional, session-local comparison. No input is sent back to automation."""
+
+    def __init__(self, outlines, rooms, mode):
+        from backend.services.lite_camera_evidence import CameraEvidence
+        from backend.services.lite_combined import CombinedObserver
+
+        self.camera = CameraEvidence()
+        self.observer = CombinedObserver(*outlines, *(int(key[-1]) for key in rooms))
+        self.seconds = {"confirmed": 0., "conflict": 0., "unknown": 0.}
+        self.labels = dict(room="unknown", camera="unknown", mode=mode, light="unknown")
+        self.previous = None
+
+    def _light(self, reader, now):
+        # Repeated polls of one report cannot confirm a band or extend its life.
+        value = reader._values.get("illuminance")
+        stamp = reader._times.get("illuminance")
+        if (type(value) not in (int, float) or not 0 <= value < float("inf")
+                or type(stamp) not in (int, float) or not 0 <= now - stamp < 10):
+            self.previous = None
+            return "unknown"
+        band = "low" if value <= 20 else "bright" if value >= 180 else "mid"
+        prior = self.previous
+        self.previous = stamp, band
+        if prior and band == prior[1]:
+            if stamp == prior[0]:
+                return self.labels["light"]
+            if 0 < stamp - prior[0] < 10:
+                return band
+        return "unknown"
+
+    def tick(self, state, reader, now, elapsed):
+        room = self.labels["room"]
+        key = "unknown"
+        if elapsed <= 1:
+            if room in ("bed", "desk", "couch", "kitchen"):
+                key = "confirmed"
+            elif room == "conflict":
+                key = "conflict"
+        self.seconds[key] += elapsed
+        camera, stamp = self.camera.sample(state, now)
+        self.labels.update(camera=camera or "unknown", light=self._light(reader, now),
+                           room=self.observer.sample(reader, now, camera, stamp))
+
+    def result(self):
+        return {**self.labels, **{k + "_s": int(v) for k, v in self.seconds.items()}}
+
+
 class _Shadow:
     """Bound to one owner session and one already connected reader."""
 
-    def __init__(self, token, observer):
+    def __init__(self, token, observer, comparison=None):
+        self.comparison = comparison
         self.token = token
         self.observer = observer
         self.last = time.monotonic()
@@ -83,7 +132,7 @@ class _Shadow:
         self.room = "unknown"
         self.seconds = {"couch": 0., "kitchen": 0., "unknown": 0.}
 
-    def tick(self, reader):
+    def tick(self, reader, state=None):
         now = time.monotonic()
         elapsed = now - self.last
         # Never credit a stalled loop or a held point as confirmed coverage.
@@ -91,9 +140,12 @@ class _Shadow:
         self.seconds[key] += elapsed
         self.last = now
         self.room = self.observer.sample(reader, now)
+        if self.comparison:
+            self.comparison.tick(state, reader, now, elapsed)
 
     def result(self):
         return JSONResponse({
+            **({"comparison": self.comparison.result()} if self.comparison else {}),
             "status": "running", "remaining_s": ceil(self.until - time.monotonic()),
             "room": self.room, **{k + "_s": int(v) for k, v in self.seconds.items()},
         }, headers=_HEADERS)
@@ -143,7 +195,7 @@ class _View:
                 try:
                     if not self.reader._viewing():
                         break
-                    self.shadow.tick(self.reader)
+                    self.shadow.tick(self.reader, self.state)
                 except Exception:
                     break
             await asyncio.sleep(_CHECK)
@@ -282,7 +334,7 @@ def _reply(status):
     return JSONResponse({"status": status}, headers=_HEADERS)
 
 
-async def _editor(request, *, write, rooms=None):
+async def _editor(request, *, write, rooms=None, combined=False):
     token = _owner(request)
     view = getattr(request.app.state, "lite_view", None)
 
@@ -371,7 +423,8 @@ async def _editor(request, *, write, rooms=None):
                 or not all(valid_polygon(points) for points in result)
                 or view.reader._firmware != "1.6.0" or not view.reader._viewing()):
             return _reply("unavailable")
-        view.shadow = _Shadow(token, LiteRoomObserver(*result))
+        comparison = _Comparison(result, rooms, view.engine.current_mode) if combined else None
+        view.shadow = _Shadow(token, LiteRoomObserver(*result), comparison)
         return view.shadow.result()
     return result
 
@@ -417,12 +470,15 @@ async def shadow_control(request: Request):
                 await view.close()
         return _reply("idle")
     if (view and epoch == view.stop_epoch and isinstance(data, dict)
-            and data.keys() == {"action", "couch", "kitchen"}
+            and (data.keys() == {"action", "couch", "kitchen"}
+                 or (data.keys() == {"action", "couch", "kitchen", "combined"}
+                     and data["combined"] is True))
             and data["action"] == "start" and data["couch"] != data["kitchen"]
             and all(isinstance(k, str) and k.startswith("zone_") and k in _SLOTS
                     for k in (data["couch"], data["kitchen"]))):
         try:
-            return await _editor(request, write=False, rooms=(data["couch"], data["kitchen"]))
+            return await _editor(request, write=False, rooms=(data["couch"], data["kitchen"]),
+                                 combined=data.get("combined", False))
         finally:
             if view and view.starting == token and view.editor is None:
                 view.starting = None

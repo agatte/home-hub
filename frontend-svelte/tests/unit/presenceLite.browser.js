@@ -313,6 +313,11 @@ const trialPath = '/api/owner/presence-lite/shadow'
 const activeTrial = {
   status: 'running', remaining_s: 890, room: 'hold_couch', couch_s: 7, kitchen_s: 0, unknown_s: 3,
 }
+const comparison = {
+  room: 'hold_bed', camera: 'desk', mode: 'watching', light: 'mid',
+  confirmed_s: 5, conflict_s: 1, unknown_s: 4,
+}
+const combinedTrial = { ...activeTrial, comparison }
 
 it('starts only with two different configured zones and keeps stop available without radar viewing', async () => {
   const posts = []
@@ -332,6 +337,7 @@ it('starts only with two different configured zones and keeps stop available wit
   await fireEvent.click(button('Room trial'))
   await tick()
   const start = button('Start 15-minute trial')
+  expect(screen.getByRole('checkbox', { name: 'Combined comparison' })).not.toBeChecked()
   expect(start).toBeDisabled()
   const kitchen = screen.getByLabelText('Kitchen')
   expect(kitchen.querySelectorAll('option')).toHaveLength(3)
@@ -356,9 +362,132 @@ it('starts only with two different configured zones and keeps stop available wit
   expect(screen.queryByRole('button', { name: 'Start 15-minute trial' })).toBeNull()
 })
 
+it('opts into comparison for one start only and shows the current results after reopening', async () => {
+  const calls = []
+  let running = false
+  request.mockImplementation(async (path, options) => {
+    if (path !== trialPath) return reply({ ...firmware, zone_configured: [true, true, false, false] })
+    const body = options.body && JSON.parse(options.body)
+    calls.push([options.method || 'GET', body])
+    if (body) running = body.action === 'start'
+    return reply(running ? combinedTrial : { status: 'idle' })
+  })
+  render(PresenceLite)
+  await tap()
+  await fireEvent.click(button('Room trial'))
+  await tick()
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'Combined comparison' }))
+  await fireEvent.change(screen.getByLabelText('Couch'), { target: { value: 'zone_1' } })
+  await fireEvent.change(screen.getByLabelText('Kitchen'), { target: { value: 'zone_2' } })
+  await fireEvent.click(button('Start 15-minute trial'))
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(screen.getByText('Radar')).toBeInTheDocument()
+  expect(screen.getByText('Unknown · last seen at couch')).toBeInTheDocument()
+  expect(screen.getByText('Desk')).toBeInTheDocument()
+  expect(screen.getByText('Unknown · last seen in bed')).toBeInTheDocument()
+  expect(screen.getByText('Confirmed 0:05')).toBeInTheDocument()
+  expect(screen.getByText('Conflict 0:01')).toBeInTheDocument()
+  expect(screen.getByText('Unknown 0:04')).toBeInTheDocument()
+  expect(screen.getByText(/Watching/)).toBeInTheDocument()
+  expect(screen.getByText(/Mid/)).toBeInTheDocument()
+  await fireEvent.click(button('Close panel'))
+  expect(screen.queryByText('Confirmed 0:05')).toBeNull()
+  await fireEvent.click(button('Room trial'))
+  await tick()
+  expect(screen.getByText('Confirmed 0:05')).toBeInTheDocument()
+  await fireEvent.click(button('Stop trial'))
+  await tick()
+  expect(screen.queryByText('Confirmed 0:05')).toBeNull()
+  expect(screen.getByRole('checkbox', { name: 'Combined comparison' })).not.toBeChecked()
+  expect(calls).toEqual([
+    ['GET', undefined],
+    ['POST', { action: 'start', couch: 'zone_1', kitchen: 'zone_2', combined: true }],
+    ['GET', undefined], ['GET', undefined], ['POST', { action: 'stop' }],
+  ])
+})
+
+it('labels a radar-only response and never carries opt-in into the next trial', async () => {
+  const starts = []
+  request.mockImplementation(async (path, options) => {
+    if (path !== trialPath) return reply({ ...firmware, zone_configured: [true, true, false, false] })
+    if (options.method === 'POST') {
+      starts.push(JSON.parse(options.body))
+      return reply(activeTrial)
+    }
+    return reply({ status: 'idle' })
+  })
+  render(PresenceLite)
+  await tap()
+  await fireEvent.click(button('Room trial'))
+  await tick()
+  await fireEvent.change(screen.getByLabelText('Couch'), { target: { value: 'zone_1' } })
+  await fireEvent.change(screen.getByLabelText('Kitchen'), { target: { value: 'zone_2' } })
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'Combined comparison' }))
+  await fireEvent.click(button('Start 15-minute trial'))
+  await tick()
+  expect(screen.getByText(/Radar only/)).toBeInTheDocument()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(screen.getByRole('checkbox', { name: 'Combined comparison' })).not.toBeChecked()
+  await fireEvent.click(button('Start 15-minute trial'))
+  expect(starts).toEqual([
+    { action: 'start', couch: 'zone_1', kitchen: 'zone_2', combined: true },
+    { action: 'start', couch: 'zone_1', kitchen: 'zone_2' },
+  ])
+})
+
+it('keeps camera, radar, mode and combined estimates separate across polls', async () => {
+  request.mockResolvedValueOnce(reply({ ...activeTrial, comparison: {
+    ...comparison, room: 'conflict', camera: 'bed', mode: 'idle', light: 'unknown',
+    confirmed_s: 0, conflict_s: 900, unknown_s: 0,
+  } })).mockResolvedValueOnce(reply({ ...activeTrial, comparison: {
+    ...comparison, room: 'hold_desk', camera: 'unknown', mode: 'working', light: 'low',
+  } })).mockResolvedValueOnce(reply(activeTrial))
+  render(PresenceLite)
+  await fireEvent.click(button('Room trial'))
+  await tick()
+  expect(screen.getByText('Conflict 15:00')).toBeInTheDocument()
+  expect(screen.getByText('Conflict')).toBeInTheDocument()
+  expect(screen.getByText('Bed')).toBeInTheDocument()
+  expect(screen.getByText(/No activity/)).toBeInTheDocument()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(screen.queryByText('Conflict 15:00')).toBeNull()
+  expect(screen.queryByText('Bed')).toBeNull()
+  expect(screen.getByText('Unknown · last seen at desk')).toBeInTheDocument()
+  expect(screen.getByText(/Current mode · Working/)).toBeInTheDocument()
+  expect(screen.getByText(/Experimental light band · Low/)).toBeInTheDocument()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(screen.queryByText('Unknown · last seen at desk')).toBeNull()
+  expect(screen.getByText('Couch 0:07')).toBeInTheDocument()
+})
+
+it.each([
+  null, [], { ...comparison, room: 'hold_conflict' }, { ...comparison, camera: 'kitchen' },
+  { ...comparison, camera: ['desk'] }, { ...comparison, mode: 'constructor' },
+  { ...comparison, light: 'day' }, { ...comparison, confirmed_s: -1 },
+  { ...comparison, conflict_s: 900.1 }, { ...comparison, unknown_s: 901 },
+  { ...comparison, unknown_s: '0' }, { ...comparison, extra: 'private' },
+])('clears comparison on invalid reply %# and can check again without restarting', async malformed => {
+  request.mockResolvedValueOnce(reply(combinedTrial))
+    .mockResolvedValueOnce(reply({ ...activeTrial, comparison: malformed }))
+    .mockResolvedValueOnce(reply(activeTrial))
+  render(PresenceLite)
+  await fireEvent.click(button('Room trial'))
+  await tick()
+  expect(screen.getByText('Confirmed 0:05')).toBeInTheDocument()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(screen.queryByText('Confirmed 0:05')).toBeNull()
+  expect(screen.queryByText('Couch 0:07')).toBeNull()
+  expect(button('Stop trial')).toBeEnabled()
+  await fireEvent.click(button('Check again'))
+  await tick()
+  expect(screen.getByText('Couch 0:07')).toBeInTheDocument()
+  expect(screen.queryByText('Confirmed 0:05')).toBeNull()
+  expect(request.mock.calls.every(([path, options]) => path === trialPath && !options.method)).toBe(true)
+})
+
 it.each(['lock', 'hidden'])('clears trial totals on %s and ignores delayed status', async reason => {
   const late = Promise.withResolvers()
-  request.mockResolvedValueOnce(reply(activeTrial)).mockReturnValueOnce(late.promise)
+  request.mockResolvedValueOnce(reply(combinedTrial)).mockReturnValueOnce(late.promise)
   render(PresenceLite)
   await fireEvent.click(button('Room trial'))
   await vi.advanceTimersByTimeAsync(1000)
@@ -370,10 +499,11 @@ it.each(['lock', 'hidden'])('clears trial totals on %s and ignores delayed statu
   }
   await tick()
   expect(request.mock.calls[1][1].signal.aborted).toBe(true)
-  late.resolve(reply(activeTrial))
+  late.resolve(reply(combinedTrial))
   await vi.advanceTimersByTimeAsync(6000)
   expect(request).toHaveBeenCalledTimes(2)
   expect(screen.queryByText('Couch 0:07')).toBeNull()
+  expect(screen.queryByText('Confirmed 0:05')).toBeNull()
 })
 
 it('clears stale trial totals on bad data and allows a status check without restarting', async () => {

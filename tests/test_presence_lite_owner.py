@@ -424,6 +424,7 @@ async def test_failed_edit_never_retries_or_echoes(editor, fault, monkeypatch, c
 
 _SHADOW = _URL + "/shadow"
 _START = {"action": "start", "couch": "zone_1", "kitchen": "zone_2"}
+_COMBINED = {**_START, "combined": True}
 
 
 async def control(client, data=_START):
@@ -494,9 +495,10 @@ async def test_shadow_background_and_stop(rooms):
 
 @pytest.mark.parametrize("reason", _BLOCKS + ["revision", "logout", "expiry", "replacement",
                                              "timeout", "offline"])
-async def test_shadow_background_guards(rooms, reason):
+@pytest.mark.parametrize("body", [_START, _COMBINED])
+async def test_shadow_background_guards(body, rooms, reason):
     client, reader = rooms
-    assert (await control(client))["status"] == "running"
+    assert (await control(client, body))["status"] == "running"
     view = app.state.lite_view
     view.viewers.clear()
     closed = asyncio.Event()
@@ -512,7 +514,8 @@ async def test_shadow_background_guards(rooms, reason):
     reader.apply_zone.assert_not_awaited()
 
 
-async def test_stop_cancels_start_in_flight(rooms):
+@pytest.mark.parametrize("body", [_START, _COMBINED])
+async def test_stop_cancels_start_in_flight(body, rooms):
     client, reader = rooms
     entered, release = asyncio.Event(), asyncio.Event()
 
@@ -522,7 +525,7 @@ async def test_stop_cancels_start_in_flight(rooms):
         return reader.layout.return_value
 
     reader.layout.side_effect = slow
-    start = asyncio.create_task(control(client))
+    start = asyncio.create_task(control(client, body))
     await asyncio.wait_for(entered.wait(), 1)
     assert await control(client, {"action": "stop"}) == {"status": "idle"}
     release.set()
@@ -557,3 +560,75 @@ async def test_shadow_status_rechecks_connection_before_next_poll(rooms):
     reader._viewing.return_value = False
     assert (await client.get(_SHADOW)).json() == {"status": "idle"}
     reader.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize("value", [False, 1, "true", None, []])
+async def test_comparison_requires_explicit_opt_in(rooms, value):
+    client, _ = rooms
+    assert await control(client, {**_START, "combined": value}) == {"status": "unavailable"}
+    assert app.state.lite_view.shadow is None
+
+
+async def test_comparison_route_privacy_and_cameras(rooms, monkeypatch):
+    from datetime import datetime, timezone
+
+    from backend.services.presence_fusion import PresenceFusion, PresenceReading
+
+    client, reader = rooms
+    fusion = PresenceFusion()
+    monkeypatch.setattr(app.state, "presence", fusion, raising=False)
+    monkeypatch.setattr(lite, "_CHECK", 30)
+    await asyncio.sleep(.03)
+    assert (await control(client, _COMBINED))["comparison"] == dict(
+        room="unknown", camera="unknown", mode="working", light="unknown",
+        confirmed_s=0, conflict_s=0, unknown_s=0)
+    trial = app.state.lite_view.shadow
+    reader._values.update(zone_1_occupancy=True, zone_2_occupancy=False, target_2_active=True,
+                          target_2_x=20, target_2_y=200)
+    reader._split = True
+    reader._times = dict.fromkeys(reader._values, time.monotonic())
+    fusion.on_observation(PresenceReading("latitude", datetime.now(timezone.utc),
+                                         True, .9, "yolo", "couch"))
+    trial.tick(reader, app.state)
+    response = await client.get(_SHADOW)
+    private(response)
+    result = response.json()
+    assert result["room"] == "unknown"
+    assert result["comparison"] == dict(room="couch", camera="couch", mode="working",
+                                      light="unknown", confirmed_s=0, conflict_s=0, unknown_s=0)
+    fusion.on_observation(PresenceReading("desktop", datetime.now(timezone.utc),
+                                         True, .9, "face", "desk"))
+    trial.tick(reader, app.state)
+    assert (await client.get(_SHADOW)).json()["comparison"]["room"] == "desk"
+    owner_session._sessions["other"] = time.monotonic() + 600
+    other = {"cookie": f"{owner_session.COOKIE}=other"}
+    assert (await client.get(_SHADOW, headers=other)).json() == {"status": "idle"}
+    assert await control(client, {"action": "stop"}) == {"status": "idle"}
+    assert "comparison" not in await control(client)
+    reader.apply_zone.assert_not_awaited()
+
+
+async def test_comparison_coverage_and_light(rooms, monkeypatch):
+    client, reader = rooms
+    monkeypatch.setattr(lite, "_CHECK", 30)
+    await asyncio.sleep(.03)
+    assert (await control(client, _COMBINED))["status"] == "running"
+    trial = app.state.lite_view.shadow
+    start = trial.last
+    trial.comparison.camera.sample = Mock(return_value=(None, None))
+    monkeypatch.setattr(lite, "time", SimpleNamespace(monotonic=lambda: clock))
+    reader._values.update(zone_1_occupancy=True, zone_2_occupancy=False, illuminance=18)
+    reader._times = dict.fromkeys(reader._values, start)
+    for t, room, light in [(1, "couch", "unknown"), (2, "hold_couch", "unknown"),
+                            (3, "hold_couch", "low"), (4, "conflict", "low"),
+                            (5, "conflict", "low"), (13, "conflict", "unknown")]:
+        clock = start + t
+        if t == 3:
+            reader._times["illuminance"] = clock
+        if t == 4:
+            reader._values["zone_2_occupancy"] = True
+        trial.tick(reader, app.state)
+        result = (await client.get(_SHADOW)).json()["comparison"]
+        assert (result["room"], result["light"]) == (room, light)
+    assert result == dict(room="conflict", camera="unknown", mode="working",
+                          light="unknown", confirmed_s=1, conflict_s=1, unknown_s=11)
