@@ -98,8 +98,8 @@ async def test_silent_internal_clear_is_not_user_auto(engine):
 
 
 async def test_direct_interactive_wake_does_not_insert_idle(engine):
-    await sleep(engine)
-    engine._override_time -= timedelta(seconds=30)
+    await sleep(engine, manual=False)
+    engine._last_activity_change -= timedelta(seconds=30)
     result = await engine.report_activity(
         "working", source="process", detected_at=datetime.now(tz=TZ).isoformat(),
         factors=[

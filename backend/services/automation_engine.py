@@ -2212,6 +2212,10 @@ class AutomationEngine:
             self._override_source,
         )
 
+    def _manual_sleep_held(self) -> bool:
+        """A user-selected Sleep is a privacy hold, including after restart."""
+        return self._override_mode == "sleeping" and self._override_is_user_owned()
+
     def is_present_in_room(self) -> bool:
         """True iff a presence source shows the user is visibly here right now.
 
@@ -4378,6 +4382,7 @@ class AutomationEngine:
         )
         interactive_sleep_wake = bool(
             self.current_mode == "sleeping"
+            and not self._manual_sleep_held()
             and not self._away_hold
             and not self._host_return_hold
             and self._qualifies_interactive_sleep_wake(
@@ -4386,9 +4391,8 @@ class AutomationEngine:
         )
         if interactive_sleep_wake:
             wake_previous_mode = "sleeping"
-            # An accepted human-interaction wake may release even an explicit
-            # Sleeping override. Preserve independent per-light ownership; this
-            # is sensor-proven wake, not the user pressing the Auto control.
+            # Only automatically entered Sleep may yield to desk input.
+            # Keep independent per-light ownership on this sensor wake.
             if self._manual_override and self._override_mode == "sleeping":
                 self._manual_override = False
                 self._override_mode = None
@@ -4873,6 +4877,7 @@ class AutomationEngine:
 
     async def set_manual_override(
         self, mode: str, source: str = "internal", *, skip_accent: bool = False,
+        user_requested_mode: bool = False,
     ) -> bool:
         """Set a mode override; return whether this owner survived admission.
 
@@ -4882,7 +4887,16 @@ class AutomationEngine:
                 ``api:<remote_ip>``; internal triggers (late_night_rescue,
                 fusion, zone_posture_rule, etc.) pass their own short label
                 so journalctl shows who flipped the override and from where.
+            user_requested_mode: The direct mode control owns this intent.
+                An arrival or delayed action can also have an api: source.
         """
+        if self._manual_sleep_held() and (
+            not user_requested_mode or (mode not in MODE_PRIORITY and mode != "relax")
+        ):
+            return False
+        if user_requested_mode and mode == "sleeping" and source in AUTONOMOUS_PUSH_SOURCES:
+            # A telemetry header must not turn explicit Sleep into a sensor hold.
+            source = "manual"
         apply_mode = self._capture_mode_apply(
             owner_off_mode=mode if source.startswith("api:") and mode in {"watching", "sleeping"} else None,
             skip_accent=skip_accent,
@@ -4955,7 +4969,11 @@ class AutomationEngine:
                     mode, source,
                 )
                 return False
+            prior_override_time = self._override_time
             await self.signal_presence(f"override:{source}")
+            # A newer Sleep wins even over a previously requested awake mode.
+            if self._manual_sleep_held() and self._override_time is not prior_override_time:
+                return False
 
         # User-respect cooldown — if the user just cleared an override via
         # the dashboard, block autonomous-source pushes for the cooldown
@@ -5032,7 +5050,9 @@ class AutomationEngine:
         # this capture unless a fresh awake owner is explicitly accepted.
         if mode == "sleeping":
             await self._refresh_camera_owner_if_current(mode, transition_revision)
-        await self._persist_override_state()
+        # A failed save must leave cameras paused and still deliver Sleep,
+        # but the caller cannot count on the hold surviving a restart.
+        persisted = await self._persist_override_state()
         # Broadcast first so the UI updates immediately, then apply lights.
         # force_resend=True so any lights that were behind a per-light override
         # (now released) get a fresh write to the new mode's state.
@@ -5050,6 +5070,7 @@ class AutomationEngine:
         return (
             self._mode_transition_is_current(mode, transition_revision)
             and self.override_source == source
+            and (not self._manual_sleep_held() or persisted is True)
         )
 
     async def clear_override(
@@ -5060,8 +5081,8 @@ class AutomationEngine:
     ) -> None:
         """Clear the manual override and return to automatic mode.
 
-        Ordinary/internal clears preserve the historical Sleeping safety rule:
-        clearing a Sleeping override must not blindly relight the apartment.
+        Ordinary/internal clears cannot release a user-selected Sleep.
+        Automatic Sleep keeps its existing conservative clear behavior.
         The explicit Auto control is different. When the user deliberately
         selects Auto while Sleeping, that action is authoritative wake intent
         and transitions the compatibility runtime to Home + General immediately.
@@ -5073,6 +5094,8 @@ class AutomationEngine:
             user_requested_auto: True only for the explicit user Auto action.
                 Internal timeout/recovery callers must leave this False.
         """
+        if self._manual_sleep_held() and not user_requested_auto:
+            return
         apply_mode = self._capture_mode_apply(
             owner_off_mode="watching" if user_requested_auto or source.startswith("api:") else None,
         )
@@ -5507,7 +5530,7 @@ class AutomationEngine:
         # Retain serialization through persistence even if the HTTP caller leaves.
         return await settle_lighting_io(change())
 
-    async def _persist_override_state(self, *, raise_on_error: bool = False) -> None:
+    async def _persist_override_state(self, *, raise_on_error: bool = False) -> bool:
         # Snapshot and commit share one lock: a queued clear cannot be overtaken
         # by an older save, and queued callers snapshot current ownership.
         async with self._override_persist_lock:
@@ -5556,6 +5579,8 @@ class AutomationEngine:
                 logger.error("Failed to persist override state: %s", e, exc_info=True)
                 if raise_on_error:
                     raise
+                return False
+            return True
 
     async def load_override_state(self) -> None:
         """Restore manual-override state from app_settings on startup.
@@ -5572,8 +5597,15 @@ class AutomationEngine:
 
         try:
             saved = await load_setting(OVERRIDE_STATE_KEY)
-        except Exception as e:
-            logger.error("Failed to load override state: %s", e, exc_info=True)
+        except Exception:
+            logger.exception("Cannot read override state, holding Sleep until explicit wake")
+            # A missing key returns {}. An unreadable key may contain a
+            # privacy hold. Do not write anything back during recovery.
+            self._manual_override = True
+            self._override_mode = "sleeping"
+            self._override_source = "sleep_restore_failed"
+            self._override_time = self._last_activity_change = datetime.now(tz=TZ)
+            self._home_awake_confirmed = False
             return
         if not isinstance(saved, dict) or not saved:
             return
@@ -5666,16 +5698,16 @@ class AutomationEngine:
         mode = saved.get("override_mode")
         if not mode:
             return
+        source = saved.get("override_source")
         time_str = saved.get("override_time_utc")
-        if not time_str:
-            return
         try:
             override_time = datetime.fromisoformat(time_str).astimezone(TZ)
-        except (TypeError, ValueError):
-            logger.warning("Invalid override_time on load: %r", time_str)
-            return
-
-        source = saved.get("override_source")
+        except (TypeError, ValueError, OverflowError, OSError):
+            logger.warning("Missing or invalid override time on load")
+            if mode != "sleeping" or source in AUTONOMOUS_PUSH_SOURCES:
+                return
+            # Explicit Sleep never expires. A broken clock cannot wake it.
+            override_time = now
 
         # A synthetic pregame hold has no surviving timer across restart.
         # An invalid schedule source/target pair cannot confer authority.

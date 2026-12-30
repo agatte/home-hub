@@ -1443,26 +1443,197 @@ class TestSleepingFloor:
         assert result["reason"] == "sleeping_floor"
         assert engine.current_mode == "sleeping"
 
-    async def test_interactive_desktop_wake_releases_manual_sleeping(self, engine):
+    @pytest.mark.parametrize("mode", ["working", "watching", "gaming"])
+    @pytest.mark.parametrize("owner", ["api:test", "alexa:SleepIntent", "manual"])
+    async def test_interactive_desktop_cannot_release_manual_sleeping(
+        self, engine, mode, owner, saved_overrides,
+    ):
         engine._apply_mode = AsyncMock()
         engine._fire_mode_change_callbacks = AsyncMock()
-        await engine.set_manual_override("sleeping", source="api:test")
-        self._age_sleeping(engine)
+        await engine.set_manual_override("sleeping", source=owner)
+        self._age_sleeping(engine, seconds=5.66)
         engine._apply_mode.reset_mock()
         engine._fire_mode_change_callbacks.reset_mock()
+        engine._sleep_fade_task = MagicMock()
+        engine._sleep_fade_task.done.return_value = False
 
-        result = await engine.report_activity(
+        for _ in range(2):
+            result = await engine.report_activity(
+                mode, source="process", factors=self._interactive_factors(),
+                detected_at=self._detected_now(),
+            )
+            assert result["reason"] == "manual_override_held"
+            assert result["authoritative_mode"] == "sleeping"
+            assert engine.house_state == "sleeping"
+            assert engine.override_source == owner
+            assert engine._home_awake_confirmed is False
+            assert saved_overrides[-1]["override_mode"] == "sleeping"
+            engine._sleep_fade_task.cancel.assert_not_called()
+            engine._apply_mode.assert_not_awaited()
+            engine._fire_mode_change_callbacks.assert_not_awaited()
+
+        await engine.clear_override(source="api:test", user_requested_auto=True)
+        assert engine.house_state == "home"
+        assert engine.activity == "general"
+        assert engine._home_awake_confirmed is True
+        engine._apply_mode.assert_awaited_once_with("idle", force_resend=True)
+
+    @pytest.mark.parametrize("source", [
+        "internal", "watching_sleep_guard", "guest", "api:arrival:home", "api:test",
+    ])
+    async def test_manual_sleep_rejects_indirect_replacement_and_clear(self, engine, source):
+        engine._apply_mode = AsyncMock()
+        await engine.set_manual_override("sleeping", source="api:test")
+        engine._apply_mode.reset_mock()
+        assert not await engine.set_manual_override("sleeping", source=source)
+        assert not await engine.set_manual_override("relax", source=source)
+        await engine.clear_override(source=source)
+        assert engine.current_mode == "sleeping"
+        assert engine.override_source == "api:test"
+        engine._apply_mode.assert_not_awaited()
+
+    @pytest.mark.parametrize("timestamp", ["old", None, 42, "broken"])
+    async def test_restart_keeps_manual_sleep_through_trusted_input(
+        self, engine, monkeypatch, saved_overrides, timestamp,
+    ):
+        engine._apply_mode = AsyncMock()
+        await engine.set_manual_override("sleeping", source="api:test")
+        saved = saved_overrides[-1]
+        if timestamp == "old":
+            timestamp = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        if timestamp is None:
+            saved.pop("override_time_utc")
+        else:
+            saved["override_time_utc"] = timestamp
+        monkeypatch.setattr(
+            "backend.api.routes.routines.load_setting", AsyncMock(return_value=saved),
+        )
+        restored = AutomationEngine(MagicMock(), MagicMock(), AsyncMock())
+        restored._apply_mode = AsyncMock()
+        await restored.load_override_state()
+        assert restored.current_mode == "sleeping"
+        self._age_sleeping(restored)
+        await restored.report_activity(
             "working", source="process", factors=self._interactive_factors(),
             detected_at=self._detected_now(),
         )
+        assert restored.current_mode == "sleeping"
+        assert restored.override_source == "api:test"
+        restored._apply_mode.assert_not_awaited()
 
-        assert result["semantic_disposition"] == "accepted"
-        assert engine.manual_override is False
+    async def test_failed_sleep_save_is_unconfirmed_and_stays_asleep(
+        self, engine, monkeypatch,
+    ):
+        engine._apply_mode = AsyncMock()
+        save = AsyncMock(side_effect=[OSError("save failed"), None])
+        monkeypatch.setattr("backend.api.routes.routines.save_setting", save)
+        assert not await engine.set_manual_override(
+            "sleeping", source="api:test", user_requested_mode=True,
+        )
+        self._age_sleeping(engine)
+        await engine.report_activity(
+            "working", source="process", factors=self._interactive_factors(),
+            detected_at=self._detected_now(),
+        )
+        assert engine.current_mode == "sleeping"
+        engine._apply_mode.assert_awaited_once_with("sleeping", force_resend=True)
+        assert await engine.set_manual_override(
+            "sleeping", source="api:test", user_requested_mode=True,
+        )
+        assert save.await_count == 2
+        assert save.await_args.args[1]["override_mode"] == "sleeping"
+
+    async def test_override_read_failure_holds_sleep_until_explicit_wake(
+        self, engine, monkeypatch, saved_overrides,
+    ):
+        engine._apply_mode = AsyncMock()
+        monkeypatch.setattr(
+            "backend.api.routes.routines.load_setting", AsyncMock(side_effect=OSError("read failed")),
+        )
+        await engine.load_override_state()
+        assert engine.current_mode == "sleeping"
+        assert engine.override_user_owned
+        self._age_sleeping(engine)
+        await engine.report_activity(
+            "working", source="process", factors=self._interactive_factors(),
+            detected_at=self._detected_now(),
+        )
+        assert engine.current_mode == "sleeping"
+        engine._apply_mode.assert_not_awaited()
+        assert saved_overrides == []
+        await engine.clear_override(source="api:test", user_requested_auto=True)
+        assert engine.current_mode == "idle"
+        assert saved_overrides[-1]["manual_override"] is False
+
+    async def test_absent_override_is_normal_startup(self, engine, monkeypatch):
+        monkeypatch.setattr("backend.api.routes.routines.load_setting", AsyncMock(return_value={}))
+        await engine.load_override_state()
+        assert not engine.manual_override
+        assert engine.current_mode == "idle"
+
+    async def test_new_sleep_beats_earlier_request_stalled_during_presence(self, engine):
+        engine._apply_mode = AsyncMock()
+        engine._external_off_detected = True
+
+        async def sleep_while_waiting(source):
+            engine._external_off_detected = False
+            await engine.set_manual_override("sleeping", source="api:test")
+
+        engine.signal_presence = sleep_while_waiting
+        assert not await engine.set_manual_override(
+            "working", source="api:test", user_requested_mode=True,
+        )
+        assert engine.current_mode == "sleeping"
+        engine._apply_mode.assert_awaited_once_with("sleeping", force_resend=True)
+
+    async def test_camera_sleep_is_one_uncached_bit_through_boot_and_override(self, engine):
+        import httpx
+        from fastapi import FastAPI
+
+        from backend.api.routes.automation import router
+
+        app = FastAPI()
+        app.include_router(router)
+        engine._apply_mode = AsyncMock()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test",
+        ) as client:
+            async def check(expected):
+                response = await client.get("/api/automation/camera-sleep")
+                assert response.status_code == 200
+                assert response.headers["cache-control"] == "no-store"
+                assert response.json() == {"sleeping": expected}
+
+            await check(True)
+            app.state.automation = engine
+            await check(True)
+            app.state.bootstrap_ready = True
+            await check(False)
+            await engine.set_manual_override("sleeping", source="api:test")
+            await check(True)
+            engine._away_hold = True
+            await check(True)
+            engine._away_hold = False
+            await engine.clear_override(source="api:test", user_requested_auto=True)
+            await check(False)
+            for field in ("current_mode", "override_mode", "house_state"):
+                state = SimpleNamespace(current_mode="idle", override_mode=None, house_state="home")
+                setattr(state, field, "sleeping")
+                app.state.automation = state
+                await check(True)
+            app.state.automation = None
+            await check(True)
+
+    async def test_automatic_sleep_still_accepts_interactive_desktop_wake(self, engine):
+        engine._apply_mode = AsyncMock()
+        await engine.set_manual_override("sleeping", source="watching_sleep_guard")
+        self._age_sleeping(engine)
+        await engine.report_activity(
+            "working", source="process", factors=self._interactive_factors(),
+            detected_at=self._detected_now(),
+        )
         assert engine.current_mode == "working"
-        assert engine.house_state == "home"
         assert engine._home_awake_confirmed is True
-        engine._apply_mode.assert_awaited_once_with("working", force_resend=True)
-        engine._fire_mode_change_callbacks.assert_awaited_once_with("working", revision=engine._mode_transition_revision)
 
     async def test_wireless_bed_input_cannot_release_manual_sleeping(self, engine):
         """Global recent input is weak when no trusted desk device moved."""
@@ -6193,7 +6364,7 @@ class TestPhysicalContextRelax:
         engine._override_source = "api:test"
         camera._open_capture_async = AsyncMock(return_value=AsyncMock())
 
-        await engine.clear_override(source="api:test")
+        await engine.clear_override(source="api:test", user_requested_auto=True)
 
         assert camera.healthy is False
         assert camera.zone is None
@@ -6265,7 +6436,7 @@ class TestPhysicalContextRelax:
         camera._paused = True
         engine.register_on_mode_change(camera.on_mode_change)
 
-        await engine.clear_override(source="api:test")
+        await engine.clear_override(source="api:test", user_requested_auto=True)
 
         assert camera._paused is False
         assert camera.healthy is False

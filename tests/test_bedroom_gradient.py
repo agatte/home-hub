@@ -81,7 +81,7 @@ class Room:
         e._now = lambda: self.now
         e._overrides._clock = SystemDecisionClock(utc_now_fn=lambda: self.now.astimezone(timezone.utc))
         e._current_mode = "working"
-        e._persist_override_state = AsyncMock()
+        e._persist_override_state = AsyncMock(return_value=True)
         self.valid = True
         self.binding = Binding()
         self.adapter = Adapter(self.binding)

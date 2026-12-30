@@ -105,11 +105,15 @@ def _local_input_vetoes_suspend() -> bool:
 
 
 def _fetch_mode(client: httpx.Client, server_url: str) -> Optional[str]:
-    """Return the backend's current_mode, or None on error."""
+    """Return the mode used for suspend decisions, or None on error."""
     try:
         resp = client.get(f"{server_url.rstrip('/')}/api/automation/status")
         resp.raise_for_status()
-        return resp.json().get("current_mode")
+        data = resp.json()
+        if data.get("override_source") == "sleep_restore_failed":
+            # A privacy precaution after a failed load is not a suspend request.
+            return "privacy_hold"
+        return data.get("current_mode")
     except Exception as e:
         logger.debug("Mode fetch failed: %s", e)
         return None

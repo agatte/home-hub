@@ -22,6 +22,7 @@ import os
 import signal
 import time
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
@@ -59,6 +60,12 @@ FRAME_READ_TIMEOUT_S = 5.0
 # above CAP_OPEN_TIMEOUT_MS so OpenCV's own open timeout fires first when it
 # works, with this as the hard backstop for a driver that ignores it.
 CAP_OPEN_WATCHDOG_SECONDS = 6.0
+
+# Sleep must not queue behind inference, disk I/O or an open in the default
+# executor. Share a lazy worker across service replacements. If a previous
+# release is wedged in the driver, keep the normal executor available.
+_SLEEP_RELEASE = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camera-sleep")
+_SLEEP_SLOT = threading.BoundedSemaphore(1)
 # V4L2 capture timeouts. Set on the cv2.VideoCapture handle at open time;
 # OpenCV ignores these on backends that don't support them, so they're
 # safe to set unconditionally. CAP_READ_TIMEOUT_MSEC is the primary defense
@@ -1463,7 +1470,18 @@ class CameraService:
 
     async def _discard_async(self, cap: Any) -> None:
         # Bound the caller's wait without cancelling cleanup queued behind a busy worker.
-        release = asyncio.get_running_loop().run_in_executor(None, self._discard_capture, cap)
+        loop = asyncio.get_running_loop()
+        reserved = self._paused and _SLEEP_SLOT.acquire(blocking=False)
+        try:
+            release = loop.run_in_executor(
+                _SLEEP_RELEASE if reserved else None, self._discard_capture, cap,
+            )
+        except BaseException:
+            if reserved:
+                _SLEEP_SLOT.release()
+            raise
+        if reserved:
+            release.add_done_callback(lambda _: _SLEEP_SLOT.release())
         try:
             await asyncio.wait_for(asyncio.shield(release), timeout=CAP_OPEN_WATCHDOG_SECONDS)
         except asyncio.TimeoutError:
