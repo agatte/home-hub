@@ -7,7 +7,7 @@
   const seenKey = 'homehub.guest.welcome.v1'
   const art = '/guest/welcome/'
   const notes = [
-    'Make yourself at home — fridge and bar are open.',
+    'Make yourself at home. Check the bar menu for drinks.',
     'Bathroom is past the kitchen on the left.',
     'Lights and music change with the room — that’s normal.',
     'Cheers — let’s get fucked up.',
@@ -205,7 +205,7 @@
     </section>
     <div class="links">
       <a href="/guest/wifi">Connect to Wi-Fi</a>
-      <a href="/guest/bar">The bar</a>
+      <a class="bar-link" href="/guest/bar">The bar <ArrowRight size={15} /></a>
       <a href="/guest/plants">The plants</a>
       <a href="/guest/vibe">Music &amp; atmosphere</a>
     </div>
@@ -252,6 +252,7 @@
   .notes {padding:18px;line-height:1.6}
   ul {padding-left:18px;font-size:14px}
   .links {display:grid;grid-template-columns:1fr 1fr}
+  .links .bar-link {color:var(--guest-gold);font-weight:750}
   .links a {text-decoration:underline;text-underline-offset:4px}
   [role=status]:empty {display:none}
 </style>

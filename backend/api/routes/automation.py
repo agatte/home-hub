@@ -928,7 +928,13 @@ async def set_override(override: ManualOverride, request: Request) -> dict:
     )
     if admitted is not True:
         raise HTTPException(status_code=409, detail="Mode override not confirmed")
-    return {"status": "ok", "mode": override.mode, "source": "manual"}
+    result = {"status": "ok", "mode": override.mode, "source": "manual"}
+    # An explicit, accepted Social request may reopen ordering even if Social
+    # was already selected. Guest presets and automatic transitions may not.
+    if override.mode == "social":
+        bar = getattr(request.app.state, "bar_service", None)
+        result["bar_opened"] = bool(bar and await bar.notify_party_mode(True))
+    return result
 
 
 def _capture_desk_frame(state, engine, presence, report, mode, game, accepted_at):

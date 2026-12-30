@@ -7,6 +7,7 @@ may expose this process, but it forwards only the visitor UI and explicit
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import secrets
@@ -39,6 +40,9 @@ _ALLOWED_API: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("GET", re.compile(r"^/api/guest/scenes$")),
     ("GET", re.compile(r"^/api/guest/vibes$")),
     ("GET", re.compile(r"^/api/guest/bar$")),
+    ("GET", re.compile(r"^/api/guest/bar/menu$")),
+    ("POST", re.compile(r"^/api/guest/bar/orders$")),
+    ("GET", re.compile(r"^/api/guest/bar/orders/[1-9][0-9]{0,17}$")),
     ("GET", re.compile(r"^/api/guest/plants$")),
     ("POST", re.compile(r"^/api/guest/scene/[a-z_-]+$")),
     ("POST", re.compile(r"^/api/guest/scene/[a-z_-]+/reset$")),
@@ -99,6 +103,9 @@ class _AccessState:
         self.invites: dict[str, float] = {}
         self.sessions: dict[str, float] = {}
         self.buckets: dict[str, deque[float]] = {}
+        # Only the gateway knows visitor identity. Never forward its cookie.
+        self.orders: dict[str, deque[int]] = {}
+        self.order_times: dict[str, float] = {}
         self.lock = asyncio.Lock()
 
     def cleanup_locked(self, now: float) -> None:
@@ -107,6 +114,8 @@ class _AccessState:
         for key in expired:
             self.sessions.pop(key, None)
             self.buckets.pop(key, None)
+            self.orders.pop(key, None)
+            self.order_times.pop(key, None)
 
 
 async def _require_session(request: Request) -> str:
@@ -190,6 +199,8 @@ def create_app(
             state.invites.clear()
             state.sessions.clear()
             state.buckets.clear()
+            state.orders.clear()
+            state.order_times.clear()
         return {"status": "ok"}
 
     @app.get("/internal/status")
@@ -240,9 +251,17 @@ def create_app(
             for key, value in request.headers.items()
             if key.lower() not in _DROP_REQUEST_HEADERS
         }
+        bar_request = path.startswith("/api/guest/bar/")
+        if bar_request:
+            # Send only our fixed JSON contract, never ambient client headers.
+            headers = {"Content-Type": "application/json"}
+            if request.method == "POST" and request.headers.get(
+                "content-type", ""
+            ).split(";")[0].strip().lower() != "application/json":
+                raise HTTPException(status_code=415, detail="JSON required")
         headers["X-Source"] = "guest_gateway"
         url = path
-        if request.url.query:
+        if not bar_request and request.url.query:
             url = f"{url}?{request.url.query}"
         timeout = (
             GUEST_TOAST_UPSTREAM_TIMEOUT_SECONDS
@@ -295,7 +314,36 @@ def create_app(
             raise HTTPException(status_code=404, detail="Not found")
         session_id = await _require_session(request)
         await _check_rate_limit(request, session_id)
-        return await _forward(request, full_path)
+        if not full_path.startswith("/api/guest/bar/"):
+            return await _forward(request, full_path)
+
+        state: _AccessState = request.app.state.access
+        placing = request.method == "POST"
+        async with state.lock:
+            if placing:
+                now = time.monotonic()
+                if now - state.order_times.get(session_id, float("-inf")) < 5:
+                    raise HTTPException(status_code=429, detail="Please wait before ordering again")
+                state.order_times[session_id] = now
+            elif path.startswith("bar/orders/"):
+                order_id = int(path.rsplit("/", 1)[1])
+                if order_id not in state.orders.get(session_id, ()):
+                    raise HTTPException(status_code=404, detail="Order unavailable")
+
+        response = await _forward(request, full_path)
+        response.headers["Cache-Control"] = "private, no-store"
+        if placing and response.status_code == 201:
+            try:
+                order_id = json.loads(response.body)["id"]
+                if type(order_id) is not int or order_id <= 0:
+                    raise ValueError
+            except (KeyError, TypeError, ValueError) as exc:
+                raise HTTPException(status_code=502, detail="Order unavailable") from exc
+            async with state.lock:
+                if state.sessions.get(session_id, 0) <= time.time():
+                    raise HTTPException(status_code=401, detail="Guest session required")
+                state.orders.setdefault(session_id, deque(maxlen=64)).append(order_id)
+        return response
 
     return app
 

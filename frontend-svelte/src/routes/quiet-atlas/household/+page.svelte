@@ -5,6 +5,8 @@
   import { connected, deviceStatus } from '$lib/stores/connection.js'
   import ApartmentViz from '$lib/components/ApartmentViz.svelte'
   import PlantWidget from '$lib/components/PlantWidget.svelte'
+  import BarHosting from '$lib/components/BarHosting.svelte'
+  let barRead = 0
   import BarWidget from '$lib/components/BarWidget.svelte'
   import GuestWifiWidget from '$lib/components/GuestWifiWidget.svelte'
   import RoutineCard from '$lib/components/RoutineCard.svelte'
@@ -128,7 +130,8 @@
       <section class="house-card bar" aria-labelledby="bar-heading">
         <h3 id="bar-heading">Home bar</h3>
         <p class="description">Inventory, cocktails and orders.</p>
-        <BarWidget />
+        {#key barRead}<BarWidget />{/key}
+        <BarHosting on:refresh={() => barRead += 1} />
       </section>
     </div>
   </section>
@@ -270,6 +273,7 @@
   .cards {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}
   .house-card {min-width:0;display:flex;flex-direction:column;gap:10px;padding:clamp(16px,2vw,24px);background:var(--hh-card-background);border:1px solid var(--hh-line);border-radius:var(--hh-radius-panel);}
   .plant {background:linear-gradient(145deg,rgba(69,106,73,.22),transparent 70%),var(--hh-card-background);}
+  #bar-heading {scroll-margin-top:96px;}
   .bar {background:linear-gradient(145deg,rgba(128,76,46,.24),transparent 70%),var(--hh-card-background);}
   .apartment {gap:14px;}
   .apartment :global(.apartment-viz) {max-width:560px;width:100%;margin:0 auto;}

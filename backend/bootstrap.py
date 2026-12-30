@@ -788,12 +788,6 @@ async def lifespan(app: FastAPI):
         bar_service = BarAppService(api_url=settings.BAR_APP_URL)
         app.state.bar_service = bar_service
 
-        # When Home Hub enters "social" mode, auto-activate bar party mode
-        async def _bar_mode_callback(new_mode: str, **kwargs) -> None:
-            if new_mode == "social":
-                await bar_service.notify_party_mode(True)
-
-        automation.register_on_mode_change(_bar_mode_callback)
         logger.info("Bar app service initialized (%s)", settings.BAR_APP_URL)
 
     # Pi-hole DNS stats (optional)
