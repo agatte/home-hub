@@ -1,4 +1,4 @@
-"""Display-only sensor tests with no network, device or owner data."""
+"""Sensor viewer and editor tests with no network, device or owner data."""
 
 import asyncio
 import sys
@@ -248,3 +248,257 @@ async def test_advertised_hold_must_be_known_clear_before_accepting_axes(stream)
     send(5, 475)
     assert (await reader.snapshot())["targets"] == [{"slot": 1, "x_mm": 120, "y_mm": 475}]
     await reader.close()
+
+
+class TextState(SimpleNamespace):
+    pass
+
+
+_SHAPE = [[-6000, 0], [6000, 0], [100, 6000]]
+_WIRE = "-6000:0;6000:0;100:6000"
+_KEYS = {101: "zone_1", 102: "zone_2", 103: "zone_3", 104: "zone_4", 108: "entry_1", 110: "entry_2"}
+
+
+@pytest.fixture
+async def editor(stream, monkeypatch):
+    add_polygons(stream)
+    reader, client, info, entities, _, _ = stream
+    entities.append(Text(key=110, object_id="polygon_entry_2"))
+    info.mac_address = "02:00:00:00:00:01"
+    for entity in entities:
+        if isinstance(entity, Text):
+            entity.min_length, entity.max_length = 0, 255
+    # Connect a separate synthetic viewer before the editor's fresh inventory.
+    api = sys.modules["aioesphomeapi"]
+    api.TextState = TextState
+    viewer = SimpleNamespace(
+        connect=AsyncMock(), api_version=(1, 14), disconnect=AsyncMock(),
+        device_info_and_list_entities=AsyncMock(return_value=(info, entities, [])),
+        subscribe_states=Mock(),
+    )
+    api.APIClient.return_value = viewer
+    await start(reader)
+    viewer.subscribe_states.call_args.args[0](Flag(key=1, missing_state=False, state=True))
+    api.APIClient.return_value = client
+    states = {k: TextState(key=k, state="", missing_state=True) for k in _KEYS}
+    monkeypatch.setattr(lite, "_EDITOR_TIMEOUT", 0.1)
+
+    def subscribe(callback):
+        for state in states.values():
+            callback(state)
+
+    def command(key, text):
+        states[key] = TextState(key=key, state=text, missing_state=False)
+        client.subscribe_states.call_args.args[0](states[key])
+
+    client.subscribe_states.side_effect = subscribe
+    client.text_command = Mock(side_effect=command)
+    return reader, client, info, entities, states
+
+
+@pytest.mark.parametrize("key", _KEYS)
+async def test_first_outline_is_one_guarded_command_then_verified_live(editor, key):
+    reader, client, _, _, _ = editor
+    slot = _KEYS[key]
+    initial = await reader.layout()
+    assert initial["outlines"] == dict.fromkeys(_KEYS.values(), [])
+    revision = initial["revision"]
+    guard = Mock(return_value=True)
+    assert await reader.apply_zone(slot, _SHAPE, revision, guard) == "confirmed"
+    assert guard.call_count == 2
+    client.text_command.assert_called_once_with(key, _WIRE)
+    after = await reader.layout()
+    assert after["outlines"] == {**initial["outlines"], slot: _SHAPE}
+    assert after["revision"] != revision
+    assert await reader.apply_zone(slot, _SHAPE, revision, guard) == "stale"
+    assert await reader.apply_zone(slot, _SHAPE, after["revision"], guard) == "confirmed"
+    assert client.text_command.call_count == 1
+    assert client.disconnect.await_count == client.connect.await_count == 5
+    assert _WIRE not in repr(vars(reader))
+    assert reader._values == {"occupancy": True}
+
+
+@pytest.mark.parametrize("bad", [
+    [], [[1, 1], [2, 2]], [[0, 0], [1, 1], [2, 2]],
+    [[0, 0], [0, 1], [1, 1], [0, 0]], [[False, 0], *_SHAPE],
+    [[0, 0], [10, 10], [10, 0], [0, 5]],  # crossing, nonzero signed area
+    [[0, 0], [5, 0], [3, 0], [3, 3]],  # backtrack
+    [[0, 0], [4, 0], [4, 5], [2, 0], [0, 5]],  # touch
+    [[0, 0.0], *_SHAPE], [[6001, 1], *_SHAPE], [[-6001, 1], *_SHAPE],
+    [[1, -1], *_SHAPE], [[1, 6001], *_SHAPE], [[1], *_SHAPE],
+    [[x, x*x] for x in range(21)], "0:0;1:2;3:4", None,
+])
+async def test_unsafe_or_empty_polygon_never_opens_editor(editor, bad):
+    reader, client, *_ = editor
+    assert await reader.apply_zone("zone_1", bad, "a" * 64, lambda: True) == "invalid"
+    client.connect.assert_not_called()
+
+
+async def test_concave_maximum_and_allowlist(editor):
+    reader, client, *_ = editor
+    points = [[x, x*x] for x in range(19)] + [[0, 10]]
+    assert lite.valid_polygon(points)
+    assert lite.valid_polygon([[0, 0], [2, 1], [4, 0], [4, 4], [0, 4]])
+    for bad in ("zone_5", "entry_3", "exclusion_1", "polygon_zone_1", 101, None):
+        assert await reader.apply_zone(bad, _SHAPE, "a" * 64, lambda: True) == "invalid"
+    client.connect.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", [
+    "other_device", "bad_mac", "firmware", "project", "different_zone", "missing_entity",
+    "child", "wrong_type", "duplicate_key", "duplicate_name", "short_text", "changed_key",
+    "silent", "non_text_packet", "revoked", "missing_nonempty", "invalid_text",
+])
+async def test_apply_revalidates_inventory_device_all_reports_and_permission(editor, failure):
+    reader, client, info, entities, states = editor
+    revision = (await reader.layout())["revision"]
+    expected = "unavailable"
+    if failure == "other_device":
+        info.mac_address = "02:00:00:00:00:02"
+        expected = "stale"
+    if failure == "bad_mac":
+        info.mac_address = ""
+    if failure == "project":
+        info.project_name = "other"
+    if failure == "firmware":
+        info.project_version = "1.5.0"
+    if failure == "different_zone":
+        states[104] = TextState(key=104, state=_WIRE, missing_state=False)
+        expected = "stale"
+    if failure == "missing_entity":
+        entities.pop()
+    if failure == "child":
+        states[101].device_id = 1
+    if failure == "wrong_type":
+        entities[-1] = Flag(object_id="polygon_entry_2", key=110)
+    if failure == "duplicate_key":
+        entities.append(Text(key=101, object_id="polygon_exclusion_2"))
+    if failure == "duplicate_name":
+        entities.append(Text(key=111, object_id="polygon_entry_2", min_length=0, max_length=255))
+    if failure == "short_text":
+        entities[-1].max_length = 20
+    if failure == "changed_key":
+        entities[-1].key = states[110].key = 111
+        expected = "stale"
+    if failure == "silent":
+        states.pop(110)
+    if failure == "non_text_packet":
+        states[101] = Flag(key=101, state="", missing_state=False)
+    if failure in ("missing_nonempty", "invalid_text"):
+        states[101].state = _WIRE if failure == "missing_nonempty" else "broken"
+        states[101].missing_state = failure == "missing_nonempty"
+        layout = await reader.layout()
+        assert layout["outlines"]["zone_1"] is None
+        revision = layout["revision"]
+    result = await reader.apply_zone("zone_1", _SHAPE, revision, lambda: failure != "revoked")
+    assert result == expected
+    client.text_command.assert_not_called()
+    assert client.disconnect.await_count == client.connect.await_count
+
+
+@pytest.mark.parametrize("failure", ["no_echo", "wrong", "other", "missing", "timeout", "revoked"])
+async def test_unconfirmed_is_never_retried(editor, failure):
+    reader, client, *_ = editor
+    revision = (await reader.layout())["revision"]
+
+    def command(key, text):
+        if failure == "timeout":
+            raise TimeoutError
+        if failure != "no_echo":
+            client.subscribe_states.call_args.args[0](TextState(
+                key=102 if failure == "other" else key, state="" if failure == "wrong" else text,
+                missing_state=failure == "missing",
+            ))
+
+    client.text_command.side_effect = command
+    guard = Mock(side_effect=[True, failure != "revoked"])
+    assert await reader.apply_zone("zone_1", _SHAPE, revision, guard) == "unconfirmed"
+    client.text_command.assert_called_once_with(101, _WIRE)
+    assert client.disconnect.await_count == 2
+
+
+async def test_close_interrupts_pending_validation_and_rejects_parallel_writes(editor):
+    reader, client, *_ = editor
+    revision = (await reader.layout())["revision"]
+    waiting = asyncio.Event()
+    client.subscribe_states.side_effect = lambda _: waiting.set()
+    pending = asyncio.create_task(reader.apply_zone("entry_2", _SHAPE, revision, lambda: True))
+    await waiting.wait()
+    assert await reader.apply_zone("entry_2", _SHAPE, revision, lambda: True) == "unavailable"
+    await reader.close()
+    assert await pending == "unavailable"
+    assert await reader.layout() is None
+    client.text_command.assert_not_called()
+    assert client.disconnect.await_count == 2
+
+
+async def test_close_after_submission_has_unknown_result_and_no_retry(editor):
+    reader, client, *_ = editor
+    revision = (await reader.layout())["revision"]
+    submitted = asyncio.Event()
+    client.text_command.side_effect = lambda *_: submitted.set()
+    pending = asyncio.create_task(reader.apply_zone("entry_1", _SHAPE, revision, lambda: True))
+    await submitted.wait()
+    await reader.close()
+    assert await pending == "unconfirmed"
+    assert await reader.apply_zone("entry_1", _SHAPE, revision, lambda: True) == "unavailable"
+    client.text_command.assert_called_once_with(108, _WIRE)
+    assert client.disconnect.await_count == 2
+
+
+async def test_existing_polygon_and_explicit_empty_layout_do_not_touch_stream(editor):
+    reader, client, _, _, states = editor
+    states[101] = TextState(key=101, state=_WIRE + ";", missing_state=False)
+    states[102] = TextState(key=102, state="", missing_state=False)
+    first = await reader.layout()
+    assert first["outlines"]["zone_1"] == _SHAPE
+    assert first["outlines"]["zone_2"] == []
+    changed = [[0, 0], [1, 1], [0, 5]]
+    assert await reader.apply_zone("zone_1", changed, first["revision"], lambda: True) == "confirmed"
+    client.text_command.assert_called_once_with(101, "0:0;1:1;0:5")
+    assert (await reader.layout())["outlines"]["zone_1"] == changed
+    assert reader._values == {"occupancy": True} and reader._task.done()
+
+
+@pytest.mark.parametrize("failure", ["wrong_device", "waiting", "silent", "disconnected"])
+async def test_preview_requires_active_matching_viewer(editor, stream, failure):
+    reader, client, info, *_ = editor
+    if failure == "wrong_device":
+        info.mac_address = "02:00:00:00:00:02"
+    if failure == "waiting":
+        reader._times.clear()
+    if failure == "silent":
+        stream[4][0] += 10
+    if failure == "disconnected":
+        reader._client.api_version = None
+    assert await reader.layout() is None
+    client.text_command.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["silent", "disconnected", "postflight"])
+async def test_viewer_expiry_during_editor_transaction(editor, stream, failure):
+    reader, client, *_ = editor
+    revision = (await reader.layout())["revision"]
+    subscribe = client.subscribe_states.side_effect
+    command = client.text_command.side_effect
+
+    def read(callback):
+        subscribe(callback)
+        if failure == "silent":
+            stream[4][0] += 10
+        if failure == "disconnected":
+            reader._client.api_version = None
+
+    def send(key, text):
+        command(key, text)
+        reader._client.api_version = None
+
+    client.subscribe_states.side_effect = read
+    client.text_command.side_effect = send
+    result = await reader.apply_zone("zone_2", _SHAPE, revision, lambda: True)
+    if failure == "postflight":
+        assert result == "unconfirmed"
+        client.text_command.assert_called_once_with(102, _WIRE)
+    else:
+        assert result == "unavailable"
+        client.text_command.assert_not_called()

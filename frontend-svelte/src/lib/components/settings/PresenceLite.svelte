@@ -2,6 +2,8 @@
   import { onMount } from 'svelte'
   import { ownerLoginTransport } from '$lib/quietAtlas/brightnessSuggestionReview.js'
   import { ownerLockChannelName, ownerLockEvent } from '$lib/quietAtlas/ownerLockEvents.js'
+  import LiteZoneEditor from './LiteZoneEditor.svelte'
+  import { polygonError } from '$lib/liteGeometry.js'
   import SettingGroup from './SettingGroup.svelte'
   import SettingRow from './SettingRow.svelte'
   import SettingButton from './SettingButton.svelte'
@@ -18,7 +20,81 @@
   let request = null
   const denied = 'Use HomeHub on your home network and unlock owner controls in More.'
 
+  const slots = ['zone_1', 'zone_2', 'zone_3', 'zone_4', 'entry_1', 'entry_2']
+  /** @type {{revision:string, outlines:Record<string,number[][]|null>}|null} */
+  let layout = null
+  /** @type {AbortController|null} */
+  let editRequest = null
+  let editMessage = ''
+  let blocked = false
+
+  function closeEditor() {
+    editRequest?.abort()
+    editRequest = null
+    editMessage = ''
+    blocked = false
+    layout = null
+  }
+
+  function validLayout(data) {
+    return typeof data?.revision === 'string' && /^[a-f0-9]{64}$/.test(data.revision) &&
+      slots.every(key => {
+        const shape = data.outlines?.[key]
+        return shape === null || (Array.isArray(shape) && (!shape.length || !polygonError(shape)))
+      })
+  }
+
+  /** @param {{slot:string, points:number[][], revision:string, confirmed:true}|null} body */
+  async function edit(body = null) {
+    if (editRequest || blocked || !sample || !live || locked || document.hidden) return
+    const writing = !!body
+    const controller = new AbortController()
+    editRequest = controller
+    editMessage = writing ? 'Checking the sensor and applying one outline…' : 'Reading zone outlines…'
+    const limit = window.setTimeout(() => controller.abort(), 14000)
+    try {
+      const response = await fetch('/api/owner/presence-lite/' + (writing ? 'zone' : 'layout'), {
+        mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+        signal: controller.signal,
+        ...(writing ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+      })
+      if (editRequest !== controller) return
+      if ([401, 403, 404].includes(response.status)) return stop(denied)
+      if (!response.ok) throw new Error()
+      const data = await response.json()
+      if (editRequest !== controller || controller.signal.aborted || document.hidden) throw new Error()
+      if (!writing) {
+        if (!validLayout(data)) throw new Error()
+        layout = data
+        editMessage = ''
+      } else if (data.status === 'confirmed') {
+        closeEditor()
+        editMessage = 'Sensor confirmed the outline. Reopen the editor to read the current layout.'
+      } else if (data.status === 'invalid') {
+        editMessage = 'The sensor cannot use that shape. Adjust the corners and review again.'
+      } else if (data.status === 'stale') {
+        blocked = true
+        editMessage = 'The layout changed. Close and reopen the editor before making another edit.'
+      } else throw new Error()
+    } catch {
+      if (editRequest !== controller) return
+      blocked = writing
+      editMessage = writing
+        ? 'Change unconfirmed. Close and reopen the editor to check the sensor before trying again.'
+        : 'Could not read the layout. Check firmware 1.6.0 and the connection, then try again.'
+    } finally {
+      window.clearTimeout(limit)
+      if (editRequest === controller) editRequest = null
+    }
+  }
+
+  function applyOutline(slot, points) {
+    if (!layout || !slots.includes(slot) || !layout.outlines[slot] || polygonError(points)) return
+    void edit({ slot, points, revision: layout.revision, confirmed: true })
+  }
+
   function stop(message = '') {
+    closeEditor()
     live = false
     sample = null
     note = message
@@ -105,6 +181,7 @@
       if (data.status === 'paused') return stop('Sensor viewing is paused in the current house state.')
       if (data.status === 'offline') return stop('Sensor offline. Check its power and Wi-Fi.')
       if (data.status === 'waiting') {
+        closeEditor()
         sample = null
         note = 'Waiting for readings…'
       } else if (data.status === 'ok') {
@@ -133,7 +210,7 @@
 </script>
 
 <SettingGroup title="Everything Presence Lite">
-  <SettingRow label="Live radar" hint="Check placement and light levels. Viewing only.">
+  <SettingRow label="Live radar" hint="Check placement and light levels. Zone changes require confirmation.">
     <SettingButton variant={live ? 'ghost' : 'accent'} on:click={toggle}>
       {live ? 'Stop viewing' : 'View sensor'}
     </SettingButton>
@@ -145,6 +222,10 @@
         <div><span>Room</span><strong>{sample.assumed ? 'Assumed present' : occupancy(sample.occupied)}</strong></div>
         <div><span>Illuminance</span><strong>{sample.lux === null ? 'Unknown' : sample.lux.toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' lx'}</strong></div>
       </div>
+      {#if layout}
+        <LiteZoneEditor targets={sample.targets} outlines={layout.outlines} canApply={!blocked}
+          busy={!!editRequest} message={editMessage} onApply={applyOutline} onClose={closeEditor} />
+      {:else}
       <svg viewBox="-330 -330 660 392" aria-hidden="true">
         <g class="grid">
           {#each [100, 200, 300] as r}
@@ -177,6 +258,13 @@
           <div>No positions reported</div>
         {/each}
       </div>
+      {#if sample.firmware === '1.6.0'}
+        <div class="edit">
+          <SettingButton disabled={!!editRequest} on:click={() => edit()}>Edit zones</SettingButton>
+          {#if editMessage}<p role="status">{editMessage}</p>{/if}
+        </div>
+      {/if}
+      {/if}
       <div class="zones">
         {#each sample.zones as active, i}
           {@const configured = sample.configured[i]}
@@ -200,6 +288,7 @@
 </SettingGroup>
 
 <style>
+  .edit { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin:12px 0; }
   .note { margin: 4px 0; font-size: 13px; color: var(--text-muted); }
   .scope {
     padding: clamp(12px, 2vw, 20px);
