@@ -4,6 +4,7 @@
   import { reportedCount } from '$lib/barSummary.js'
 
   const receiptKey = 'homehub.guest.bar.order'
+  const stages = ['pending', 'making', 'ready', 'delivered']
   const labels = {
     pending: 'Order received',
     making: 'Being made',
@@ -21,6 +22,7 @@
   /** @type {{id:number,recipe_name:string,status:string} | null} */
   let order = null
   let receipt = 0
+  let mocktails = false
   let search = ''
   let name = ''
   let notes = ''
@@ -34,6 +36,7 @@
   /** @type {HTMLElement} */
   let top
   $: matches = (menu?.recipes ?? []).filter(drink =>
+    (!mocktails || drink.category === 'mocktail') &&
     [drink.name, drink.category, drink.glass_type].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
 
   // Save just the numeric order reference. The gateway checks ownership on every read.
@@ -100,7 +103,9 @@
           if (!next.active || menu?.session_id !== next.session_id ||
               (selected && !next.recipes.some(drink => drink.id === selected?.id))) {
             selected = null
+            mocktails = false
             search = notes = ''
+            if (menu?.session_id !== next.session_id) name = ''
           }
           menu = next.active ? next : { ...next, recipes: [] }
           summary = null
@@ -208,9 +213,9 @@
 
 <svelte:head><title>The bar — HomeHub</title></svelte:head>
 
-<main class="guest-page">
+<main class="guest-page bar-menu">
   <header class="guest-header">
-    <h1 bind:this={top} tabindex="-1">The bar.</h1>
+    <h1 bind:this={top} tabindex="-1">Home Bar</h1>
     <a href="/guest/vibe"><Music size={16} /> Music &amp; lights</a>
   </header>
 
@@ -223,6 +228,14 @@
       <section class="guest-card ticket" role="status">
         <p class="eyebrow">Your order</p>
         <h2>{order.recipe_name}</h2>
+        {#if order.status !== 'cancelled'}
+          <ol aria-label="Drink progress">
+            {#each stages as stage, i}
+              <li class:reached={i <= stages.indexOf(order.status)}
+                aria-current={stage === order.status ? 'step' : undefined}>{['Sent', 'Making', 'Ready', 'Served'][i]}</li>
+            {/each}
+          </ol>
+        {/if}
         <strong>{labels[order.status]}</strong>
         {#if order.status === 'ready'}
           <p>Come pick it up at the bar.</p>
@@ -250,20 +263,41 @@
           </button>
         </form>
       {:else}
-        <section class="guest-card list">
-          <p class="eyebrow">{menu.name || 'Tonight’s menu'}</p>
-          <h2>Choose a drink</h2>
-          {#if menu.recipes.length > 8}
-            <input type="search" aria-label="Find a drink" placeholder="Find a drink…" bind:value={search} />
+        <section class="list">
+          <div class="banner">
+            <p class="eyebrow">{menu.name || 'Tonight’s menu'}</p>
+            <h2>Choose a drink</h2>
+            <svg aria-hidden="true" viewBox="0 0 110 120">
+              <path d="M8 119Q40 35 94 6" stroke="#efc181" stroke-width="2" fill="none"/>
+              <path d="M36 69Q7 44 41 4Q58 40 36 69M54 44Q83 11 109 33Q82 55 54 44" fill="#739579"/>
+              <circle cx="73" cy="80" r="32" fill="#e89c48" stroke="#ffd081" stroke-width="4"/>
+              <circle cx="73" cy="80" r="27" fill="none" stroke="#ffdda1" stroke-width="2"/>
+              <path d="M73 53v54M46 80h54M54 61l38 38M54 99l38-38" stroke="#ffdda1" stroke-width="2"/>
+            </svg>
+          </div>
+          {#if menu.recipes.length}
+            <div class="filters">
+              <input type="search" aria-label="Find a drink" placeholder="Find a drink…" bind:value={search} />
+              {#if mocktails || menu.recipes.some(drink => drink.category === 'mocktail')}
+                <button aria-pressed={mocktails} on:click={() => mocktails = !mocktails}>Mocktails</button>
+              {/if}
+            </div>
           {/if}
-          {#each matches as drink (drink.id)}
-            <button class="drink" on:click={() => show(drink)} disabled={!!error}>
-              <span>{drink.name}<small>{[drink.category, drink.glass_type].filter(Boolean).join(' · ')}</small></span>
-              <ArrowRight size={18} />
-            </button>
-          {:else}
-            <p class="muted">{search ? 'No matches. Try another name.' : 'Your host is preparing the menu.'}</p>
-          {/each}
+          <div class="cards">
+            {#each matches as drink (drink.id)}
+              <button class="drink" on:click={() => show(drink)} disabled={!!error}>
+                <i class:fresh={drink.category === 'mocktail'} aria-hidden="true"><Wine size={26} /></i>
+                <span>{drink.name}<small>{[drink.category, drink.glass_type].filter(Boolean).join(' · ')}</small></span>
+                <ArrowRight size={18} />
+              </button>
+            {:else}
+              {#if menu.recipes.length}
+                <p role="status">No matching drinks. <button class="link" on:click={() => { search = ''; mocktails = false }}>Clear filters</button></p>
+              {:else}
+                <p role="status">Your host is preparing the menu.</p>
+              {/if}
+            {/each}
+          </div>
         </section>
       {/if}
     {:else if menu}
@@ -287,30 +321,51 @@
 </main>
 
 <style>
-  .guest-page {max-width:540px;overflow-wrap:anywhere}
-  .guest-header {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-  h1,h2 {font-family:var(--font-display);font-weight:400;letter-spacing:-.035em;line-height:1.06;margin:0}
-  h1 {font-size:clamp(36px,8vw,58px);outline:none}
-  h2 {font-size:clamp(28px,6vw,38px)}
-  p {margin:0;line-height:1.55;color:var(--guest-muted)}
-  .eyebrow {font-size:11px;letter-spacing:.15em;text-transform:uppercase;font-weight:700;color:var(--guest-gold)}
-  .guest-card {background:radial-gradient(ellipse at top right,#53352a6b,transparent 50%),linear-gradient(145deg,#382d26,#222b24)}
-  .ticket {display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
-  button,a {display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;color:var(--guest-gold);
+  :global(.app-shell .app:has(.guest-shell main.bar-menu)) {padding:0;background:#faf6ee;max-width:none}
+  :global(.app-shell .app .guest-shell:has(main.bar-menu)) {
+    --guest-ink:#362330;--guest-muted:#685855;--guest-gold:#80521f;--guest-line:#e5dacf;
+    background:#faf6ee;color-scheme:light;
+  }
+  :global(.guest-shell:has(.bar-menu) .guest-nav) {
+    --guest-ink:#fff9ec;--guest-muted:#f1e7dc;--guest-gold:#ffda97;background:#362331;
+  }
+  .bar-menu {max-width:880px;overflow-wrap:anywhere;--guest-ink:#362330;--guest-muted:#685855;--guest-gold:#80521f;color:var(--guest-ink);background:#faf6ee}
+  .guest-header,.filters {display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .guest-header {flex-wrap:wrap}
+  h1,h2 {font:400 30px/1.12 var(--font-display);letter-spacing:-.025em;margin:0}
+  h1 {font-size:25px;outline:none}
+  p {margin:0;line-height:1.5;color:var(--guest-muted)}
+  .eyebrow {font-size:12px;letter-spacing:.12em;text-transform:uppercase;font-weight:700;color:var(--guest-gold)}
+  .banner {position:relative;background:linear-gradient(110deg,#362331,#643947);color:#fff9ec;border-radius:22px;padding:26px 100px 26px 20px;overflow:hidden}
+  .banner svg {position:absolute;right:0;top:50%;transform:translateY(-50%);width:100px}
+  .banner .eyebrow {color:#ffda97;margin-bottom:7px}
+  .banner h2 {font-size:clamp(29px,5vw,46px)}
+  .ticket,.drink {border-radius:18px;background:#fffefa;border:1px solid #e5dacf;box-shadow:0 4px 14px #482e2010}
+  .ticket {display:grid;gap:16px;grid-template-columns:minmax(0,1fr);width:min(100%,510px);box-sizing:border-box;margin:auto}
+  button,a {display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:46px;color:#14645b;
     font:inherit;font-weight:600;background:none;border:none;padding:0;text-decoration:none;cursor:pointer}
   a,.link {font-size:14px;justify-self:start}
   button:disabled {cursor:default;opacity:.6}
-  .primary {background:var(--guest-gold);color:#263027;border-radius:14px;min-height:52px}
-  .last {border-left:3px solid var(--guest-gold);padding:8px 14px;color:var(--guest-gold);background:#e4c99e11}
-  .drink {width:100%;justify-content:space-between;text-align:left;border-top:1px solid var(--guest-line);padding:16px 0}
-  .drink span {font:400 22px/1.2 var(--font-display);color:var(--guest-ink);min-width:0}
+  .filters {margin:16px 0}
+  .filters button {flex:none;border:1px solid #c9bbac;border-radius:14px;padding:0 12px;font-size:14px}
+  .filters [aria-pressed=true],.primary {background:#14645b;color:white;border-radius:14px}
+  .primary {min-height:52px}
+  .last {border-radius:12px;background:#ffebc3;color:#6a3714;padding:12px}
+  .cards {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:12px}
+  .drink {width:100%;gap:13px;text-align:left;padding:12px 16px 12px 12px}
+  .drink:hover {border-color:#ae783b}
+  .drink span {font:400 22px/1.15 var(--font-display);color:var(--guest-ink);min-width:0;flex:1}
   .drink :global(svg) {flex-shrink:0}
-  small {display:block;text-transform:capitalize;font:400 13px/1.35 var(--font-body);color:var(--guest-muted);margin-top:4px}
-  .list h2 {margin:6px 0 20px}
-  .list input {margin-bottom:16px}
-  label {font-size:14px;display:grid;gap:7px}
+  i {display:grid;place-items:center;width:48px;height:56px;border-radius:12px;color:#8b5022;background:#ffebcd}
+  i.fresh {color:#14645b;background:#dceee4}
+  small {display:block;text-transform:capitalize;font:400 13px/1.35 var(--font-body);color:var(--guest-muted);margin-top:5px}
+  label {font-size:15px;display:grid;gap:7px}
   input,textarea {font:400 16px/1.4 var(--font-body);display:block;width:100%;min-width:0;box-sizing:border-box;
-    padding:12px;border-radius:12px;background:#131a17;color:var(--guest-ink);border:1px solid #e4c99e5e}
+    padding:12px;border-radius:14px;background:#fffefa;color:var(--guest-ink);border:1px solid #c9bbac}
   input::placeholder,textarea::placeholder {color:var(--guest-muted)}
   input:focus,textarea:focus {outline:2px solid var(--guest-gold);outline-offset:2px}
+  ol {display:flex;gap:5px;text-align:center;font-size:13px;color:var(--guest-muted);list-style:none;margin:0;padding:0}
+  li {flex:1;border-top:5px solid #e5dacf;padding-top:8px}
+  li.reached {color:#14645b;border-color:#14645b;font-weight:700}
+  .ticket > strong {color:#14645b;font-size:20px}
 </style>

@@ -171,3 +171,14 @@ it('keeps the latest bar summary when overlapping reads resolve out of order', a
   expect(screen.getByText('9')).toBeInTheDocument()
   expect(screen.queryByText('2')).toBeNull()
 })
+
+it('hands the optional guest count to the configured party planner without starting Social', async () => {
+  vi.mocked(apiGet).mockResolvedValue({ bar_summary: { party_planning: true }, bar_app_url: 'http://bar.example.test:8001/' })
+  render(BarWidget)
+  const link = await screen.findByRole('link', { name: /Plan a party/ })
+  expect(link).toHaveAttribute('href', 'http://bar.example.test:8001/plan')
+  await fireEvent.input(screen.getByLabelText('Guest count'), { target: { value: '12' } })
+  expect(link).toHaveAttribute('href', 'http://bar.example.test:8001/plan#guests=12')
+  await fireEvent.input(screen.getByLabelText('Guest count'), { target: { value: '0' } })
+  expect(screen.queryByRole('link', { name: /Plan a party/ })).toBeNull()
+})

@@ -108,3 +108,24 @@ it('polls only the submitted drink until guest access ends', async () => {
     '/api/guest/bar/menu', '/api/guest/bar/orders', '/api/guest/bar/orders/7', '/api/guest/bar/orders/7'
   ])
 })
+
+it('combines mocktail and search filters and clears an empty result', async () => {
+  api.mockResolvedValueOnce(reply({ ...menu, recipes: [...menu.recipes,
+    { id: 13, name: 'Gold rush', category: 'classic' }] }))
+  render(GuestBar)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Mocktails' }))
+  expect(screen.queryByText('Gold rush')).toBeNull()
+  await fireEvent.input(screen.getByLabelText('Find a drink'), { target: { value: 'Gold' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+  expect(screen.getByRole('button', { name: /Gold rush/ })).toBeInTheDocument()
+})
+
+it('shows the current stage and lets a served guest return to the menu', async () => {
+  const send = await choose()
+  api.mockResolvedValueOnce(reply({ ...receipt, status: 'delivered' }))
+  await fireEvent.click(send)
+  expect(await screen.findByText('Served')).toHaveAttribute('aria-current', 'step')
+  await fireEvent.click(screen.getByRole('button', { name: /Back to menu/ }))
+  expect(await screen.findByText('Choose a drink')).toBeInTheDocument()
+  expect(sessionStorage.getItem('homehub.guest.bar.order')).toBe('0')
+})
