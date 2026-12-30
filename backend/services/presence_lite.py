@@ -16,6 +16,25 @@ _BOUNDS = {
     f"zone_{n}_{edge}_{axis}"
     for n in _ZONES for axis in ("x", "y") for edge in ("begin", "end")
 }
+_POLYGONS = {f"polygon_zone_{n}" for n in _ZONES}
+_SETTINGS = _BOUNDS | _POLYGONS
+
+
+def _polygon_configured(value):
+    """Reduce the LD2450's integer-mm polygon to a flag. Never retain its text."""
+    if value == "":
+        return False
+    if not isinstance(value, str) or len(value) > 320:
+        return None
+    points = value.removesuffix(";").split(";")
+    if not 3 <= len(points) <= 20 or not all(
+        re.fullmatch(r"-?[0-9]{1,6}:-?[0-9]{1,6}", point) for point in points
+    ):
+        return None
+    vertices = [tuple(map(int, point.split(":"))) for point in points]
+    # A line or a collapsed polygon is not a usable zone.
+    area = sum(x * b - y * a for (x, y), (a, b) in zip(vertices, vertices[1:] + vertices[:1]))
+    return True if area else None
 
 
 def _fields(api, entities):
@@ -33,6 +52,8 @@ def _fields(api, entities):
         ):
             pass
         elif isinstance(item, api.NumberInfo) and name in _BOUNDS:
+            pass
+        elif name in _POLYGONS and isinstance(item, api.TextInfo):
             pass
         else:
             continue
@@ -66,10 +87,20 @@ class LiteReader:
         if name in _FLAGS:
             if type(value) is not bool:
                 value = None
+        elif name in _POLYGONS:
+            value = _polygon_configured(value)
+        elif (name in _AXES and "assumed_present" in self._fields.values()
+              and self._values.get("assumed_present") is not False):
+            return
         elif type(value) not in (int, float) or not isfinite(value):
             value = None
         self._values[name] = value
         self._times[name] = monotonic()
+        if name == "assumed_present" and value is not False:
+            # v1.6 can hold occupancy and freeze active slots after target loss.
+            for axis in _AXES:
+                self._values.pop(axis, None)
+                self._times.pop(axis, None)
         if name.endswith("_active") and value is not True:
             for axis in ("x", "y"):
                 self._values.pop(name.removesuffix("active") + axis, None)
@@ -115,6 +146,10 @@ class LiteReader:
             await asyncio.gather(self._task, return_exceptions=True)
 
     def _configured(self, index):
+        # v1.6 uses only polygons. Never fall back to stale rectangles when
+        # a polygon is empty or unknown on a device advertising both.
+        if _POLYGONS.intersection(self._fields.values()):
+            return self._values.get(f"polygon_zone_{index}")
         x1, x2, y1, y2 = (
             self._values.get(f"zone_{index}_{edge}_{axis}")
             for axis in ("x", "y") for edge in ("begin", "end")
@@ -132,7 +167,7 @@ class LiteReader:
         get = self._values.get
         # Flags report changes only. They are last-reported states within
         # this connection, never evidence that a new radar scan occurred.
-        latest = max((ts for key, ts in self._times.items() if key not in _BOUNDS), default=None)
+        latest = max((ts for key, ts in self._times.items() if key not in _SETTINGS), default=None)
         if (latest is None and now - self._started >= 20) or (latest is not None and now - latest >= 10):
             await self.close()
             return {"status": "offline"}
