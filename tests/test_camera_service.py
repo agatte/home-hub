@@ -1987,3 +1987,199 @@ class TestYoloAuthoritySupportingLocalization:
         assert third["zone"] == "couch"
         assert third["authority_reason"] == "yolo_present"
         assert service._face_anchor_at == {}
+
+
+class TestCaptureContinuity:
+    """Exercise the real poller with the camera and model replaced by fixtures."""
+
+    @staticmethod
+    def service():
+        svc = TestYoloAuthorityPromotion._service([0.8] * 12)
+        svc._enabled = True
+        svc._heartbeat = Mock()
+        svc._automation = SimpleNamespace(report_activity=AsyncMock())
+        svc._open_capture_async = AsyncMock(return_value=MagicMock())
+        return svc
+
+    @staticmethod
+    async def poll(monkeypatch, svc, count):
+        from backend.services import camera_service as camera
+
+        clock = SimpleNamespace(**vars(asyncio))
+        clock.sleep = AsyncMock(side_effect=[None] * count + [asyncio.CancelledError()])
+        monkeypatch.setattr(camera, "asyncio", clock)
+        await asyncio.wait_for(svc.poll_loop(), 5)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", ["closed", "empty", "exception", "malformed"])
+    async def test_bad_capture_cannot_renew_heartbeat_or_stale_room(self, monkeypatch, failure):
+        from datetime import datetime, timedelta, timezone
+
+        svc = self.service()
+        svc._last_detection = "present"
+        svc._last_detection_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+        svc._last_zone = "couch"
+        invalidations = []
+        svc.register_observation_invalidation_callback(invalidations.append)
+        if failure == "closed":
+            svc._cap.isOpened.return_value = False
+        elif failure == "empty":
+            svc._cap.read.return_value = (False, None)
+        elif failure == "exception":
+            svc._cap.read.side_effect = RuntimeError("driver")
+        else:
+            svc._process_frame = Mock(return_value={})
+        await self.poll(monkeypatch, svc, 4)
+        svc._heartbeat.tick.assert_not_called()
+        assert not svc.healthy and not svc.presence_authority_ready
+        assert svc.zone is None and invalidations == ["latitude"]
+        svc._automation.report_activity.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_camera_change_revokes_location_and_both_dwell_counters(self):
+        from datetime import datetime, timezone
+
+        svc = self.service()
+        for _ in range(2):
+            assert svc._process_frame()["status"] == "unknown"
+        svc._last_detection = "present"
+        svc._last_detection_at = datetime.now(timezone.utc)
+        svc._last_zone = "couch"
+        svc._face_anchor_at["couch"] = svc.last_detection_at
+        svc._consecutive_absent = ABSENT_THRESHOLD - 1
+        invalidations = []
+        svc.register_observation_invalidation_callback(invalidations.append)
+        svc._open_capture_async.return_value.read.return_value = svc._cap.read.return_value
+        await svc._recover_capture()
+        assert not svc.healthy and not svc.presence_authority_ready
+        assert svc.zone is None and not svc._face_anchor_at
+        assert invalidations == ["latitude"] and svc._consecutive_absent == 0
+        assert [svc._process_frame()["status"] for _ in range(3)] == [
+            "unknown", "unknown", "present",
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("gap", ["inference", "empty", "unavailable"])
+    async def test_person_dwell_must_restart_after_interruption(self, monkeypatch, gap):
+        svc = self.service()
+        for _ in range(2):
+            assert svc._process_frame()["authority_reason"] == "present_dwell"
+        with patch.object(svc, "_yolo_authority_adapter") as adapter:
+            if gap == "inference":
+                adapter.infer_frame.side_effect = RuntimeError("model")
+            elif gap == "unavailable":
+                svc._yolo_authority_adapter = None
+            else:
+                monkeypatch.setattr(svc._cap.read, "side_effect", [(False, None)])
+            await self.poll(monkeypatch, svc, 1)
+        svc._cap.read.side_effect = None
+        assert [svc._process_frame()["status"] for _ in range(3)] == [
+            "unknown", "unknown", "present",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_unknown_is_live_and_cannot_complete_an_absence(self, monkeypatch):
+        svc = self.service()
+        svc._consecutive_absent = ABSENT_THRESHOLD - 1
+        svc._yolo_authority_adapter.infer_frame = Mock(side_effect=[
+            SimpleNamespace(max_person_confidence=value) for value in (0.001, 0.12)
+        ])
+        await self.poll(monkeypatch, svc, 2)
+        assert svc._heartbeat.tick.call_count == 2
+        assert svc._consecutive_absent == 1
+        svc._automation.report_activity.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("had_left", [False, True])
+    async def test_wake_does_not_inherit_an_idle_edge(self, monkeypatch, had_left):
+        svc = self.service()
+        svc._was_absent = had_left
+        svc._consecutive_absent = ABSENT_THRESHOLD if had_left else ABSENT_THRESHOLD - 1
+        await svc.on_mode_change("sleeping")
+        await svc.on_mode_change("working")
+        svc._process_frame = Mock(return_value=dict(
+            status="present" if had_left else "absent", source="yolo",
+            confidence=0.9 if had_left else 0.1, ambient_lux=90,
+        ))
+        await self.poll(monkeypatch, svc, 1)
+        svc._automation.report_activity.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("supported,delay,expected", [
+        (True, 0, "couch"), (True, 3, "desk"), (False, 0, "desk"),
+    ])
+    async def test_fusion_requires_current_support_and_capture_time(
+        self, monkeypatch, supported, delay, expected,
+    ):
+        from datetime import datetime, timedelta, timezone
+        from backend.services import camera_service as camera
+        from backend.services.presence_fusion import PresenceFusion, PresenceReading
+
+        svc = self.service()
+        fusion = PresenceFusion()
+        svc.register_observation_callback(fusion.on_observation)
+        now = datetime.now(timezone.utc)
+        svc._last_zone = "couch"
+        svc._last_zone_at = now - timedelta(minutes=6)
+        if supported:
+            svc._face_detector.detect.return_value = MagicMock(detections=[_mock_detection(0.9)])
+        for _ in range(2):
+            svc._process_frame()
+        fusion.on_observation(PresenceReading(
+            source="desktop", captured_at=now - timedelta(seconds=1), face_present=True,
+            face_confidence=0.9, detection_source="face", zone="desk",
+        ))
+        captured = now - timedelta(seconds=delay)
+        clock = Mock()
+        clock.now.side_effect = lambda tz: now
+        monkeypatch.setattr(camera, "datetime", clock)
+
+        def read():
+            clock.now.side_effect = lambda tz: captured
+            return True, pixels
+
+        def infer(_frame):
+            clock.now.side_effect = lambda tz: now
+            return SimpleNamespace(max_person_confidence=0.9)
+
+        pixels = svc._cap.read.return_value[1]
+        svc._cap.read.side_effect = read
+        svc._yolo_authority_adapter.infer_frame = infer
+        await self.poll(monkeypatch, svc, 1)
+        reading = fusion.get_source_reading("latitude")
+        assert reading.face_present and reading.captured_at == captured
+        assert reading.zone == ("couch" if supported else None)
+        assert fusion.latest_strong_zone() == expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("transition", ["reopen", "wake"])
+    async def test_retired_inference_cannot_seed_new_person_dwell(self, transition):
+        import threading
+
+        svc = self.service()
+        svc._open_capture_async.return_value.read.return_value = svc._cap.read.return_value
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), threading.Event()
+        authority = svc._yolo_presence_authority
+        evaluate = authority.evaluate
+
+        def late_score(value):
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+            return evaluate(value)
+
+        with patch.object(authority, "evaluate", side_effect=late_score):
+            old = asyncio.create_task(asyncio.to_thread(svc._process_frame))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                if transition == "wake":
+                    await svc.on_mode_change("sleeping")
+                    await svc.on_mode_change("working")
+                else:
+                    await svc._recover_capture()
+            finally:
+                release.set()
+                await asyncio.wait_for(old, 2)
+        assert [svc._process_frame()["status"] for _ in range(3)] == [
+            "unknown", "unknown", "present",
+        ]

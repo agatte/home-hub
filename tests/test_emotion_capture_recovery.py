@@ -483,6 +483,178 @@ def test_capture_reacquisition_discards_old_landmarker(monkeypatch):
         agent.close()
 
 
+@pytest.mark.parametrize("burst", [False, True])
+@pytest.mark.parametrize("raised", [False, True])
+def test_failed_read_breaks_bed_dwell_and_restarts_capture(monkeypatch, burst, raised):
+    from backend.services.pc_agent import emotion_capture as ec
+
+    agent = _agent(monkeypatch)
+    agent.set_enabled(presence=True)
+    monkeypatch.setattr(ec, "FACE_MISS_BURST_RETRIES", 1 if burst else 0)
+    monkeypatch.setattr(ec, "FACE_MISS_BURST_DELAY_S", 0)
+    # Two tentative poses, then a failed camera read. The replacement must
+    # earn Bed again, even if the first post-recovery pose looks identical.
+    bed = [SimpleNamespace(x=0.1, visibility=0.95) for _ in range(33)]
+    bed[ec.POSE_RIGHT_SHOULDER].x = 0.17
+    monkeypatch.setattr(agent, "_detect_pose_landmarks", lambda _image: bed)
+    monkeypatch.setattr(agent, "_detect_segmented_person", lambda _image: (None, None))
+    monkeypatch.setattr(agent, "_landmark_haar_face_crop", lambda **kwargs: (None, None))
+    posts = []
+    monkeypatch.setattr(agent, "_post_observation", lambda **kw: posts.append(kw))
+    models = []
+
+    def init():
+        model = _Landmarker([_empty_result()])
+        models.append(model)
+        return model
+
+    monkeypatch.setattr(ec, "_init_face_landmarker", init)
+    cap = agent._cap = _Cap()
+    try:
+        agent.tick()
+        agent.tick()
+        assert agent._zone_candidate_streak == 2
+        posts.clear()
+        reads = [True] if burst else []
+
+        def failed_read():
+            if reads:
+                return reads.pop(), object()
+            if raised:
+                raise RuntimeError("driver disconnected")
+            return False, None
+
+        monkeypatch.setattr(cap, "read", failed_read)
+        agent.tick()
+        assert cap.release_calls == models[0].close_calls == 1
+        assert agent._cap is agent._landmarker is None
+        assert posts == []
+        agent._cap = _Cap()
+        for _ in range(3):
+            agent.tick()
+        assert [p["zone"] for p in posts] == [None, None, "bed"]
+        assert agent._landmarker is models[1]
+    finally:
+        agent.close()
+
+
+@pytest.mark.parametrize("failure", ["open", "read", "burst"])
+@pytest.mark.parametrize("resume", ["timer", "wake", "enable"])
+def test_persistent_capture_faults_back_off_before_model_init(monkeypatch, failure, resume):
+    from backend.services.pc_agent import emotion_capture as ec
+
+    agent = _agent(monkeypatch)
+    agent.set_enabled(presence=True)
+    now = 0.0
+    clock = SimpleNamespace(monotonic=lambda: now, sleep=lambda _: None)
+    monkeypatch.setattr(ec, "time", clock)
+    monkeypatch.setattr(ec, "FACE_MISS_BURST_RETRIES", 1)
+    opens, models, posts = [], [], []
+    broken = True
+
+    class Camera(_Cap):
+        def read(self):
+            if not broken:
+                return True, object()
+            if failure == "burst":
+                return super().read()
+            raise RuntimeError("unavailable")
+
+    def ensure_cap():
+        if agent._cap is None:
+            opens.append(now)
+            if broken and failure == "open":
+                return False
+            agent._cap = Camera(reads=[(True, object()), (False, None)])
+        return True
+
+    def init():
+        models.append(now)
+        return _Landmarker([_empty_result() if failure == "burst" and broken else _usable_result()])
+
+    monkeypatch.setattr(agent, "_ensure_cap", ensure_cap)
+    monkeypatch.setattr(ec, "_init_face_landmarker", init)
+    monkeypatch.setattr(agent, "_detect_pose_landmarks", lambda _: None)
+    monkeypatch.setattr(agent, "_detect_segmented_person", lambda _: (None, None))
+    monkeypatch.setattr(agent, "_post_observation", lambda **kw: posts.append(kw))
+    try:
+        for now in range(0, 60, 2):
+            agent.tick()
+        assert opens == [0, 2, 6, 14, 30]
+        assert models == ([0] if failure == "open" else opens)
+        assert posts == []
+
+        broken = False
+        if resume == "timer":
+            now = 60
+        elif resume == "wake":
+            agent.set_mode_sleeping(True)
+            agent.tick()
+            agent.set_mode_sleeping(False)
+        else:
+            agent.set_enabled(emotion=False, presence=False)
+            agent.tick()
+            agent.set_enabled(presence=True)
+        assert len(opens) == 5
+        agent.tick()
+        assert len(posts) == 1 and posts[0]["face_present"] is True
+
+        # After a full successful read, one new failure gets a prompt retry.
+        broken = True
+        if failure == "open":
+            agent._release_cap()
+        elif failure == "burst":
+            agent._landmarker = _Landmarker([_empty_result()])
+        now += 2
+        agent.tick()
+        broken = False
+        now += 2
+        agent.tick()
+        assert len(posts) == 2 and posts[-1]["face_present"] is True
+    finally:
+        agent.close()
+
+
+def test_primary_detect_errors_recycle_only_model_with_cooldown(monkeypatch, native_stage_clock):
+    from backend.services.pc_agent import emotion_capture as ec
+
+    agent = _agent(monkeypatch)
+    agent.set_enabled(presence=True)
+    cap = agent._cap = _Cap()
+    error = RuntimeError("inference unavailable")
+    # A success breaks the first streak. Two persistent failures then
+    # exercise both sides of the cooldown before a good model takes over.
+    first = _Landmarker([error] * 4 + [_usable_result(), error])
+    second = _Landmarker([error])
+    good = _Landmarker([_usable_result()])
+    models = iter([first, second, good])
+    monkeypatch.setattr(ec, "_init_face_landmarker", lambda: next(models))
+    monkeypatch.setattr(agent, "_detect_pose_landmarks", lambda _image: None)
+    monkeypatch.setattr(agent, "_detect_segmented_person", lambda _image: (None, None))
+    posts = []
+    monkeypatch.setattr(agent, "_post_observation", lambda **kw: posts.append(kw))
+    try:
+        for _ in range(9):
+            agent.tick()
+        assert first.close_calls == 0
+        assert len(posts) == 1 and posts[0]["face_present"] is True
+        agent.tick()
+        assert first.close_calls == 1
+        for _ in range(6):
+            agent.tick()
+        assert second.close_calls == 0
+        assert len(posts) == 1
+        native_stage_clock.now += ec.FACE_SEMANTIC_RECOVERY_COOLDOWN_S
+        agent.tick()
+        assert second.close_calls == 1
+        agent.tick()
+        assert agent._landmarker is good
+        assert len(posts) == 2 and posts[-1]["face_present"] is True
+        assert cap.release_calls == 0
+    finally:
+        agent.close()
+
+
 def test_zero_face_streak_recycles_only_landmarker_and_respects_cooldown(monkeypatch):
     from backend.services.pc_agent import emotion_capture as ec
 
@@ -573,6 +745,39 @@ def test_neutral_face_landmarks_are_present_without_expression_threshold(monkeyp
         assert observations[0]["face_confidence"] == 1.0
         assert agent._face_semantic_dead_streak == 0
         assert landmarker.close_calls == 0
+    finally:
+        agent.close()
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_observation_time_tracks_selected_read_before_inference(monkeypatch, retry):
+    from datetime import datetime, timedelta, timezone
+
+    from backend.services.pc_agent import emotion_capture as ec
+
+    agent = _agent(monkeypatch)
+    agent.set_enabled(presence=True)
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    clock = SimpleNamespace(now=lambda tz: clock.at, at=start)
+    monkeypatch.setattr(ec, "datetime", clock)
+    monkeypatch.setattr(ec, "FACE_MISS_BURST_RETRIES", 1)
+    monkeypatch.setattr(ec, "FACE_MISS_BURST_DELAY_S", 0)
+
+    class SlowModel(_Landmarker):
+        def detect(self, image):
+            clock.at += timedelta(seconds=10)
+            return super().detect(image)
+
+    model = SlowModel([_empty_result(), _usable_result()] if retry else [_usable_result()])
+    monkeypatch.setattr(ec, "_init_face_landmarker", lambda: model)
+    monkeypatch.setattr(agent, "_detect_pose_landmarks", lambda _image: None)
+    posts = []
+    monkeypatch.setattr(agent, "_post_observation", lambda **kw: posts.append(kw))
+    agent._cap = _Cap()
+    try:
+        agent.tick()
+        assert len(posts) == 1
+        assert posts[0]["captured_at"] == start + timedelta(seconds=10 if retry else 0)
     finally:
         agent.close()
 
@@ -728,6 +933,32 @@ def test_lux_reopen_gate_blocks_dark_actual_frame_then_allows_second_bright(monk
         assert posts[0]["face_present"] is False
         assert posts[0]["zone"] is None
         assert agent._lux_reopen_reference_mean is None
+    finally:
+        agent.close()
+
+
+def test_replacement_must_prove_brightness_on_its_own_handle(monkeypatch):
+    from backend.services.pc_agent import emotion_capture as ec
+
+    agent = _agent(monkeypatch)
+    agent.set_enabled(presence=True)
+    monkeypatch.setattr(ec, "_init_face_landmarker", lambda: _Landmarker([_usable_result()]))
+    monkeypatch.setattr(agent, "_detect_pose_landmarks", lambda _image: None)
+    monkeypatch.setattr(agent, "_detect_segmented_person", lambda _image: (None, None))
+    posts = []
+    monkeypatch.setattr(agent, "_post_observation", lambda **kw: posts.append(kw))
+    agent._lux_reopen_reference_mean = 24.5
+    agent._cap = _Cap(reads=[(True, _Frame(12.0)), (False, None)])
+    try:
+        agent.tick()
+        agent.tick()
+        assert agent._cap is None
+        agent._cap = _Cap(reads=[(True, _Frame(13.0))])
+        agent.tick()
+        assert posts == []
+        assert agent._lux_reopen_reference_mean == 24.5
+        agent.tick()
+        assert len(posts) == 1 and posts[0]["face_present"] is True
     finally:
         agent.close()
 

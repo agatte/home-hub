@@ -51,6 +51,8 @@ from backend.services.pc_agent.watchdog import stage
 # hammering the backend.
 CAPTURE_INTERVAL = 2.0
 SETTINGS_POLL_INTERVAL = 30.0
+# Retry once on the next tick, then back off through repeated open/read faults.
+CAMERA_RETRY_DELAYS_S = (0.0, 4.0, 8.0, 16.0, 30.0)
 
 # FaceLandmarker exposes landmarks/blendshapes only after its internal
 # face-detection gates pass, but it does not expose that detector's score.
@@ -63,6 +65,7 @@ SETTINGS_POLL_INTERVAL = 30.0
 # misses remain harmless, while a poisoned long-lived instance is recycled.
 # At the two-second capture cadence this is roughly ten seconds of evidence.
 FACE_SEMANTIC_DEAD_STREAK_LIMIT = 5
+FACE_EXCEPTION_STREAK_LIMIT = 5
 FACE_SEMANTIC_RECOVERY_COOLDOWN_S = 60.0
 
 # FaceLandmarker model — fetched on first run into local data/models/.
@@ -766,6 +769,7 @@ class EmotionCapture:
         # health evidence.  The cooldown prevents model churn during a real
         # no-face interval or an unrecoverable model/runtime fault.
         self._face_semantic_dead_streak: int = 0
+        self._face_exception_streak = 0
         self._last_face_semantic_recovery_at: Optional[float] = None
         # Sticky flag — once pose init has failed in this process, don't
         # retry every 2s tick (the mediapipe import + path.exists check
@@ -794,6 +798,8 @@ class EmotionCapture:
         # single WARN on transition rather than flooding the log when
         # Zoom / Discord holds the device.
         self._last_unavailable_reason: Optional[str] = None
+        self._camera_failures = 0
+        self._camera_retry_after = 0.0
 
         # Bedroom-lux calibration (D4 Part B). The settings-poll thread sets
         # _calibrate_pending when the backend flags a calibration; the capture
@@ -853,6 +859,12 @@ class EmotionCapture:
         enable cycle gets one more attempt — useful if the user installs
         mediapipe or unblocks the model URL while the agent is running.
         """
+        self._pose_init_failed = False
+        self._person_segmenter_init_failed = False
+        self._reset_detection_state()
+
+    def _reset_detection_state(self) -> None:
+        """Discard dwell evidence without retrying unavailable native models."""
         self._posture_committed = None
         self._posture_candidate = None
         self._posture_candidate_streak = 0
@@ -860,8 +872,6 @@ class EmotionCapture:
         self._zone_committed = None
         self._zone_candidate = None
         self._zone_candidate_streak = 0
-        self._pose_init_failed = False
-        self._person_segmenter_init_failed = False
         self._segmenter_committed = None
         self._segmenter_candidate = None
         self._segmenter_candidate_streak = 0
@@ -887,6 +897,8 @@ class EmotionCapture:
                     # — old posture commit shouldn't survive a disable
                     # cycle (user may have left/returned in between).
                     self._reset_posture_state()
+            if not self._emotion_enabled and not self._presence_enabled:
+                self._clear_camera_retry()
 
     def is_capture_needed(self) -> bool:
         """True if any consumer is enabled AND mode isn't sleeping."""
@@ -1039,6 +1051,7 @@ class EmotionCapture:
         landmarker = self._landmarker
         self._landmarker = None
         self._face_semantic_dead_streak = 0
+        self._face_exception_streak = 0
         if landmarker is None:
             return False
         try:
@@ -1308,11 +1321,43 @@ class EmotionCapture:
         ):
             raise CameraPaused
 
+    def _clear_camera_retry(self):
+        self._camera_failures = 0
+        self._camera_retry_after = 0.0
+
+    def _defer_camera_retry(self):
+        failures = min(self._camera_failures + 1, len(CAMERA_RETRY_DELAYS_S))
+        self._camera_failures = failures
+        self._camera_retry_after = time.monotonic() + CAMERA_RETRY_DELAYS_S[failures - 1]
+
     def _reset_capture(self):
+        self._clear_camera_retry()
         self._release_cap()
         self._dispose_face_landmarker(reason="capture_inactive")
         self._clear_lux_reopen_recovery()
         self._reset_posture_state()
+
+    def _read_detection_frame(self) -> Optional[tuple[Any, datetime]]:
+        """A failed primary or burst read breaks continuity for this camera."""
+        try:
+            ok, frame = self._cap.read()
+        except CameraPaused:
+            raise
+        except Exception as exc:
+            self._note_webcam_unavailable(f"read_exception:{type(exc).__name__}")
+        else:
+            if ok and frame is not None:
+                return frame, datetime.now(timezone.utc)
+            self._note_webcam_unavailable("read_returned_false")
+
+        # Preserve the brightness check but discard evidence from this handle.
+        self._release_cap()
+        self._lux_reopen_ready_streak = 0
+        self._lux_reopen_started_at = None
+        self._reset_detection_state()
+        self._dispose_face_landmarker(reason="capture_read_failed")
+        self._defer_camera_retry()
+        return None
 
     def _tick(self):
         if not self.is_capture_needed():
@@ -1321,6 +1366,9 @@ class EmotionCapture:
             # a FaceLandmarker that survived a privacy/sleep release must not
             # be reused when capture becomes active again.
             self._reset_capture()
+            return
+
+        if self._camera_retry_after and time.monotonic() < self._camera_retry_after:
             return
 
         # Lazy-init landmarker on first enabled tick. On transient failure
@@ -1339,6 +1387,7 @@ class EmotionCapture:
                 return
 
         if not self._ensure_cap():
+            self._defer_camera_retry()
             return
 
         try:
@@ -1371,19 +1420,11 @@ class EmotionCapture:
         rgb = None
         try:
             stage("camera")
-            ret, frame = self._cap.read() if self._cap is not None else (False, None)
-            if not ret or frame is None:
-                self._note_webcam_unavailable("read_returned_false")
-                # Drop the handle so the next tick reopens — handles the
-                # exclusive-lock release case after Zoom/Discord closes. A
-                # successful reacquisition after this interruption also gets
-                # a fresh FaceLandmarker rather than retaining stale state.
-                self._dispose_face_landmarker(reason="capture_read_failed")
-                self._segmenter_committed = None
-                self._segmenter_candidate = None
-                self._segmenter_candidate_streak = 0
-                self._release_cap()
+            reading = self._read_detection_frame()
+            if reading is None:
                 return
+            frame, observed_at = reading
+            reading = None
 
             if (
                 self._lux_reopen_reference_mean is not None
@@ -1396,15 +1437,27 @@ class EmotionCapture:
                 image_format=self._mp_image_format, data=rgb
             )
 
+            stage("inference")
             try:
-                stage("inference")
                 result = self._landmarker.detect(mp_image)
-                stage("post_inference")
             except Exception:
-                logger.debug("FaceLandmarker.detect failed", exc_info=True)
+                self._check_tick()
+                self._reset_detection_state()
+                self._face_exception_streak += 1
+                now = time.monotonic()
+                last = self._last_face_semantic_recovery_at
+                # Failed calls never count as empty results or absence. Both
+                # failure modes share a cooldown to bound native model churn.
+                if self._face_exception_streak >= FACE_EXCEPTION_STREAK_LIMIT and (
+                    last is None or now - last >= FACE_SEMANTIC_RECOVERY_COOLDOWN_S
+                ):
+                    self._last_face_semantic_recovery_at = now
+                    self._dispose_face_landmarker(reason="repeated_detect_errors")
                 return
 
+            stage("post_inference")
             self._check_tick()
+            self._face_exception_streak = 0
             face_blendshapes = getattr(result, "face_blendshapes", None) or []
             face_sets = getattr(result, "face_landmarks", None) or []
             face_landmarks = face_sets[0] if face_sets else None
@@ -1418,9 +1471,11 @@ class EmotionCapture:
             if face_landmarks is None and self._cap is not None:
                 for _ in range(FACE_MISS_BURST_RETRIES):
                     time.sleep(FACE_MISS_BURST_DELAY_S)
-                    retry_ok, retry_frame = self._cap.read()
-                    if not retry_ok or retry_frame is None:
-                        break
+                    reading = self._read_detection_frame()
+                    if reading is None:
+                        return
+                    retry_frame, retry_at = reading
+                    reading = None
                     retry_rgb = cv2.cvtColor(retry_frame, cv2.COLOR_BGR2RGB)
                     retry_image = self._mp_image_cls(
                         image_format=self._mp_image_format,
@@ -1437,7 +1492,7 @@ class EmotionCapture:
 
                     # Keep the latest successful camera frame as the semantic
                     # frame for any later pose/fallback work.
-                    frame = retry_frame
+                    frame, observed_at = retry_frame, retry_at
                     rgb = retry_rgb
                     mp_image = retry_image
                     result = retry_result
@@ -1450,6 +1505,8 @@ class EmotionCapture:
                     if face_landmarks is not None:
                         break
 
+            # A primary read alone cannot clear a failing burst retry.
+            self._clear_camera_retry()
             detector_ready = False
             fallback_detection = None
             fallback_score = 0.0
@@ -1614,7 +1671,7 @@ class EmotionCapture:
                 self._post_observation(
                     face_present=face_present,
                     face_confidence=face_confidence,
-                    captured_at=captured_at,
+                    captured_at=observed_at,
                     detection_source=detection_source,
                     zone=zone,
                     posture=posture,
