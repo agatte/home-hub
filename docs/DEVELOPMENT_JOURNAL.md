@@ -12,6 +12,14 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-29 — Hosting through Household (#140, #141)
+
+Guest Wi-Fi invitations now lead to the party menu, order tracking and
+existing music and lighting controls. Only an accepted host Social request
+starts ordering. Keep the bar open across scene changes until the host
+ends it. Release Home Bar first. Verify the gateway, phone and room on
+site after the owner-run deployment. The #631 production hold still applies.
+
 ### 2026-12-15 — Reducing owner work after successful restores
 
 The [B2 recovery](https://github.com/agatte/home-hub/issues/97#issuecomment-7743783886)

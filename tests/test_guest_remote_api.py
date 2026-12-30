@@ -190,7 +190,7 @@ async def test_guest_vibes_accept_queueable_cloud_favorites(monkeypatch) -> None
         connected=True,
         get_favorites=AsyncMock(return_value=[
             {"title": "It's Lit!", "source": "favorite", "uri": "x-rincon-cpcontainer:playlist"},
-            {"title": "AJR", "source": "favorite", "uri": ""},
+            {"title": "AJR", "source": "favorite", "uri": "display-only", "playback_supported": False},
         ]),
     )
     body = await guest.list_guest_vibes(_request(sonos=sonos))
@@ -209,7 +209,7 @@ async def test_guest_vibe_rejects_nonqueueable_cloud_favorite_before_play(monkey
     }))
     sonos = SimpleNamespace(
         connected=True,
-        get_favorites=AsyncMock(return_value=[{"title": "AJR", "source": "favorite", "uri": ""}]),
+        get_favorites=AsyncMock(return_value=[{"title": "AJR", "source": "favorite", "uri": "display-only", "playback_supported": False}]),
         play_favorite=AsyncMock(return_value=True),
     )
     with pytest.raises(Exception) as exc:
