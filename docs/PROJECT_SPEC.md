@@ -177,6 +177,30 @@ feeds `PresenceFusion` directly, while the off-host camera observation API is
 scoped to the Windows `desktop` source. That migration work is now deferred,
 not part of the accepted current-hardware solution.
 
+### Everything Presence Lite preview (#137)
+
+Settings → Automation → Everything Presence Lite opens an owner-only placement
+view. Set `PRESENCE_LITE_HOST` to a private IPv4 address on the trusted LAN.
+Blank disables the connection. The ESPHome native client requires a compatible
+Lite on port 6053. This version supports the local unencrypted device API only.
+Use the configured owner HTTPS address or local loopback. Guest, tunnel and
+unauthenticated requests cannot read `GET /api/owner/presence-lite`.
+
+A visible viewer requests snapshots twice a second. The first request starts a
+shared, read-only subscription. Closing the panel clears the display. The
+server disconnects after five idle seconds, on owner expiry or when leaving the
+eligible Home state. No automatic connection at startup, tracking history,
+device commands, lighting input or camera substitution. Pausing this connection
+does not power down the sensor.
+
+The map uses sensor-relative millimeters. Slots can switch people. Both axes
+must be fresh within three seconds. Occupancy describes the most recent report,
+which may include the sensor's off delay. A zero-area zone is unconfigured.
+Do not infer a departure from missing positions. Lux is the device's own reading,
+independent of camera brightness. Firmware without Assumed Present exposes no
+such signal. Before naming zones, check orientation, seated stillness, passing
+traffic, several people, empty-room behavior and network loss.
+
 ### Camera location and posture (#80)
 
 A person can be visible without a known location. A Bed location never

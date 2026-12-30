@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     # App
     APP_ENV: str = "development"
     HOME_HUB_DESK_HISTORY_ENABLED: bool = False
+    PRESENCE_LITE_HOST: str = ""  # Optional private IPv4. Blank disables the owner preview.
     HOME_HUB_SERVER_TLS_CERTFILE: Optional[str] = None
     HOME_HUB_SERVER_TLS_KEYFILE: Optional[str] = None
     HOME_HUB_SERVER_TLS_HOST: str = "127.0.0.1"

@@ -4,6 +4,7 @@
   import { camera as cameraStore } from '$lib/stores/camera.js'
   import { apiGet, apiPost } from '$lib/api.js'
   import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
+  import PresenceLite from '$lib/components/settings/PresenceLite.svelte'
   import SettingGroup from '$lib/components/settings/SettingGroup.svelte'
   import SettingRow from '$lib/components/settings/SettingRow.svelte'
   import SettingToggle from '$lib/components/settings/SettingToggle.svelte'
@@ -264,6 +265,8 @@
       </SettingRow>
     </SettingGroup>
   {/if}
+
+  <PresenceLite />
 
   <SettingGroup title="Cameras" hint="The desktop camera can tell when you're at the desk or on the bed. Bed location alone never means you're asleep.">
     <SettingRow
