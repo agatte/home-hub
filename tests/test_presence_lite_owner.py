@@ -420,3 +420,131 @@ async def test_failed_edit_never_retries_or_echoes(editor, fault, monkeypatch, c
     reader.apply_zone.assert_awaited_once()
     reader.layout.assert_awaited_once()
     assert "private-outline" not in caplog.text
+
+
+_SHADOW = _URL + "/shadow"
+_START = {"action": "start", "couch": "zone_1", "kitchen": "zone_2"}
+
+
+async def control(client, data=_START):
+    response = await client.post(_SHADOW, json=data, headers={"origin": _ORIGIN})
+    private(response)
+    return response.json()
+
+
+@pytest.fixture
+async def rooms(editor):
+    client, reader = editor
+    reader._viewing = Mock(return_value=True)
+    reader._closed = False
+    reader._firmware = "1.6.0"
+    reader._values = dict(assumed_present=False, occupancy=True, target_1_active=True,
+                          target_2_active=False, target_3_active=False,
+                          target_1_x=500, target_1_y=1500)
+    reader._times = dict.fromkeys(reader._values, time.monotonic())
+    reader.layout.return_value = {"revision": _REV, "outlines": {
+        **_OUTLINES, "zone_1": [[0, 1000], [1500, 1000], [1500, 2000], [0, 2000]],
+        "zone_2": [[-2000, 1000], [-100, 1000], [-100, 2000], [-2000, 2000]],
+    }}
+    return client, reader
+
+
+async def test_shadow_requires_live_view_and_owner(preview):
+    client, _ = preview
+    assert await control(client) == {"status": "unavailable"}
+    assert (await client.get(_SHADOW)).json() == {"status": "idle"}
+    for method in ("GET", "POST"):
+        response = await client.request(method, _SHADOW, headers={"sec-fetch-site": "cross-site"})
+        private(response)
+        assert response.status_code == 404
+    lite._new_reader.assert_not_called()
+
+
+@pytest.mark.parametrize("patch", [{"action": "begin"}, {"extra": True}, {"couch": "entry_1"},
+                                   {"couch": "zone_2"}, {"kitchen": []}, {"kitchen": "zone_3"}])
+async def test_shadow_refuses_invalid_and_missing_zones(rooms, patch):
+    client, reader = rooms
+    assert await control(client, {**_START, **patch}) == {"status": "unavailable"}
+    assert app.state.lite_view.shadow is None
+    reader.apply_zone.assert_not_awaited()
+
+
+async def test_shadow_background_and_stop(rooms):
+    client, reader = rooms
+    assert (await client.post(_SHADOW, json=_START)).status_code == 404
+    assert await control(client) == dict(status="running", remaining_s=900, room="unknown",
+                                         couch_s=0, kitchen_s=0, unknown_s=0)
+    assert await control(client) == {"status": "unavailable"}
+    assert (await post(client)).json() == {"status": "unavailable"}
+    reader.apply_zone.assert_not_awaited()
+    view = app.state.lite_view
+    view.viewers.clear()
+    await asyncio.sleep(.04)
+    assert view.active()
+    owner_session._sessions["other"] = time.monotonic() + 600
+    other = {"cookie": f"{owner_session.COOKIE}=other"}
+    assert (await client.get(_SHADOW, headers=other)).json() == {"status": "idle"}
+    assert (await client.get(_SHADOW)).json()["status"] == "running"
+    assert await control(client, {"action": "stop"}) == {"status": "idle"}
+    reader.close.assert_awaited_once()
+    assert view.shadow is None
+    assert (await client.get(_SHADOW)).json() == {"status": "idle"}
+
+
+@pytest.mark.parametrize("reason", _BLOCKS + ["revision", "logout", "expiry", "replacement",
+                                             "timeout", "offline"])
+async def test_shadow_background_guards(rooms, reason):
+    client, reader = rooms
+    assert (await control(client))["status"] == "running"
+    view = app.state.lite_view
+    view.viewers.clear()
+    closed = asyncio.Event()
+    reader.close.side_effect = closed.set
+    if reason == "timeout":
+        view.shadow.until = time.monotonic()
+    elif reason == "offline":
+        reader._viewing.return_value = False
+    else:
+        block(reason)
+    await asyncio.wait_for(closed.wait(), 1)
+    assert view.shadow is None
+    reader.apply_zone.assert_not_awaited()
+
+
+async def test_stop_cancels_start_in_flight(rooms):
+    client, reader = rooms
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def slow():
+        entered.set()
+        await release.wait()
+        return reader.layout.return_value
+
+    reader.layout.side_effect = slow
+    start = asyncio.create_task(control(client))
+    await asyncio.wait_for(entered.wait(), 1)
+    assert await control(client, {"action": "stop"}) == {"status": "idle"}
+    release.set()
+    assert await start == {"status": "unavailable"}
+    assert app.state.lite_view.shadow is None
+
+
+async def test_shadow_reports_confirmed_positions_and_only_counts_confirmed_time(rooms, monkeypatch):
+    client, reader = rooms
+    monkeypatch.setattr(lite, "_CHECK", 30)
+    await asyncio.sleep(.03)
+    assert (await control(client))["status"] == "running"
+    trial = app.state.lite_view.shadow
+    clock = trial.last
+    monkeypatch.setattr(lite, "time", SimpleNamespace(monotonic=lambda: clock))
+    for x, label in [(500, "unknown"), (520, "couch"), (None, "hold_couch"),
+                     (-550, "unknown"), (-560, "kitchen"), (None, "hold_kitchen")]:
+        clock += 1
+        if x is not None:
+            reader._values["target_1_x"] = x
+            reader._times.update(target_1_x=clock, target_1_y=clock)
+        trial.tick(reader)
+        assert (await client.get(_SHADOW)).json()["room"] == label
+    assert (await client.get(_SHADOW)).json() == dict(
+        status="running", remaining_s=894, couch_s=1, kitchen_s=1, unknown_s=4, room="hold_kitchen"
+    )

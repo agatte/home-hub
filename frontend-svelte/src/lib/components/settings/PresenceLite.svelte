@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { ownerLoginTransport } from '$lib/quietAtlas/brightnessSuggestionReview.js'
   import { ownerLockChannelName, ownerLockEvent } from '$lib/quietAtlas/ownerLockEvents.js'
+  import LiteRoomTrial from './LiteRoomTrial.svelte'
   import LiteDiagnostics from './LiteDiagnostics.svelte'
   import LiteZoneEditor from './LiteZoneEditor.svelte'
   import { polygonError } from '$lib/liteGeometry.js'
@@ -28,6 +29,7 @@
       !view.targets.some(point => point.slot === t.slot))
   }
 
+  let trial = false
   let live = false
   let note = ''
   let locked = false
@@ -111,6 +113,7 @@
   }
 
   function stop(message = '') {
+    if (message === denied) trial = false
     closeEditor()
     endTrace()
     live = false
@@ -122,13 +125,14 @@
   }
 
   function lock() {
+    trial = false
     locked = true
     stop()
   }
 
   onMount(() => {
-    const hide = () => stop()
-    const visibility = () => { if (document.hidden) stop() }
+    const hide = () => { trial = false; stop() }
+    const visibility = () => { if (document.hidden) hide() }
     let channel
     try {
       channel = new BroadcastChannel(ownerLockChannelName)
@@ -336,6 +340,16 @@
         Assumed presence {sample.assumed === null ? 'not reported' : sample.assumed ? 'active' : 'inactive'}.
       </p>
     </section>
+  {/if}
+  {#if trial}
+    <LiteRoomTrial configured={sample?.firmware === '1.6.0' ? sample.configured : []} close={() => trial = false} deny={() => stop(denied)} />
+  {:else if !locked}
+    <SettingRow label="Couch and kitchen" hint="Check or stop a background trial.">
+      <SettingButton on:click={() => {
+        if (ownerLoginTransport(window.location)) trial = true
+        else note = 'Open your configured HTTPS HomeHub address to check the trial.'
+      }}>Room trial</SettingButton>
+    </SettingRow>
   {/if}
 </SettingGroup>
 
