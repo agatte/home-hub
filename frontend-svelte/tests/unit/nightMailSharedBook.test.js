@@ -1,10 +1,12 @@
-import { readFileSync } from 'node:fs'
-import { Blob } from 'node:buffer'
-import { createContext, runInContext } from 'node:vm'
-import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import page from '../../static/night-mail/travels/index.html?raw'
 
+// The browser project does not load Node ambient types. Describe the four
+// host adapters the synthetic browser needs, as in the other Night Mail tests.
+const { readFileSync } = /** @type {{readFileSync(path:string, encoding:string):string}} */ (await vi.importActual('node:fs'))
+const { Blob } = /** @type {{Blob: typeof globalThis.Blob}} */ (await vi.importActual('node:buffer'))
+const { createContext, runInContext } = /** @type {{createContext(data:object):object, runInContext(source:string, context:object):any}} */ (await vi.importActual('node:vm'))
+const { gzipSync } = /** @type {{gzipSync(data:string|Uint8Array):{toString(format:string):string}}} */ (await vi.importActual('node:zlib'))
 const pack = value => gzipSync(value).toString('base64')
 const atlas = {
   placeData: pack(JSON.stringify({
@@ -12,7 +14,7 @@ const atlas = {
     places: [[4159000, 'Portland', 45500, -122670, 0, 0]],
     zones: [['America/Los_Angeles'], [0]], radio: []
   })),
-  trackData: pack(Buffer.alloc(6 * (182 * 1440 + 1)))
+  trackData: pack(new Uint8Array(6 * (182 * 1440 + 1)))
 }
 const scan = {
   files: 1, held: [], warnings: [],
@@ -32,8 +34,14 @@ function game(handler, protocol = 'https:', confirm = () => false) {
     dialog.showModal = () => { dialog.open = true }
     dialog.close = () => { dialog.open = false }
   }
-  const $ = id => document.getElementById(id)
-  const paint = new Proxy({}, { get: () => () => paint })
+  /** @typedef {HTMLElement & {open:boolean, disabled:boolean, value:string, showModal():void, close():void, onclick:()=>unknown, onchange:()=>unknown}} Control */
+  const $ = id => {
+    const element = document.getElementById(id)
+    if (!element) throw Error('Missing control ' + id)
+    return /** @type {Control} */ (element)
+  }
+  /** @type {CanvasRenderingContext2D} */
+  const paint = new Proxy(/** @type {CanvasRenderingContext2D} */ ({}), { get: () => () => paint })
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => paint)
   vi.stubGlobal('Path2D', class {})
   Object.defineProperties($('view'), { clientWidth: { value: 375 }, clientHeight: { value: 301 } })
@@ -56,7 +64,7 @@ function game(handler, protocol = 'https:', confirm = () => false) {
 }
 
 function stub() {
-  const state = { scan, rev: 0, version: 'v1', signals: [], sky: '', syncedAt: 1000 }
+  const state = { scan, rev: 0, version: 'v1', signals: [], sky: '', syncedAt: /** @type {number|null} */ (1000) }
   const calls = []
   const send = async (url, options) => {
     const route = url.split('/').at(-1)
