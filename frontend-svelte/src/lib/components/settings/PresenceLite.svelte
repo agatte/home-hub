@@ -186,11 +186,14 @@
           </div>
         {/each}
       </div>
+      {#if sample.assumed}
+        <p>The sensor is holding occupancy. A zone may show the last known location even when tracking stops.</p>
+      {/if}
       <p>Room and zone labels show the last reported state. Dots leave the map after three seconds without a fresh position. Numbers are tracking slots and can switch.
       </p>
       <p>
         {#if sample.firmware}Firmware {sample.firmware} · {/if}
-        Assumed presence {sample.assumed === null ? 'unsupported' : sample.assumed ? 'active' : 'inactive'}.
+        Assumed presence {sample.assumed === null ? 'not reported' : sample.assumed ? 'active' : 'inactive'}.
       </p>
     </section>
   {/if}

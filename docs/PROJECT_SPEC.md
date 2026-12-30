@@ -201,6 +201,20 @@ independent of camera brightness. Firmware without Assumed Present exposes no
 such signal. Before naming zones, check orientation, seated stillness, passing
 traffic, several people, empty-room behavior and network loss.
 
+Legacy devices report rectangular boundaries. For polygon-only firmware,
+the reader reduces the four occupancy outlines to setup flags in memory.
+No vertices go to the browser or history. An unreadable outline means setup
+is unknown. The viewer does not configure zones or entry paths. During an
+Assumed Present hold the sensor may keep its last zone occupied. Suppress
+positions until the hold ends and both axes report again. A missing hold
+report does not prove that the firmware lacks this feature. Small shifts in
+reported position do not establish movement between rooms.
+
+Check a seated baseline, a walk through the kitchen and an actual exit
+before comparing a hold with camera observations. Measure total clear time
+from the physical exit, including device delays. Do not infer playback,
+identity, or continued presence from a missing target or silent connection.
+
 ### Camera location and posture (#80)
 
 A person can be visible without a known location. A Bed location never

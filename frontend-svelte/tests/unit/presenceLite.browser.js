@@ -135,7 +135,23 @@ it('separates unconfigured zones from clear zones and missing firmware features'
   expect(screen.getByText('Zone 1').parentNode).not.toHaveClass('active')
   expect(screen.getByText('Zone 2').parentNode).toHaveTextContent('Clear')
   expect(screen.getByText('Zone 3').parentNode).toHaveTextContent('Setup unknown')
-  expect(readout()).toHaveTextContent('Assumed presence unsupported')
+  expect(readout()).toHaveTextContent('Assumed presence not reported')
+})
+
+it('explains a hold without implying a location and clears the explanation on the next report', async () => {
+  const held = { ...snapshot, firmware: '1.6.0', assumed: true, targets: [] }
+  request.mockResolvedValueOnce(reply(held))
+  render(PresenceLite)
+  await tap()
+  await tick()
+  expect(readout()).toHaveTextContent('The sensor is holding occupancy')
+  expect(readout()?.querySelector('g[transform]')).toBeNull()
+  request.mockResolvedValueOnce(reply({ ...held, assumed: null }))
+  await vi.advanceTimersByTimeAsync(500)
+  expect(readout()).toHaveTextContent('Assumed presence not reported')
+  expect(readout()).not.toHaveTextContent('holding occupancy')
+  await vi.advanceTimersByTimeAsync(500)
+  expect(readout()).toHaveTextContent('Assumed presence inactive')
 })
 
 it('clears and waits through missing samples without inventing an empty room', async () => {

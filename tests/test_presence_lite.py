@@ -137,3 +137,114 @@ async def test_bad_lux_missing_flags_and_unverified_positions(stream, bad):
     assert data["occupied"] is data["lux"] is data["firmware"] is None
     assert data["targets"] == []
     await reader.close()
+
+
+class Text(SimpleNamespace):
+    pass
+
+
+def add_polygons(stream):
+    _, _, info, entities, _, _ = stream
+    info.project_version = "1.6.0"
+    sys.modules["aioesphomeapi"].TextInfo = Text
+    for i in range(1, 5):
+        entities.append(Text(key=100 + i, object_id=f"polygon_zone_{i}"))
+    entities.extend([
+        Flag(key=105, object_id="zone_3_occupancy"),
+        Flag(key=106, object_id="zone_4_occupancy"),
+        Flag(key=107, object_id="assumed_present"),
+        Text(key=108, object_id="polygon_entry_1"),
+        Text(key=109, object_id="polygon_exclusion_1"),
+    ])
+
+
+async def test_polygon_configuration_is_private_and_independent_of_occupancy(stream):
+    add_polygons(stream)
+    reader, _, _, _, now, send = stream
+    await start(reader)
+    polygon = "-750:100;750:100;750:300;-750:300;"
+    for key, value in enumerate([polygon, "", "0:0;100:200;0:200", "untrusted"], 101):
+        send(key, value)
+    send(108, polygon)
+    send(109, polygon)
+    assert await reader.snapshot() == {"status": "waiting"}
+    for key, value in enumerate([0, 600, 0, 700] * 2, 10):
+        send(key, value)
+    for key in (6, 7, 105, 106):
+        send(key, key != 105)
+    send(1, True)
+    send(107, False)
+    data = await reader.snapshot()
+    assert data == {
+        "status": "ok", "firmware": "1.6.0", "occupied": True, "assumed": False,
+        "lux": None, "targets": [], "zone_configured": [True, False, True, None],
+        "zones": [True, None, False, None],
+    }
+    assert polygon not in repr(reader._values)
+    send(101, polygon, missing=True)
+    data = await reader.snapshot()
+    assert data["zone_configured"][0] is data["zones"][0] is None
+    now[0] += 10
+    send(101, polygon)
+    assert await reader.snapshot() == {"status": "offline"}
+
+
+@pytest.mark.parametrize("bad", [
+    True, 1.5, "bad", "0:0;1:1", "0:0;1:1;2:2", "0:0;1:0;2:3;garbage",
+    "0:0;1:0;2:3;" + "0:1;" * 18, "0:0;1:0;2:" + "3" * 1000,
+])
+async def test_invalid_polygon_never_enables_a_zone(stream, bad):
+    add_polygons(stream)
+    reader, _, _, _, _, send = stream
+    await start(reader)
+    send(101, bad)
+    send(6, True)
+    report = await reader.snapshot()
+    assert report["zone_configured"][0] is report["zones"][0] is None
+    await reader.close()
+
+
+async def test_assumed_presence_keeps_reported_zone_but_drops_target_until_fresh_pair(stream):
+    add_polygons(stream)
+    reader, _, _, _, _, send = stream
+    await start(reader)
+    send(101, "-500:0;500:0;0:800")
+    send(6, True)
+    send(1, True)
+    send(107, False)
+    send(3, True)
+    send(4, 60)
+    send(5, 270)
+    assert (await reader.snapshot())["targets"]
+    send(107, True)
+    send(4, 61)
+    send(5, 275)
+    data = await reader.snapshot()
+    assert data["assumed"] is data["occupied"] is data["zones"][0] is True
+    assert data["targets"] == []
+    send(107, False)
+    send(4, 70)
+    assert (await reader.snapshot())["targets"] == []
+    send(5, 290)
+    assert (await reader.snapshot())["targets"] == [{"slot": 1, "x_mm": 70, "y_mm": 290}]
+    send(107, True, missing=True)
+    assert (await reader.snapshot())["targets"] == []
+    await reader.close()
+
+
+async def test_advertised_hold_must_be_known_clear_before_accepting_axes(stream):
+    add_polygons(stream)
+    reader, _, _, _, _, send = stream
+    await start(reader)
+    send(1, True)
+    send(3, True)
+    send(4, 115)
+    send(5, 470)
+    assert not (await reader.snapshot())["targets"]
+    send(107, True)
+    send(107, False)
+    assert not (await reader.snapshot())["targets"]
+    send(4, 120)
+    send(5, 475)
+    assert (await reader.snapshot())["targets"] == [{"slot": 1, "x_mm": 120, "y_mm": 475}]
+    await reader.close()
