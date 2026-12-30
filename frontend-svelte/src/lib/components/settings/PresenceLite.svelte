@@ -300,7 +300,7 @@
           <div><b>{target.slot}</b> {lateral(target.x_mm)} Â· {(target.y_mm / 1000).toFixed(2)} m ahead</div>
         {/each}
         {#each held(sample) as point}
-          <div>Slot {point.slot} · Last known · {lateral(point.x_mm)} · {(point.y_mm / 1000).toFixed(2)} m ahead</div>
+          <div>Slot {point.slot} Â· Last known Â· {lateral(point.x_mm)} Â· {(point.y_mm / 1000).toFixed(2)} m ahead</div>
         {/each}
         {#if !sample.targets.length && !held(sample).length}<div>No positions reported</div>{/if}
       </div>
