@@ -66,6 +66,11 @@ async def start(reader):
     await reader._task
 
 
+def empty_track(slot, state="unknown"):
+    return {"slot": slot, "state": state, "x_mm": None, "y_mm": None,
+            "age_ms": None, "updated_axis": "none"}
+
+
 async def test_legacy_firmware_no_phantom_empty_zones_or_old_axis(stream):
     reader, client, _, _, now, send = stream
     await start(reader)
@@ -77,6 +82,11 @@ async def test_legacy_firmware_no_phantom_empty_zones_or_old_axis(stream):
     assert await reader.snapshot() == {
         "status": "ok", "firmware": "1.3.0", "occupied": True, "assumed": None,
         "lux": 12.5, "targets": [{"slot": 1, "x_mm": -400, "y_mm": 200}],
+        "tracks": [
+            {"slot": 1, "state": "active", "x_mm": -400, "y_mm": 200,
+             "age_ms": 0, "updated_axis": "both"},
+            empty_track(2), empty_track(3),
+        ],
         "zone_configured": [True, False, None, None], "zones": [True, None, None, None],
     }
     now[0] += 3
@@ -179,6 +189,7 @@ async def test_polygon_configuration_is_private_and_independent_of_occupancy(str
         "status": "ok", "firmware": "1.6.0", "occupied": True, "assumed": False,
         "lux": None, "targets": [], "zone_configured": [True, False, True, None],
         "zones": [True, None, False, None],
+        "tracks": [empty_track(i) for i in (1, 2, 3)],
     }
     assert polygon not in repr(reader._values)
     send(101, polygon, missing=True)
@@ -247,6 +258,88 @@ async def test_advertised_hold_must_be_known_clear_before_accepting_axes(stream)
     send(4, 120)
     send(5, 475)
     assert (await reader.snapshot())["targets"] == [{"slot": 1, "x_mm": 120, "y_mm": 475}]
+    await reader.close()
+
+
+async def test_track_axes_expire_independently_and_keep_old_positions_out_of_editor(stream):
+    add_polygons(stream)
+    reader, _, _, _, now, send = stream
+    await start(reader)
+    send(107, False)
+    send(3, True)
+    send(4, -155)
+    send(5, 354)
+    track = {"slot": 1, "state": "active", "x_mm": -155, "y_mm": 354}
+    for i in range(1, 17):
+        now[0] += 0.5
+        data = await reader.snapshot()
+        assert data["tracks"][0] == {
+            **track, "age_ms": i * 500, "updated_axis": "both" if i < 6 else "none",
+        }
+        assert bool(data["targets"]) == (i < 6)
+    send(4, -151)
+    now[0] += 0.25
+    data = await reader.snapshot()
+    assert data["tracks"][0] == {**track, "x_mm": -151, "age_ms": 250, "updated_axis": "x"}
+    assert not data["targets"]
+    now[0] += 3
+    send(5, 360)
+    data = await reader.snapshot()
+    assert data["tracks"][0] == {
+        **track, "x_mm": -151, "y_mm": 360, "age_ms": 0, "updated_axis": "y",
+    }
+    assert not data["targets"]
+    for _ in range(8):
+        now[0] += 8
+        send(2, 13)
+        data = await reader.snapshot()
+    assert data["tracks"][0]["age_ms"] == 60000
+    assert data["tracks"][0]["updated_axis"] == "none"
+    assert not data["targets"]
+    now[0] += 10
+    assert await reader.snapshot() == {"status": "offline"}
+
+
+@pytest.mark.parametrize("key,value,missing,state", [
+    (3, False, False, "inactive"), (3, True, True, "unknown"),
+    (4, 7000, False, "active"), (5, -10, False, "active"),
+    (5, 100, True, "active"), (4, float("nan"), False, "active"),
+    (107, True, False, "active"), (107, False, True, "active"),
+])
+async def test_invalidated_track_never_displays_coordinates(stream, key, value, missing, state):
+    add_polygons(stream)
+    reader, _, _, _, _, send = stream
+    await start(reader)
+    send(107, False)
+    send(3, True)
+    send(4, 220)
+    send(5, 130)
+    assert (await reader.snapshot())["targets"]
+    send(key, value, missing=missing)
+    data = await reader.snapshot()
+    assert data["tracks"][0] == empty_track(1, state)
+    assert not data["targets"]
+    if key in (3, 107):
+        send(107, False)
+        send(3, True)
+        send(4, 221)
+        assert (await reader.snapshot())["tracks"][0] == empty_track(1, "active")
+    await reader.close()
+
+
+async def test_track_waits_for_reports_after_initial_assumption_flag(stream):
+    add_polygons(stream)
+    reader, _, _, _, _, send = stream
+    await start(reader)
+    send(3, True)
+    send(4, 220)
+    send(5, 130)
+    assert (await reader.snapshot())["tracks"][0] == empty_track(1, "active")
+    send(107, False)
+    send(4, 220)
+    assert (await reader.snapshot())["tracks"][0] == empty_track(1, "active")
+    send(5, 130)
+    assert (await reader.snapshot())["tracks"][0]["updated_axis"] == "both"
     await reader.close()
 
 
