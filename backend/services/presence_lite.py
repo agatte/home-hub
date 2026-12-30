@@ -325,6 +325,30 @@ class LiteReader:
             return None
         return x1 != x2 and y1 != y2
 
+    def _track(self, slot, now):
+        key = f"target_{slot}_"
+        active = self._values.get(key + "active")
+        x, y = self._values.get(key + "x"), self._values.get(key + "y")
+        track = {
+            "slot": slot,
+            "state": "active" if active is True else "inactive" if active is False else "unknown",
+            "x_mm": None, "y_mm": None, "age_ms": None, "updated_axis": "none",
+        }
+        if (active is not True or x is None or y is None or not (x or y)
+                or not (-6000 <= x <= 6000 and 0 <= y <= 6000)):
+            return track
+        # ESPHome can update each axis independently. Age is the time since
+        # the latest coordinate report, never the age of a verified radar fix.
+        dx, dy = now - self._times[key + "x"], now - self._times[key + "y"]
+        track.update(x_mm=round(x), y_mm=round(y), age_ms=min(60000, int(min(dx, dy) * 1000)))
+        if dx < 3 and dy < 3:
+            track["updated_axis"] = "both"
+        elif dx < 3:
+            track["updated_axis"] = "x"
+        elif dy < 3:
+            track["updated_axis"] = "y"
+        return track
+
     async def snapshot(self) -> dict:
         if self._closed:
             return {"status": "offline"}
@@ -340,15 +364,12 @@ class LiteReader:
             return {"status": "offline"}
         if latest is None:
             return {"status": "waiting"}
-        targets = []
-        for slot in _SLOTS:
-            key = f"target_{slot}_"
-            x, y = get(key + "x"), get(key + "y")
-            updated = min(self._times.get(key + a, float("-inf")) for a in ("x", "y"))
-            if (get(key + "active") is True and x is not None and y is not None
-                    and -6000 <= x <= 6000 and 0 <= y <= 6000 and (x or y)
-                    and now - updated < 3):
-                targets.append({"slot": slot, "x_mm": round(x), "y_mm": round(y)})
+        # Keep active slot diagnostics separate from the editor's fresh pairs.
+        tracks = [self._track(slot, now) for slot in _SLOTS]
+        targets = [
+            {key: track[key] for key in ("slot", "x_mm", "y_mm")}
+            for track in tracks if track["updated_axis"] == "both"
+        ]
         lux = get("illuminance")
         if lux is not None and (lux < 0 or now - self._times["illuminance"] >= 10):
             lux = None
@@ -356,6 +377,6 @@ class LiteReader:
         return {
             "status": "ok", "firmware": self._firmware, "lux": lux,
             "occupied": get("occupancy"), "assumed": get("assumed_present"),
-            "targets": targets, "zone_configured": configured,
+            "targets": targets, "tracks": tracks, "zone_configured": configured,
             "zones": [get(f"zone_{n}_occupancy") if configured[n - 1] is True else None for n in _ZONES],
         }
