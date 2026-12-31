@@ -159,6 +159,23 @@ def _exact_favorite(plan):
     )
 
 
+def _source_problem(expected, fresh):
+    """Classify an already rejected observation without returning speaker data."""
+    if not isinstance(fresh, dict) or fresh.keys() != expected.keys():
+        return "readback"
+    for check, keys in (
+        ("ownership", ("queue_uid", "queue_update_id", "queue_size", "queue_first_item_hash", "coordinator")),
+        ("mode", ("play_mode",)),
+        ("state", ("transport_state", "volume", "mute")),
+        ("cursor", ("queue_track",)),
+        ("source", ("current_uri", "queue_track_uri")),
+        ("metadata", ("media_metadata", "metadata", "title", "duration")),
+    ):
+        if any(expected.get(key) != fresh.get(key) for key in keys):
+            return check
+    return "readback"
+
+
 def _prior_queue_intact(rows, updated, index):
     """Only one insertion. Native queue object IDs can follow their row number."""
     if updated[:index] != rows[:index] or len(updated) != len(rows) + 1:
@@ -228,8 +245,11 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
     def current():
         return device is not None and sonos.device is device and still_current()
 
-    def failure():
-        return MixStartResult("indeterminate" if attempted else "suppressed", reason, appended), None
+    def failure(check=None):
+        diagnostic = reason
+        if check and single_song and attempted and reason != "manual_queue_error_800":
+            diagnostic = "song_queue_" + check
+        return MixStartResult("indeterminate" if attempted else "suppressed", diagnostic, appended), None
 
     try:
         if not current():
@@ -424,33 +444,40 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                     return failure()
                 position, count = position
                 new_size = size + count
-            if type(position) is not int or not current():
-                return failure()
+            if type(position) is not int:
+                return failure("receipt")
+            if not current():
+                return failure("authority")
             # Never search by title or fall back to another copy of a song.
             # Only a single shuffled song can have a non-tail receipt.
             inserted = position != size + 1
             if inserted:
                 if not (keep_mode and play_mode.startswith("SHUFFLE") and 1 <= position <= size):
-                    return failure()
+                    return failure("receipt")
                 offset = position - 1
                 reason = "manual_queue_changed_before_play"
+            if keep_mode:
+                reason = "song_queue_snapshot"
             first = await sonos._safe_call(sonos._queue_item_snapshot_sync, 0, 1.0)
-            if (
-                not first or first[1] != new_size or not first[0]
-                or first[0] == evidence["queue_update_id"]
-            ):
-                return failure()
+            if not first:
+                return failure("snapshot")
+            if first[1] != new_size:
+                return failure("size")
+            if not first[0] or first[0] == evidence["queue_update_id"]:
+                return failure("revision")
             first_hash = hashlib.sha256(first[2].encode()).hexdigest()
             if size and position != 1 and first_hash != evidence["queue_first_item_hash"]:
-                return failure()
+                return failure("first")
+            if keep_mode:
+                reason = "song_queue_pages"
             updated = await sonos._safe_call(_read_prefix_sync, device, new_size, first[0])
             if updated is None:
-                return failure()
+                return failure("pages")
             if inserted:
                 if not _prior_queue_intact(rows, updated, offset):
-                    return failure()
+                    return failure("rows")
             elif updated[:size] != rows:
-                return failure()
+                return failure("rows")
             if favorite:
                 actual_resources = tuple(_resources(row) for row in updated[size:])
                 if (
@@ -466,7 +493,9 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                            for identity, row in zip(ids, actual_resources))
                     or (resources is not None and actual_resources != resources)
                 ):
-                    return failure()
+                    return failure("identity")
+            if keep_mode:
+                reason = "song_queue_readback"
             fresh = await sonos.get_prepare_evidence()
             expected = dict(evidence, queue_update_id=first[0], queue_size=new_size,
                             queue_first_item_hash=first_hash)
@@ -477,7 +506,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                     if not 1 <= track <= size or evidence["queue_track_uri"] not in (
                         _resources(rows[track - 1]) or ()
                     ):
-                        return failure()
+                        return failure("prior")
                     if track >= position:
                         expected["queue_track"] = track + 1
             if not same_manual_source(expected, fresh):
@@ -496,9 +525,9 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                         "coordinator", "mute", "volume", "play_mode", "transport_state",
                     ))
                 ):
-                    return failure()
+                    return failure(_source_problem(expected, fresh) if keep_mode else None)
             if not current():
-                return failure()
+                return failure("authority")
             rows, evidence = updated, fresh
             appended += 1 if cloud else len(ids)
 
@@ -558,20 +587,34 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             return current() and type(limit) is int and 0 < volume <= limit
 
         reason = "manual_queue_changed_before_play"
+        if keep_mode:
+            reason = "song_queue_target"
         target = await sonos._safe_call(sonos._queue_item_snapshot_sync, offset, 1.0)
+        if keep_mode:
+            reason = "song_queue_version"
         first = await sonos._safe_call(sonos._queue_item_snapshot_sync, 0, 1.0)
         target_resources = _resources(rows[offset])
         if (
             not target_resources
             or not target or len(target) != 3 or target[1] != len(rows)
             or (not favorite and not _item_matches(target, selected_ids[0], len(rows)))
-            or target[0] != evidence["queue_update_id"]
-            or not first or first[0] != target[0] or first[1] != target[1]
-            or await sonos._safe_call(_rows, device, evidence) != rows
-            or not same_manual_source(evidence, await sonos.get_prepare_evidence())
-            or not final_current()
         ):
-            return failure()
+            return failure("target")
+        if (
+            target[0] != evidence["queue_update_id"]
+            or not first or first[0] != target[0] or first[1] != target[1]
+        ):
+            return failure("version")
+        if keep_mode:
+            reason = "song_queue_final_rows"
+        if await sonos._safe_call(_rows, device, evidence) != rows:
+            return failure("final_rows")
+        if keep_mode:
+            reason = "song_queue_final_source"
+        if not same_manual_source(evidence, await sonos.get_prepare_evidence()):
+            return failure("final_source")
+        if not final_current():
+            return failure("authority")
         reason = "manual_play_unverified"
         attempted = True
         if not sonos._play_queue_item_if_unchanged_sync(
