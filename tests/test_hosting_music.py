@@ -95,3 +95,51 @@ async def test_owner_only_controls():
     with pytest.raises(HTTPException) as denied:
         await _require_listening_owner(NS(headers={"X-Tunnel-Origin": "cloudflare"}))
     assert denied.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_household_browser_reads_without_origin(monkeypatch):
+    from starlette.requests import Request
+    from starlette.responses import HTMLResponse
+    from backend import main
+    from backend.api import owner_session
+    from backend.api.routes import music as routes
+
+    monkeypatch.setattr(owner_session.settings, "HOME_HUB_OWNER_ALLOWED_ORIGINS", "https://home.test")
+    monkeypatch.setattr(owner_session, "_valid_token", lambda value: value == "fixture")
+
+    def request(path, method="GET"):
+        return Request({"type": "http", "method": method, "scheme": "https", "path": path,
+                        "headers": [(b"host", b"home.test"), (b"sec-fetch-site", b"same-origin"),
+                                    (b"cookie", b"homehub_owner=fixture")]})
+
+    for path in ("/api/music/hosting", "/api/music/hosting/live"):
+        route = next(r for r in routes.router.routes if r.path == path)
+        await route.dependencies[0].dependency(request(path))
+    from fastapi import HTTPException
+
+    for extra in ([(b"x-tunnel-origin", b"cloudflare")], [(b"origin", b"https://other.test")], []):
+        denied = request("/api/music/hosting/live")
+        if not extra:
+            denied.scope["headers"].pop()  # missing owner cookie
+        denied.scope["headers"].extend(extra)
+        with pytest.raises(HTTPException) as result:
+            await routes._require_hosting_read(denied)
+        assert result.value.status_code == 401
+    assert routes._listening_owner_scope(request("/api/music/hosting/lift", "POST")) is None
+    response = await main.security_headers_middleware(
+        request("/quiet-atlas/household"), AsyncMock(return_value=HTMLResponse("fixture"))
+    )
+    assert "microphone=(self)" in response.headers["Permissions-Policy"]
+
+
+@pytest.mark.asyncio
+async def test_suggests_only_a_matching_social_favorite():
+    from backend.api.routes.music import hosting_music
+    state = room()
+    state.music_mapper = NS(mapping={"social": [{"auto_play": True, "favorite_title": "Garden"}]})
+    request = NS(app=NS(state=state))
+    result = await hosting_music(request, NS(headers={}))
+    assert result["suggested"] == result["favorites"][0]["identity"]
+    state.music_mapper.mapping["social"][0]["auto_play"] = False
+    assert (await hosting_music(request, NS(headers={})))["suggested"] is None

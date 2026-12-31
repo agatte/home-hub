@@ -1,22 +1,22 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cleanup, render, screen, fireEvent } from '@testing-library/svelte'
 import BarHosting from '$lib/components/BarHosting.svelte'
-import { connected } from '$lib/stores/connection.js'
+import { connected, deviceStatus } from '$lib/stores/connection.js'
 import { automation, initialAutomationState } from '$lib/stores/automation.js'
-import { apiPost } from '$lib/api.js'
-import { setManualMode } from '$lib/stores/init.js'
+import { apiGet, apiPost } from '$lib/api.js'
+import { setManualMode, sonosCommand } from '$lib/stores/init.js'
 
 vi.mock('$lib/stores/init.js', () => ({ setManualMode: vi.fn(), sonosCommand: vi.fn() }))
-vi.mock('$lib/api.js', () => ({ apiPost: vi.fn(), apiGet: async () => ({
+vi.mock('$lib/api.js', () => ({ apiPost: vi.fn(), apiGet: vi.fn(async () => ({
   favorites: [{title:'Evening',identity:'1234567890abcdef',source:'favorite'}],
   automatic:true
-}) }))
+})) }))
 
 beforeEach(() => {
   connected.set(true)
   automation.set({...initialAutomationState, house_state:'home', dnd:{...initialAutomationState.dnd, enabled:false}})
 })
-afterEach(() => { cleanup(); vi.clearAllMocks() })
+afterEach(() => { cleanup(); deviceStatus.set({hue:false,sonos:false}); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
 it('reports separate outcomes for Social and ordering and only starts music on explicit play', async () => {
   vi.mocked(setManualMode).mockImplementation(async (mode, report) => { report?.(false); return 'acknowledged' })
@@ -42,4 +42,39 @@ it.each(['away','sleeping','winding_down','dnd','offline'])('blocks starts durin
   await screen.findByText(/mapped music/)
   expect(screen.getByRole('button',{name:/Start Social/})).toBeDisabled()
   expect(setManualMode).not.toHaveBeenCalled()
+})
+
+
+it('explains how to unlock when hosting reads require sign-in', async () => {
+  const locked = Object.assign(new Error('Owner required'), {status:401})
+  vi.mocked(apiGet).mockRejectedValueOnce(locked).mockRejectedValueOnce(locked)
+  render(BarHosting)
+  expect(await screen.findByText(/Open More → Unlock owner controls/)).toBeVisible()
+  expect(screen.getByRole('button',{name:/Start Social/})).toBeDisabled()
+  expect(screen.queryByText(/Open a saved menu/)).toBeNull()
+})
+
+it.each(['resume','favorite'])('leaves paused music alone until an explicit %s', async choice => {
+  deviceStatus.set({hue:true,sonos:true})
+  vi.stubGlobal('fetch',vi.fn(async () => ({ok:true,json:async () => ({
+    state:'PAUSED_PLAYBACK', track:'Rain', artist:'Artist', album:'Album', volume:20
+  })})))
+  vi.mocked(apiGet).mockResolvedValueOnce({automatic:true,suggested:'1234567890abcdef',
+    favorites:[{identity:'1234567890abcdef',title:'Evening',source:'playlist'}]})
+  render(BarHosting)
+  const resume = await screen.findByRole('button',{name:'Resume current music'})
+  const start = await screen.findByRole('button',{name:'Start party playlist'})
+  expect(sonosCommand).not.toHaveBeenCalled()
+  expect(apiPost).not.toHaveBeenCalled()
+  if (choice === 'resume') {
+    await fireEvent.click(resume)
+    expect(sonosCommand).toHaveBeenCalledWith('play',{})
+    expect(apiPost).not.toHaveBeenCalled()
+  } else {
+    vi.mocked(apiPost).mockResolvedValueOnce({status:'started'})
+    await fireEvent.click(start)
+    expect(apiPost).toHaveBeenCalledWith('/api/music/hosting/favorite',
+      {identity:'1234567890abcdef',title:'Evening'},{timeout:50000})
+    expect(sonosCommand).not.toHaveBeenCalled()
+  }
 })

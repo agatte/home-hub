@@ -95,6 +95,9 @@
     if (current) input.value = String(current.volume)
     if (Number.isFinite(value)) command('volume', {volume:value})
   }
+  function resume() {
+    if (current?.state === 'PAUSED_PLAYBACK') command('play')
+  }
 </script>
 
 <section class="now-playing" aria-labelledby="now-playing-title">
@@ -130,6 +133,7 @@
     </div>
     {#if message}<p class="receipt" role="status">{message}</p>{/if}
   </div>
+  <slot paused={current?.state === 'PAUSED_PLAYBACK'} {resume} />
 </section>
 
 <style>

@@ -41,7 +41,7 @@ async function safeFetch(method, path, fetcher, { timeout = DEFAULT_TIMEOUT_MS }
   }
   if (!res.ok) {
     addError(`${method} ${path}: ${res.status}`)
-    throw new Error(`${method} ${path} failed: ${res.status}`)
+    throw Object.assign(new Error(`${method} ${path} failed: ${res.status}`), { status: res.status })
   }
   if (!text) return null
   try {

@@ -14,11 +14,13 @@
   let feedback = ''
   let music = 'Checking Sonos…'
   let chosen = ''
+  let locked = false
   /** @type {{title:string,identity:string,source:string}[]} */
   let favorites = []
   /** @type {{party?:string,session_id?:number,drinks?:number,last_call?:boolean,sessions?:number,closed?:boolean,volume_cap?:number}} */
   let live = {}
-  $: disabledReason = !$connected || !$automation.house_state || $automation.dnd.enabled == null
+  $: disabledReason = locked ? 'Open More → Unlock owner controls, then return to Household.'
+    : !$connected || !$automation.house_state || $automation.dnd.enabled == null
     ? 'Waiting for HomeHub status.'
     : $automation.house_state !== 'home' ? 'Hosting requires Home and awake.'
     : $automation.dnd.enabled ? 'Do Not Disturb is on.' : ''
@@ -27,12 +29,15 @@
     let mounted = true
     let reading = false
     async function read() {
-      if (document.hidden || reading) return
+      if (document.hidden || reading || locked) return
       reading = true
       try {
         const next = await apiGet('/api/music/hosting/live')
         if (mounted) live = next ?? {}
-      } catch { live = {} }
+      } catch (error) {
+        live = {}
+        if (error instanceof Error && 'status' in error && error.status === 401) locked = true
+      }
       finally {
         reading = false
         if (mounted) dispatch('hosting', !!live.session_id)
@@ -40,9 +45,13 @@
     }
     apiGet('/api/music/hosting').then(data => {
       favorites = data.favorites ?? []
+      if (favorites.some(item => item.identity === data.suggested)) chosen = data.suggested
       music = data.automatic ? 'Social can start mapped music when Sonos is idle.' : 'No automatic Social playlist.'
       if (!favorites.length) music += ' No playable favorites available.'
-    }).catch(() => { music = 'Sign in to HomeHub to check Sonos favorites.' })
+    }).catch(error => {
+      if (error instanceof Error && 'status' in error && error.status === 401) locked = true
+      music = locked ? '' : 'Could not load favorites. Reload Household to retry.'
+    })
     void read()
     const timer = setInterval(read, 15000)
     document.addEventListener('visibilitychange', read)
@@ -98,7 +107,9 @@
 
 <div class="hosting">
   <strong>{$automation.mode === 'social' && $connected ? 'Social selected' : 'Host a gathering'}</strong>
-  {#if live.session_id}
+  {#if locked}
+    <p>Unlock HomeHub to see the live party and Sonos favorites.</p>
+  {:else if live.session_id}
     <div class="live"><strong>{live.party || 'Bar open'} · {live.last_call ? 'Last call' : 'Open'}</strong>
       <p>{live.drinks} on the menu{live.sessions != null ? ' · ' + live.sessions + ' guest connections' : ''}</p>
       <p>Social keeps your current menu and requests the room lighting.</p>
@@ -112,17 +123,31 @@
   </div>
   <p>{music}</p>
   {#if $socialMusicNotice && $automation.mode === 'social'}<p role="status">{$socialMusicNotice}</p>{/if}
-  {#if favorites.length}
-    <div class="actions">
-      <select aria-label="Sonos favorite" bind:value={chosen} disabled={pending}>
-        <option value="">Choose a Sonos favorite</option>
-        {#each favorites as item}<option value={item.identity}>{item.title}{item.source === 'playlist' ? ' · Playlist' : ''}</option>{/each}
-      </select>
-      <button type="button" disabled={!chosen || pending || !!disabledReason} on:click={play}>Play now</button>
-    </div>
-  {/if}
+  <QuietAtlasNowPlaying let:paused let:resume>
+    {#if !locked && (paused || favorites.length)}
+      <div class="choices">
+        {#if paused}
+          <strong>Music is paused</strong>
+          <p>Social keeps your queue paused until you choose what to play.</p>
+          <button type="button" disabled={pending || !!disabledReason} on:click={() => {
+            feedback = ''
+            socialMusicNotice.set('')
+            resume()
+          }}>Resume current music</button>
+        {/if}
+        {#if favorites.length}
+          <div class="actions">
+            <select aria-label="Sonos favorite" bind:value={chosen} disabled={pending}>
+              <option value="">Choose a Sonos favorite</option>
+              {#each favorites as item}<option value={item.identity}>{item.title}{item.source === 'playlist' ? ' · Playlist' : ''}</option>{/each}
+            </select>
+            <button type="button" disabled={!chosen || pending || !!disabledReason} on:click={play}>{paused ? 'Start party playlist' : 'Play now'}</button>
+          </div>
+        {/if}
+      </div>
+    {/if}
+  </QuietAtlasNowPlaying>
   <p role="status">{disabledReason || feedback}</p>
-  <QuietAtlasNowPlaying />
   {#if live.session_id && !live.last_call && !disabledReason && $automation.mode === 'social' && live.volume_cap}
     <RoomLevel session={live.session_id} cap={live.volume_cap} />
   {/if}
@@ -134,6 +159,9 @@
   p { margin:0; color:var(--hh-muted); font-size:14px; line-height:1.5; }
   p[role=status] { color:var(--hh-ink); }
   p:empty { display:none; }
+  .choices {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:16px;border-top:1px solid var(--hh-line)}
+  .choices button {justify-content:center;flex:1 1 auto;overflow-wrap:anywhere}
+  .choices > button {color:var(--hh-accent);border-color:currentColor}
   .actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
   a,button,select { display:flex; align-items:center; min-height:44px; font:inherit; font-size:14px; color:var(--hh-ink); padding:8px 12px; }
   a { color:var(--hh-accent); }
