@@ -284,3 +284,60 @@ def test_deploy_rejects_invalid_production_git_contract(
 
     assert completed.returncode == 4
     assert expected_message in completed.stderr
+
+
+def test_owner_paste_selects_live_reviewed_start(tmp_path: Path) -> None:
+    author, prod, home = _seed_production(tmp_path)
+    first = git(prod, "rev-parse", "HEAD")
+    middle = _advance(author, "intermediate\n")
+    target = _advance(author, "target\n")
+    git(prod, "fetch", "origin")
+    marker = prod / ".last-deployed-sha"
+    selector = (PROJECT_ROOT / "scripts/deploy-preflight.sh").read_text(encoding="utf-8")
+    pairs = [f"{first}:{first}", f"{middle}:{middle}"]
+    skill = (PROJECT_ROOT / ".agents/skills/deploy-home/SKILL.md").read_text(encoding="utf-8")
+    dispatch = skill.split("```bash", 1)[1].split("```", 1)[0]
+
+    def run(startup, *reviewed, goal=target, accepted=True, verify_ok=True):
+        command = selector + """
+target=$1 startup=$2 verify_ok=$3
+shift 3
+reviewed=("$@")
+verify_installed() { [[ $verify_ok == yes ]] || return 1; echo verify; }
+deploy_and_verify_homehub() { echo "upgrade $1"; }
+""" + dispatch + 'echo "other component"'
+
+        result = subprocess.run(
+            [_bash_executable(), "-eu", "-c", command, "paste", goal, startup,
+             "yes" if verify_ok else "no", *reviewed],
+            cwd=prod, env=fixture_env(tmp_path), capture_output=True, text=True, timeout=20,
+        )
+        if not verify_ok:
+            assert result.returncode == 1 and not result.stdout
+            return
+        assert result.returncode == (0 if accepted else 4), result.stderr
+        if not accepted:
+            assert not result.stdout
+            assert "STOP before deployment" in result.stderr
+        if accepted:
+            assert result.stdout.splitlines()[1:] == ["other component"]
+            return result.stdout.splitlines()[0]
+
+    assert run(first, *pairs) == f"upgrade {first}"
+    git(prod, "merge", "--ff-only", middle)
+    run(middle, *pairs, accepted=False)  # Interrupted before marker write.
+    marker.write_text(middle + "\n", encoding="utf-8")
+    run(middle, pairs[0], accepted=False)  # A single stale start would fail.
+    assert run(middle, *pairs) == f"upgrade {middle}"
+    run(first, *pairs, accepted=False)  # No cross-product of reviewed pairs.
+    assert run(first, f"{middle}:{first}") == f"upgrade {middle}"
+    run(middle, "bad", *pairs, accepted=False)
+    run(middle, *pairs, goal=first, accepted=False)
+    assert git(prod, "rev-parse", "HEAD") == marker.read_text().strip() == middle
+    completed = _run_deploy(prod, home, "--expected-target", target)
+    assert completed.returncode == 0, completed.stderr
+    run(target, *pairs, verify_ok=False)
+    assert run(target, *pairs) == "verify"
+    assert run(first, f"{target}:{first}") == "verify"
+    run(first, *pairs, accepted=False)
+    assert git(prod, "rev-parse", "HEAD") == marker.read_text().strip() == target
