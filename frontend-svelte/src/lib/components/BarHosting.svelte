@@ -1,40 +1,58 @@
 <script>
   import { createEventDispatcher, onMount } from 'svelte'
-  import { apiGet } from '$lib/api.js'
+  import { apiGet, apiPost } from '$lib/api.js'
   import { automation } from '$lib/stores/automation.js'
   import { connected } from '$lib/stores/connection.js'
-  import { playFavorite, setManualMode } from '$lib/stores/init.js'
+  import { setManualMode } from '$lib/stores/init.js'
+
+  import { socialMusicNotice } from '$lib/stores/sonos.js'
+  import QuietAtlasNowPlaying from './QuietAtlasNowPlaying.svelte'
+  import RoomLevel from './RoomLevel.svelte'
 
   const dispatch = createEventDispatcher()
   let pending = false
   let feedback = ''
   let music = 'Checking Sonos…'
   let chosen = ''
-  /** @type {string[]} */
-  let titles = []
+  /** @type {{title:string,identity:string,source:string}[]} */
+  let favorites = []
+  /** @type {{party?:string,session_id?:number,drinks?:number,last_call?:boolean,sessions?:number,closed?:boolean,volume_cap?:number}} */
+  let live = {}
   $: disabledReason = !$connected || !$automation.house_state || $automation.dnd.enabled == null
     ? 'Waiting for HomeHub status.'
     : $automation.house_state !== 'home' ? 'Hosting requires Home and awake.'
     : $automation.dnd.enabled ? 'Do Not Disturb is on.' : ''
 
   onMount(() => {
-    apiGet('/api/music/mode-playlists').then(data => {
-      /** @type {{title: string, uri: string, source: string, playback_supported?: boolean}[]} */
-      const favorites = data.favorites || []
-      titles = [...new Set(favorites
-        .filter(f => f.title && !f.title.includes('/') && (f.playback_supported ?? Boolean(f.uri || f.source === 'playlist')))
-        .map(f => f.title))]
-      const automatic = (data.mappings?.social || []).some(
-        /** @param {{auto_play: boolean}} entry */ entry => entry.auto_play)
-      music = automatic ? 'Social can start mapped music when Sonos is idle.'
-        : 'No automatic Social playlist.'
-      if (!titles.length) music += ' No playable Sonos favorites available.'
-    }).catch(() => { music = 'Sonos favorites unavailable.' })
+    let mounted = true
+    let reading = false
+    async function read() {
+      if (document.hidden || reading) return
+      reading = true
+      try {
+        const next = await apiGet('/api/music/hosting/live')
+        if (mounted) live = next ?? {}
+      } catch { live = {} }
+      finally {
+        reading = false
+        if (mounted) dispatch('hosting', !!live.session_id)
+      }
+    }
+    apiGet('/api/music/hosting').then(data => {
+      favorites = data.favorites ?? []
+      music = data.automatic ? 'Social can start mapped music when Sonos is idle.' : 'No automatic Social playlist.'
+      if (!favorites.length) music += ' No playable favorites available.'
+    }).catch(() => { music = 'Sign in to HomeHub to check Sonos favorites.' })
+    void read()
+    const timer = setInterval(read, 15000)
+    document.addEventListener('visibilitychange', read)
+    return () => { mounted = false; clearInterval(timer); document.removeEventListener('visibilitychange', read) }
   })
 
   async function start() {
     if (pending || disabledReason) return
     pending = true
+    socialMusicNotice.set('')
     feedback = 'Requesting Social lighting and opening the bar…'
     try {
       let opened = false
@@ -56,8 +74,22 @@
     pending = true
     feedback = 'Requesting music…'
     try {
-      await playFavorite(chosen)
-      feedback = 'Sonos accepted the playback request.'
+      const item = favorites.find(f => f.identity === chosen)
+      if (!item) return
+      const result = await apiPost('/api/music/hosting/favorite',
+        { identity: item.identity, title: item.title }, { timeout: 50000 })
+      if (result?.status === 'started') {
+        socialMusicNotice.set('')
+        feedback = 'Playback verified · ' + item.title
+      } else if (result?.reason === 'sonos_muted') {
+        feedback = 'Sonos is muted. Unmute it in Sonos when you’re ready.'
+      } else if (result?.reason === 'favorite_changed') {
+        feedback = 'This favorite changed. Reload the list and select it again.'
+      } else if (['manual_append_unverified','manual_playlist_unverified'].includes(result?.reason)) {
+        feedback = 'Sonos could not confirm adding this favorite. Check the queue or try it in Sonos.'
+      } else if (result?.status === 'suppressed') {
+        feedback = 'Playback held. Check room mode, speaker source and queue capacity.'
+      } else feedback = 'Check Sonos before retrying. Playback could not be verified.'
     } catch {
       feedback = 'Playback was not confirmed. Check Sonos before retrying.'
     } finally { pending = false }
@@ -66,26 +98,39 @@
 
 <div class="hosting">
   <strong>{$automation.mode === 'social' && $connected ? 'Social selected' : 'Host a gathering'}</strong>
-  <p>Social requests the room lighting and opens ordering. For a short menu, start a party in Home Bar first. Otherwise guests see the full menu.</p>
+  {#if live.session_id}
+    <div class="live"><strong>{live.party || 'Bar open'} · {live.last_call ? 'Last call' : 'Open'}</strong>
+      <p>{live.drinks} on the menu{live.sessions != null ? ' · ' + live.sessions + ' guest connections' : ''}</p>
+      <p>Social keeps your current menu and requests the room lighting.</p>
+    </div>
+  {:else}
+    <p>{live.closed ? 'Bar closed. ' : ''}Open a saved menu in Home Bar first. Social alone uses drinks ready from inventory.</p>
+  {/if}
   <div class="actions">
-    <button type="button" disabled={pending || !!disabledReason} on:click={start}>Start Social &amp; open bar</button>
+    <button type="button" disabled={pending || !!disabledReason} on:click={start}>{live.session_id ? 'Start Social' : 'Start Social & open bar'}</button>
     <a href="#household-guests">Invite guests via Wi-Fi ↓</a>
   </div>
   <p>{music}</p>
-  {#if titles.length}
+  {#if $socialMusicNotice && $automation.mode === 'social'}<p role="status">{$socialMusicNotice}</p>{/if}
+  {#if favorites.length}
     <div class="actions">
       <select aria-label="Sonos favorite" bind:value={chosen} disabled={pending}>
         <option value="">Choose a Sonos favorite</option>
-        {#each titles as title}<option value={title}>{title}</option>{/each}
+        {#each favorites as item}<option value={item.identity}>{item.title}{item.source === 'playlist' ? ' · Playlist' : ''}</option>{/each}
       </select>
       <button type="button" disabled={!chosen || pending || !!disabledReason} on:click={play}>Play now</button>
     </div>
   {/if}
   <p role="status">{disabledReason || feedback}</p>
+  <QuietAtlasNowPlaying />
+  {#if live.session_id && !live.last_call && !disabledReason && $automation.mode === 'social' && live.volume_cap}
+    <RoomLevel session={live.session_id} cap={live.volume_cap} />
+  {/if}
 </div>
 
 <style>
   .hosting { display:grid; gap:10px; min-width:0; grid-template-columns:minmax(0,1fr); border-top:1px solid var(--hh-line); padding-top:16px; }
+  .live {padding:14px;border-radius:14px;background:var(--hh-control);overflow-wrap:anywhere}
   p { margin:0; color:var(--hh-muted); font-size:14px; line-height:1.5; }
   p[role=status] { color:var(--hh-ink); }
   p:empty { display:none; }

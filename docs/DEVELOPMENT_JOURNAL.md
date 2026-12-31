@@ -490,6 +490,10 @@ The reported sunset recurrences cannot be reconstructed as a specific writer/sou
 
 **Next at this dated checkpoint:** Keep the #370 sunset evidence gap explicit through publication review.
 
+### December 31 · Hosting rehearsal follow-up (#140)
+
+Local changes keep guest notices visible through ticket progress and surface live party and playback status in Household. Queue failures prompted a switch to explicit owner-selected favorites. Tested with fake speakers and synthetic microphone levels. Real speaker, browser permission, guest gateway and provider behavior still require owner verification.
+
 ## November handoffs
 
 The dashboard, music and maintenance decisions below capture their original

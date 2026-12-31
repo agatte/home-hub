@@ -112,6 +112,7 @@
       {#if current}
         <p class="state">{current.state === 'PLAYING' ? 'Playing' : current.state === 'PAUSED_PLAYBACK' ? 'Paused' : current.state === 'TRANSITIONING' ? 'Transitioning' : 'Stopped'}</p>
         <h2>{current.track || 'No track information'}</h2>
+        {#if current.state === 'PLAYING' && current.volume === 0}<p role="status">Playing silently · Volume is zero</p>{/if}
         {#if current.artist}<p>{current.artist}</p>{/if}
         {#if current.album}<small>{current.album}</small>{/if}
       {:else}
@@ -152,6 +153,13 @@
   .volume {display:flex;align-items:center;gap:8px;flex:1 1 100%;min-width:0;font-size:12px;color:var(--hh-muted);}
   .volume input {flex:1;min-width:55px;accent-color:var(--hh-accent);min-height:44px;}
   .receipt {min-height:18px;line-height:1.45;border-top:1px solid var(--hh-line);padding-top:12px;margin:0;}
+  .now-playing {container-type:inline-size;min-width:0}
+  @container (max-width:700px) {
+    .now-content {grid-template-columns:64px minmax(0,1fr);padding:12px;gap:12px}
+    .transport,.receipt {grid-column:1/-1}
+    .art-tile {width:100%}
+    .now-copy h2 {font-size:21px;overflow-wrap:anywhere}
+  }
   @media(max-width:1050px) {
     .now-content{grid-template-columns:minmax(88px,190px) minmax(0,1fr);align-items:center;}
     .transport,.receipt{grid-column:1/-1;}

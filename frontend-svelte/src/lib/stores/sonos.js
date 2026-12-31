@@ -29,3 +29,6 @@ export const sonos = writable(initial)
 // connection, never the legacy startup REST response or a command prediction.
 /** @type {import('svelte/store').Writable<SonosState | null>} */
 export const sonosLiveReport = writable(null)
+
+// A failed mode request is distinct from a manual favorite selection.
+export const socialMusicNotice = writable('')

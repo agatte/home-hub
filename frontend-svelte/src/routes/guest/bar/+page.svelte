@@ -72,7 +72,7 @@
   function schedule() {
     clearTimeout(timer)
     if (expired || document.hidden || sending) return
-    timer = setTimeout(refresh, receipt ? 5000 : 15000)
+    timer = setTimeout(refresh, receipt ? 5000 : 8000)
   }
 
   async function refresh() {
@@ -85,6 +85,19 @@
         if (epoch !== version) return
         if (!validOrder(progress) || progress.id !== receipt) throw new Error()
         order = progress
+        // Tickets do not include party state. A menu failure must never discard a receipt.
+        const state = await request('/menu').catch(reason => {
+          if (epoch === version && [401, 403].includes(reason.status)) expire()
+          return null
+        })
+        if (epoch !== version || expired) return
+        if (state?.active === false || (state?.active === true && Number.isSafeInteger(state.session_id))) {
+          menu = state
+        } else {
+          menu = null
+          error = 'Party status unavailable. Checking again soon.'
+          return
+        }
       } else {
         // The LAN preview has only the read-only card. Never open a host URL.
         const next = await request('/menu').catch(reason => {
@@ -186,7 +199,7 @@
       remember(result.id)
       if (epoch !== version) return
       order = result
-      menu = selected = null
+      selected = null
       notes = search = ''
       top.focus()
     } catch (reason) {
@@ -224,6 +237,11 @@
   {:else}
     {#if error}<p role="alert">{error} <button class="link" on:click={refresh}>Retry</button></p>{/if}
     {#if notice}<p role="status">{notice}</p>{/if}
+    {#if menu?.active && menu.last_call}
+      <p class="last" role="status"><strong>Last call</strong> · The bar is closing soon. {order ? 'Check your ticket for pickup.' : 'Place your final order now.'}</p>
+    {:else if menu && !menu.active && order}
+      <p class="last" role="status"><strong>The bar is closed</strong> · Thanks for joining us! Unfinished orders have been cancelled.</p>
+    {/if}
     {#if order}
       <section class="guest-card ticket" role="status">
         <p class="eyebrow">Your order</p>
@@ -237,7 +255,9 @@
           </ol>
         {/if}
         <strong>{labels[order.status]}</strong>
-        {#if order.status === 'ready'}
+        {#if menu?.active === false}
+          <p>Ordering has ended.</p>
+        {:else if order.status === 'ready'}
           <p>Come pick it up at the bar.</p>
         {:else if order.status === 'pending' || order.status === 'making'}
           <p>We’ll update this page when your drink is ready.</p>
@@ -247,7 +267,7 @@
         {/if}
       </section>
     {:else if menu?.active}
-      {#if menu.last_call}<p class="last" role="status">Last call · Place your final order soon.</p>{/if}
+
       {#if selected}
         <form class="guest-card ticket" on:submit|preventDefault={submit}>
           <button type="button" class="link" disabled={sending} on:click={() => show(null)}><ArrowLeft size={16} /> All drinks</button>
@@ -301,10 +321,10 @@
         </section>
       {/if}
     {:else if menu}
-      <section class="guest-card ticket">
+      <section class="guest-card ticket" role="status">
         <Wine size={24} />
         <h2>The bar is closed</h2>
-        <p>The menu will appear here when your host opens the bar.</p>
+        <p>Ordering has ended. Thanks for joining us!</p>
       </section>
     {:else if summary}
       <section class="guest-card ticket">
@@ -350,7 +370,7 @@
   .filters button {flex:none;border:1px solid #c9bbac;border-radius:14px;padding:0 12px;font-size:14px}
   .filters [aria-pressed=true],.primary {background:#14645b;color:white;border-radius:14px}
   .primary {min-height:52px}
-  .last {border-radius:12px;background:#ffebc3;color:#6a3714;padding:12px}
+  .last {position:sticky;top:8px;z-index:3;border-radius:12px;background:#ffebc3;color:#6a3714;padding:12px}
   .cards {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:12px}
   .drink {width:100%;gap:13px;text-align:left;padding:12px 16px 12px 12px}
   .drink:hover {border-color:#ae783b}

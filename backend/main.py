@@ -308,9 +308,21 @@ async def security_headers_middleware(request, call_next):
     response.headers.setdefault(
         "Referrer-Policy", "strict-origin-when-cross-origin"
     )
+    # Only a direct HTTPS owner document may ask for local room metering.
+    household = (
+        request.url.path.rstrip("/") == "/quiet-atlas/household"
+        and request.method == "GET" and request.url.scheme == "https"
+        and TUNNEL_ORIGIN_HEADER not in request.headers
+        and response.status_code == 200
+        and response.headers.get("content-type", "").startswith("text/html")
+        and valid_session(request)
+    )
+    if household:
+        response.headers["Cache-Control"] = "private, no-store"
     response.headers.setdefault(
         "Permissions-Policy",
-        "camera=(), microphone=(), geolocation=()",
+        "camera=(), microphone=(self), geolocation=()" if household
+        else "camera=(), microphone=(), geolocation=()",
     )
     response.headers.setdefault(
         "Content-Security-Policy", _home_csp_for_request(request)

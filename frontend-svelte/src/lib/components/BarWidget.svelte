@@ -6,6 +6,8 @@
   import { Wine, PartyPopper, AlertTriangle } from 'lucide-svelte'
 
   // Bar app URL for iframe modal — read from the status response
+  /** @type {boolean | undefined} Household supplies current party state separately. */
+  export let hosting = undefined
   export let cardClickable = false
   let barAppUrl = ''
   /** @type {number | undefined} */
@@ -102,7 +104,7 @@
           <span>{summary.low_stock_count} low stock</span>
         </div>
       {/if}
-      {#if summary.party_mode === true}
+      {#if hosting === undefined && summary.party_mode === true}
         <div class="bar-stat stat-party">
           <PartyPopper size={14} strokeWidth={1.5} />
           <span>Party mode{summary.session_name ? `: ${summary.session_name}` : ''}</span>
@@ -134,7 +136,9 @@
 {#if !cardClickable}
   <button type="button" class="bar-link app-entry" disabled={opening} on:click={openModal}>{opening ? 'Opening…' : 'Open Home Bar →'}</button>
 {/if}
-{#if !cardClickable && barAppUrl && summary?.party_planning}
+{#if hosting && barAppUrl}
+  <a class="bar-link app-entry" href={new URL('/plan', barAppUrl).href} target="_blank" rel="noopener noreferrer">Hosting dashboard ↗</a>
+{:else if !cardClickable && barAppUrl && summary?.party_planning}
   <div class="bar-plan">
     <label>Guest count <input type="number" inputmode="numeric" placeholder="Optional" min="1" max="500" bind:value={guests} /></label>
     {#if validCount}

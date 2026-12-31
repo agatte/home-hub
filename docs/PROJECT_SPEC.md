@@ -3268,3 +3268,9 @@ this document.
 - **Not an Alexa replacement** — Alexa handles general voice commands. Home Hub extends it through the authenticated Custom Skill.
 - **Not a sports app** — Game Day is for the Colts experience, not a general sports tracker
 - **Not a music streaming service** — Sonos and Apple Music handle playback. Home Hub orchestrates what plays and when.
+
+## Household hosting (#140)
+
+Home Bar owns menu, Last Call and closure. Invited pages refresh notices independently of ticket progress. Household shows live party and guest connection counts. Owner playback under /api/music/hosting uses explicit favorite identity, queue-preserving selection, current manual authority and time-of-day volume limits. Social selection alone does not confirm playback.
+
+Only the directly loaded signed-in HTTPS Household document permits a local microphone check. It requires explicit activation during Social, expires after 90 seconds and retains or uploads no audio. A sustained rise can request one increase of up to two points. The server checks party, playback, mute, expected level and cap again. Last Call prevents a lift. No continuous monitoring or source separation.
