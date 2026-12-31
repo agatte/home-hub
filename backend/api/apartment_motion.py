@@ -126,7 +126,7 @@ def _fresh_power(raw: object, now: int) -> dict[str, dict[str, object]]:
     return fresh
 
 
-def _activity_scene(state) -> str:
+def _activity_scene(state) -> dict[str, str]:
     """Illustration only. Never synthesize display readings from activity."""
     from backend.api.routes import host
     from backend.api.routes.automation import _desktop_desk_status
@@ -136,12 +136,13 @@ def _activity_scene(state) -> str:
             or engine.host_return_hold_active is not False
             or host.STATE_FILE.exists() or host.RETURNING_HOME_STATE_FILE.exists()
             or engine.house_state != "home"):
-        return "rest"
-    qualified, reason = _desktop_desk_status(getattr(state, "presence", None))
+        return {"scene": "rest", "restMode": "immediate"}
+    presence = getattr(state, "presence", None)
+    qualified, reason = _desktop_desk_status(presence)
     if qualified:
-        return "desk"
+        return {"scene": "desk"}
     if reason == "zone_conflict":
-        return "rest"
+        return {"scene": "rest"}
     # Latitude reports playback every 15 s. A held Watching mode can outlive
     # playback, so require both accepted ownership and a current positive report.
     context = engine.get_activity_context()
@@ -152,8 +153,12 @@ def _activity_scene(state) -> str:
             and context.get("current_activity_fresh") is True
             and latest.get("observed_mode") == "watching"
             and type(age) in (int, float) and 0 <= age <= 30):
-        return "cinema"
-    return "rest"
+        return {"scene": "cinema"}
+    # A positive location elsewhere is a real transition. Losing a face alone
+    # is not. Keep sensor details private and the old scene field compatible.
+    if presence is not None and presence.latest_zone(max_age_s=8) in {"bed", "couch"}:
+        return {"scene": "rest"}
+    return {"scene": "rest", "restMode": "uncertain"}
 
 
 def _package_version() -> str:
@@ -172,7 +177,7 @@ async def apartment_motion_status(
     power = _fresh_power(observations, now)
     result = {"version": version, "now": now, "power": power}
     if not power:
-        result["scene"] = _activity_scene(request.app.state)
+        result.update(_activity_scene(request.app.state))
     return JSONResponse(result, headers=_HEADERS)
 
 

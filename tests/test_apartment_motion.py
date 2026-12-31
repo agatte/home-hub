@@ -310,39 +310,48 @@ def test_owner_activity_scene_is_minimal_and_independent_of_power(motion, monkey
     monkeypatch.setattr(host, "STATE_FILE", tmp_path / "travel")
     monkeypatch.setattr(host, "RETURNING_HOME_STATE_FILE", tmp_path / "return")
 
-    def check(scene):
+    def check(scene, rest_mode=None):
         response = client.get(_URL, headers=_FETCH)
         _verify_private(response)
-        assert response.json() == {"version": _VERSION, "now": response.json()["now"], "power": {}, "scene": scene}
+        expected = {"version": _VERSION, "now": response.json()["now"], "power": {}, "scene": scene}
+        if rest_mode:
+            expected["restMode"] = rest_mode
+        assert response.json() == expected
 
     check("cinema")
     for key, value in (("current_activity_source_key", "process:desktop"),
                        ("current_activity_fresh", False), ("current_activity", "working")):
         with monkeypatch.context() as patch:
             patch.setitem(context, key, value)
-            check("rest")
+            check("rest", "uncertain")
     report["observed_mode"] = "idle"
-    check("rest")
+    check("rest", "uncertain")
     report["observed_mode"] = "watching"
     for age in (-1, None, True, 31):
         report["age_seconds"] = age
-        check("rest")
+        check("rest", "uncertain")
     now = datetime.now(timezone.utc)
     presence.on_observation(PresenceReading("desktop", now - timedelta(seconds=10), face_present=True,
                                             detection_source="face", zone="desk"))
-    check("rest")
+    check("rest", "uncertain")
     report["age_seconds"] = 2
     presence.on_observation(PresenceReading("desktop", now, face_present=True, detection_source="face", zone="desk"))
     check("desk")
     for key, value in (("house_state", "away"), ("house_state", "sleeping"), ("host_return_hold_active", True)):
         with monkeypatch.context() as patch:
             patch.setattr(engine, key, value)
-            check("rest")
+            check("rest", "immediate")
     app.state.travel_armed = True
-    check("rest")
+    check("rest", "immediate")
     app.state.travel_armed = False
-    host.RETURNING_HOME_STATE_FILE.touch()
+    presence.on_observation(PresenceReading("desktop", now + timedelta(milliseconds=10), face_present=False))
+    report["observed_mode"] = "idle"
+    check("rest", "uncertain")
+    presence.on_observation(PresenceReading("desktop", now + timedelta(milliseconds=20), face_present=False,
+                                            detection_source="pose", zone="bed"))
     check("rest")
+    host.RETURNING_HOME_STATE_FILE.touch()
+    check("rest", "immediate")
 
 
 @pytest.fixture
