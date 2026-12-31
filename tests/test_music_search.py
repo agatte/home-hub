@@ -100,7 +100,7 @@ async def test_search_to_verified_play_no_queue_clear_or_continuation(monkeypatc
 
 
 @pytest.mark.parametrize("condition,reason", [
-    ("mute", "sonos_muted"), ("zero", "sonos_volume_zero"), ("shuffle", "sonos_play_mode_owned"),
+    ("mute", "sonos_muted"), ("zero", "sonos_volume_zero"),
     ("dnd", "dnd_active"), ("sleep", "sleeping_active"), ("away", "apartment_away"),
     ("ambient", "ambient_playback_owned"), ("tts", "tts_active"), ("travel", "travel_mode_active"),
     ("other_home", "catalog_speaker_unverified"), ("wrong_lookup", "catalog_changed"),
@@ -108,7 +108,7 @@ async def test_search_to_verified_play_no_queue_clear_or_continuation(monkeypatc
     ("paused", "catalog_limited"), ("changed", "changed"),
 ])
 async def test_uncertain_or_ineligible_never_writes(monkeypatch, condition, reason):
-    service, device = await setup(monkeypatch, volume=0 if condition == "zero" else 15, shuffle=condition == "shuffle")
+    service, device = await setup(monkeypatch, volume=0 if condition == "zero" else 15)
     state = service.state
     page = await browse(service)
     if condition == "mute":
@@ -390,3 +390,94 @@ async def test_live_cloud_favorite_is_checked_before_stop_and_again_at_append(mo
         assert result == {"status": "suppressed", "reason": "favorite_changed"}
     apple.search.assert_not_called()
     apple.lookup.assert_not_called()
+
+
+MODES = ("NORMAL", "SHUFFLE", "SHUFFLE_NOREPEAT", "REPEAT_ALL", "REPEAT_ONE", "SHUFFLE_REPEAT_ONE")
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("volume", [7, 38])
+@pytest.mark.parametrize("kind", ["song", "artist", "album"])
+async def test_single_song_preserves_mode_and_exact_queue(monkeypatch, mode, volume, kind):
+    service, device = await setup(monkeypatch, volume=volume)
+    device.play_mode = mode
+    page = await browse(service, kind)
+    if kind != "song":
+        page = await service.browse("owner", allowed, token=page["token"], index=0)
+        assert page["group_size"] == 2
+    assert not device.writes
+    result = await service.play("owner", allowed, page["token"], 1)
+    assert result == {"status": "started", "reason": "advancing_playback_verified"}
+    assert device.ids == ["foreign", "12"]
+    assert device.index == 2 and device.track == device.resource("12")
+    assert device.play_mode == mode and device.volume == min(volume, 18)
+    expected = ["Stop", "Append:12"] + (["Volume:18"] if volume > 18 else []) + ["SetQueue", "Seek", "Play"]
+    assert device.writes == expected
+    assert (await service.play("owner", allowed, page["token"], 1))["reason"] == "selection_used"
+    assert device.writes == expected
+
+
+@pytest.mark.parametrize("mode", MODES[1:])
+@pytest.mark.parametrize("kind", ["album", "single_album", "artist", "playlist", "favorite"])
+async def test_non_song_selection_still_requires_normal(monkeypatch, mode, kind):
+    service, device = await setup(monkeypatch)
+    device.play_mode = mode
+    if kind == "single_album":
+        apple.search.side_effect = apple.lookup.side_effect = None
+        apple.search.return_value = (replace(PARENTS["album"], track_count=1),)
+        apple.lookup.return_value = (replace(SONGS[0], track_count=1),)
+    if kind == "favorite":
+        service.state.sonos.get_favorites.return_value = [
+            {"source": "favorite", "title": "Example", "uri": "x-rincon-cpcontainer:cloud"},
+        ]
+    search_kind = {"single_album": "album", "favorite": "playlist"}.get(kind, kind)
+    page = await browse(service, search_kind)
+    if search_kind == "playlist":
+        assert page["items"][0]["kind"] == kind
+        choice = 0
+    else:
+        page = await service.browse("owner", allowed, token=page["token"], index=0)
+        assert page["group_size"] == (1 if kind == "single_album" else 2)
+        choice = "group"
+    result = await service.play("owner", allowed, page["token"], choice)
+    assert result == {"status": "suppressed", "reason": "sonos_play_mode_owned"}
+    assert device.writes == [] and device.ids == ["foreign"] and device.play_mode == mode
+
+
+@pytest.mark.parametrize("stage", ["seek", "verification", "reorder", "intent"])
+async def test_shuffled_song_loses_authority_without_retry(monkeypatch, stage):
+    service, device = await setup(monkeypatch, shuffle=True)
+    token = (await browse(service))["token"]
+    seek = device.Seek
+    settings = device.GetTransportSettings
+    changed = False
+
+    def after_seek(*args, **kwargs):
+        seek(*args, **kwargs)
+        if stage == "seek":
+            device.play_mode = "REPEAT_ALL"
+        elif stage == "reorder":
+            device.ids.reverse()
+            device.revision += 1
+        elif stage == "intent":
+            service.state.audio_ownership.record_manual_intent((VOLUME,))
+
+    def during_verification(*args, **kwargs):
+        nonlocal changed
+        # A single different mode sample must veto even if the final read agrees.
+        if stage == "verification" and "Play" in device.writes and not changed:
+            changed = True
+            return {"PlayMode": "SHUFFLE_NOREPEAT"}
+        return settings(*args, **kwargs)
+
+    device.Seek = after_seek
+    device.GetTransportSettings = during_verification
+    result = await service.play("owner", allowed, token, 0)
+    assert result["status"] == "indeterminate"
+    expected = ["Stop", "Append:11", "SetQueue", "Seek"]
+    if stage == "verification":
+        assert changed and result["reason"] == "playback_start_unverified"
+        expected.append("Play")
+    assert device.writes == expected
+    assert (await service.play("owner", allowed, token, 0))["reason"] == "selection_expired"
+    assert device.writes == expected

@@ -357,7 +357,9 @@ class SonosService:
             return {'status': 'indeterminate' if attempted else 'refused',
                     'reason': 'volume_cap_unverified' if attempted else 'volume_cap_evidence_unavailable'}
 
-    async def set_selected_play_volume(self, device, expected, target, still_current):
+    async def set_selected_play_volume(
+        self, device, expected, target, still_current, *, expected_play_mode="NORMAL",
+    ):
         """One verified volume adjustment for a manually admitted selected Play.
 
         The caller must hold manual audio authority throughout this operation.
@@ -374,7 +376,8 @@ class SonosService:
                 if (self.device is not device or not isinstance(expected, dict)
                         or expected.get('coordinator') is not True
                         or expected.get('mute') is not False
-                        or expected.get('play_mode') != 'NORMAL'
+                        or expected.get('play_mode') != expected_play_mode
+                        or (expected_play_mode != 'NORMAL' and expected.get('volume') <= target)
                         or expected.get('transport_state') not in {
                             'PLAYING', 'PAUSED_PLAYBACK', 'STOPPED', 'NO_MEDIA_PRESENT'}
                         or selected_play_volume(expected.get('volume'), target) != target
@@ -2391,6 +2394,7 @@ class SonosService:
         self, index: int, expected_queue_size: int, expected_snapshot: tuple,
         *, queue_uid: str, max_volume: int | None, expected_source: tuple,
         still_current=None, expected_resources=None,
+        expected_play_mode="NORMAL",
     ) -> bool:
         """Bounded final queue/ownership proof and play with no HomeHub await.
 
@@ -2399,6 +2403,8 @@ class SonosService:
         budget, bounding the event-loop stall while preventing in-process
         lifecycle state from advancing between permission and actuation.
         """
+        if expected_play_mode != "NORMAL" and not expected_resources:
+            return False
         deadline = time.monotonic() + ASSISTED_FINAL_BUDGET_SECONDS
         def timeout() -> float:
             return self._final_timeout(deadline)
@@ -2406,7 +2412,7 @@ class SonosService:
         settings_result = self._device.avTransport.GetTransportSettings(
             [("InstanceID", 0)], timeout=timeout(),
         )
-        if str(settings_result.get("PlayMode") or "").upper() != "NORMAL":
+        if str(settings_result.get("PlayMode") or "").upper() != expected_play_mode:
             return False
         transport = self._device.avTransport.GetTransportInfo(
             [("InstanceID", 0)], timeout=timeout(),
@@ -2446,6 +2452,12 @@ class SonosService:
         )
         if media.get("CurrentURI") != uri:
             return False
+        if expected_play_mode != "NORMAL":
+            settings = self._device.avTransport.GetTransportSettings(
+                [("InstanceID", 0)], timeout=timeout(),
+            )
+            if str(settings.get("PlayMode") or "").upper() != expected_play_mode:
+                return False
         if still_current is not None and (not still_current() or self._device.is_coordinator is not True):
             return False
         self._device.avTransport.Seek(
@@ -2472,7 +2484,7 @@ class SonosService:
         settings_result = self._device.avTransport.GetTransportSettings(
             [("InstanceID", 0)], timeout=timeout(),
         )
-        if str(settings_result.get("PlayMode") or "").upper() != "NORMAL":
+        if str(settings_result.get("PlayMode") or "").upper() != expected_play_mode:
             return False
         transport = self._device.avTransport.GetTransportInfo(
             [("InstanceID", 0)], timeout=timeout(),
@@ -2504,6 +2516,7 @@ class SonosService:
     async def _verify_queue_playback_started(
         self, index: int, expected_queue_size: int, expected_snapshot: tuple,
         *, queue_uid: str, max_volume: int | None, still_current=None, expected_resources=None,
+        expected_play_mode="NORMAL",
     ) -> bool:
         """Prove that the exact queued track actually entered advancing playback.
 
@@ -2514,6 +2527,11 @@ class SonosService:
         bounded window. Any ownership/source/queue/volume mismatch fails closed.
         """
         deadline = time.monotonic() + ASSISTED_START_VERIFY_SECONDS
+        track_checks = (expected_resources,) if expected_resources is not None else ()
+        if expected_play_mode != "NORMAL":
+            if not expected_resources:
+                return False
+            track_checks = (expected_resources, expected_play_mode)
         first_playing_position: float | None = None
         saw_playing = False
 
@@ -2530,7 +2548,7 @@ class SonosService:
                     self._playback_start_sample_sync,
                     index, expected_queue_size, expected_snapshot,
                     queue_uid, max_volume, sample_budget,
-                      *((expected_resources,) if expected_resources is not None else ()),
+                    *track_checks,
                     call_timeout=sample_budget,
                 )
             except Exception as exc:
@@ -2564,6 +2582,7 @@ class SonosService:
     def _playback_start_sample_sync(
         self, index: int, expected_queue_size: int, expected_snapshot: tuple,
         queue_uid: str, max_volume: int | None, budget_seconds: float, expected_resources=None,
+        expected_play_mode="NORMAL",
     ) -> dict[str, Any] | None:
         """Return one bounded exact-owner playback-start sample or fail closed."""
         deadline = time.monotonic() + max(0.05, float(budget_seconds))
@@ -2574,7 +2593,7 @@ class SonosService:
         settings_result = self._device.avTransport.GetTransportSettings(
             [("InstanceID", 0)], timeout=timeout(),
         )
-        if str(settings_result.get("PlayMode") or "").upper() != "NORMAL":
+        if str(settings_result.get("PlayMode") or "").upper() != expected_play_mode:
             return None
 
         media = self._device.avTransport.GetMediaInfo(
