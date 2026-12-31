@@ -2,17 +2,20 @@
 
 import json
 import logging
+from math import isfinite
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from backend.api._guards import clamp_client_timestamp, finish_opt_out
 from backend.api.auth import require_api_key, require_api_key_strict
 from backend.config import DATA_DIR
 from backend.services.bedroom_gradient import pin_gradient_enrollment, release_gradient_enrollment
+from backend.services.camera_exposure import CalibrationSaveError, calibration_failure
 from backend.services.presence_fusion import KNOWN_SOURCES, PresenceReading
 
 logger = logging.getLogger("home_hub.camera")
@@ -89,21 +92,38 @@ class DesktopLuxCalibration(BaseModel):
     target_lux: float = Field(default=100.0, gt=0.0, le=255.0)
 
 
-def _current_multiplier(service) -> float:
-    """Current lux multiplier for the UI readout (1.0 if uncalibrated / stale)."""
-    from backend.services.automation_engine import LUX_STALE_SECONDS, lux_to_multiplier
+def _brightness_fresh(service, value: object) -> bool:
+    """A real, recent camera sample can be shown even before calibration."""
+    from backend.services.light_state_calculator import LUX_STALE_SECONDS
 
-    ema = getattr(service, "ema_lux", None)
-    if ema is None:
+    if (
+        not getattr(service, "enabled", False)
+        or getattr(service, "_paused", False)
+        or getattr(service, "room", "living_room") != "living_room"
+        or type(value) not in (int, float)
+        or not 0 <= value <= 255
+    ):
+        return False
+    try:
+        age = (datetime.now(timezone.utc) - service.last_lux_update).total_seconds()
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return False
+    return 0 <= age <= LUX_STALE_SECONDS
+
+
+def _current_multiplier(service) -> float:
+    """Preview the raw camera curve, before mode, weather and hysteresis."""
+    from backend.services.light_state_calculator import lux_to_multiplier
+
+    # Match AutomationEngine._read_room_lux. The service masks uncalibrated data.
+    try:
+        ema = float(service.ema_lux)
+        baseline = float(service.baseline_lux)
+    except (AttributeError, TypeError, ValueError, OverflowError):
         return 1.0
-    last = getattr(service, "last_lux_update", None)
-    if last is None:
+    if not (_brightness_fresh(service, ema) and isfinite(baseline) and baseline > 0):
         return 1.0
-    age = (datetime.now(timezone.utc) - last).total_seconds()
-    if age > LUX_STALE_SECONDS:
-        return 1.0
-    baseline = getattr(service, "baseline_lux", None)
-    return lux_to_multiplier(float(ema), float(baseline) if baseline else 90.0)
+    return lux_to_multiplier(ema, baseline)
 
 
 @router.get("/status", dependencies=[Depends(require_api_key)])
@@ -128,9 +148,11 @@ async def get_status(request: Request) -> dict:
             "available": False,
             "presence": presence_block,
         }
+    report = service.get_status()
     return {
         "status": "ok",
-        **service.get_status(),
+        **report,
+        "brightness_fresh": _brightness_fresh(service, report.get("ema_lux")),
         "configured": configured,
         "current_multiplier": _current_multiplier(service),
         "presence": presence_block,
@@ -244,8 +266,26 @@ async def get_snapshot(request: Request, annotate: bool = False) -> Response:
     )
 
 
-@router.post("/calibrate", dependencies=[Depends(require_api_key)])
-async def calibrate_exposure(request: Request) -> dict:
+def _calibration_error(code: object) -> JSONResponse:
+    # Rebuild from the allowlist. Never relay arbitrary service/driver detail.
+    error = calibration_failure(code)
+    reason = error["code"]
+    if reason in {
+        "camera_disabled", "camera_paused", "exposure_restoring",
+        "calibration_busy", "couch_required", "camera_changed",
+    }:
+        status = 409
+    elif reason == "exposure_out_of_range":
+        status = 422
+    elif reason in {"save_failed", "calibration_failed"}:
+        status = 500
+    else:
+        status = 503
+    return JSONResponse({"code": reason, "detail": error["detail"]}, status_code=status)
+
+
+@router.post("/calibrate", dependencies=[Depends(require_api_key)], response_model=dict)
+async def calibrate_exposure(request: Request) -> dict | JSONResponse:
     """Calibrate fixed exposure so gray.mean() ≈ 100 under current room light.
 
     Must be called with the camera enabled and during lighting representative
@@ -255,30 +295,80 @@ async def calibrate_exposure(request: Request) -> dict:
     """
     service = getattr(request.app.state, "camera_service", None)
     if service is None or not service.enabled:
-        raise HTTPException(status_code=409, detail="camera is not enabled")
-    result = await service.calibrate_exposure()
+        if getattr(request.app.state, "latitude_camera_configured", None) is True:
+            automation = getattr(request.app.state, "automation", None)
+            if getattr(automation, "current_mode", None) == "sleeping":
+                return _calibration_error("camera_paused")
+            return _calibration_error("camera_unavailable")
+        return _calibration_error("camera_disabled")
+    try:
+        presence = getattr(request.app.state, "presence", None)
+        if presence is None:
+            # Older installations without fusion use the camera's own gate.
+            result = await service.calibrate_exposure()
+        else:
+            # A committed zone can outlive the person reading through a gap.
+            # Check the originating camera again at submission, never the
+            # combined room, the Lite or the age of a browser snapshot.
+            from backend.services.presence_fusion import STRONG_PRESENCE_FRESHNESS_S
+
+            latitude = presence.get_source_reading("latitude")
+            current = (
+                latitude is not None
+                and latitude.source == "latitude"
+                and latitude.zone == "couch"
+                and latitude.face_present is True
+                and 0 <= (datetime.now(timezone.utc) - latitude.captured_at).total_seconds()
+                <= STRONG_PRESENCE_FRESHNESS_S
+            )
+            result = await service.calibrate_exposure(couch_current=current)
+    except CalibrationSaveError as exc:
+        return _calibration_error("restore_failed" if exc.restore_failed else "save_failed")
+    except Exception:
+        return _calibration_error("calibration_failed")
     if result.get("status") != "ok":
-        raise HTTPException(status_code=500, detail=result.get("detail", "calibration failed"))
+        return _calibration_error(result.get("code"))
     return result
 
 
-@router.post("/enable", dependencies=[Depends(require_api_key)])
-async def toggle_camera(body: CameraToggle, request: Request) -> dict:
+_TOGGLE_ERRORS = {
+    "camera_dependency_unavailable": "Required camera software is unavailable.",
+    "camera_paused": "The camera preference was saved. Sensing is paused for Sleep.",
+    "camera_unavailable": "The preference was saved but the camera could not start.",
+    "camera_shutdown_unconfirmed": "Camera shutdown could not be confirmed. Sensing may continue.",
+    "camera_preference_failed": "The camera preference could not be confirmed. Check camera status.",
+    "camera_change_failed": "The camera change could not be confirmed. Check camera status.",
+}
+
+
+def _toggle_error(code: object) -> dict:
+    if not isinstance(code, str) or code not in _TOGGLE_ERRORS:
+        code = "camera_change_failed"
+    return {"status": "error", "code": code, "detail": _TOGGLE_ERRORS[code]}
+
+
+@router.post("/enable", dependencies=[Depends(require_api_key)], response_model=dict)
+async def toggle_camera(body: CameraToggle, request: Request) -> dict | JSONResponse:
     """Enable or disable camera presence detection.
 
     When enabling: initializes the camera service if not already running.
     When disabling: stops the camera and releases resources.
     """
     try:
-        from backend.services.camera_service import set_camera_preference
-    except ImportError as exc:
-        logger.warning("Cannot change camera — missing dependency: %s", exc)
-        return {"status": "error", "detail": f"Missing dependency: {exc}"}
+        from backend.services.camera_service import CameraPreferenceError, set_camera_preference
+    except ImportError:
+        return _toggle_error("camera_dependency_unavailable")
 
-    operation = set_camera_preference(request.app, body.enabled)
-    if body.enabled:
-        return await operation
-    return await finish_opt_out(operation)
+    try:
+        operation = set_camera_preference(request.app, body.enabled)
+        result = await operation if body.enabled else await finish_opt_out(operation)
+    except CameraPreferenceError:
+        return JSONResponse(_toggle_error("camera_preference_failed"), status_code=500)
+    except Exception:
+        return JSONResponse(_toggle_error("camera_change_failed"), status_code=500)
+    if result.get("status") != "ok":
+        return _toggle_error(result.get("code"))
+    return result
 
 
 # spawn_camera_service lives in backend.services.camera_service so the

@@ -227,8 +227,12 @@ async def test_couch_sweep(service, monkeypatch, case):
             await task
         cap.read.assert_not_called()
     elif case == "save_error":
-        with pytest.raises(RuntimeError, match="storage unavailable"):
+        from backend.services.camera_exposure import CalibrationSaveError
+
+        with pytest.raises(CalibrationSaveError) as error:
             await task
+        assert str(error.value.__cause__) == "storage unavailable"
+        assert not error.value.restore_failed
     elif case == "saved":
         result = await task
         assert result["status"] == "ok" and "_previous" not in result
@@ -252,3 +256,48 @@ async def test_couch_sweep(service, monkeypatch, case):
         assert cap.get(1) == 3
     if case != "save_error":
         save.assert_not_awaited()
+
+
+@pytest.mark.parametrize("code", [
+    "exposure_unavailable", "exposure_rejected", "measurement_failed",
+    "exposure_out_of_range", "restore_failed",
+])
+async def test_native_failure_codes(service, monkeypatch, code):
+    svc, _ = service
+    svc._last_zone = "couch"
+    cap = svc._cap
+    cv = sys.modules["cv2"]
+    cv.CAP_PROP_BUFFERSIZE = 4
+    cv.COLOR_BGR2GRAY = 5
+    cv.cvtColor = lambda frame, _: frame
+    cap.set(4, 2)
+    cap.grab.return_value = True
+    cap.read.return_value = (code != "measurement_failed", object())
+    if code == "exposure_unavailable":
+        cap.set(3, 1)  # normalized controls
+    elif code in ("exposure_rejected", "restore_failed"):
+        original = cap.set.side_effect
+
+        def set_control(key, value):
+            if (key, value) == ((1, 3) if code == "restore_failed" else (1, 1)):
+                return False
+            return original(key, value)
+
+        cap.set.side_effect = set_control
+    monkeypatch.setattr(camera, "_zone_weighted_lux", lambda *_: 100 if code == "restore_failed" else 30)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    save = AsyncMock(side_effect=RuntimeError("private storage details"))
+    monkeypatch.setattr(sys.modules["backend.api.routes.routines"], "save_setting", save, raising=False)
+    if code == "restore_failed":
+        from backend.services.camera_exposure import CalibrationSaveError
+
+        with pytest.raises(CalibrationSaveError) as error:
+            await svc.calibrate_exposure()
+        assert error.value.restore_failed
+        save.assert_awaited_once()
+    else:
+        result = await svc.calibrate_exposure()
+        assert result["status"] == "error" and result["code"] == code
+        assert result["detail"]
+        save.assert_not_awaited()
+    assert not svc._calibrated and not svc._calibrating

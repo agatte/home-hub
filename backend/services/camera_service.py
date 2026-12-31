@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from backend.config import settings
 from backend.services.bedroom_gradient import pin_gradient_enrollment, release_gradient_enrollment
+from backend.services.camera_exposure import calibration_failure
 from backend.services.camera_shadow import (
     InMemoryShadowResultSink,
     ShadowCoordinator,
@@ -311,6 +312,53 @@ FACE_LANDMARKER_MODEL_URL = (
 FACE_LANDMARKER_TRIGGER_CONFIDENCE = 0.30
 
 
+class _CaptureWork:
+    """Track driver ownership across service replacements, including failed boot."""
+
+    def __init__(self, owner: "_CaptureWork | None" = None):
+        # Recovery checks this service alone. Off also checks the engine-wide
+        # owner, which remembers earlier failures and unpublished captures.
+        self.owner = owner
+        self.pending: set[asyncio.Future] = set()
+        self.failed = threading.Event()
+
+    def track(self, future: asyncio.Future) -> None:
+        self.pending.add(future)
+        if self.owner is not None:
+            self.owner.pending.add(future)
+
+    def finish(self, future: asyncio.Future) -> None:
+        self.pending.discard(future)
+        if self.owner is not None:
+            self.owner.pending.discard(future)
+
+    def fail(self) -> None:
+        # Workers can mark failure. Only the event loop changes pending.
+        self.failed.set()
+        if self.owner is not None:
+            self.owner.failed.set()
+
+    @property
+    def confirmed(self) -> bool:
+        return not self.pending and not self.failed.is_set()
+
+    def release_done(self, future: asyncio.Future) -> None:
+        if future.cancelled() or future.exception() is not None:
+            self.fail()
+        self.finish(future)
+
+
+def _capture_work_for(automation: Any) -> _CaptureWork:
+    # Bootstrap only publishes a camera after successful startup. The engine
+    # outlives even unpublished services and belongs to exactly one app.
+    work = getattr(automation, "_latitude_capture_work", None)
+    if not isinstance(work, _CaptureWork):
+        work = _CaptureWork()
+        if hasattr(automation, "__dict__"):
+            automation._latitude_capture_work = work
+    return work
+
+
 class CameraService:
     """MediaPipe-based camera presence detection for the Latitude webcam.
 
@@ -329,6 +377,7 @@ class CameraService:
     ) -> None:
         self._ws_manager = ws_manager
         self._automation = automation_engine
+        self._capture_work = _CaptureWork(_capture_work_for(automation_engine))
         self._ml_logger = ml_logger
         self._shadow_coordinator = shadow_coordinator
         if self._shadow_coordinator is None and settings.CAMERA_SHADOW_BAKEOFF_ENABLED:
@@ -659,10 +708,12 @@ class CameraService:
                     await self._discard_async(cap)
 
     async def _start_capture(self) -> None:
+        self._missing_camera_dependency = False
         try:
             import cv2
             import mediapipe as mp
         except ImportError as exc:
+            self._missing_camera_dependency = True
             logger.warning(
                 "Cannot start camera service — missing dependency: %s", exc
             )
@@ -1007,29 +1058,26 @@ class CameraService:
         if config.get("zone_sampled") is None:
             logger.warning("Pre-ROI calibration loaded — recalibrate while zone-committed")
 
-    async def calibrate_exposure(self) -> dict:
+    async def calibrate_exposure(self, *, couch_current: bool | None = None) -> dict:
         """Measure a steady baseline with fixed exposure on the active camera.
 
         Wait for a committed couch observation before starting. Only a
         successful, persisted measurement can enable light compensation.
         """
+        # Sleep detaches the handle. Check both the mode and its callback
+        # before even probing a handle that may be on its way out.
+        if self._paused or self._sleeping():
+            return calibration_failure("camera_paused")
+        if not self._enabled or self._closed:
+            return calibration_failure("camera_disabled")
         if self._restoring_revision == self._capture_revision:
-            return {"status": "error", "detail": "camera is restoring exposure"}
-        if not self._enabled or self._cap is None or not self._cap.isOpened():
-            return {"status": "error", "detail": "camera not available"}
-        if self._paused:
-            return {"status": "error", "detail": "camera paused (sleeping mode)"}
+            return calibration_failure("exposure_restoring")
         if self._calibrating:
-            return {"status": "error", "detail": "calibration already in progress"}
-        if self._last_zone != "couch":
-            return {
-                "status": "error",
-                "detail": (
-                    "no committed zone — sit on the couch for ~20s so a zone "
-                    "commits, then retry. Baseline must be captured at the "
-                    "same ROI the live poll loop will read against."
-                ),
-            }
+            return calibration_failure("calibration_busy")
+        if self._cap is None or not self._cap.isOpened():
+            return calibration_failure("camera_unavailable")
+        if self._last_zone != "couch" or couch_current is False:
+            return calibration_failure("couch_required")
 
         self._calibrating = True
         # The sweep changes the hardware. The previous baseline no longer
@@ -1039,7 +1087,7 @@ class CameraService:
         zone_at_start = self._last_zone
         cap, revision = self._cap, self._capture_revision
         cancelled = threading.Event()
-        interrupted = {"status": "error", "detail": "camera changed during calibration"}
+        interrupted = calibration_failure("camera_changed")
 
         def same_handle() -> bool:
             return self._capture_current(cap, revision)
@@ -1047,12 +1095,14 @@ class CameraService:
         def current() -> bool:
             return not cancelled.is_set() and same_handle()
 
-        from backend.services.camera_exposure import V4L2_UNITS, rollback_v4l2
+        from backend.services.camera_exposure import CalibrationSaveError, V4L2_UNITS, rollback_v4l2
 
-        def undo(previous) -> None:
+        def undo(previous) -> bool:
             with self._cap_lock:
                 if same_handle() and not rollback_v4l2(cap, previous, same_handle):
                     logger.warning("Could not restore camera exposure after calibration")
+                    return False
+                return True
 
         try:
             loop = asyncio.get_running_loop()
@@ -1095,10 +1145,13 @@ class CameraService:
 
             try:
                 await save_setting(LUX_CALIBRATION_SETTING_KEY, config)
-            except (Exception, asyncio.CancelledError):
+            except (Exception, asyncio.CancelledError) as exc:
+                restored = True
                 if previous is not None and current():
-                    await asyncio.to_thread(undo, previous)
-                raise
+                    restored = await asyncio.to_thread(undo, previous)
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
+                raise CalibrationSaveError(restore_failed=not restored) from exc
             # A valid measurement may already have been saved during a mode change.
             # Never apply it to the replacement camera's live readings.
             if not current():
@@ -1147,11 +1200,11 @@ class CameraService:
 
         with self._cap_lock:
             if not current():
-                return {"status": "error", "detail": "camera unavailable"}
+                return calibration_failure("camera_changed")
             try:
                 native = is_v4l2(cap, current)
             except ValueError:
-                return {"status": "error", "detail": "unknown camera backend"}
+                return calibration_failure("exposure_unavailable")
 
         AGC_SETTLE_S = 3.0                  # Sleep so auto-gain reaches idle
         FRAME_INTERVAL_S = 0.5              # Spacing between baseline frames
@@ -1194,9 +1247,9 @@ class CameraService:
         # Switch to manual exposure so our writes take effect.
         with self._cap_lock:
             if not current():
-                return {"status": "error", "detail": "camera unavailable"}
+                return calibration_failure("camera_changed")
             if not cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, CAP_AUTO_EXPOSURE_MANUAL):
-                return {"status": "error", "detail": "camera refused manual exposure"}
+                return calibration_failure("exposure_rejected")
 
         # Sensible DShow exposure range — staying inside the driver's normal
         # bounds avoids the over-dark territory (~-20+) where the sensor is
@@ -1223,7 +1276,7 @@ class CameraService:
         for attempt in range(max_attempts):
             measured = steady_measure(exposure)
             if measured < 0:
-                return {"status": "error", "detail": "camera exposure or read failed"}
+                return calibration_failure("measurement_failed")
             if ACCEPT_LO <= measured <= ACCEPT_HI or attempt + 1 == max_attempts:
                 break
             # Adjust toward target. Each ±2 roughly halves/doubles brightness.
@@ -1234,7 +1287,7 @@ class CameraService:
             exposure = max(EXPOSURE_MIN, min(EXPOSURE_MAX, exposure))
 
         if not 0 < round(measured, 1) <= 255:
-            return {"status": "error", "detail": "invalid lux baseline"}
+            return calibration_failure("measurement_failed")
         return {
             "status": "ok",
             "exposure_value": exposure,
@@ -1492,30 +1545,35 @@ class CameraService:
 
         revision = self._capture_revision
         cap = cv2.VideoCapture(0)
-        if self._open_invalid(revision):
-            self._discard_capture(cap)
-            return None
-        if not cap.isOpened():
-            logger.warning(
-                "Camera service: webcam not available "
-                "(may be in use by another process)"
-            )
-            return None
-
-        # Property setters return False on backends that don't recognise the
-        # property; that's fine — we still benefit on V4L2 where they apply.
-        cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, CAP_OPEN_TIMEOUT_MS)
-        cap.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, CAP_READ_TIMEOUT_MS)
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
-        if self._open_invalid(revision):
-            self._discard_capture(cap)
-            return None
+        handed_off = False
         try:
-            cap.read()  # Warm-up read; first frame post-reopen is often junk.
-        except Exception as exc:
-            logger.warning("Warm-up frame read failed: %s", exc)
-        return cap
+            if self._open_invalid(revision):
+                return None
+            if not cap.isOpened():
+                logger.warning("Camera service: webcam not available")
+                return None
+
+            # Unsupported properties may return False without invalidating the handle.
+            cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, CAP_OPEN_TIMEOUT_MS)
+            cap.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, CAP_READ_TIMEOUT_MS)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
+            if self._open_invalid(revision):
+                return None
+            try:
+                cap.read()  # Warm-up read; first frame post-reopen is often junk.
+            except Exception:
+                logger.warning("Warm-up frame read failed")
+            handed_off = True
+            return cap
+        except Exception:
+            logger.warning("Camera inspection or setup failed")
+            return None
+        finally:
+            # Stay on the original worker. The open remains pending until
+            # this handle has been handed off or its release has finished.
+            if not handed_off:
+                self._discard_capture(cap)
 
     def _sleeping(self) -> bool:
         return getattr(self._automation, "current_mode", None) == "sleeping"
@@ -1578,34 +1636,49 @@ class CameraService:
             await self._restore_calibration(cap, revision)
         return not self._open_invalid(revision) and self._cap is cap
 
-    async def _discard_async(self, cap: Any) -> None:
-        # Bound the caller's wait without cancelling cleanup queued behind a busy worker.
+    def _queue_release(self, cap: Any) -> asyncio.Future | None:
+        """Register before yielding, even if the caller will not wait."""
         loop = asyncio.get_running_loop()
         reserved = self._paused and _SLEEP_SLOT.acquire(blocking=False)
         try:
             release = loop.run_in_executor(
                 _SLEEP_RELEASE if reserved else None, self._discard_capture, cap,
             )
-        except BaseException:
+        except BaseException as exc:
             if reserved:
                 _SLEEP_SLOT.release()
-            raise
+            self._capture_work.fail()
+            if not isinstance(exc, Exception):
+                raise
+            return None
         if reserved:
             release.add_done_callback(lambda _: _SLEEP_SLOT.release())
+        self._capture_work.track(release)
+        release.add_done_callback(self._capture_work.release_done)
+        return release
+
+    async def _discard_async(self, cap: Any) -> None:
+        release = self._queue_release(cap)
+        if release is None:
+            return
+        # A timeout ends only this wait. The receipt follows the actual worker.
         try:
             await asyncio.wait_for(asyncio.shield(release), timeout=CAP_OPEN_WATCHDOG_SECONDS)
         except asyncio.TimeoutError:
             logger.warning("Camera release timed out; handle may linger until process restart")
 
-    @staticmethod
-    def _discard_capture(cap: Any) -> None:
+    def _discard_capture(self, cap: Any) -> None:
         try:
-            cap.release()
+            if cap.release() is False:
+                self._capture_work.fail()
         except Exception:
-            logger.warning("Failed to release superseded camera handle", exc_info=True)
+            self._capture_work.fail()
+            logger.warning("Failed to release superseded camera handle")
 
     def _discard_late_open(self, future: asyncio.Future) -> None:
+        self._capture_work.finish(future)
         if future.cancelled():
+            self._capture_work.fail()
             return
         try:
             cap = future.result()
@@ -1613,7 +1686,7 @@ class CameraService:
             logger.warning("Abandoned camera open failed", exc_info=True)
             return
         if cap is not None and cap is not self._cap:
-            future.get_loop().run_in_executor(None, self._discard_capture, cap)
+            self._queue_release(cap)
 
     def _release_and_open(self, old: Optional[Any], revision: int) -> Optional[Any]:
         """Sync: release a prior handle (if any), then open a fresh one.
@@ -1625,10 +1698,7 @@ class CameraService:
         a stranded handle is the exact failure that wedges ``/dev/video0``.
         """
         if old is not None:
-            try:
-                old.release()
-            except Exception as exc:
-                logger.warning("Camera release before reopen failed: %s", exc)
+            self._discard_capture(old)
         if self._open_invalid(revision):
             return None
         return self._open_capture()
@@ -1646,11 +1716,19 @@ class CameraService:
         """
         loop = asyncio.get_event_loop()
         revision = self._capture_revision
-        pending = loop.run_in_executor(
-            None, self._release_and_open, release_first, revision,
-        )
         try:
-            return await asyncio.wait_for(
+            pending = loop.run_in_executor(
+                None, self._release_and_open, release_first, revision,
+            )
+        except Exception:
+            if release_first is not None:
+                self._capture_work.fail()
+            raise
+        # Recovery detaches the old handle before running its release and
+        # the new open in one worker. Account for both until handoff.
+        self._capture_work.track(pending)
+        try:
+            cap = await asyncio.wait_for(
                 asyncio.shield(pending), timeout=CAP_OPEN_WATCHDOG_SECONDS,
             )
         except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
@@ -1666,6 +1744,11 @@ class CameraService:
                 CAP_OPEN_WATCHDOG_SECONDS,
             )
             return None
+        except Exception:
+            self._capture_work.finish(pending)
+            raise
+        self._capture_work.finish(pending)
+        return cap
 
     async def _recover_capture(self) -> None:
         """Release and reopen the capture handle from the asyncio thread.
@@ -2937,8 +3020,8 @@ class CameraService:
                 else:
                     logger.warning("Camera unavailable after sleep — will retry next poll")
 
-    async def close(self) -> None:
-        """Release camera and MediaPipe resources.
+    async def close(self) -> bool:
+        """Stop capture and report whether this service's releases are confirmed.
 
         Idempotent: safe to call on a half-dead service. Cancels the
         poll_loop task if we own a handle to it so a respawn doesn't
@@ -2973,7 +3056,7 @@ class CameraService:
         if self._pose_landmarker:
             self._pose_landmarker.close()
             self._pose_landmarker = None
-        logger.info("Camera service stopped")
+        return self._capture_work.confirmed
 
     def get_status(self) -> dict:
         """Return current camera service status for health checks."""
@@ -3057,12 +3140,19 @@ CAMERA_WEDGE_RESTART_COOLDOWN_SECONDS = 3600.0
 _camera_lifecycle = asyncio.Lock()
 
 
+class CameraPreferenceError(RuntimeError):
+    """Persistence failed before the live camera change was attempted."""
+
+
 async def set_camera_preference(app: "FastAPI", enabled: bool) -> dict:
     """Keep the saved preference, live service and recovery attempts in order."""
     from backend.api.routes.routines import save_setting
 
     async with _camera_lifecycle:
-        await save_setting("camera_enabled", {"enabled": enabled})
+        try:
+            await save_setting("camera_enabled", {"enabled": enabled})
+        except Exception as exc:
+            raise CameraPreferenceError("Camera preference save failed") from exc
         app.state.latitude_camera_configured = enabled
         return await _replace_camera(app, reason="api_toggle", enabled=enabled)
 
@@ -3080,6 +3170,13 @@ async def spawn_camera_service(app: "FastAPI", *, reason: str) -> dict:
         if _camera_recovery_paused(app):
             return {"status": "error", "detail": "Camera disabled or paused"}
         return await _replace_camera(app, reason=reason, enabled=True)
+
+
+def _shutdown_unconfirmed() -> dict:
+    return {
+        "status": "error", "code": "camera_shutdown_unconfirmed",
+        "detail": "Could not confirm camera shutdown",
+    }
 
 
 async def _replace_camera(app: "FastAPI", *, reason: str, enabled: bool) -> dict:
@@ -3105,17 +3202,21 @@ async def _replace_camera(app: "FastAPI", *, reason: str, enabled: bool) -> dict
         # service, reopening a handle nothing tracks).
         automation.deregister_on_mode_change(stale.on_mode_change)
         try:
-            await stale.close()
+            closed = await stale.close()
         except Exception:
             logger.exception("Previous camera shutdown unconfirmed")
-            return {"status": "error", "detail": "Could not confirm camera shutdown"}
+            return _shutdown_unconfirmed()
         if presence is not None:
             presence.invalidate_source("latitude")
             automation.notify_presence_source_invalidated("latitude")
         app.state.camera_service = None
         automation.set_camera_service(None)
+        if closed is False:
+            return _shutdown_unconfirmed()
 
     if not enabled:
+        if not _capture_work_for(automation).confirmed:
+            return _shutdown_unconfirmed()
         return {"status": "ok", "detail": "Camera disabled"}
 
     ws_manager = app.state.ws_manager
@@ -3140,25 +3241,36 @@ async def _replace_camera(app: "FastAPI", *, reason: str, enabled: bool) -> dict
             automation.set_camera_service(camera)
             if emotion is not None:
                 await emotion.replace_camera(camera)
-    except (Exception, asyncio.CancelledError):
+    except (Exception, asyncio.CancelledError) as exc:
         if registered:
             automation.deregister_on_mode_change(camera.on_mode_change)
             automation.set_camera_service(None)
         # Never hold the capture open while waiting to detach a subscriber.
         try:
-            await camera.close()
+            closed = await camera.close()
         finally:
             if registered and emotion is not None:
                 await emotion.replace_camera(None)
+        if closed is False and not isinstance(exc, asyncio.CancelledError):
+            return _shutdown_unconfirmed()
         raise
 
     if not camera.enabled:
         try:
-            await camera.close()
+            if await camera.close() is False:
+                return _shutdown_unconfirmed()
         except Exception:
             logger.exception("Cleanup close() raised after failed start — continuing")
+            return _shutdown_unconfirmed()
+        if getattr(automation, "current_mode", None) == "sleeping":
+            return {"status": "error", "code": "camera_paused", "detail": "Camera paused for Sleep"}
+        if getattr(camera, "_missing_camera_dependency", False) is True:
+            return {
+                "status": "error", "code": "camera_dependency_unavailable",
+                "detail": "Required camera software is unavailable",
+            }
         return {
-            "status": "error",
+            "status": "error", "code": "camera_unavailable",
             "detail": "Camera unavailable (may be in use or missing)",
         }
 
