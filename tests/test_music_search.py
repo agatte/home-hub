@@ -481,3 +481,79 @@ async def test_shuffled_song_loses_authority_without_retry(monkeypatch, stage):
     assert device.writes == expected
     assert (await service.play("owner", allowed, token, 0))["reason"] == "selection_expired"
     assert device.writes == expected
+
+
+def _insert_on_speaker(device, position, fault=None):
+    """A native queue with positional item IDs, including an older copy of song 11."""
+    device.ids = [str(n) for n in range(1000, 1301)]
+    device.ids[5] = "11"
+    device.index = 80
+    device.track = device.resource(device.ids[device.index - 1])
+    read = device.Browse
+    append = device.AddURIToQueue
+
+    def browse_page(args, **kwargs):
+        page = read(args, **kwargs)
+        start = int(dict(args)["StartingIndex"]) + 1
+        prefix, *items = page["Result"].split("<item>")
+        page["Result"] = prefix + "".join(
+            f'<item id="Q:0/{n}" parentID="Q:0">{item}' for n, item in enumerate(items, start)
+        )
+        return page
+
+    def insert(args, **kwargs):
+        response = append(args, **kwargs)
+        device.ids.insert(position - 1, device.ids.pop())
+        if position <= device.index:
+            device.index += 1
+        response["FirstTrackNumberEnqueued"] = str(position)
+        if fault == "receipt":
+            response["FirstTrackNumberEnqueued"] = "7"  # old copy, same Apple ID
+        elif fault == "prefix":
+            device.ids[0] = "999"
+        elif fault == "suffix":
+            device.ids[-1] = "999"
+        elif fault == "wrong_song":
+            device.ids[position - 1] = "12"
+        elif fault == "mode":
+            device.play_mode = "NORMAL"
+        elif fault == "cursor":
+            device.index += 1
+        return response
+
+    device.Browse = browse_page
+    device.AddURIToQueue = insert
+
+
+@pytest.mark.parametrize("position", [1, 65, 151])
+async def test_shuffled_insert_targets_only_new_copy(monkeypatch, position):
+    service, device = await setup(monkeypatch, shuffle=True)
+    _insert_on_speaker(device, position)
+    original = list(device.ids)
+    token = (await browse(service))["token"]
+    result = await service.play("owner", allowed, token, 0)
+    assert result == {"status": "started", "reason": "advancing_playback_verified"}
+    assert device.ids == original[:position - 1] + ["11"] + original[position - 1:]
+    assert device.index == position and device.track == device.resource("11")
+    assert device.play_mode == "SHUFFLE"
+    assert device.writes == ["Stop", "Append:11", "SetQueue", "Seek", "Play"]
+
+
+@pytest.mark.parametrize("fault", [
+    "receipt", "prefix", "suffix", "wrong_song", "mode", "cursor", "normal", "group",
+])
+async def test_unverified_or_ordered_insert_never_plays(monkeypatch, fault):
+    service, device = await setup(monkeypatch, shuffle=fault not in {"normal", "group"})
+    _insert_on_speaker(device, 1 if fault != "prefix" else 65, fault)
+    if fault == "group":
+        album = await browse(service, "album")
+        page = await service.browse("owner", allowed, token=album["token"], index=0)
+        choice = "group"
+    else:
+        page = await browse(service)
+        choice = 0
+    result = await service.play("owner", allowed, page["token"], choice)
+    assert result["status"] == "indeterminate"
+    assert device.writes == ["Stop", "Append:11"]
+    assert (await service.play("owner", allowed, page["token"], choice))["reason"] == "selection_expired"
+    assert device.writes == ["Stop", "Append:11"]
