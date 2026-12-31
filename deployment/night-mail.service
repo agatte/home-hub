@@ -6,7 +6,7 @@ After=network-online.target home-hub.service
 
 [Service]
 WorkingDirectory=%h/home-hub
-Environment=HOME_HUB_OWNER_ALLOWED_ORIGINS=http://127.0.0.1:8001
+Environment=HOME_HUB_OWNER_ALLOWED_ORIGINS=http://127.0.0.1:18001
 EnvironmentFile=-%h/.config/home-hub/night-mail.env
 ExecStart=%h/home-hub/venv/bin/python -m backend.night_mail_travel
 Restart=on-failure

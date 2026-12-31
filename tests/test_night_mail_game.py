@@ -140,6 +140,18 @@ async def test_boundaries(app):
         assert (await phone.get(BASE + "atlas")).status_code == 403
 
 
+def test_travel_listener_leaves_home_bar_available(monkeypatch):
+    monkeypatch.setattr(field.settings, "HOME_HUB_SERVER_TLS_PORT", 8444)
+    monkeypatch.setattr(field.settings, "HOME_HUB_SERVER_TLS_HOST", "127.0.0.1")
+    monkeypatch.setattr(field, "_tls_context", lambda: object())
+    server = field.make_server()
+    assert (server.config.host, server.config.port) == ("127.0.0.1", 18001)
+    assert server.tls_port == 8444
+    unit = (field.PROJECT_ROOT / "deployment/night-mail.service").read_text()
+    origin = f"http://{server.config.host}:{server.config.port}"
+    assert f"Environment=HOME_HUB_OWNER_ALLOWED_ORIGINS={origin}" in unit.splitlines()
+
+
 async def test_travel_only(monkeypatch, app):
     travel = field.create_app()
     travel.state.night_mail_book = app.state.night_mail_book

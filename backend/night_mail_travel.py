@@ -73,7 +73,7 @@ class TravelServer(DualTransportServer):
 
 def make_server():
     config = uvicorn.Config(
-        create_app(), host="127.0.0.1", port=8001, proxy_headers=False, access_log=False, workers=1
+        create_app(), host="127.0.0.1", port=18001, proxy_headers=False, access_log=False, workers=1
     )
     # Reserve separate ports so Return Home can immediately start the normal server.
     if settings.HOME_HUB_SERVER_TLS_PORT == 8444:

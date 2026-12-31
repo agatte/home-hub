@@ -148,11 +148,9 @@ function summaries(t){
  }
  return xs
 }
-function chooseNight(t,prefer=false){
- if(!playable(t)){t.night=0;return}
- const xs=summaries(t)
- const pick=xs.find(x=>x.lore?.companion)||xs.find(x=>x.lore)||xs.at(-1)
- if(!xs[t.night]||prefer)t.night=pick.index
+function chooseNight(t,fromStart=false){
+ // Rare skies stay marked in Change night and in the letter follow-up.
+ if(fromStart||!playable(t)||!isAvailable(t))t.night=0
 }
 function stampTime(ms,t=trip){
  return fmt(Math.round(ms/MIN)*MIN,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'},t.tz)

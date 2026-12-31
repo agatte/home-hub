@@ -47,7 +47,9 @@ travel marker. No changes to the normal host controls are needed. They
 share the original book and owner login. Return Home closes field access
 and releases the tuner. Finish any review before returning.
 
-Local access uses http://127.0.0.1:8001 on the host. Phone control off
+Home Bar uses port 8001. On upgrade, refresh the installed user service
+and update the local origin in any night-mail.env override to match.
+Local access uses http://127.0.0.1:18001 on the host. Phone control off
 the home network requires a reachable private address on the traveling
 host, a matching trusted HTTPS certificate and a direct connection.
 Use an owner-controlled private network. Do not expose it over hotel
@@ -55,7 +57,7 @@ Wi-Fi or forward a public port. Configure only the field service in
 ~/.config/home-hub/night-mail.env with HOME_HUB_SERVER_TLS_HOST,
 HOME_HUB_SERVER_TLS_PORT=8444, HOME_HUB_SERVER_TLS_CERTFILE,
 HOME_HUB_SERVER_TLS_KEYFILE and HOME_HUB_OWNER_ALLOWED_ORIGINS containing
-the exact HTTPS origin with port 8444 and http://127.0.0.1:8001 separated
+the exact HTTPS origin with port 8444 and http://127.0.0.1:18001 separated
 by a comma. The phone opens the HTTPS origin. The listener retries if
 the configured address comes up after departure. Without this setup the
 field app is local only. New PC imports wait for the home listener.

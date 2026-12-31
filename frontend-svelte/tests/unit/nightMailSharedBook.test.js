@@ -46,7 +46,7 @@ function game(handler, protocol = 'https:', confirm = () => false) {
   vi.stubGlobal('Path2D', class {})
   Object.defineProperties($('view'), { clientWidth: { value: 375 }, clientHeight: { value: 301 } })
   const context = createContext({
-    document, window, Option, Blob, Response, DecompressionStream, TextDecoder, atob, Path2D,
+    document, window, Option, Blob, Response, DecompressionStream, TextDecoder, atob, Path2D, performance,
     location: { protocol, hostname: 'hub.test' }, devicePixelRatio: 2,
     addEventListener() {}, requestAnimationFrame() {}, matchMedia: () => ({ matches: true }),
     setInterval() {}, setTimeout() {}, clearTimeout() {},
@@ -90,6 +90,57 @@ function stub() {
 }
 
 describe('HomeHub travel book', () => {
+  it('starts on the first night, lists trips oldest first and resumes a later stop after sync', async () => {
+    const { state, send } = stub()
+    const stay = (month, letter) => ({
+      ...scan.stays[0], a: '2023-' + month + '-01', z: '2023-' + month + '-04', source: letter.repeat(24)
+    })
+    state.scan = { ...scan, stays: [stay('03', 'c'), stay('01', 'a'), stay('02', 'b')] }
+    const { $, run, ready } = game(send)
+    await ready
+    await run('inFlight')
+    expect(run('trip.a')).toBe('2023-01-01')
+    expect(run('trip.night')).toBe(0)
+    run('renderBook()')
+    expect([...$('itins').querySelectorAll('.kicker')].map(x => x.textContent?.slice(0, 6)))
+      .toEqual(['Trip 1', 'Trip 2', 'Trip 3'])
+    run('finish();')
+    await run('inFlight')
+    await $('next').onclick()
+    await run('inFlight')
+    expect(run('trip.a')).toBe('2023-02-01')
+    expect(run('trip.night')).toBe(0)
+    run('trip.night=1;openTrip(trip);start(false);playhead=.415')
+    await run('saveNow()')
+    state.scan.stays.unshift(stay('04', 'd'))
+    await run("api('open').then(applyBook)")
+    await run('inFlight')
+    expect(run('[trip.a,trip.night,stage,playhead,stays.length]'))
+      .toEqual(['2023-02-01',1,'tune',.415,4])
+    expect(run('stays[0].signed')).toEqual(['2023-01-01'])
+    expect($('play').textContent).toBe('Resume')
+    await $('play').onclick()
+    expect(run('playhead')).toBe(.415)
+    run('cycle(startTime + 8200)')
+    await run('inFlight')
+    expect(state.doc.resume.u).toBe(1)
+  })
+
+  it('ignores unavailable stops when a saved place is no longer playable', async () => {
+    const { state, send } = stub()
+    const { run, ready } = game(send)
+    await ready
+    await run('inFlight')
+    state.doc.stays[0].skip = true
+    state.scan = { ...scan, stays: [scan.stays[0],
+      { ...scan.stays[0], a: '2023-03-01', z: '2023-03-03', source: 'c'.repeat(24) },
+      { ...scan.stays[0], a: '2023-02-01', z: '2023-02-03', source: 'b'.repeat(24) },
+      { ...scan.stays[0], a: '2099-01-01', z: '2099-01-02', source: 'd'.repeat(24) }] }
+    await run("api('open').then(applyBook)")
+    await run('inFlight')
+    expect(run('trip.a')).toBe('2023-02-01')
+    expect(state.doc.resume.id).toBe(run('trip.id'))
+  })
   it('loads the atlas privately, saves an imported trip and follows newer progress when idle', async () => {
     const { state, calls, send } = stub()
     const { $, run, ready } = game(send)
