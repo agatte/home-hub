@@ -21,19 +21,31 @@ _MODE_ALIASES = {"pregameday": "gameday"}
 # Narrow title hints for the listening buttons only. A song title containing
 # "rain" or an explicit soundscape search is not a reason to hide a favorite.
 _SOUNDSCAPE = re.compile(
-    r"(?:(?:infinite|steady|heavy|gentle|relaxing) )?(?:rain(?:fall)?|thunderstorms?)(?: sounds?)?"
-    r"|(?:forest|nature|ocean|sleep) sounds?|(?:white|pink|brown) noise", re.I,
+    r"(?:(?:(?:infinite|steady|heavy|gentle|relaxing) )?(?:rain(?:fall)?|thunderstorms?)(?: sounds?)?"
+    r"|(?:forest|nature|ocean|sleep) sounds?|(?:white|pink|brown) noise)"
+    r"(?: for (?:deep )?(?:focus|sleep|study|relaxation))?", re.I,
 )
+
+_BUTTON_HINTS = {
+    "party": CONCEPT_ALIASES["party"] + CONCEPT_ALIASES["dance"],
+    "upbeat": CONCEPT_ALIASES["upbeat"] + CONCEPT_ALIASES["energetic"],
+    "focus": CONCEPT_ALIASES["focus"] + ("lo fi", "lofi", "working"),
+    "relaxing": CONCEPT_ALIASES["calm"] + CONCEPT_ALIASES["chill"],
+}
 
 
 def _button_match(button: str, title: str) -> int:
     words = " " + " ".join(re.findall(r"[a-z0-9]+", title.casefold())) + " "
     if f" {button} " in words:
         return 2
-    aliases = CONCEPT_ALIASES.get("calm" if button == "relaxing" else button, ())
-    if button == "focus":
-        aliases += ("lo fi", "lofi", "working")
-    return int(any(f" {alias} " in words for alias in aliases))
+    if any(f" {alias} " in words for alias in _BUTTON_HINTS.get(button, ())):
+        return 1
+    # Keep conflicting favorites available, behind neutral fallbacks.
+    if button in {"party", "upbeat"}:
+        opposing = ("sleep", "calm", "relaxing", "meditation")
+    else:
+        opposing = ("party", "upbeat", "workout", "high energy")
+    return -1 if any(f" {word} " in words for word in opposing) else 0
 
 
 _FAMILIAR_PHRASES = (
@@ -468,7 +480,7 @@ class MusicRequestService:
         ranked: list[FamiliarMusicSuggestion] = []
         taste_mode = None if resolved.mode == "general" else resolved.mode
         button = resolved.request_text.casefold() if listening else ""
-        music_button = button in {"party", "upbeat", "focus", "relaxing", "something familiar"}
+        music_button = button in _BUTTON_HINTS or button == "something familiar"
         for candidate in candidates:
             if listening and approval_actions.get((candidate.provider, candidate.provider_id)) == "revoke":
                 continue
@@ -517,7 +529,7 @@ class MusicRequestService:
                 _score_without_replay=score_for(baseline_preference),
             ))
         ranked.sort(key=lambda item: (-item.score, item.candidate.title.casefold()))
-        if music_button and resolved.kind == "mood":
+        if button in _BUTTON_HINTS and resolved.kind == "mood":
             # Keep taste order within each tier. Never promote a novel favorite
             # to familiar just because its name matches the requested mood.
             ranked.sort(key=lambda item: _button_match(button, item.candidate.title), reverse=True)

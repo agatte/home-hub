@@ -266,7 +266,7 @@
     </button>
   </form>
   <p id="search-source">{saved
-    ? 'Search your Sonos playlists and favorites by name. Leave the field empty to browse.'
+    ? 'Search your Sonos playlists and favorites by name. Leave the field empty to browse. Play keeps shuffle and repeat. Sonos may play earlier queue entries next.'
     : 'Search the US Apple Music catalog. No import or favorite needed.'}</p>
 
   {#if problem}

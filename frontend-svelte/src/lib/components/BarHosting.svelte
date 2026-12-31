@@ -190,6 +190,7 @@
           }}>Resume current music</button>
         {/if}
         {#if favorites.length}
+          <p>Playing a favorite keeps shuffle and repeat. Sonos may play earlier queue entries next.</p>
           <div class="actions">
             <select aria-label="Sonos favorite" bind:value={chosen} disabled={pending}>
               <option value="">Choose a Sonos favorite</option>
