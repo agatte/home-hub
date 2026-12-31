@@ -4,6 +4,7 @@ import { ProjectorFire } from './apartmentProjectorFire.js'
 import { apartmentTint, FPS, observePower, PAN_MS, panAppearance, stillAppearance, stillKey, transitionTrack } from './apartmentMotionState.js'
 
 const FINAL = 210
+const DESK_GRACE_MS = 8000
 /** @type {ReturnType<typeof observePower>} */
 const REST = { view: 'rest', desk: false, cinema: false, starts: [], readings: {} }
 const EXAMPLE_DESK = { view: 'desk', desk: true, cinema: false, starts: ['desk'], readings: {} }
@@ -29,6 +30,7 @@ export class ApartmentMotionPlayer {
     this.candidate = null
     this.candidateAt = 0
     this.openingPolls = 0
+    this.deskLossAt = null
     this.power = REST
     this.settled = null
     this.goal = REST
@@ -66,17 +68,38 @@ export class ApartmentMotionPlayer {
   // The illustrated activity scene is independent of measured display power.
   // Confirm across two polls. Finish the current pan before following the
   // latest stable target, including when the user moves during buffering.
-  observeScene(scene, now) {
-    const target = scene === 'desk' ? EXAMPLE_DESK : scene === 'cinema' ? EXAMPLE_CINEMA : REST
-    if (!this.settled) this.openingPolls += 1
-    if (target !== this.candidate || now <= this.candidateAt || now - this.candidateAt > 4000) {
-      this.candidate = target
-      this.candidateAt = now
-      // Indefinitely alternating or slow reports must not hide Home.
-      if (!this.settled && this.openingPolls === 3) this.schedule()
+  observeScene(scene, now, restMode) {
+    let target = scene === 'desk' ? EXAMPLE_DESK : scene === 'cinema' ? EXAMPLE_CINEMA : REST
+    if (target === REST && restMode === 'immediate') {
+      this.candidate = null
+      this.deskLossAt = null
+      this.scene = REST
+      if (this.preview === null && (this.move || this.goal !== REST)) this.setGoal(REST, null)
+      else if (!this.settled) this.schedule()
       return
     }
+    // A repeated or slow server timestamp can prevent a confirming pair
+    // forever. Bound the existing Desk illustration with a local clock.
+    const losingDesk = this.scene === EXAMPLE_DESK && target !== EXAMPLE_DESK
+    const uncertain = losingDesk && target === REST && restMode === 'uncertain'
+    const confirmed = !uncertain && target === this.candidate &&
+      now > this.candidateAt && now - this.candidateAt <= 4000
+    this.candidate = uncertain ? null : target
     this.candidateAt = now
+    if (!this.settled) this.openingPolls += 1
+    if (!confirmed) {
+      if (!losingDesk) {
+        // Indefinitely alternating or slow reports must not hide Home.
+        if (!this.settled && this.openingPolls === 3) this.schedule()
+        return
+      }
+      const tick = performance.now()
+      this.deskLossAt ??= tick
+      if (tick - this.deskLossAt < DESK_GRACE_MS) return
+      // The deadline can retire Desk but cannot confirm Cinema.
+      target = REST
+    }
+    this.deskLossAt = null
     this.scene = target
     if (!this.settled && !this.move && this.preview === null) {
       // A fresh player has no previous location. Opening or returning to
@@ -97,15 +120,19 @@ export class ApartmentMotionPlayer {
     this.setGoal(this.scene, track)
   }
 
-  /** @param {unknown} [scene] */
-  observe(power, now, scene = null) {
+  /**
+   * @param {unknown} [scene]
+   * @param {unknown} [restMode]
+   */
+  observe(power, now, scene = null, restMode = null) {
     if (this.closed) return
     if (typeof scene === 'string' && ['desk', 'cinema', 'rest'].includes(scene) && !power?.desk && !power?.cinema) {
       this.power = REST
       this.pending = null
-      this.observeScene(scene, now)
+      this.observeScene(scene, now, restMode)
       return
     }
+    this.deskLossAt = null
     this.scene = this.candidate = null
     const next = observePower(this.power.readings, power, now, this.power.view)
     this.power = next

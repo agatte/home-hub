@@ -430,6 +430,140 @@ describe('illustrated activity without display readings', () => {
     expect(player.pending).toBeNull()
   })
 
+  it('holds an illustrated desk through repeated uncertain samples, then expires once', async () => {
+    let clock = 0
+    vi.stubGlobal('performance', { now: () => clock })
+    const { player, confirm } = setup()
+    confirm('desk')
+    if (!player.move) throw new Error('Expected desk arrival')
+    player.move.lastSlot = 209
+    await player.tick(7000)
+    expect(player.settled?.view).toBe('desk')
+    const gap = (ms, at) => {
+      clock = ms
+      player.observe({}, at, 'rest', 'uncertain')
+    }
+    gap(0, 15000)
+    gap(1500, 16500)
+    expect(player.move).toBeNull()
+    player.observe({}, 18000, 'desk')
+    player.observe({}, 19500, 'desk')
+    expect(player.move).toBeNull()
+    // Another gap gets a fresh, monotonic deadline even if wall time jumps.
+    gap(5000, 21000)
+    gap(12999, 900000)
+    expect(player.move).toBeNull()
+    gap(13000, 900000)
+    expect(player.move?.phase).toBe('rest-desk')
+    const departure = player.move
+    gap(14500, 901500)
+    expect(player.move).toBe(departure)
+    if (!player.move) throw new Error('Expected desk departure')
+    player.move.lastSlot = 209
+    await player.tick(20000)
+    expect(player.settled?.view).toBe('rest')
+    expect(player.move).toBeNull()
+  })
+
+  it.each([
+    { label: 'slow Rest', scene: 'rest', step: 4100, stamp: 4100 },
+    { label: 'frozen Rest', scene: 'rest', step: 1500, stamp: 0 },
+    { label: 'slow Cinema', scene: 'cinema', step: 4100, stamp: 4100 },
+    { label: 'frozen Cinema', scene: 'cinema', step: 1500, stamp: 0 },
+  ])('bounds loss of Desk on $label without confirming an invalid pair', async ({ scene, step, stamp }) => {
+    let clock = 1000
+    vi.stubGlobal('performance', { now: () => clock })
+    const { player } = fakePlayer()
+    player.observe({}, clock, 'desk')
+    clock = 2500
+    player.observe({}, clock, 'desk')
+    await player.tick(clock)
+    expect(player.settled?.view).toBe('desk')
+    for (let i = 0; i < 8; i++) {
+      clock = 4000 + i * step
+      player.observe({}, 4000 + i * stamp, scene)
+      if (clock < 12000) expect(player.move).toBeNull()
+      else expect(player.move?.phase).toBe('rest-desk')
+    }
+    expect(player.move?.start).toBe(4000 + Math.ceil(8000 / step) * step)
+  })
+
+  it('keeps one deadline through mixed misses and honors a valid pair on the boundary', async () => {
+    let clock = 0
+    vi.stubGlobal('performance', { now: () => clock })
+    const { player } = fakePlayer()
+    player.observe({}, 1000, 'desk')
+    player.observe({}, 2500, 'desk')
+    await player.tick(clock)
+    player.observe({}, 4000, 'rest')
+    clock = 2500
+    player.observe({}, 6500, 'rest', 'uncertain')
+    clock = 4000
+    player.observe({}, 8000, 'cinema')
+    expect(player.move).toBeNull()
+    clock = 8000
+    player.observe({}, 12000, 'cinema')
+    expect(player.move?.phase).toBe('cinema-switch')
+  })
+
+  it('does not let alternating weak and unconfirmed observations renew Desk', async () => {
+    let clock = 0
+    vi.stubGlobal('performance', { now: () => clock })
+    const { player } = fakePlayer()
+    player.observe({}, 1000, 'desk')
+    player.observe({}, 2500, 'desk')
+    await player.tick(clock)
+    player.observe({}, 4000, 'rest')
+    clock = 4000
+    player.observe({}, 8000, 'cinema')
+    clock = 7999
+    player.observe({}, 11999, 'rest', 'uncertain')
+    expect(player.move).toBeNull()
+    clock = 8000
+    player.observe({}, 12000, 'rest')
+    expect(player.move?.phase).toBe('rest-desk')
+  })
+
+  it('keeps genuine room changes and power independent of the desk grace period', async () => {
+    const { player, confirm } = setup()
+    confirm('desk')
+    if (!player.move) throw new Error('Expected desk arrival')
+    player.move.lastSlot = 209
+    await player.tick(player.move.start + 7000)
+    player.observe({}, 14000, 'rest', 'uncertain')
+    confirm('cinema')
+    expect(player.move?.phase).toBe('cinema-switch')
+    player.observe({}, 17500, 'rest', 'immediate')
+    expect(player.move).toBeNull()
+    expect(player.goal.view).toBe('rest')
+    await player.tick(18000)
+    expect(player.settled?.view).toBe('rest')
+    player.observe(evidence('on', 'off', 19000), 19000, 'rest', 'uncertain')
+    expect(player.goal.view).toBe('desk')
+    expect(player.move).toBeNull()
+  })
+
+  it('never opens on a remembered desk or extends an uncertain view through a hold', async () => {
+    const { player } = fakePlayer()
+    player.setReduced(true)
+    player.observe({}, 10000, 'rest', 'uncertain')
+    player.observe({}, 11500, 'rest', 'uncertain')
+    await player.tick(100)
+    expect(player.settled?.view).toBe('rest')
+    player.observe({}, 13000, 'desk')
+    player.observe({}, 14500, 'desk')
+    await player.tick(150)
+    player.observe({}, 16000, 'rest', 'uncertain')
+    player.observe({}, 17500, 'rest', 'uncertain')
+    expect(player.goal.view).toBe('desk')
+    player.observe({}, 19000, 'rest', 'immediate')
+    expect(player.goal.view).toBe('rest')
+    expect(player.move).toBeNull()
+    player.close()
+    player.observe({}, 20500, 'desk')
+    expect(player.goal.view).toBe('rest')
+  })
+
   it('selects the reverse switch and returns to rest', () => {
     const { player, confirm } = setup()
     player.layout.tracks['desk-switch'] = player.layout.tracks['desk-off']

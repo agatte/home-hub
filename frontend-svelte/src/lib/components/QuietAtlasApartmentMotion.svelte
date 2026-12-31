@@ -105,7 +105,7 @@
           player.setReduced(reduced.matches)
           player.schedule()
         }
-        player.observe(status.power, status.now, status.scene)
+        player.observe(status.power, status.now, status.scene, status.restMode)
         poll = setTimeout(refresh, 1500)
       } catch (error) {
         if (!closed && revision === session) lost(error)
