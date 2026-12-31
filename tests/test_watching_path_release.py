@@ -700,6 +700,348 @@ async def _night_video(trip, monkeypatch, configured):
     return frame, sync, calls
 
 
+@pytest.mark.parametrize("hour,zone", [
+    (19, "bed"), (21, "desk"), (21, "bed"), (23, "desk"), (23, "bed"),
+])
+@pytest.mark.parametrize("refresh", ["heartbeat", "camera", "pause", "round_trip"])
+async def test_same_watching_context_keeps_the_acknowledged_video_levels(
+    trip, monkeypatch, hour, zone, refresh,
+):
+    trip.start = trip.start.replace(hour=hour)
+    frame, sync, calls = await _night_video(trip, monkeypatch, ["2", "5"])
+    await trip.tick(1, zone, poll=False)
+    await trip.engine.reapply_current_mode()
+    # A steady white frame settles near the current ceiling on each lamp.
+    for t in range(2, 52, 2):
+        await trip.tick(t, zone, poll=False)
+        assert (await frame(True, (255, 255, 255)))["applied"]
+    before = [sync.fresh_authoritative_state(lid) for lid in "25"]
+    assert all(target and "hue" in target and "ct" not in target for target in before)
+    if refresh == "pause":
+        for t in (52, 56, 60):
+            await trip.tick(t, zone, poll=False)
+            assert not (await frame(False))["applied"]
+        assert sync.held_owned_light_ids() == {"2", "5"}
+    if refresh == "round_trip":
+        # Both location changes occur between video frames, with no static write.
+        await trip.tick(51, "bed" if zone == "desk" else "desk", poll=False)
+        await trip.engine.notify_camera_commit()
+        await trip.tick(52, zone, poll=False)
+    calls.clear()
+    if refresh in {"camera", "round_trip"}:
+        await trip.engine.notify_camera_commit()
+    else:
+        await trip.engine.reapply_current_mode(force_resend=False)
+    assert not [lid for lid, _ in calls if lid in (2, 5)]
+    assert (await frame(True, (255, 255, 255)))["applied"]
+    assert [sync.fresh_authoritative_state(lid) for lid in "25"] == before
+
+
+@pytest.mark.parametrize("hour,zone,limits,expected", [
+    (13, "desk", None, (160, 70)),
+    (19, "bed", None, (30, 15)),
+    (21, "bed", None, (20, 12)),
+    (23, "bed", None, (20, 12)),
+    (19, "bed", (11, 7), (11, 7)),
+    (21, "desk", (11, 7), (90, 12)),
+])
+async def test_expired_video_returns_to_the_current_static_plan_once(
+    trip, monkeypatch, hour, zone, limits, expected,
+):
+    trip.start = trip.start.replace(hour=hour)
+    frame, sync, calls = await _night_video(trip, monkeypatch, ["2", "5"])
+    if limits:
+        for lid, cap in zip("25", limits):
+            sync.set_cap_override("watching", "bed", "reclined", cap, lid)
+    await trip.tick(1, zone, poll=False)
+    await trip.engine.reapply_current_mode()
+    for t in range(2, 18, 2):
+        await trip.tick(t, zone, poll=False)
+        assert (await frame(True, (0, 0, 0)))["applied"]
+    calls.clear()
+    await trip.tick(23, zone, poll=False)
+    await trip.engine.reapply_current_mode(force_resend=False)
+    assert not [lid for lid, _ in calls if lid in (2, 5)]
+    for t in (24, 60):
+        await trip.tick(t, zone, poll=False)
+        assert not sync.fresh_owned_light_ids()
+        await trip.engine.reapply_current_mode(force_resend=False)
+    for lid, bri in zip((2, 5), expected):
+        updates = [state for key, state in calls if key == lid]
+        assert [state["bri"] for state in updates] == [bri]
+        assert updates[0]["on"] and "ct" in updates[0] and "hue" not in updates[0]
+
+
+@pytest.mark.parametrize("seconds,prune", [(3, True), (9, True), (30, True), (9, False)])
+async def test_video_preserves_the_static_safety_plan_for_a_later_scene(
+    trip, monkeypatch, seconds, prune,
+):
+    frame, sync, calls = await _night_video(trip, monkeypatch, ["2", "5"])
+    engine = trip.engine
+    await engine.reapply_current_mode()
+    assert (await frame(True))["applied"]
+    await trip.tick(seconds, "bed", poll=False)
+    engine.lighting_transition_boundary.wait_for_settle = AsyncMock()
+    engine._hue_v2.activate_scene = AsyncMock(return_value=True)
+    engine._hue_v2.stop_effect_all = AsyncMock(return_value=True)
+    engine._scene_overrides = {"relax": {"night": "fixture-scene"}}
+    calls.clear()
+    if prune:
+        assert sync.fresh_owned_light_ids() == ({"2", "5"} if seconds < 8 else set())
+    assert await engine.set_manual_override("relax", source="api:fixture")
+    if not prune:
+        # Discovering expiry inside the transition invalidates its checkpoint.
+        # The independent reapply may proceed after the owner has been pruned.
+        engine._hue_v2.activate_scene.assert_not_awaited()
+        assert not sync.fresh_owned_light_ids()
+        await engine.reapply_current_mode(force_resend=False)
+    engine._hue_v2.activate_scene.assert_awaited_once_with("fixture-scene")
+    assert engine._active_scene_override_key == ("relax", "night", "fixture-scene", "bridge")
+    if prune and seconds >= 8:
+        assert not sync.fresh_owned_light_ids()
+        for lid, bri in ((2, 20), (5, 12)):
+            safety = [cmd for key, cmd in calls if key == lid]
+            assert [cmd["bri"] for cmd in safety] == [bri]
+            assert "ct" in safety[0] and "hue" not in safety[0]
+
+
+@pytest.mark.parametrize("change", ["period", "ceiling"])
+@pytest.mark.parametrize("stage", ["queue", "worker"])
+async def test_expired_watching_cannot_bypass_a_newer_ceiling(trip, monkeypatch, change, stage):
+    trip.start = trip.start.replace(hour=22, minute=59)
+    frame, sync, calls = await _night_video(trip, monkeypatch, ["2", "5"])
+    engine = trip.engine
+    engine.update_mode_brightness({"watching": 1.5})
+    await trip.tick(51, "bed", poll=False)
+    await engine.reapply_current_mode()
+    assert (await frame(True, (0, 0, 0)))["applied"]
+    await trip.tick(59.75, "bed", poll=False)
+    calls.clear()
+    boundary = engine.lighting_transition_boundary
+
+    def change_limit():
+        if change == "period":
+            trip.now += timedelta(seconds=0.5)
+        else:
+            sync.set_cap_override("watching", "bed", "reclined", 11)
+
+    if stage == "queue":
+        async with boundary.serialized():
+            task = asyncio.create_task(engine.reapply_current_mode(force_resend=False))
+            await asyncio.sleep(0)
+            assert not task.done()
+            change_limit()
+        await task
+    else:
+        validate = boundary.validate_dispatch
+        visits = 0
+
+        def tighten_after_preflight(validator):
+            nonlocal visits
+            result = validate(validator)
+            if result[0] and any(lid == "2" for lid, _ in validator.dispatch_lease.light_generations):
+                visits += 1
+                if visits == 2:
+                    change_limit()
+            return result
+
+        monkeypatch.setattr(boundary, "validate_dispatch", tighten_after_preflight)
+        await engine.reapply_current_mode(force_resend=False)
+        assert visits == 2
+    assert not [cmd for lid, cmd in calls if lid == 2]
+    await engine.reapply_current_mode(force_resend=False)
+    assert [cmd["bri"] for lid, cmd in calls if lid == 2] == [25 if change == "period" else 11]
+
+
+@pytest.mark.parametrize("hour", [18, 21])
+async def test_first_frame_revoked_before_dispatch_keeps_the_existing_static_plan(
+    trip, monkeypatch, hour,
+):
+    trip.start = trip.start.replace(hour=hour, minute=1)
+    frame, sync, calls = await _night_video(trip, monkeypatch, ["2", "5"])
+    engine = trip.engine
+    await engine.reapply_current_mode()
+    calls.clear()
+    boundary = engine.lighting_transition_boundary
+    validate = boundary.validate_dispatch
+    paused = False
+
+    def pause_after_preflight(validator):
+        nonlocal paused
+        result = validate(validator)
+        if result[0] and not paused:
+            paused = True
+            sync.refresh_watching_hold("desktop", ["2", "5"])
+        return result
+
+    monkeypatch.setattr(boundary, "validate_dispatch", pause_after_preflight)
+    assert not (await frame(True))["applied"]
+    assert paused and not calls and not sync.fresh_owned_light_ids()
+    await engine.reapply_current_mode(force_resend=False)
+    assert not [lid for lid, _ in calls if lid in (2, 5)]
+
+
+@pytest.mark.parametrize("block", ["dnd", "disabled"])
+@pytest.mark.parametrize("changed", [False, True])
+async def test_video_mismatch_after_quiet_time_needs_the_same_unreplaced_lamp(
+    trip, monkeypatch, block, changed,
+):
+    frame, sync, calls = await _night_video(trip, monkeypatch, ["2", "5"])
+    engine = trip.engine
+    engine._dnd._persist = AsyncMock()
+    await engine.reapply_current_mode()
+    assert (await frame(True))["applied"]
+    await trip.tick(1, "bed", poll=False)
+    if block == "dnd":
+        await engine.enable_dnd(10)
+    else:
+        engine.enabled = False
+    calls.clear()
+    if changed:
+        # Another writer now owns an equal-valued physical receipt for Shade.
+        sync.synchronize_physical_state("2", sync.fresh_authoritative_state("2"))
+    await trip.tick(10, "bed", poll=False)
+    assert not sync.fresh_owned_light_ids()
+    await engine.reapply_current_mode(force_resend=False)
+    assert not [lid for lid, _ in calls if lid in (2, 5)]
+    if block == "dnd":
+        await engine.clear_dnd()
+    else:
+        engine.enabled = True
+    await _watch(trip)
+    await trip.tick(15, "bed", poll=False)
+    await _watch(trip)
+    expected = [(5, 12)] if changed else [(2, 20), (5, 12)]
+    assert sorted((lid, cmd["bri"]) for lid, cmd in calls if lid in (2, 5)) == expected
+    assert all("ct" in cmd and "hue" not in cmd for lid, cmd in calls if lid in (2, 5))
+
+
+async def test_expired_video_retries_only_the_failed_static_lamp(trip, monkeypatch):
+    frame, sync, calls = await _night_video(trip, monkeypatch, ["2", "5"])
+    engine = trip.engine
+    await engine.reapply_current_mode()
+    assert (await frame(True))["applied"]
+    await trip.tick(8, "bed", poll=False)
+    assert not sync.fresh_owned_light_ids()
+    calls.clear()
+    write = engine._hue.set_light
+    attempts = []
+
+    async def fail_first(lid, cmd):
+        attempts.append(lid)
+        if lid == "2" and attempts.count(lid) == 1:
+            return False
+        return await write(lid, cmd)
+
+    monkeypatch.setattr(engine._hue, "set_light", fail_first)
+    for _ in range(3):
+        await engine.reapply_current_mode(force_resend=False)
+    assert attempts.count("2") == 2 and attempts.count("5") == 1
+    assert sorted((lid, cmd["bri"]) for lid, cmd in calls if lid in (2, 5)) == [(2, 20), (5, 12)]
+
+
+async def test_static_sunset_is_unchanged_without_a_video_in_this_watching_session(
+    trip, monkeypatch,
+):
+    trip.start = trip.start.replace(hour=18, minute=1)
+    frame, sync, calls = await _night_video(trip, monkeypatch, ["2", "5"])
+    engine = trip.engine
+
+    async def static_levels():
+        calls.clear()
+        await engine.reapply_current_mode()
+        return {lid: cmd["bri"] for lid, cmd in calls if lid in (2, 5)}
+
+    # At one minute into the ordinary sunset ramp, neither fixture has
+    # received any video. A projector handback must not cut this ramp short.
+    assert await static_levels() == {2: 68, 5: 68}
+    assert (await frame(True, (0, 0, 0)))["applied"]
+    await trip.tick(9, "bed", poll=False)
+    assert not sync.fresh_owned_light_ids()
+    assert await static_levels() == {2: 40, 5: 22}
+    assert await engine.set_manual_override("working", source="api:fixture")
+    assert await engine.set_manual_override("watching", source="api:fixture")
+    # Nine seconds later the normal glass-lamp ramp has stepped down once.
+    assert await static_levels() == {2: 68, 5: 67}
+
+
+@pytest.mark.parametrize("hour,zone,levels", [
+    (19, "bed", (40, 22)), (23, "couch", (25, 15)), (23, None, (25, 15)),
+])
+async def test_video_timeout_respects_projector_ceiling_with_high_watching_multiplier(
+    trip, monkeypatch, hour, zone, levels,
+):
+    trip.start = trip.start.replace(hour=hour)
+    trip.engine.update_mode_brightness({"watching": 1.5})
+    frame, sync, calls = await _night_video(trip, monkeypatch, ["2", "5"])
+    await trip.tick(1, zone, poll=False)
+    await trip.engine.reapply_current_mode()
+    assert (await frame(True, (0, 0, 0)))["applied"]
+    calls.clear()
+    for t in (9, 60):
+        await trip.tick(t, zone, poll=False)
+        await trip.engine.reapply_current_mode(force_resend=False)
+    assert not sync.fresh_owned_light_ids()
+    for lid, expected in zip((2, 5), levels):
+        assert [cmd["bri"] for key, cmd in calls if key == lid] == [expected]
+
+
+@pytest.mark.parametrize("choice", [{"on": False}, {"bri": 7}])
+async def test_expired_video_yields_only_the_unclaimed_lamp(trip, monkeypatch, choice):
+    from tests.test_ws_manual_light_guard import phone_command
+
+    frame, sync, calls = await _night_video(trip, monkeypatch, ["2", "5"])
+    engine = trip.engine
+    await engine.reapply_current_mode()
+    assert (await frame(True))["applied"]
+    assert await phone_command(engine, engine._hue, choice) == "acknowledged"
+    calls.clear()
+    await trip.tick(10, "bed", poll=False)
+    await engine.reapply_current_mode(force_resend=False)
+    assert not sync.fresh_owned_light_ids()
+    assert [(lid, state["bri"]) for lid, state in calls if lid in (2, 5)] == [(5, 12)]
+    assert "2" in engine.manual_light_overrides
+    assert (await frame(True))["lights"] == ["5"]
+    assert not [lid for lid, _ in calls if lid == 2]
+
+
+async def test_sleep_retires_the_old_video_and_rejects_a_late_frame(trip, monkeypatch):
+    frame, sync, calls = await _night_video(trip, monkeypatch, ["2", "5"])
+    engine = trip.engine
+    await engine.reapply_current_mode()
+    assert (await frame(True))["applied"]
+    calls.clear()
+    # Exercise real Sleep entry and stop before the timed fade.
+    engine.lighting_transition_boundary.wait_for_settle = AsyncMock()
+    engine._sleep_fade = AsyncMock()
+    engine._persist_override_state.return_value = True
+    assert await engine.set_manual_override("sleeping", source="api:fixture")
+    assert not sync.fresh_owned_light_ids()
+    for lid in (2, 5):
+        assert [cmd["bri"] for key, cmd in calls if key == lid] == [20]
+    calls.clear()
+    await trip.tick(12, "desk", poll=False)
+    assert not (await frame(True))["applied"]
+    assert not calls
+
+
+@pytest.mark.parametrize("origin,destination,first", [
+    ("desk", "bed", (23, 14)), ("bed", "desk", (94, 16)),
+])
+async def test_watching_location_change_still_seeds_the_new_context(
+    trip, monkeypatch, origin, destination, first,
+):
+    frame, sync, calls = await _night_video(trip, monkeypatch, ["2", "5"])
+    await trip.tick(1, origin, poll=False)
+    await trip.engine.reapply_current_mode()
+    assert (await frame(True))["applied"]
+    await trip.tick(2, destination, poll=False)
+    await trip.engine.notify_camera_commit()
+    calls.clear()
+    assert (await frame(True))["applied"]
+    assert [sync.fresh_authoritative_state(lid)["bri"] for lid in "25"] == list(first)
+
+
 @pytest.mark.parametrize("configured", [["2", "5"], ["1", "2", "3", "4", "5"]])
 @pytest.mark.parametrize("pause", [True, False])
 async def test_pause_cancels_every_unstarted_lamp_of_a_first_video_frame(
@@ -1028,7 +1370,13 @@ async def test_deadband_receipt_rejection_keeps_the_prior_physical_sample(trip, 
 async def test_ordinary_watching_rechecks_after_native_preflight(trip, monkeypatch, change, prior):
     import threading
 
+    if change == "pause" and not prior:
+        trip.start = trip.start.replace(hour=18, minute=1)
     frame, sync, calls = await _night_video(trip, monkeypatch, ["2", "5"])
+    if change == "pause" and not prior:
+        await trip.engine.reapply_current_mode()
+        assert {lid: cmd["bri"] for lid, cmd in calls if lid in (2, 5)} == {2: 68, 5: 68}
+        calls.clear()
     if prior:
         assert (await frame(True, (0, 0, 255)))["applied"]
         calls.clear()
@@ -1069,6 +1417,10 @@ async def test_ordinary_watching_rechecks_after_native_preflight(trip, monkeypat
         assert not result["applied"] and not calls
         assert sync.last_color_at == previous
         assert sync.held_owned_light_ids() == ({"2", "5"} if prior else set())
+        if not prior:
+            # Neither lamp received video, so preserve the ordinary sunset ramp.
+            await trip.engine.reapply_current_mode(force_resend=False)
+            assert not [lid for lid, _ in calls if lid in (2, 5)]
     else:
         assert [lid for lid, _ in calls] == ([5] if change == "manual" else [2, 5])
 

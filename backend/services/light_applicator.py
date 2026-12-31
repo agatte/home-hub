@@ -410,7 +410,9 @@ class LightApplicator:
                 skipped.add(light_id)
                 continue
             last = self._st.last_applied_per_light.get(light_id)
-            if state != last:
+            # Video displaced this lamp's static target on the bridge. Keep
+            # that target available for scene safety until the restore succeeds.
+            if state != last or getattr(receipt, "restore_watching", False) is True:
                 pre_values[light_id] = (last or {}).copy()
                 cmd = {**state}
                 if transitiontime is not None:

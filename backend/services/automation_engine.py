@@ -7309,6 +7309,10 @@ class AutomationEngine:
         if mode_states is not None:
             (state, gaming_resolution, gaming_scheduled_interpolation,
              gaming_frame_l2_bri, atmosphere_active) = await compose_targets(mode, mode_states)
+            self._warm_automatic_kitchen(
+                state, mode,
+                gaming_resolution.selected_profile.game_slug if gaming_resolution else None,
+            )
             if desk_mode is not None:
                 # Reuse the normal profiles, twilight, lux and fixture limits,
                 # without publishing an apartment-wide Gaming/Watching owner.
@@ -7338,8 +7342,15 @@ class AutomationEngine:
                     # handoff, even if it returns to the previous activity.
                     pending_desk = self._scheduled_desk_target = object()
             if self._screen_sync is not None:
+                prepare = getattr(self._screen_sync, "prepare_watching_state", None)
                 prime = getattr(self._screen_sync, "prime_from_mode_state", None)
-                if prime is not None:
+                if mode == "watching" and callable(prepare):
+                    # A preference lookup may have yielded to a newer session.
+                    if owner != (self._mode_transition_revision, self.effective_mode):
+                        return
+                    zone, posture = self._current_zone_posture()
+                    state = prepare(state, period, zone, posture, owner, self)
+                elif prime is not None:
                     prime(mode, period, state)
             gaming_plan: Optional[_GamingPlanSnapshot] = None
             gaming_transition_reason: Optional[str] = None
@@ -8089,21 +8100,45 @@ class AutomationEngine:
         """Apply individual states to each light — GH#87 step-5 delegate."""
         return await self._applicator.apply_per_light(states, transitiontime)
 
+    def _warm_automatic_kitchen(
+        self, state: dict[str, dict], mode: str, game: str | None = None,
+    ) -> None:
+        """Keep automatic Relax and Rust pendants warm after palette and weather shifts."""
+        if mode != "relax" and not (mode == "gaming" and game == "rust"):
+            return
+        # A successful scene already returned. A failed mapping uses the ordinary fallback.
+        if self.override_user_owned:
+            return
+        # Change only color in this composition. Never add a target, lift an
+        # Off lamp, or change the level selected by the existing light policy.
+        for lid in ("3", "4"):
+            light = state.get(lid)
+            if light and light.get("on") is True:
+                warm = {k: v for k, v in light.items() if k not in ("hue", "sat", "xy")}
+                state[lid] = {**warm, "ct": 400}
+
     async def _maybe_drift(self) -> None:
         """
         Apply subtle random perturbation to current light state if the mode
         has been unchanged for drift_interval_minutes. Prevents the "nothing
         ever changes" feeling during long sessions.
         """
-        if not self._scene_drift_enabled:
-            return
         # Drift is aesthetic variation — it only belongs in relax. Functional
         # modes (working/gaming/watching/cooking) need stable, predictable light
         # values; independent per-light deltas there make paired lights look
         # randomly unequal. Social has its own sub-style cycling; sleeping/idle
         # are handled by other paths.
         mode = self.current_mode
-        if mode != "relax":
+        revision = self._mode_transition_revision
+
+        def eligible() -> bool:
+            return (
+                self._mode_transition_is_current(mode, revision)
+                and self._enabled and self._scene_drift_enabled and not self._manual_override
+                and not self.is_dnd_active() and self._active_scene_override_key is None
+            )
+
+        if mode != "relax" or not eligible():
             return
 
         now = datetime.now(tz=TZ)
@@ -8120,7 +8155,10 @@ class AutomationEngine:
             if since_drift < self._drift_interval_minutes:
                 return
 
-        self._last_drift_time = now
+        # Capture before queueing. A scene can be applied and released without
+        # changing the activity, so checking only the current mode is insufficient.
+        authority = self._transition_boundary.authority
+        intent = authority.issue("relax_drift", RELAX_DRIFT_LIGHT_IDS, intent_only=True)
 
         # Get the base state and apply small random deltas
         period = self._get_time_period()
@@ -8155,8 +8193,20 @@ class AutomationEngine:
             drifted, mode, period, comfort_zone,
         )
         drifted = _enforce_post_sunset_ct_warmth(drifted, period)
-        self._invalidate_dedup_cache()  # Force apply
-        await self._apply_state(drifted, transitiontime=100)  # 10s imperceptible
+        self._warm_automatic_kitchen(drifted, mode)
+        # As for wake lights, recheck after the wait and at delegated dispatch.
+        # Let the applicator update only changed, acknowledged lights.
+        async with self._transition_boundary.serialized():
+            if not eligible() or not authority.valid(intent) or period != self._get_time_period():
+                return
+            self._last_drift_time = now
+            epoch_token = mode_apply_epoch.set((revision, mode))
+            physical_token = mode_physical_validator.set(eligible)
+            try:
+                await self._apply_state(drifted, transitiontime=100)
+            finally:
+                mode_physical_validator.reset(physical_token)
+                mode_apply_epoch.reset(epoch_token)
         logger.info("Scene drift applied for mode '%s'", mode)
 
     def _weather_adjust(self, state: dict[str, Any]) -> dict[str, Any]:
@@ -8307,7 +8357,6 @@ class AutomationEngine:
                 "hue": 6000,
                 "sat": 200,
             }
-            state = self._weather_adjust(state)
             await self._apply_legacy_time_based_state(state)
             return
 
@@ -8371,7 +8420,7 @@ class AutomationEngine:
             and self._is_likely_still_asleep(now)
         ):
             state = {"on": True, "bri": schedule.wake_brightness, "hue": 6000, "sat": 200}
-            await self._apply_legacy_time_based_state(self._weather_adjust(state))
+            await self._apply_legacy_time_based_state(state)
             return
 
         for start, end, rule in self._build_time_rules(schedule):
@@ -8391,7 +8440,7 @@ class AutomationEngine:
                 state = rule
             overnight_off = hour < schedule.wake_hour and state == {"on": False}
             await self._apply_legacy_time_based_state(
-                self._weather_adjust(state), overnight_off=overnight_off,
+                state, overnight_off=overnight_off,
             )
             return
 
@@ -8399,10 +8448,17 @@ class AutomationEngine:
         self, state: dict[str, Any], *, overnight_off: bool = False,
     ) -> LightApplyResult:
         """Apply legacy idle scheduling without enrolling Plant Wash in it."""
+        condition = self._get_current_weather_condition()
+        adjusted = _calc_apply_weather_adjust(state, condition)
         targets = {
-            light_id: state.copy()
+            light_id: adjusted.copy()
             for light_id in LEGACY_TIME_BASED_LIGHT_IDS
         }
+        # The storm hue shift turns the dim-warm wake rule green. Preserve
+        # its authored kitchen color while keeping the weather-adjusted level.
+        if condition == "thunderstorm" and "hue" in state and "sat" in state:
+            for lid in ("3", "4"):
+                targets[lid].update(hue=state["hue"], sat=state["sat"])
         # The old uniform schedule has no reviewed Plant Wash calibration.
         # Keep this legacy path conservative without changing global fan-out.
         targets["6"] = {"on": False}
@@ -8679,7 +8735,7 @@ class AutomationEngine:
                     await apply_mode("relax")
 
                 # Scene drift — subtle variety during long sessions
-                if not self._manual_override:
+                if refresh_lighting and not self._manual_override:
                     await self._maybe_drift()
 
                 # Weather-driven music suggestions

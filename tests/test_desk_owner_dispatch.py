@@ -87,7 +87,7 @@ AUTH = load('lighting_authority', classes={'LightingLease': None, 'LightingAutho
 BOUND = load('lighting_transition_boundary', classes={'LightingTransitionBoundary': None},
              functions={'settle_lighting_io'}, namespace=AUTH)
 BOUND['lighting_write_validator'] = ContextVar('fixture_write_validator', default=None)
-SYNC = load('screen_sync', classes={'ScreenSyncService': {'get_floor', 'get_cap', '_scale_for_ambient'}},
+SYNC = load('screen_sync', classes={'ScreenSyncService': {'get_floor', 'get_cap', '_scale_for_ambient', '_selected_bed_limit'}},
             constants=True, namespace=CALC)
 APP = load('light_applicator', classes={'LightApplyResult': None, 'LightApplicator': {
     'protected_light_ids', 'external_owned_light_ids', '_write_many',
