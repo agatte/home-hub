@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.auth import require_api_key, require_api_key_strict
 from backend.api.auth import TUNNEL_ORIGIN_HEADER, require_localhost
-from backend.api.owner_session import COOKIE, valid_session
+from backend.api.owner_session import COOKIE, valid_same_origin_owner_read, valid_session
 from backend.api.schemas.music import ModePlaylistAdd, ModePlaylistEntry
 from backend.config import DATA_DIR
 from backend.rate_limit import limiter
@@ -437,7 +437,15 @@ class RoomLift(BaseModel):
     session_id: int = Field(gt=0)
 
 
-@router.get("/hosting", dependencies=[Depends(_require_listening_owner)])
+async def _require_hosting_read(request: Request) -> None:
+    # Browser GETs can omit Origin. Keep command authorization separate.
+    if TUNNEL_ORIGIN_HEADER in request.headers or not (
+        valid_session(request) or valid_same_origin_owner_read(request)
+    ):
+        raise HTTPException(status_code=401, detail="Owner session required")
+
+
+@router.get("/hosting", dependencies=[Depends(_require_hosting_read)])
 async def hosting_music(request: Request, response: Response) -> dict:
     from backend.services.playlist_catalog import SonosFavoritesCatalog
 
@@ -446,13 +454,16 @@ async def hosting_music(request: Request, response: Response) -> dict:
     choices = await SonosFavoritesCatalog(state.sonos).search(object(), limit=10000)
     mapper = getattr(state, "music_mapper", None)
     mapped = (mapper.mapping if mapper else {}).get("social", [])
+    titles = {entry.get("favorite_title") for entry in mapped if entry.get("auto_play")}
+    matches = [item.provider_id for item in choices if item.title in titles]
     return {
         "favorites": [{"identity": c.provider_id, "title": c.title, "source": c.source} for c in choices],
-        "automatic": any(entry.get("auto_play") for entry in mapped),
+        "automatic": bool(titles),
+        "suggested": matches[0] if len(matches) == 1 else None,
     }
 
 
-@router.get("/hosting/live", dependencies=[Depends(_require_listening_owner)])
+@router.get("/hosting/live", dependencies=[Depends(_require_hosting_read)])
 async def hosting_live(request: Request, response: Response) -> dict:
     from backend.api.routes.guest import _guest_gateway_call
     from backend.services.music_manual_policy import manual_volume_policy

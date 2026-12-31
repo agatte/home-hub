@@ -98,7 +98,7 @@ from backend.api.apartment_motion import router as apartment_motion_router
 from backend.api.presence_lite import router as presence_lite_router
 from backend.api.apartment_walkthrough import router as apartment_walkthrough_router
 from backend.api.owner_session import (
-    router as owner_router, send_state_if_authorized, valid_session,
+    router as owner_router, send_state_if_authorized, valid_same_origin_owner_read, valid_session,
 )
 from backend.services.websocket_manager import SEND_TIMEOUT_SECONDS, WebSocketManager
 
@@ -315,7 +315,7 @@ async def security_headers_middleware(request, call_next):
         and TUNNEL_ORIGIN_HEADER not in request.headers
         and response.status_code == 200
         and response.headers.get("content-type", "").startswith("text/html")
-        and valid_session(request)
+        and (valid_session(request) or valid_same_origin_owner_read(request))
     )
     if household:
         response.headers["Cache-Control"] = "private, no-store"

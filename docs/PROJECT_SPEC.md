@@ -3274,3 +3274,5 @@ this document.
 Home Bar owns menu, Last Call and closure. Invited pages refresh notices independently of ticket progress. Household shows live party and guest connection counts. Owner playback under /api/music/hosting uses explicit favorite identity, queue-preserving selection, current manual authority and time-of-day volume limits. Social selection alone does not confirm playback.
 
 Only the directly loaded signed-in HTTPS Household document permits a local microphone check. It requires explicit activation during Social, expires after 90 seconds and retains or uploads no audio. A sustained rise can request one increase of up to two points. The server checks party, playback, mute, expected level and cap again. Last Call prevents a lift. No continuous monitoring or source separation.
+
+When Sonos is paused, Household offers explicit resume or a selected party favorite. Only a unique match to an automatic Social mapping is preselected. The hosting reads accept HomeHub’s authenticated same-origin browser GET policy. Commands keep their existing owner checks.
