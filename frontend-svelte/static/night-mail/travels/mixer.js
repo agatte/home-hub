@@ -178,7 +178,7 @@ async function playClip(data,callback){
 }
 function quiet(){
  stopClip()
- playing=false;grace=0;hushTone();put('play','Replay')
+ playing=false;grace=0;hushTone();put('play',playhead>0&&playhead<1?'Resume':'Replay')
 }
 function setMute(next){
  mix.muted=next

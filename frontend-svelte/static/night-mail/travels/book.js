@@ -6,6 +6,11 @@ function tag(name,msg='',cls=''){const el=document.createElement(name);el.textCo
 const hasLetter=t=>t.signed?.some(d=>d>=t.a&&(nights(t)?d<t.z:d===t.a))
 const openDay=(t,i)=>t.signed.includes(dateOf(t.a,i))
 function eligible(t,i=t.night){return isAvailable(t,i)&&!held.has(t.source)}
+// The book is sorted by local trip dates. A valid saved cursor always wins.
+function firstStop(){
+ const available=stays.filter(t=>eligible(t,0))
+ return available.find(t=>!hasLetter(t))||available[0]
+}
 function switchTo(t){
  $('book').close()
  if(!eligible(t,0))return
@@ -51,7 +56,7 @@ function renderBook(){
   const section=tag('section')
   section.append(tag('p',h,'kicker'))
   for(const s of g)section.append(row(s))
-  rows.unshift(section)
+  rows.push(section)
  }
  const skipped=stays.filter(s=>s.skip)
  if(skipped.length)rows.push(tag('p','Skipped stays','kicker'),...skipped.map(row))
@@ -102,7 +107,7 @@ function editStay(t){
   if(revision){amendments.delete(t.id);if(!amendments.size)scanWarnings=scanWarnings.filter(m=>!m.startsWith('A booking changed'))}
   $('edit').close()
   if(trip?.id===t.id||trip?.sample||!trip){
-   const dest=eligible(next,0)?next:stays.filter(s=>eligible(s,0)).at(-1)
+   const dest=eligible(next,0)?next:firstStop()
    if(dest)openTrip(dest,false);else landing()
   }
   renderBook();saveNow();put('error','Updated '+p.label+'.')
@@ -137,11 +142,11 @@ $('retry').onclick=()=>{if(!blockSave){saveProblem='';saveNow()}else showSave('N
 function resumeAt(cursor,fallback){
  const first=stays.find(s=>s.id===cursor?.id&&eligible(s,0))||fallback
  if(!first){landing();return}
- chooseNight(first)
+ chooseNight(first,cursor?.id!==first.id&&!hasLetter(first))
  openTrip(first,false)
  if(cursor?.id!==first.id)return
  if(cursor.phase==='tune'){
-  start(false);playhead=clamp(cursor.u);sync();put('play','Replay')
+  start(false);playhead=clamp(cursor.u);sync()
  }else if(cursor.phase==='reply'){
   const radio=unfiled()||signalsFor(first,first.night)[0]
   if(radio)startSignal(radio,false).then(()=>{if(stage==='reply'&&currentSignal?.id===radio.id){playhead=clamp(cursor.u);syncBand()}})
@@ -157,7 +162,7 @@ $('load').onchange=async e=>{
   put('restoreError','')
   const combine=useBackup=>runSafe(()=>{
    const merged=restoreBackup(data,useBackup)
-   const current=stays.find(s=>s.id===trip?.id&&eligible(s,0))||stays.filter(s=>eligible(s,0)).at(-1)
+   const current=stays.find(s=>s.id===trip?.id&&eligible(s,0))||firstStop()
    $('restore').close();resumeAt(merged.cursor,current);renderBook();saveNow()
    put('error',merged.rows+' stays or letters updated. '+(useBackup?'Restored backed-up dates.':'Kept the current dates.'))
   },'restoreError')
@@ -219,10 +224,9 @@ function applyBook(d){
   acceptScan(d)
   if(d.recovered)scanWarnings.unshift('The last write was damaged. Recovered the preceding saved book.')
   for(const t of stays)if(eligible(t,0)){chooseNight(t);t.done=openDay(t,t.night)}
-  const today=stays.filter(t=>eligible(t,0))
-  resumeAt(lastResume,today.at(-1))
+  resumeAt(lastResume,firstStop())
   oldAvailable=availabilityKey();loaded=true;version=d.rev;showNotice()
-  if(!d.doc||d.recovered||JSON.stringify(docState().holds)!==JSON.stringify(d.doc.holds)||JSON.stringify(docState().stays)!==JSON.stringify(validateStays(d.doc.stays)))saveNow()
+  if(!d.doc||d.recovered||lastResume?.id!==trip?.id||JSON.stringify(docState().holds)!==JSON.stringify(d.doc.holds)||JSON.stringify(docState().stays)!==JSON.stringify(validateStays(d.doc.stays)))saveNow()
   else showSave('Saved to HomeHub')
   if(d.skyStatus==='updating')setTimeout(()=>refresh(),4500)
 }

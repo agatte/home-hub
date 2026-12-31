@@ -1,5 +1,6 @@
 'use strict';
 function sync(){
+ if(!playing)put('play',playhead>0&&playhead<1?'Resume':'Replay')
  const n=night,m=marker(n,playhead),ready=onTarget(n,playhead)
  $('scrub').value=Math.round(playhead*1000)
  const dist=Math.round(m.range*.621371)
@@ -18,7 +19,7 @@ function cycle(now){
   if(playing){
    playhead=Math.min(1,(now-startTime)/8200)
    if(playhead>=1){
-    quiet();put('prompt',night.matchStar?'Slide back until the gold light is nearest the circled star. Or ask Fig to show you.':night.pass?'Drag back to the smallest distance. Fig will point out the right spot if you need a hand.':'Move the dial to the circled star. Fig can help you line it up.')
+    quiet();saveNow();put('prompt',night.matchStar?'Slide back until the gold light is nearest the circled star. Or ask Fig to show you.':night.pass?'Drag back to the smallest distance. Fig will point out the right spot if you need a hand.':'Move the dial to the circled star. Fig can help you line it up.')
    }
    sync()
   }else if(now<grace)tone(marker(night,playhead),true)
@@ -27,7 +28,8 @@ function cycle(now){
  requestAnimationFrame(cycle)
 }
 function run(){
- playing=true;startTime=performance.now();playhead=0
+ if(playhead>=1)playhead=0
+ playing=true;startTime=performance.now()-playhead*8200
  put('play','Pause');sync()
 }
 
@@ -127,8 +129,9 @@ function discoveryDescription(n,t){
  return m.fact+' '+events.map(near).join(', then ')+'.'
 }
 function nextTrip(){
- const list=stays.filter(t=>t.id!==trip.id&&eligible(t,0)&&!hasLetter(t))
- return list.find(t=>t.a>=trip.a)||list[0]
+ const index=stays.findIndex(t=>t.id===trip.id)
+ const pending=t=>eligible(t,0)&&!hasLetter(t)
+ return stays.slice(index+1).find(pending)||stays.slice(0,index).find(pending)
 }
 function beginPlay(loud){
  if(loud)audioReady(true)

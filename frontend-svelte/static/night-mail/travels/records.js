@@ -302,13 +302,12 @@ async function refresh(force=false){
   if(data.notes)memories=data.notes
   const extras=data.scan?acceptScan(data):[]
   const holdChanged=lastHeld!==JSON.stringify([...held].sort())
-  const eligibleNow=stays.filter(t=>eligible(t,0))
-  const entered=eligibleNow.at(-1)
   const timed=availabilityKey()
   const timeChanged=timed!==oldAvailable
   oldAvailable=timed
   if(!trip||!eligible(trip)){
-   if(entered){chooseNight(entered,true);openTrip(entered)}
+   const entered=firstStop()
+   if(entered){chooseNight(entered,!hasLetter(entered));openTrip(entered)}
    else if(trip||timeChanged||extras.length)landing()
   }else if((skyChanged||timeChanged)&&night&&stage!=='tune'&&stage!=='reply')openTrip(trip,false)
   if(extras.length||holdChanged)saveNow()
