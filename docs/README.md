@@ -4,9 +4,15 @@ For a short engineering request, use the [native HomeHub workflow](PROJECT_ADMIN
 For a resumed issue, check the latest decision and active task before acting.
 For product behavior use the owning specification below.
 
-**Looking for current work, decisions, or outstanding gates?** Start with the [Project Admin Hub](PROJECT_ADMIN_HUB.md), which routes to the authoritative specs, live GitHub issues/PRs, and operational evidence. It is a navigation guide, **not** another source of product or deployment truth. [Project Admin organization tracker: #339](https://github.com/agatte/home-hub/issues/339). For ChatGPT/Codex knowledge capture and handoffs use the [Agent Knowledge Workflow](KNOWLEDGE_WORKFLOW.md) ([#365](https://github.com/agatte/home-hub/issues/365)).
+Start with the [current work and next checks](EXECUTION_MAP.md#current-gate-aware-routing).
+The [Project Admin Hub](PROJECT_ADMIN_HUB.md) links decisions, specifications
+and working agreements. For handoffs use the [knowledge workflow](KNOWLEDGE_WORKFLOW.md)
+and [#365](https://github.com/agatte/home-hub/issues/365).
 
-**Last issue/gate routing reconciliation:** October 8, 2026 (documentation-only; live production status not verified). See [`EXECUTION_MAP.md`](EXECUTION_MAP.md) for the living execution view. Dated evidence baselines include [`audits/ARCHITECTURE_ORCHESTRATION_AUDIT_2026_09_22.md`](audits/ARCHITECTURE_ORCHESTRATION_AUDIT_2026_09_22.md) and [`audits/LIGHTING_AUTHORITY_AUDIT_2026_10_04.md`](audits/LIGHTING_AUTHORITY_AUDIT_2026_10_04.md). Earlier reconciliations remain historical evidence.
+For a release, check the [last verified rollout](https://github.com/agatte/home-hub/issues/666)
+before following the [deployment workflow](PROJECT_SPEC.md#deployment-workflow).
+The [architecture](audits/ARCHITECTURE_ORCHESTRATION_AUDIT_2026_09_22.md) and
+[lighting](audits/LIGHTING_AUTHORITY_AUDIT_2026_10_04.md) audits document earlier behavior.
 
 ## Document ownership
 

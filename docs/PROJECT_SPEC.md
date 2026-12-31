@@ -1003,12 +1003,9 @@ stimulation, adjusts music, suppresses unrelated prompts, preserves warm path
 lighting, arms projector shutdown, and makes the later Sleeping transition
 smooth. Sleeping is the final overnight state.
 
-**DECIDED TARGET.** Sleeping is a human/house state, not a PC-activity
-classification. Once Sleeping is established, passive/background media,
-unexplained PC/device wakes, stale processes, open applications, or other weak
-software activity must not by themselves end it. Sleeping remains authoritative
-until there is credible evidence that Anthony has awakened or he explicitly
-ends Sleeping.
+**DECIDED TARGET.** Sleeping describes the house state. Background media,
+an unexpected PC wake or an open application cannot end it. Wake rules
+depend on how Sleep started.
 
 **Manual Sleep · December 29, 2026.** When the owner selects Sleep, keep it
 until an explicit wake action such as Auto. Keyboard or mouse input, a
@@ -1248,7 +1245,7 @@ appropriate—not to maximize automation for its own sake.
 - **Effect reconciliation** — `_reconcile_effect` helper applies state FIRST, then stops/starts v2 effects with a 0.5s bridge-processing guard. Order matters: stopping an effect before the new brightness target is on the bridge produces a brightness pop to 100% (the old mode-switch "flash" bug).
 - **Polling in-flight window** — `hue_service` tracks per-light deadlines; the polling loop skips broadcasting `light_update` for a light that was just written until its transition + 0.5s buffer elapses. Prevents the UI from bouncing back to stale mid-transition reads. A 3s max-age clamp inside the poll loop force-clears any deadline that ends up further in the future than that — covers the "bridge ack'd the write but the bulb is unreachable so it never transitioned" case, which otherwise would mute polling on that light until the natural deadline expired. The same inflight check is honored by the v2 EventStream dispatcher so a stream echo from the user's own slider drag doesn't snap the UI back mid-drag.
 - **v2 EventStream push** — `HueV2Service.event_stream_loop` subscribes to `/eventstream/clip/v2` through its own verified HTTPS pool. An authenticated 200 event stream moves polling to the slower cadence. Light power and level updates use the existing `light_update` path. Color and color temperature use polling. The 90 s handshake and silence limits restore normal polling on a stalled connection. Bedroom Gradient uses the separate owner-only readback path.
-- **Mode → scene overrides** — any mode+time slot can be mapped to a Hue bridge scene or curated preset via `mode_scene_overrides` table, checked before hardcoded ACTIVITY_LIGHT_STATES
+- **Mode scene overrides** — eligible modes can recall a mapped Hue scene or curated preset for the period. Social uses its own room palette before scene lookup. A saved Social mapping does not change those lamps.
 - **20 curated scenes** across 7 categories (functional, cozy, moody, vibrant, nature, entertainment, social) using color harmony theory. Existing L1–L5 values remain unchanged; L6 has an explicit conservative off target until individual presets receive real-room calibration. This explicit target also keeps effect release resolvable after a clean restart.
 - **Custom scene CRUD** — user-created scenes persisted to SQLite with category and optional paired effect
 - **Effect auto-activation** — Relax and Watching are static across day/evening/night/late-night: neither mode autonomously starts a Hue dynamic effect, including weather-driven effects. Dynamic effects remain explicitly callable by the user. Other automatic weather effects retain reviewed L1–L5 scope. L6 never joins merely because Hue v2 discovers another mapped light. Candle remains retired from auto-map (2026-05-09). Gaming no longer auto-runs effects (they compete with screen sync and read as "RGB gamer strip").
@@ -2986,27 +2983,27 @@ Registers as a mode-change callback + runs its own ESPN polling loop.
 
 ## Deployment
 
-### Production (as of 2026-04-11)
+### Production hosts and services
 
-**Primary host:** Dell Latitude 7420 (service tag 81FPDB3), running
-**Ubuntu 24.04 LTS Desktop**, hostname `homehub-dashboard`, static LAN
-IP `192.168.86.210`. It travels with the owner (#145). Lid-close
-is configured to ignore via `/etc/systemd/logind.conf`, the display never sleeps
-via `gsettings`, and auto-login supports unattended startup. See #149 for
-Travel Mode and Return Home.
+**Primary host.** The Latitude runs the backend and the kiosk. The laptop
+travels with the owner (#145). See #149 for Travel Mode and Return Home.
+Use [#666](https://github.com/agatte/home-hub/issues/666) to find the
+last verified release before preparing another.
 
-**Running services** on the Latitude:
+**Service inventory** on the Latitude. Check current state separately
+before each release.
 
 - `home-hub.service` (systemd user unit) — FastAPI backend via
   `venv/bin/python run.py`, `Restart=on-failure`, `loginctl enable-linger`
   for boot-time start without login
+- `home-hub-guest-gateway.service` provides invitation-based guest access.
+  Preserve its state and check for active visits before an interruption.
 - `home-hub-ambient.service` (systemd user unit) — ambient noise
-  monitor via laptop built-in mic. **Disabled as of 2026-05-16** — the
-  Latitude built-in mic produced false-latching social mode (RMS in the
-  corner environment was unreliable); the Blue Yeti on the dev PC is
-  now the sole audio source. The unit file + `deploy.sh` references are
-  retained for revival if a better Latitude audio path surfaces (see
-  memory `project_latitude_audio_parked.md`)
+  monitor. Keep this service inactive. The laptop microphone previously
+  caused false Social detections. Desktop audio runs separately.
+- The installed Latitude streaming and tunnel units can start on a
+  matching deployment change. A kiosk timer update can enable the timer.
+  Check the intended services and any holds before release.
 - **Pi-hole + Unbound** (Docker, same compose file at
   `docker/pihole/docker-compose.yml`) — Pi-hole v6 on host networking
   (DNS :53 LAN-wide, web admin :8080 loopback-only — admin via SSH tunnel); Unbound DNSSEC-validating recursive resolver
@@ -3024,136 +3021,90 @@ Travel Mode and Return Home.
   screen)
 
 **Current split-host architecture.** The Windows gaming/dev machine
-(192.168.86.30) stays Anthony's workstation for code editing, tests, `git push`,
+stays Anthony's workstation for code editing, tests, `git push`,
 and production desktop sensing/agents. The backend remains on the Latitude.
 The desktop runs:
 
 - **PC Agent Supervisor** via Windows Task Scheduler (`"Home Hub Agent
-  Supervisor"`, hidden `pythonw.exe`, **two triggers**: at-logon with
-  30s delay + 5-min watchdog repetition trigger added 2026-05-16) plus
-  `RestartCount=999 / RestartInterval=1m` on observed failure. Manages
-  the pc_agent fleet as in-process daemon threads — activity_detector,
-  ambient_monitor, screen_sync_agent, emotion_capture, and (Windows-only)
-  sleep_watcher + monitor_brightness. Pointed at the Latitude via
-  `--server http://192.168.86.210:8000`. The watchdog catches the class
-  of failure where the supervisor dies but Task Scheduler doesn't see
-  a launcher failure (e.g. a Bash background subprocess reaped along
-  with its parent session — observed 2026-05-15→16, 17h apartment
-  stuck in idle). **In-supervisor heartbeat hang-detection (2026-06-03):**
-  each managed agent pulses an injected `heartbeat()` per loop iteration;
-  the monitor restarts an agent whose beat is stale beyond a per-agent
-  timeout (emotion_capture 90s, others 60s) even when `thread.is_alive()`
-  is still `True` — the case a wedged native `cv2` read created on
-  2026-06-03, invisible to the prior liveness check. Because a hung thread
-  can't be killed and keeps its device handle, recovery recycles the whole
-  process: it releases the singleton mutex (the wedged process used to keep
-  it, so every scheduled respawn exited as a duplicate — the second-order
-  deadlock behind that day's hours-long outage), kicks an immediate
-  `schtasks /run`, and `os._exit`s so the OS frees the camera handle for a
-  clean respawn. The Latitude-side `AgentHealthMonitor` (see Additional
-  Services) catches the complementary case where the supervisor stops
-  reporting entirely. `MultipleInstancesPolicy=IgnoreNew` plus the
-  supervisor's PID-file mutex prevent duplicate spawns during the
-  5-min polls. Install/reinstall via
-  `scripts/setup-supervisor-task.ps1` (elevated).
+  Supervisor"`) starts after sign-in and has a watchdog. The supervisor
+  runs the configured agents, including Night Mail when enabled.
+  The heartbeat monitor can recycle the process when an agent stalls. A running scheduled
+  task alone cannot confirm recovery. Check the active source, fresh reports
+  and the affected capability. [#674](https://github.com/agatte/home-hub/issues/674)
+  tracks recovery evidence.
 - **Desktop Notifier** via Windows Task Scheduler (`"Home Hub Desktop
   Notifier"`, At-Logon trigger for the dev-machine user,
   `RestartCount=3 / RestartInterval=1m`). Runs the PyInstaller-built
   `HomeHubNotifier.exe` from `%LOCALAPPDATA%\HomeHub\` and subscribes
-  to `ws://192.168.86.210:8000/ws` for `notification` events. Kept
+  to the server WebSocket for `notification` events. Kept
   separate from the PC Agent Supervisor (PyQt6 must own the main
-  thread; the supervisor's thread-per-agent model can't host it).
-  Restart via `Start-ScheduledTask -TaskName 'Home Hub Desktop
-  Notifier'`; rebuild via `scripts/build_desktop_notifier.ps1`.
-- **Claude Code MCP server** with `HOME_HUB_URL` set via Windows user
-  environment variable (`setx HOME_HUB_URL http://192.168.86.210:8000`)
-  so Claude sessions on the dev machine can query and control the
-  production backend via MCP tools without a local FastAPI running.
-  The `HOME_HUB_URL` env var support was added in commit `11e3798`.
+  thread). See [#563](https://github.com/agatte/home-hub/issues/563) for
+  restart and sleep evidence.
 
-Each machine has its own `data/home_hub.db`; the Latitude's DB is
-canonical, the dev machine's is disposable (local testing only). The
-Latitude is never edited directly except for `.env` (secrets,
-gitignored).
+For the original host configuration and incident timeline, see the
+[archived deployment notes](https://github.com/agatte/home-hub/blob/e3d023a50d06dcb911294e6fefa157a694349e9c/docs/PROJECT_SPEC.md#deployment).
+
+The Latitude database is authoritative for the running home. Keep test
+fixtures separate. An older local client configuration grants no production
+access. Keep secrets and operator handoffs outside the repository.
 
 ### Deployment workflow
 
-**Code changes** flow from dev → production via the repo-local
-`.agents/skills/deploy-home/SKILL.md` procedure, which handles the full
-lifecycle end-to-end:
+Use the [release procedure](https://github.com/agatte/home-hub/blob/master/.agents/skills/deploy-home/SKILL.md) and check
+[#631](https://github.com/agatte/home-hub/issues/631) for current limits.
+[#666](https://github.com/agatte/home-hub/issues/666) tracks verified releases.
+Use the latest successful owner postflight across all workstreams as the
+starting point. Review every intervening change before delivery.
 
-1. Edit code on the Windows dev machine
-2. `git commit` + `git push` happen only for the intended reviewed diff
-3. SSH to the Latitude uses the existing Home Hub key at
-   `C:\Users\Anthony\.ssh\id_ed25519_homehub`. On the rebuilt Windows 11
-   desktop, use Git for Windows SSH at
-   `C:\Program Files\Git\usr\bin\ssh.exe`; the inbox Windows OpenSSH
-   client is present but currently exits 255 before connecting. Do not rotate
-   the working key merely to repair that unused client. The production action
-   remains `cd ~/home-hub && ./scripts/deploy.sh`.
-4. Post-deploy verification confirms `/health`, `build_id` rollover when a
-   restart is expected, live state shape, touched API/UI surfaces, and the
-   post-restart event window. The historical Claude `deploy-verifier` subagent
-   is now a checklist reference, not an automatically running component.
+The owner runs one fresh, tested Latitude block. It checks the starting
+revision, runs `scripts/deploy.sh --expected-target` with the full reviewed
+master commit, and verifies the result. A preflight stop leaves the previous
+release in place. If execution started, reconcile the checkout, deployment
+marker and running build before another action. Call out service warnings
+even if the script exits successfully.
+
+A server release and a Windows agent update are separate. When both are
+required, confirm the server first. Record actual device observations
+separately from source checks and deployment.
 
 ### Production Git checkout contract (#282)
 
-The Latitude checkout is a **deployment checkout**, not an automatically pulled
-development clone. Its checked-out `master` intentionally remains at the last
-deployed SHA until an authorized deployment runs. It may therefore report
-`master` as behind `origin/master` between releases; that is expected and is not
-runtime drift.
+Latitude runs the last deployed revision of `master`. The permanent
+`origin` and `origin/master` upstream may know about newer commits. Do not
+pull in the background. A clean tracked tree and zero local-only commits
+are required. A positive count of remote-only commits is expected while a
+release is pending. The backend captures its build identity on startup.
+When a release intentionally leaves the backend running, verify its unchanged
+startup SHA separately from the new checkout and marker.
 
-The checkout must still be a normal Git clone with a permanent `origin` remote
-and `master` tracking `origin/master`. Do not run a background `git pull` merely
-to make the working tree match GitHub: that can put newer files on disk while
-the running service and `.last-deployed-sha` still describe the previous
-release. A fetch-only maintenance check is safe because it updates remote refs
-without changing production files. For a read-only freshness check, use:
-
-`ssh homehub "cd ~/home-hub && git fetch --prune origin && git status -sb && git rev-list --left-right --count HEAD...origin/master"`
-
-The final count is `<local-only> <remote-only>`; on a healthy production checkout
-the first number should be `0`, while the second may be nonzero until the next
-authorized deployment.
-
-`scripts/deploy.sh` owns synchronization at the release boundary. Before changing
-the checkout it requires clean tracked files, `master`, `origin`, and the
-`origin/master` upstream; fetches/prunes `origin`; rejects local-only/divergent
-production commits; then fast-forwards explicitly to `origin/master`. It diffs
-the last successfully deployed SHA to the new HEAD, reinstalls dependencies and
-rebuilds only when relevant files changed, restarts the required services,
-health-checks the backend, and records `.last-deployed-sha`. The script restarts
-`home-hub-ambient.service` only when its owned deployment/runtime files require
-it. Exits non-zero if synchronization or health validation fails.
-
-**`.env` updates** (new secrets, API keys, etc.) are not git-tracked
-and must be nano-edited directly on the Latitude via SSH, followed by
-`systemctl --user restart home-hub.service`.
+At release time `scripts/deploy.sh` fetches and checks the requested target
+before advancing the checkout. It compares against `.last-deployed-sha` to
+select installs, builds and service restarts. Review the output of the actual
+failed stage and any rollback. A failed build can leave files newer than the
+running service. Keep the existing ambient service state unless its change
+is specifically authorized.
 
 ### Secondary access
 
-Mobile phone (PWA) or any browser on the LAN can hit
-`http://192.168.86.210:8000` for the full dashboard. Same dashboard as
-the kiosk. Writes are gated by `X-API-Key`, but the auth dep
-auto-bypasses any RFC1918 / loopback / link-local caller — so LAN
-devices see no auth friction. External callers (e.g. a future
-Cloudflare Tunnel) would need to present the header.
+A phone or another browser on the home network can open the dashboard.
+Access depends on the operation. See [route guards](https://github.com/agatte/home-hub/blob/master/backend/api/auth.py)
+and the dependency on each route. The guest gateway has its own limited
+surface. Travel requires a direct local session on the host.
 
 ### Cloud services used
 
-NWS API (weather + severe alerts, api.weather.gov — free, no key),
-sunrise-sunset.org (astronomical data — free, no key), Google Maps
-(commute), Last.fm (music discovery), iTunes Search (previews), ESPN
-(future, game data). All are free-tier or no-cost APIs. Core features
-(lights, music, automation) work without internet — the Hue bridge
-and Sonos speaker are LAN-only.
+Local controls and internet-backed features have different dependencies.
+Weather, astronomical data, commute estimates, discovery, streaming and
+game data can be unavailable independently. Report the affected feature
+and verify the local devices separately.
 
 ---
 
 ## Roadmap
 
-This is the sole cross-system priority order as of **August 14, 2026**:
+This August 14, 2026 plan explains the original priorities. For current
+work and holds, use the [execution map](EXECUTION_MAP.md#current-gate-aware-routing)
+and the latest decisions on the linked issues.
 
 1. **Documentation reconciliation — prior pass completed August 1, 2026;
    refreshed August 14, 2026:** this contract is canonical and the supporting

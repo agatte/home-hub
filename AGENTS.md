@@ -136,10 +136,9 @@ and denied reviews.
   or posture only after person authority; blinded/unknown evidence abstains.
 - Desktop bedroom camera evidence may localize desk/bed only when source-qualified
   and fresh. Optional desktop signals may be absent and must age out cleanly.
-- Sleeping wake authority is conservative: strong physical wake evidence may set
-  Home immediately; trustworthy awake semantic activity may win; otherwise use
-  General/Home before stronger activity after normal dwell. PC wake alone cannot
-  exit Sleeping.
+- Manual Sleep holds until an explicit wake action. Stop both cameras on
+  entry. For automatically detected Sleep, use the source-qualified wake
+  rules in the product specification. PC wake alone cannot end Sleep.
 
 ## Automation and lighting invariants
 

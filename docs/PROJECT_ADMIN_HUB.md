@@ -12,6 +12,7 @@ Start here for the conversation-level view, then follow the owning source for li
 | --- | --- |
 | Development journal and dated milestones | [DEVELOPMENT_JOURNAL.md](DEVELOPMENT_JOURNAL.md) |
 | Active goals and exact gates | [Execution map](EXECUTION_MAP.md), [live project board](https://github.com/users/agatte/projects/1) and owning issues |
+| Last successful deployment and remaining checks | [Release record](https://github.com/agatte/home-hub/issues/666), [owner-run procedure](PROJECT_SPEC.md#deployment-workflow) and [access limits](https://github.com/agatte/home-hub/issues/631) |
 | Decisions and preferences | [Product specification](PROJECT_SPEC.md), subsystem specs and linked owner decisions |
 | Ideas and discoveries | [Future development](Future_Development.md), owning issues and dated evidence |
 | Resume an interrupted task | [Knowledge workflow](KNOWLEDGE_WORKFLOW.md), owning issue/PR checkpoints, [local workspace](LOCAL_WORKSPACE.md) and live task registry |
