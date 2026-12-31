@@ -141,15 +141,42 @@ async def test_boundaries(app):
 
 
 def test_travel_listener_leaves_home_bar_available(monkeypatch):
-    monkeypatch.setattr(field.settings, "HOME_HUB_SERVER_TLS_PORT", 8444)
+    monkeypatch.setattr(field.settings, "HOME_HUB_SERVER_TLS_PORT", 18444)
     monkeypatch.setattr(field.settings, "HOME_HUB_SERVER_TLS_HOST", "127.0.0.1")
     monkeypatch.setattr(field, "_tls_context", lambda: object())
     server = field.make_server()
     assert (server.config.host, server.config.port) == ("127.0.0.1", 18001)
-    assert server.tls_port == 8444
+    assert server.tls_port == 18444
     unit = (field.PROJECT_ROOT / "deployment/night-mail.service").read_text()
     origin = f"http://{server.config.host}:{server.config.port}"
     assert f"Environment=HOME_HUB_OWNER_ALLOWED_ORIGINS={origin}" in unit.splitlines()
+
+
+def test_home_bar_tls_port_is_never_used(monkeypatch):
+    monkeypatch.setattr(field.settings, "HOME_HUB_SERVER_TLS_PORT", 8444)
+    monkeypatch.setattr(field, "_tls_context", lambda: object())
+    assert not isinstance(field.make_server(), field.TravelServer)
+
+
+@pytest.mark.parametrize("status,content,ready", [
+    (302, b"", False),
+    (200, b"Home Bar", False),
+    (200, None, True),
+])
+def test_phone_requires_actual_game(monkeypatch, status, content, ready):
+    from unittest.mock import MagicMock
+
+    index = field.PROJECT_ROOT / "frontend-svelte/static/night-mail/travels/index.html"
+    monkeypatch.setattr(field.settings, "HOME_HUB_SERVER_TLS_CERTFILE", "fixture.pem")
+    conn = MagicMock()
+    response = conn.getresponse.return_value
+    response.status = status
+    response.read.return_value = index.read_bytes() if content is None else content
+    monkeypatch.setattr(field, "HTTPSConnection", lambda *a, **kw: conn)
+    monkeypatch.setattr(field.ssl, "create_default_context", lambda **kw: MagicMock())
+    assert field.phone_ready("127.0.0.1") is ready
+    conn.request.assert_called_once_with("GET", "/night-mail/travels/index.html")
+    conn.close.assert_called_once()
 
 
 async def test_travel_only(monkeypatch, app):

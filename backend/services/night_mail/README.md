@@ -55,10 +55,14 @@ host, a matching trusted HTTPS certificate and a direct connection.
 Use an owner-controlled private network. Do not expose it over hotel
 Wi-Fi or forward a public port. Configure only the field service in
 ~/.config/home-hub/night-mail.env with HOME_HUB_SERVER_TLS_HOST,
-HOME_HUB_SERVER_TLS_PORT=8444, HOME_HUB_SERVER_TLS_CERTFILE,
+HOME_HUB_SERVER_TLS_PORT=18444, HOME_HUB_SERVER_TLS_CERTFILE,
 HOME_HUB_SERVER_TLS_KEYFILE and HOME_HUB_OWNER_ALLOWED_ORIGINS containing
-the exact HTTPS origin with port 8444 and http://127.0.0.1:18001 separated
-by a comma. The phone opens the HTTPS origin. The listener retries if
+the exact HTTPS origin with port 18444 and http://127.0.0.1:18001 separated
+by a comma. Home Bar also uses 8444. Upgrade the field environment and
+launcher together. Before showing the Wi-Fi code, call
+`backend.night_mail_travel.phone_ready(host)` with the field certificate
+configured. It verifies HTTPS and compares the served game to the local
+copy without following redirects. The phone opens the HTTPS origin. The listener retries if
 the configured address comes up after departure. Without this setup the
 field app is local only. New PC imports wait for the home listener.
 The phone needs no USB driver or location permission.

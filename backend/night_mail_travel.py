@@ -1,6 +1,8 @@
 """Travel Mode entry point. No apartment startup, LAN HTTP or forwarded headers."""
 
 import asyncio
+import ssl
+from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
 
 import uvicorn
@@ -12,6 +14,7 @@ from backend.api import night_mail_game, owner_session
 from backend.paths import PROJECT_ROOT
 from run import DualTransportServer, _tls_context, settings
 
+PHONE_PORT = 18444
 STATE = Path.home() / ".local/state/home-hub"
 
 
@@ -71,16 +74,34 @@ class TravelServer(DualTransportServer):
         return False
 
 
+def phone_ready(host: str) -> bool:
+    """Confirm the private HTTPS listener serves this build before offering Wi-Fi."""
+    expected = (PROJECT_ROOT / "frontend-svelte/static/night-mail/travels/index.html").read_bytes()
+    if not settings.HOME_HUB_SERVER_TLS_CERTFILE:
+        return False
+    context = ssl.create_default_context(cafile=settings.HOME_HUB_SERVER_TLS_CERTFILE)
+    context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+    conn = HTTPSConnection(host, PHONE_PORT, context=context, timeout=2)
+    try:
+        conn.request("GET", "/night-mail/travels/index.html")
+        response = conn.getresponse()
+        return response.status == 200 and response.read(len(expected) + 1) == expected
+    except (HTTPException, OSError):
+        return False
+    finally:
+        conn.close()
+
+
 def make_server():
     config = uvicorn.Config(
         create_app(), host="127.0.0.1", port=18001, proxy_headers=False, access_log=False, workers=1
     )
     # Reserve separate ports so Return Home can immediately start the normal server.
-    if settings.HOME_HUB_SERVER_TLS_PORT == 8444:
+    if settings.HOME_HUB_SERVER_TLS_PORT == PHONE_PORT:
         context = _tls_context()
         host = settings.HOME_HUB_SERVER_TLS_HOST
         if context:
-            return TravelServer(config, context, host, 8444)
+            return TravelServer(config, context, host, PHONE_PORT)
     return uvicorn.Server(config)
 
 
