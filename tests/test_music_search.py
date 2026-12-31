@@ -592,3 +592,67 @@ async def test_final_snapshot_timeout_is_not_a_confirmed_change(monkeypatch, fai
         "status": "indeterminate", "reason": reason,
     }
     assert device.writes == ["Stop", "Append:11"]
+
+
+@pytest.mark.parametrize("case", [
+    "end", "first", "other", "temporary", "duplicate", "reorder", "wrong_song",
+    "version", "intent", "unstable", "timeout", "ordinary", "malformed",
+])
+async def test_shuffled_reconcile_once_without_readding(monkeypatch, case):
+    service, device = await setup(monkeypatch, shuffle=case != "ordinary")
+    _insert_on_speaker(device, 151)
+    device.ids.extend(["1400", "1401", "1402"])
+    if case != "duplicate":
+        device.ids[5] = "1005"
+    original = device.ids.copy()
+    add = device.AddURIToQueue
+    browse_page = device.Browse
+    reads = 0
+
+    def insert(*args, **kwargs):
+        result = add(*args, **kwargs)
+        result["FirstTrackNumberEnqueued"] = {
+            "first": "1", "other": "116", "temporary": "151", "malformed": "151",
+        }.get(case, "305")
+        if case == "reorder":
+            device.ids[40], device.ids[41] = device.ids[41], device.ids[40]
+        if case == "wrong_song":
+            device.ids[150] = "12"
+        return result
+
+    def page(args, **kwargs):
+        nonlocal reads
+        values = dict(args)
+        if len(device.ids) == 305 and values["RequestedCount"] == 32 and not values["StartingIndex"]:
+            reads += 1
+            if reads == 2:
+                if case == "version":
+                    device.revision += 1
+                if case == "timeout":
+                    raise TimeoutError("private")
+                if case == "intent":
+                    service.state.audio_ownership.record_manual_intent((VOLUME,))
+        result = browse_page(args, **kwargs)
+        if case == "malformed":
+            bad = device.resource("1040")
+            value = "unverified" if reads == 1 else bad
+            result["Result"] = result["Result"].replace(f"<res>{bad}</res>", f"<res>{value}</res><res/>")
+        if reads == 1 and case in {"temporary", "unstable"}:
+            result["Result"] = result["Result"].replace('id="Q:0/42"', 'id="Q:0/42" restricted="true"')
+        return result
+
+    device.AddURIToQueue = insert
+    device.Browse = page
+    token = (await browse(service))["token"]
+    result = await service.play("owner", allowed, token, 0)
+    if case in {"end", "first", "other", "temporary"}:
+        assert result["status"] == "started"
+        assert device.ids == original[:150] + ["11"] + original[150:]
+        assert device.index == 151 and device.play_mode == "SHUFFLE"
+        assert device.writes == ["Stop", "Append:11", "SetQueue", "Seek", "Play"]
+    else:
+        assert result["status"] == "indeterminate"
+        assert reads == (1 if case == "ordinary" else 2)
+        assert device.writes == ["Stop", "Append:11"]
+        assert (await service.play("owner", allowed, token, 0))["reason"] == "selection_expired"
+        assert device.writes == ["Stop", "Append:11"]

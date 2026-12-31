@@ -193,6 +193,21 @@ def _prior_queue_intact(rows, updated, index):
     return True
 
 
+def _unique_insert_index(rows, updated, identity):
+    """A conflicting receipt cannot select an old copy or a reordered suffix."""
+    matches = []
+    for index, row in enumerate(updated):
+        resources = _resources(row)
+        if not resources:
+            return None
+        if any(apple_song_id(uri) == identity for uri in resources):
+            matches.append(index)
+    if len(matches) != 1 or not _prior_queue_intact(rows, updated, matches[0]):
+        return None
+    # The caller still verifies every resource at this position and the live source.
+    return matches[0]
+
+
 def _resources(row):
     try:
         node = ET.fromstring(row)
@@ -473,9 +488,32 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             updated = await sonos._safe_call(_read_prefix_sync, device, new_size, first[0])
             if updated is None:
                 return failure("pages")
-            if inserted:
+            if keep_mode and play_mode.startswith("SHUFFLE"):
                 if not _prior_queue_intact(rows, updated, offset):
-                    return failure("rows")
+                    # One more read, never another add. Allow transient metadata
+                    # to settle only at the reported slot with unchanged resources.
+                    if not current():
+                        return failure("authority")
+                    confirmed = await sonos._safe_call(_read_prefix_sync, device, new_size, first[0])
+                    if not confirmed:
+                        return failure("pages")
+                    if not current():
+                        return failure("authority")
+                    if confirmed != updated:
+                        confirmed_resources = tuple(map(_resources, confirmed))
+                        if (not all(confirmed_resources)
+                                or not _prior_queue_intact(rows, confirmed, offset)
+                                or confirmed_resources != tuple(map(_resources, updated))):
+                            return failure("rows")
+                    else:
+                        # Overrule the position only on two identical snapshots.
+                        index = _unique_insert_index(rows, confirmed, ids[0])
+                        if index is None:
+                            return failure("rows")
+                        offset = index
+                        position = index + 1
+                        inserted = index != size
+                    updated = confirmed
             elif updated[:size] != rows:
                 return failure("rows")
             if favorite:
