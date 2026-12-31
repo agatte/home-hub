@@ -2,6 +2,8 @@
   import { createEventDispatcher, onMount } from 'svelte'
   import { apiGet, apiPost } from '$lib/api.js'
   import { dismissRequestToast, requestDetail } from '$lib/requestErrors.js'
+  import { addError } from '$lib/stores/errors.js'
+  import { observeOwnerLock, ownerLockEvent } from '$lib/quietAtlas/ownerLockEvents.js'
   import { playbackProblem } from '$lib/quietAtlas/musicPlaybackReport.js'
   import { automation } from '$lib/stores/automation.js'
   import { connected } from '$lib/stores/connection.js'
@@ -29,6 +31,16 @@
     : $automation.house_state !== 'home' ? 'Hosting requires Home and awake.'
     : $automation.dnd.enabled ? 'Do Not Disturb is on.' : ''
 
+  function lockOwner() {
+    if (!mounted || locked) return
+    locked = true
+    live = {}
+    favorites = []
+    chosen = music = ''
+    if (feedback === 'Requesting music…') feedback = ''
+    dispatch('hosting', false)
+  }
+
   /** @param {unknown} error */
   function needsUnlock(error, write = false) {
     // A late read is redundant after lock. An unconfirmed Play still matters.
@@ -36,18 +48,15 @@
       dismissRequestToast(error)
       return true
     }
-    if (!(error instanceof Error && 'status' in error && error.status === 401)) return false
+    if (!(error instanceof Error && 'status' in error && (error.status === 401 || error.status === 403))) return false
     dismissRequestToast(error)
-    locked = true
-    live = {}
-    favorites = []
-    chosen = music = ''
-    dispatch('hosting', false)
+    window.dispatchEvent(new Event(ownerLockEvent))
     return true
   }
 
   onMount(() => {
     mounted = true
+    const stopObserving = observeOwnerLock(lockOwner)
     let reading = false
     async function read() {
       if (document.hidden || reading || locked) return
@@ -81,7 +90,7 @@
       favorites = data.favorites
       if (favorites.some(item => item.identity === data.suggested)) chosen = data.suggested
       music = data.automatic ? 'Social can start mapped music when Sonos is stopped with an empty queue in Normal mode.' : 'No automatic Social playlist.'
-      if (!favorites.length) music += ' No favorites available.'
+      if (!favorites.length) music += ' HomeHub couldn’t verify any playable favorites. Check Sonos or search for music.'
     }).catch(error => {
       if (needsUnlock(error)) return
       music = 'Sonos favorites unavailable. ' + requestDetail(error, 'Reload Household to check the connection.')
@@ -89,7 +98,7 @@
     void read()
     const timer = setInterval(read, 15000)
     document.addEventListener('visibilitychange', read)
-    return () => { mounted = false; clearInterval(timer); document.removeEventListener('visibilitychange', read) }
+    return () => { mounted = false; stopObserving(); clearInterval(timer); document.removeEventListener('visibilitychange', read) }
   })
 
   async function start() {
@@ -124,7 +133,12 @@
       }
       const result = await apiPost('/api/music/hosting/favorite',
         { identity: item.identity, title: item.title }, { timeout: 50000 })
-      if (result?.status === 'started') {
+      const started = result?.status === 'started' && result.reason === 'advancing_playback_verified'
+      if (!mounted) {
+        if (!started) addError(result?.status === 'suppressed' ? 'Sonos did not start that favorite.' : 'Playback was not confirmed. Check Sonos before retrying.')
+        return
+      }
+      if (started) {
         socialMusicNotice.set('')
         feedback = 'Playback verified.'
       } else if (result?.reason === 'sonos_muted') {
@@ -187,6 +201,9 @@
       </div>
     {/if}
   </QuietAtlasNowPlaying>
+  {#if !locked}
+    <a class="find" href="/quiet-atlas/music">Find music without a favorite <span aria-hidden="true">→</span></a>
+  {/if}
   {#if disabledReason}<p role="status">{disabledReason}</p>{/if}
   {#if feedback}<p role="status">{feedback}</p>{/if}
   {#if live.session_id && !live.last_call && !disabledReason && $automation.mode === 'social' && live.volume_cap}
@@ -206,6 +223,7 @@
   .actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
   a,button,select { display:flex; align-items:center; min-height:44px; font:inherit; font-size:14px; color:var(--hh-ink); padding:8px 12px; }
   a { color:var(--hh-accent); }
+  .find { justify-self:start; padding-left:0; gap:6px; }
   button,select { background:var(--hh-control); border:1px solid var(--hh-line); border-radius:var(--hh-radius-control); cursor:pointer; }
   select { flex:1 1 185px; min-width:0; max-width:100%; font-size:16px; }
   option { color:CanvasText; background:Canvas; }

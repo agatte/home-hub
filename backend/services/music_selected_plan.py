@@ -16,6 +16,7 @@ from backend.services.music_trust import MusicApprovalService
 from backend.services.playlist_catalog import MusicCatalog, VerifiedMusicCandidate
 
 MAX_SELECTED_TRACKS = 5
+MAX_CATALOG_TRACKS = 16  # Bounded exact album selection, with no continuation.
 
 
 @dataclass(frozen=True)

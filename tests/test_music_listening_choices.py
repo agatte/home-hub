@@ -128,14 +128,20 @@ def test_playable_artist_keeps_album_destination():
 
 
 def test_artist_mix_strips_non_catalog_parameters_and_keeps_exact_song_destinations():
+    # Direct song links can be opened in Apple Music even on Sonos library
+    # versions that cannot enqueue them directly. Test both boundaries.
+    from backend.services.music_listening_choices import _mix_track
+
+    direct = {**_track("13"), "playback_reference": "https://music.apple.com/gb/song/other-song/13?at=abc"}
+    assert _mix_track(direct)["apple_music_url"] == "https://music.apple.com/gb/song/other-song/13"
     result = _build(_cluster(
         {**_track(), "playback_reference": "https://music.apple.com/us/album/example/1?i=12&uo=4#fragment"},
-        {**_track("13"), "playback_reference": "https://music.apple.com/gb/song/other-song/13?at=abc"},
+        {**_track("13"), "playback_reference": "https://music.apple.com/gb/album/other/2?i=13&at=abc"},
     ))
     mix = next(choice for choice in result["choices"] if choice["kind"] == "artist_mix")
     assert [track["apple_music_url"] for track in mix["tracks"]] == [
         "https://music.apple.com/us/album/example/1?i=12",
-        "https://music.apple.com/gb/song/other-song/13",
+        "https://music.apple.com/gb/album/other/2?i=13",
     ]
     assert mix["apple_music_url"] is None
     assert result["actuation_allowed"] is False

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from backend.services.lastfm_recent_seeds import RecentListeningSeedAdapter
 from backend.services.music_discovery import MusicDiscoveryResult, MusicDiscoveryService
-from backend.services.music_semantics import DeterministicSemanticIntentResolver
+from backend.services.music_semantics import CONCEPT_ALIASES, DeterministicSemanticIntentResolver
 from backend.services.music_taste import MusicTasteProvider
 from backend.services.music_trust import MusicApprovalService, MusicTrustDecision, MusicTrustPolicy
 from backend.services.playlist_catalog import MusicCatalog, VerifiedMusicCandidate
@@ -17,6 +17,24 @@ if TYPE_CHECKING:
 REQUEST_KINDS = ("familiar", "discovery", "mood", "recommendation")
 REQUEST_MODES = ("general", "gameday", "social", "gaming", "working", "relax")
 _MODE_ALIASES = {"pregameday": "gameday"}
+
+# Narrow title hints for the listening buttons only. A song title containing
+# "rain" or an explicit soundscape search is not a reason to hide a favorite.
+_SOUNDSCAPE = re.compile(
+    r"(?:(?:infinite|steady|heavy|gentle|relaxing) )?(?:rain(?:fall)?|thunderstorms?)(?: sounds?)?"
+    r"|(?:forest|nature|ocean|sleep) sounds?|(?:white|pink|brown) noise", re.I,
+)
+
+
+def _button_match(button: str, title: str) -> int:
+    words = " " + " ".join(re.findall(r"[a-z0-9]+", title.casefold())) + " "
+    if f" {button} " in words:
+        return 2
+    aliases = CONCEPT_ALIASES.get("calm" if button == "relaxing" else button, ())
+    if button == "focus":
+        aliases += ("lo fi", "lofi", "working")
+    return int(any(f" {alias} " in words for alias in aliases))
+
 
 _FAMILIAR_PHRASES = (
     "something familiar", "play familiar", "familiar music", "music i know",
@@ -280,7 +298,7 @@ class MusicRequestService:
         familiar_note: Optional[str] = None
         if familiar_limit:
             familiar, familiar_note = await self._familiar_suggestions(
-                resolved, limit=familiar_limit,
+                resolved, limit=familiar_limit, listening=request.listening,
             )
 
         discovery_result: Optional[MusicDiscoveryResult] = None
@@ -434,6 +452,7 @@ class MusicRequestService:
         resolved: ResolvedMusicRequest,
         *,
         limit: int,
+        listening: bool,
     ) -> tuple[tuple[FamiliarMusicSuggestion, ...], Optional[str]]:
         try:
             snapshot = await self._taste_provider.snapshot()
@@ -448,7 +467,13 @@ class MusicRequestService:
         )
         ranked: list[FamiliarMusicSuggestion] = []
         taste_mode = None if resolved.mode == "general" else resolved.mode
+        button = resolved.request_text.casefold() if listening else ""
+        music_button = button in {"party", "upbeat", "focus", "relaxing", "something familiar"}
         for candidate in candidates:
+            if listening and approval_actions.get((candidate.provider, candidate.provider_id)) == "revoke":
+                continue
+            if music_button and _SOUNDSCAPE.fullmatch(candidate.title.strip()):
+                continue
             if (
                 not candidate.verified
                 or not candidate.catalog_verified
@@ -492,7 +517,13 @@ class MusicRequestService:
                 _score_without_replay=score_for(baseline_preference),
             ))
         ranked.sort(key=lambda item: (-item.score, item.candidate.title.casefold()))
+        if music_button and resolved.kind == "mood":
+            # Keep taste order within each tier. Never promote a novel favorite
+            # to familiar just because its name matches the requested mood.
+            ranked.sort(key=lambda item: _button_match(button, item.candidate.title), reverse=True)
         note = None if ranked else "no favorite currently has enough evidence to call it familiar"
+        if listening and not ranked:
+            note = "no eligible familiar favorite for this request"
         return tuple(ranked[:limit]), note
 
     def _catalog_intent(self, resolved: ResolvedMusicRequest) -> MusicIntent:

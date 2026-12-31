@@ -3,6 +3,7 @@ import { compile } from 'svelte/compiler'
 import music from '../../src/routes/quiet-atlas/music/+page.svelte?raw'
 import legacy from '../../src/routes/music/+page.svelte?raw'
 import workspace from '../../src/lib/components/MusicWorkspace.svelte?raw'
+import search from '../../src/lib/components/MusicSearch.svelte?raw'
 import player from '../../src/lib/components/QuietAtlasNowPlaying.svelte?raw'
 import approved from '../../src/lib/components/ApprovedAppleMusicEntry.svelte?raw'
 import { activeQuietAtlasSection, isQuietAtlasReadOnlyPreview, shouldShowGlobalErrorToast, shouldUseQuietAtlasShell } from '../../src/lib/quietAtlas/navigation.js'
@@ -29,6 +30,8 @@ describe('Functional redesigned Music (#461)', () => {
     expect(workspace).not.toContain('sonosCommand(')
   })
   it('prioritizes one player and discovery before secondary tools on both aliases', () => {
+    expect(workspace.match(/<MusicSearch \/>/g)).toHaveLength(1)
+    expect(workspace.indexOf('<MusicSearch />')).toBeLessThan(workspace.indexOf('<ListeningChoices />'))
     expect(workspace.match(/<QuietAtlasNowPlaying \/>/g)).toHaveLength(1)
     expect(workspace.match(/<ListeningChoices \/>/g)).toHaveLength(1)
     expect(workspace.indexOf('<QuietAtlasNowPlaying />')).toBeLessThan(workspace.indexOf('<ListeningChoices />'))
@@ -60,6 +63,6 @@ describe('Functional redesigned Music (#461)', () => {
     expect(player).not.toContain('sonos.set(')
   })
   it('compiles native routes and workspace without warnings', () => {
-    for(const source of [music,legacy,workspace,player]) expect(compile(source,{generate:'dom',css:'external'}).warnings).toEqual([])
+    for(const source of [music,legacy,workspace,player,search]) expect(compile(source,{generate:'dom',css:'external'}).warnings).toEqual([])
   })
 })

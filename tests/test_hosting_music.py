@@ -143,3 +143,14 @@ async def test_suggests_only_a_matching_social_favorite():
     assert result["suggested"] == result["favorites"][0]["identity"]
     state.music_mapper.mapping["social"][0]["auto_play"] = False
     assert (await hosting_music(request, NS(headers={})))["suggested"] is None
+
+
+@pytest.mark.asyncio
+async def test_host_hold_explains_ambient_ownership_only_to_authorized_owner():
+    state = room()
+    state.ambient_sound.get_state = lambda: {"sonos_ambient_active": True}
+    for authorized, reason in [(False, "room_unavailable"), (True, "ambient_playback_owned")]:
+        assert await music.play_for_host(state, "fixture", "Garden", lambda: authorized) == {
+            "status": "suppressed", "reason": reason,
+        }
+    state.sonos.get_favorites.assert_not_awaited()

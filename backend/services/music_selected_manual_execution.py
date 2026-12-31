@@ -21,7 +21,7 @@ from backend.services.music_queue_identity import (
 )
 from backend.services.music_repeat_selection import _song_resources
 from backend.services.music_favorite_execution import _resolve_live_container, to_didl_string
-from backend.services.music_selected_plan import MAX_SELECTED_TRACKS, _exact_song
+from backend.services.music_selected_plan import MAX_CATALOG_TRACKS, MAX_SELECTED_TRACKS, _exact_song
 from backend.services.music_sustained_listening import MAX_QUEUE_TRACKS, _read_prefix_sync, _read_rows_sync
 
 _NORMALIZABLE_MODES = {
@@ -120,12 +120,16 @@ def _rows(device, evidence):
 def _exact_mix(sonos, plan):
     members = plan.candidates
     ids = tuple(item.provider_id for item in members)
+    if plan.kind == "artist_mix":
+        valid_size = 2 <= len(ids) <= MAX_SELECTED_TRACKS
+    elif plan.kind == "catalog_selection" and plan.reason == "owner_search":
+        valid_size = 1 <= len(ids) <= MAX_CATALOG_TRACKS
+    else:
+        return False
     if (
-        plan.status != "verified_preview" or plan.kind != "artist_mix"
-        or plan.actuation_allowed is not False
-        or not 2 <= len(ids) <= MAX_SELECTED_TRACKS
-        or len(set(ids)) != len(ids)
-        or plan.choice_id != "artist_mix:" + ",".join(ids)
+        plan.status != "verified_preview" or not valid_size
+        or plan.actuation_allowed is not False or len(set(ids)) != len(ids)
+        or plan.choice_id != plan.kind + ":" + ",".join(ids)
     ):
         return False
     return all(
@@ -224,6 +228,13 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
         if not ordinary_source(sonos, evidence):
             reason = "sonos_muted" if isinstance(evidence, dict) and evidence.get("mute") else reason
             return failure()
+        direct = plan.reason == "owner_search"
+        if direct and evidence["volume"] == 0:
+            reason = "sonos_volume_zero"
+            return failure()
+        if direct and evidence["play_mode"] != "NORMAL":
+            reason = "sonos_play_mode_owned"
+            return failure()
         if selected_play_volume(evidence["volume"], ceiling()) is None:
             reason = "manual_volume_unavailable"
             return failure()
@@ -238,12 +249,12 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
 
         batches = []
         capacity = MAX_QUEUE_TRACKS - offset
-        if plan.kind == "artist_mix":
+        if plan.kind in {"artist_mix", "catalog_selection"}:
             if len(plan.candidates) > capacity:
                 reason = "manual_queue_capacity"
                 return failure()
             members = list(plan.candidates)
-            if isinstance(continuation, tuple) and len(continuation) <= MAX_CONTINUATION_TRACKS:
+            if not direct and isinstance(continuation, tuple) and len(continuation) <= MAX_CONTINUATION_TRACKS:
                 try:
                     tail = []
                     seen = {item.provider_id for item in members}
@@ -298,6 +309,49 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
         favorite = plan.kind == "favorite"
         cloud = favorite and plan.candidates[0].source == "favorite"
         selected_ids = tuple(identity for ids, _, _ in batches for identity in (ids or ()))
+        if direct and cloud:
+            # The browse copy can outlive a rename or removal in the Sonos app.
+            # Verify the live title and resource before disturbing any queue.
+            # append_one repeats this lookup immediately before the write.
+            if not await sonos._safe_call(_resolve_live_container, device, candidate) or not current():
+                reason = "favorite_changed"
+                return failure()
+
+        async def stop_previous():
+            nonlocal reason, evidence
+            reason = "manual_stop_unverified"
+
+            def stop_old():
+                nonlocal attempted
+                if (
+                    not current() or _rows(device, evidence) != rows
+                    or not same_manual_source(evidence, sonos._prepare_evidence_sync())
+                    or not current()
+                ):
+                    return False
+                attempted = True
+                device.avTransport.Stop([("InstanceID", 0)], timeout=3.0)
+                return True
+            if not await sonos._safe_mutation_call(stop_old):
+                return False
+            fresh = await sonos.get_prepare_evidence()
+            if (
+                not _verified_manual_stop(evidence, fresh)
+                or not current()
+                or await sonos._safe_call(_rows, device, fresh) != rows
+                or not current()
+            ):
+                return False
+            evidence = fresh
+            return True
+
+        # A playing queue could roll straight into a partially appended selection.
+        # For direct Play, settle it before the first append, even at low volume.
+        if (direct and evidence["transport_state"] == "PLAYING"
+                and evidence["current_uri"] == f"x-rincon-queue:{uid}#0"
+                and not await stop_previous()):
+            return failure()
+
         for ids, resources, operation in batches:
             size = len(rows)
             new_size = size + len(ids) if ids is not None else None
@@ -320,9 +374,9 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                 ):
                     return None
                 attempted = True
-                if resources is None and not cloud:
-                    return operation()
                 try:
+                    if resources is None and not cloud:
+                        return operation()
                     response = device.avTransport.AddURIToQueue([
                         ("InstanceID", 0), ("EnqueuedURI", candidate.uri),
                         ("EnqueuedURIMetaData", metadata),
@@ -404,32 +458,9 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             rows, evidence = updated, fresh
             appended += 1 if cloud else len(ids)
 
-        # Stop the old source before raising a zero volume. Never make an old
-        # muted-at-zero track suddenly audible as a side effect of selecting new.
-        reason = "manual_stop_unverified"
-        if evidence["transport_state"] not in _IDLE:
-            def stop_old():
-                nonlocal attempted
-                if (
-                    not current() or _rows(device, evidence) != rows
-                    or not same_manual_source(evidence, sonos._prepare_evidence_sync())
-                    or not current()
-                ):
-                    return False
-                attempted = True
-                device.avTransport.Stop([("InstanceID", 0)], timeout=3.0)
-                return True
-            if not await sonos._safe_mutation_call(stop_old):
-                return failure()
-            fresh = await sonos.get_prepare_evidence()
-            if (
-                not _verified_manual_stop(evidence, fresh)
-                or not current()
-                or await sonos._safe_call(_rows, device, fresh) != rows
-                or not current()
-            ):
-                return failure()
-            evidence = fresh
+        # Other sources and existing listening requests keep their stop timing.
+        if evidence["transport_state"] not in _IDLE and not await stop_previous():
+            return failure()
 
         # A manual new ordered selection needs NORMAL, even if the prior queue
         # was shuffled. Any observed reordering aborts instead of clearing.
@@ -458,7 +489,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
 
         reason = "manual_volume_unavailable"
         volume = selected_play_volume(evidence["volume"], ceiling())
-        if volume is None or not current():
+        if volume is None or (direct and volume > evidence["volume"]) or not current():
             return failure()
         if volume != evidence["volume"]:
             receipt = await sonos.set_selected_play_volume(

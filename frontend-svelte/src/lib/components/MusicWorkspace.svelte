@@ -1,4 +1,5 @@
 <script>
+  import MusicSearch from '$lib/components/MusicSearch.svelte'
   import ListeningChoices from '$lib/components/ListeningChoices.svelte'
   import QuietAtlasNowPlaying from '$lib/components/QuietAtlasNowPlaying.svelte'
   import TasteProfileCard from '$lib/components/TasteProfileCard.svelte'
@@ -11,9 +12,16 @@
   /** @type {{ provider_id: string } | null} */
   let selectedAppleTrack = null
   let toolsOpen = false
+  let advancedOpen = false
+  let managementOpen = false
+  let showAdvanced = false
+  let showManagement = false
   let listeningInsightsOpen = false
   let showBanditDiagnostics = false
 
+  // Defer hidden reads and keep edits and pending requests alive across collapse.
+  $: if (toolsOpen && advancedOpen) showAdvanced = true
+  $: if (toolsOpen && managementOpen) showManagement = true
   $: if (toolsOpen && listeningInsightsOpen) showBanditDiagnostics = true
 
   /** @param {string} providerId */
@@ -27,19 +35,21 @@
     <div class="heading-copy">
     <p>HOMEHUB / LISTEN</p>
     <h1>Music</h1>
-    <span>Make the moment yours.</span>
+    <span>Search Apple Music and your saved Sonos playlists.</span>
     </div>
     <a class="tools-link" href="#music-tools" on:click={() => toolsOpen = true}>Library &amp; preferences <span aria-hidden="true">&rarr;</span></a>
   </header>
   <div class="listening-room">
-    <QuietAtlasNowPlaying />
-    <ListeningChoices />
+    <div class="discovery"><MusicSearch /></div>
+    <div class="player"><QuietAtlasNowPlaying /></div>
+    <div class="moods"><ListeningChoices /></div>
   </div>
   <details class="tools-drawer" id="music-tools" bind:open={toolsOpen}>
     <summary><span><strong>Your music, behind the scenes</strong><small>Library, preferences and advanced listening tools</small></span><span class="manage-action">Open</span></summary>
     <div class="tools-body">
-  <details class="music-manage music-primary" id="music-discover">
+  <details class="music-manage music-primary" id="music-discover" bind:open={advancedOpen}>
     <summary><span><strong>Advanced listening tools</strong><small>Track review, exact playback and discovery diagnostics</small></span><span class="manage-action">Open</span></summary>
+    {#if showAdvanced}
     <ShadowDiscoveryPanel onReviewAppleTrack={reviewAppleTrack} />
 
   {#if selectedAppleTrack}
@@ -51,9 +61,10 @@
   {/if}
   <PrepareSonosAction />
   <ApprovedAppleMusicEntry selectedTrack={selectedAppleTrack} />
+    {/if}
   </details>
 
-  <details class="music-manage" id="music-manage">
+  <details class="music-manage" id="music-manage" bind:open={managementOpen}>
     <summary>
       <span>
         <strong>Manage music</strong>
@@ -61,6 +72,7 @@
       </span>
       <span class="manage-action">Open</span>
     </summary>
+    {#if showManagement}
     <div class="management-grid">
       <section class="widget">
         <h2 class="widget-title">Taste Profile</h2>
@@ -71,6 +83,7 @@
         <ModePlaylistMapper />
       </section>
     </div>
+    {/if}
   </details>
 
   <details class="music-manage" bind:open={listeningInsightsOpen}>
@@ -105,6 +118,11 @@
   .tools-link,.music-preview a {display:inline-flex;align-items:center;gap:12px;min-height:44px;color:var(--hh-accent);text-decoration:none;font-size:13px;font-weight:650;}
   .tools-link:hover,.music-preview a:hover {text-decoration:underline;}
   .listening-room {display:grid;grid-template-columns:minmax(0,.88fr) minmax(0,1.3fr);align-items:start;gap:clamp(16px,2.6vw,32px);min-width:0;}
+  .discovery,.player,.moods { min-width:0; }
+  @media(min-width:1051px) {
+    .player { grid-column:1; grid-row:1 / span 2; }
+    .discovery,.moods { grid-column:2; }
+  }
   .tools-drawer {min-width:0;scroll-margin-top:20px;border-top:1px solid var(--hh-line);border-bottom:1px solid var(--hh-line);}
   .tools-drawer > summary,.music-manage > summary {display:flex;align-items:center;justify-content:space-between;gap:14px;padding:18px 4px;min-height:56px;cursor:pointer;list-style:none;}
   .tools-drawer > summary::-webkit-details-marker,.music-manage > summary::-webkit-details-marker {display:none;}

@@ -17,6 +17,15 @@ export function recentPlaybackReport(report, receivedAt, now, available) {
 // The same player serves Listening and Household. A hold happens before
 // playback. An uncertain reply can follow an actual queue or volume change.
 const held = new Map(Object.entries({
+  owner_required: 'Unlock owner controls under More, then return to Music.',
+  catalog_unavailable: 'Apple Music didn’t return a usable catalog response. Try again later or browse Sonos playlists.',
+  catalog_speaker_unverified: 'Apple Music playback hasn’t been verified for this Sonos system. You can still browse Sonos playlists.',
+  catalog_changed: 'Apple’s current listing no longer matches this selection. Search again before playing.',
+  favorite_changed: 'That Sonos favorite was removed, renamed or could not be verified. Refresh the list in Sonos.',
+  selection_expired: 'These results expired. Search again for fresh choices.',
+  selection_used: 'That selection was already submitted. Check Sonos before searching again.',
+  choice_not_visible: 'This selection is no longer available. Search again.',
+  sonos_list_empty: 'HomeHub couldn’t verify any usable playlists or favorites. Check the room and saved items in Sonos, or search for a song.',
   dnd_active: 'Do Not Disturb is on.',
   sleeping_active: 'HomeHub is in Sleep.',
   authority_unavailable: 'HomeHub couldn’t confirm permission to start music.',
@@ -55,7 +64,7 @@ const held = new Map(Object.entries({
   runtime_policy_refused: 'The current house or audio policy does not allow music to start.',
   sonos_unavailable: 'Sonos is not available right now.',
   queue_context_unavailable: 'The Sonos queue could not be verified.',
-  sonos_play_mode_owned: 'The speaker is using a different playback mode.',
+  sonos_play_mode_owned: 'Turn off shuffle and repeat in Sonos to play these songs in order.',
 }))
 const uncertain = new Map(Object.entries({
   manual_volume_unavailable: 'HomeHub couldn’t confirm a safe starting volume. The queue may have changed.',

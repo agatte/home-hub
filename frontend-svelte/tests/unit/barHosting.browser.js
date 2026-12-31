@@ -37,12 +37,12 @@ it('reports separate outcomes for Social and ordering and only starts music on e
   expect(await screen.findByText(/Opening was not confirmed/)).toBeVisible()
   expect(screen.queryByText('Unsupported')).toBeNull()
   expect(apiPost).not.toHaveBeenCalled()
-  vi.mocked(apiPost).mockResolvedValueOnce({status:'started'})
+  vi.mocked(apiPost).mockResolvedValueOnce({status:'started',reason:'advancing_playback_verified'})
   await fireEvent.change(screen.getByLabelText('Sonos favorite'),{target:{value:'1234567890abcdef'}})
   await fireEvent.click(screen.getByRole('button',{name:'Play now'}))
   expect(apiPost).toHaveBeenCalledWith('/api/music/hosting/favorite', {identity:'1234567890abcdef',title:'Evening'}, {timeout:50000})
   expect(await screen.findByText(/Playback verified/)).toBeVisible()
-  expect(screen.getByRole('link')).toHaveAttribute('href','#household-guests')
+  expect(screen.getByRole('link',{name:/Invite guests/})).toHaveAttribute('href','#household-guests')
 })
 
 it.each(['away','sleeping','winding_down','dnd','offline'])('blocks starts during %s', async reason => {
@@ -150,6 +150,54 @@ it('hides prior party and favorite details immediately if Play loses the owner s
   expect(apiPost).toHaveBeenCalledOnce()
 })
 
+
+it('offers direct music search when Sonos could not supply favorites', async () => {
+  vi.mocked(apiGet).mockResolvedValueOnce({ ...choices, favorites:[] })
+  render(BarHosting)
+  expect(await screen.findByText(/couldn’t verify any playable favorites/i)).toBeVisible()
+  expect(screen.getByRole('link',{name:/find music/i})).toHaveAttribute('href','/quiet-atlas/music')
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('drops the menu and favorites immediately when the owner locks another view', async () => {
+  render(BarHosting)
+  await screen.findByLabelText('Sonos favorite')
+  window.dispatchEvent(new Event('homehub-owner-locked'))
+  await vi.waitFor(() => expect(screen.queryByLabelText('Sonos favorite')).toBeNull())
+  expect(screen.getByText(/Open More → Unlock owner controls/)).toBeVisible()
+  expect(document.body).not.toHaveTextContent(/Test session|Evening/)
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it.each([undefined,'other'])('uses the same verified Play receipt as Music (%s)', async reason => {
+  vi.mocked(apiPost).mockResolvedValueOnce({ status:'started', reason })
+  render(BarHosting)
+  await fireEvent.change(await screen.findByLabelText('Sonos favorite'),{target:{value:'1234567890abcdef'}})
+  await fireEvent.click(screen.getByRole('button',{name:'Play now'}))
+  expect(await screen.findByText(/Check Sonos before retrying/i)).toBeVisible()
+  expect(document.body).not.toHaveTextContent(/Playback verified/)
+  expect(apiPost).toHaveBeenCalledOnce()
+})
+
+it('preserves uncertainty without names if a write finishes after leaving Household', async () => {
+  const { get } = await import('svelte/store')
+  const { errors } = await import('$lib/stores/errors.js')
+  errors.set([])
+  let complete = () => {}
+  vi.mocked(apiPost).mockImplementationOnce(() => new Promise(resolve => {
+    complete = () => resolve({ status:'indeterminate', reason:'manual_queue_error_800', detail:'Evening' })
+  }))
+  const view = render(BarHosting)
+  await fireEvent.change(await screen.findByLabelText('Sonos favorite'),{target:{value:'1234567890abcdef'}})
+  await fireEvent.click(screen.getByRole('button',{name:'Play now'}))
+  view.unmount()
+  complete()
+  await vi.waitFor(() => expect(get(errors).at(-1)?.message).toMatch(/Check Sonos/i))
+  expect(get(errors).at(-1)?.message).not.toMatch(/Evening/)
+  errors.set([])
+  expect(apiPost).toHaveBeenCalledOnce()
+})
+
 it('keeps a failed play visible alongside a lost connection', async () => {
   const problem = requestFailure('POST','/api/music/hosting/favorite',503)
   const dismiss = vi.fn()
@@ -203,7 +251,7 @@ it.each(['resume','favorite'])('leaves paused music alone until an explicit %s',
     expect(sonosCommand).toHaveBeenCalledWith('play',{})
     expect(apiPost).not.toHaveBeenCalled()
   } else {
-    vi.mocked(apiPost).mockResolvedValueOnce({status:'started'})
+    vi.mocked(apiPost).mockResolvedValueOnce({status:'started',reason:'advancing_playback_verified'})
     await fireEvent.click(start)
     expect(apiPost).toHaveBeenCalledWith('/api/music/hosting/favorite',
       {identity:'1234567890abcdef',title:'Evening'},{timeout:50000})
@@ -254,7 +302,7 @@ it.each(['before','after'])('protects the favorite name if playback completes %s
   vi.useFakeTimers()
   let complete = () => {}
   vi.mocked(apiPost).mockImplementationOnce(() => new Promise(resolve => {
-    complete = () => resolve({ status:'started' })
+    complete = () => resolve({status:'started',reason:'advancing_playback_verified'})
   }))
   render(BarHosting)
   await vi.advanceTimersByTimeAsync(0)

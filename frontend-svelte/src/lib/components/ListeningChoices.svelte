@@ -1,6 +1,8 @@
 <script>
   import { playbackProblem } from '$lib/quietAtlas/musicPlaybackReport.js'
-  import { onDestroy } from 'svelte'
+  import { addError } from '$lib/stores/errors.js'
+  import { observeOwnerLock, ownerLockEvent } from '$lib/quietAtlas/ownerLockEvents.js'
+  import { onDestroy, onMount } from 'svelte'
   import { ArrowUpRight, Headphones, Music2, Sparkles, Disc3, Moon, Zap, Heart, Users } from 'lucide-svelte'
   import { apiPost } from '$lib/api.js'
   import { requestDetail } from '$lib/requestErrors.js'
@@ -26,7 +28,26 @@
   let playbackMessage = ''
   let availabilityMessage = ''
   let alive = true
-  onDestroy(() => { alive = false })
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let ticketTimer
+  let revision = 0
+  let expiresAt = 0
+  onMount(() => observeOwnerLock(forget))
+  onDestroy(() => { alive = false; clearTimeout(ticketTimer) })
+
+  function forget() {
+    revision++
+    clearTimeout(ticketTimer)
+    result = selection = null
+    query = requested = error = availabilityMessage = playbackMessage = ''
+    busy = selectionUsed = false
+    expiresAt = 0
+  }
+
+  function expire() {
+    selection = null
+    availabilityMessage = 'These choices expired. Select a mood again before playing.'
+  }
 
   /** @param {any} choice */
   function validChoice(choice) {
@@ -42,6 +63,9 @@
     if (busy || starting || !text) return
     query = text
     requested = text
+    clearTimeout(ticketTimer)
+    const stamp = revision
+    const began = Date.now()
     busy = true
     error = ''
     result = null
@@ -53,9 +77,18 @@
       const response = await apiPost('/api/music/request/preview', {
         request: text, listening: true, count: 6, tracks_per_artist: 3,
       }, { timeout: 30000 })
-      if (!alive) return
+      if (!alive || stamp !== revision) return
+      // A permitted LAN preview can outlive the signed-in session. Clear
+      // owner-only results in every pane before showing any preview cards.
+      const noOwner = response?.listening_selection?.reason === 'owner_context_required'
+      if (noOwner) window.dispatchEvent(new Event(ownerLockEvent))
       const listening = response?.listening
-      if (response?.status === 'source_unavailable' || response?.status === 'error'
+      if (response?.status === 'source_unavailable'
+          || (response?.discovery?.status === 'source_unavailable' && listening?.choices?.length === 0)) {
+        error = 'Music discovery is unavailable. Search Apple Music by name or browse your Sonos playlists above.'
+        return
+      }
+      if (response?.status === 'error'
           || listening?.actuation_allowed !== false || !['ready', 'partial', 'unavailable'].includes(listening.status)
           || !Array.isArray(listening.choices) || !listening.choices.every(validChoice)
           || new Set(listening.choices.map(/** @param {any} c */ c => c.id)).size !== listening.choices.length) {
@@ -63,10 +96,28 @@
         return
       }
       result = listening
+      if (!listening.choices.length) {
+        if (text === 'new') {
+          availabilityMessage = response?.discovery?.status === 'no_candidates' || response.status === 'no_candidates'
+            ? 'Discovery found no new matches this time. Search Apple Music above to explore an artist.'
+            : 'HomeHub couldn’t verify a new mix or album. Try an artist in Apple Music search above.'
+        } else if (text === 'something familiar') {
+          availabilityMessage = 'There’s no verified familiar music yet. Choose a song or playlist above.'
+        } else {
+          availabilityMessage = 'No verified music matched this mood. Search by name above or choose another mood.'
+        }
+        return
+      }
       const ticket = response?.listening_selection
-      if (ticket?.status === 'selection_available' && ticket.actuation_allowed === false
+      if (!noOwner && ticket?.status === 'selection_available' && ticket.actuation_allowed === false
           && typeof ticket.token === 'string' && Array.isArray(ticket.choice_ids)) {
-        selection = ticket
+        const seconds = Number.isInteger(ticket.expires_in) ? Math.min(ticket.expires_in, 120) : 120
+        expiresAt = began + seconds * 1000
+        const remaining = expiresAt - Date.now()
+        if (remaining > 0) {
+          selection = ticket
+          ticketTimer = setTimeout(expire, remaining)
+        } else expire()
       } else {
         availabilityMessage = ({
           owner_context_required: 'Play on Sonos requires a direct owner session.',
@@ -77,18 +128,25 @@
         })[ticket?.reason] || 'Sonos playback is unavailable right now.'
       }
     } catch (e) {
-      const reason = requestDetail(e, 'Try again in a moment.')
-      if (alive) error = 'Listening choices are unavailable. ' + reason
+      const reason = requestDetail(e, 'Check the connection to HomeHub.')
+      if (!alive || stamp !== revision) return
+      if (e instanceof Error && 'status' in e && [401, 403].includes(Number(e.status))) window.dispatchEvent(new Event(ownerLockEvent))
+      if (e instanceof Error && 'status' in e && e.status === 429) {
+        error = 'Too many requests for mood suggestions (429). Let this limit reset or search Apple Music above.'
+      } else error = 'Listening choices are unavailable. ' + reason
     } finally {
-      if (alive) busy = false
+      if (alive && stamp === revision) busy = false
     }
   }
 
   /** @param {any} choice */
   async function startSelection(choice) {
     if (busy || starting || !selection?.choice_ids.includes(choice.id)) return
+    if (Date.now() >= expiresAt) { expire(); return }
+    const stamp = revision
     const label = choice.kind === 'favorite' ? 'playlist' : 'mix'
     const token = selection.token
+    clearTimeout(ticketTimer)
     selection = null
     selectionUsed = true
     starting = true
@@ -97,8 +155,13 @@
       const receipt = await apiPost('/api/music/listening/start', {
         token, choice_id: choice.id,
       }, { timeout: 120000 })
-      if (!alive) return
-      if (receipt?.status === 'started') {
+      const confirmed = receipt?.status === 'started' && receipt?.reason === 'advancing_playback_verified'
+      if (!alive || stamp !== revision) {
+        if (!confirmed) addError(receipt?.status === 'suppressed' ? 'Sonos did not start that selection.'
+          : 'Playback was not confirmed. Check Sonos before trying again.')
+        return
+      }
+      if (confirmed) {
         playbackMessage = `Your ${label} started on Sonos.`
         if (Number.isInteger(receipt.continuation_tracks) && receipt.continuation_tracks > 0) {
           playbackMessage += ` ${receipt.continuation_tracks} similar tracks queued next.`
@@ -120,9 +183,14 @@
         playbackMessage = playbackProblem(receipt)
       }
     } catch (e) {
-      if (!alive) return
+      if (!alive || stamp !== revision) return
       const guidance = requestDetail(e, '')
-      const refused = guidance && e instanceof Error && 'status' in e && [401, 403, 429].includes(Number(e.status))
+      if (e instanceof Error && 'status' in e && [401, 403].includes(Number(e.status))) {
+        window.dispatchEvent(new Event(ownerLockEvent))
+        error = guidance || 'Unlock owner controls under More, then return to Music.'
+        return
+      }
+      const refused = guidance && e instanceof Error && 'status' in e && Number(e.status) === 429
       playbackMessage = refused ? guidance
         : 'Playback could not be confirmed. Check Sonos before trying again.'
     } finally {
@@ -176,8 +244,8 @@
   </div>
   <form on:submit|preventDefault={() => findMusic(query)}>
     <label class="visually-hidden" for="listening-mood">Describe your mood</label>
-    <input id="listening-mood" bind:value={query} maxlength="160" placeholder="Relaxing, upbeat, something new..." disabled={busy || starting} autocomplete="off" />
-    <button class="find" type="submit" disabled={busy || starting || !query.trim()}>Find music <ArrowUpRight size={17}/></button>
+    <input id="listening-mood" bind:value={query} maxlength="160" placeholder="e.g. Mellow" disabled={busy || starting} autocomplete="off" />
+    <button class="find" type="submit" disabled={busy || starting || !query.trim()}>Find by mood <ArrowUpRight size={17}/></button>
   </form>
   <div class="moods" role="group" aria-label="Suggested moods">
     {#each moods as mood}
@@ -193,13 +261,11 @@
     <p class="status" role="alert">{error}</p>
   {:else if result}
     {#if availabilityMessage}<p class="status" role="status">{availabilityMessage}</p>{/if}
-    <div class="results-heading">
-      <h3>For your mood</h3>
-      <span>{result.choices.length} choices</span>
-    </div>
-    {#if result.choices.length === 0}
-      <p class="status" role="status">No suitable choices yet. Try a different mood.</p>
-    {:else}
+    {#if result.choices.length}
+      <div class="results-heading">
+        <h3>For your mood</h3>
+        <span>{result.choices.length} {result.choices.length === 1 ? 'choice' : 'choices'}</span>
+      </div>
       {#if result.status === 'partial'}<p class="status" role="status">Showing the choices HomeHub could identify.</p>{/if}
       <div class="choices">
         {#each result.choices as choice (choice.id)}
