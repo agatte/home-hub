@@ -43,7 +43,7 @@ it('submits a free-text mood and never offers an unverified external link or pla
   ]))
   render(ListeningChoices)
   await fireEvent.input(screen.getByRole('textbox', { name: 'Describe your mood' }), { target: { value: 'Relaxing but upbeat' } })
-  await fireEvent.click(screen.getByRole('button', { name: 'Find music' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Find by mood' }))
   await screen.findByText('Example mix')
   expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/music/request/preview', expect.objectContaining({ request: 'Relaxing but upbeat' }), expect.anything())
   expect(screen.queryByRole('link', { name: 'Open album in Apple Music (external)' })).not.toBeInTheDocument()
@@ -57,7 +57,7 @@ it('renders honest empty results and does not reuse stale choices on error', asy
   await fireEvent.click(screen.getByRole('button', { name: 'Party' }))
   await screen.findByText('Example Album')
   await fireEvent.click(screen.getByRole('button', { name: 'Something new' }))
-  await screen.findByText('No suitable choices yet. Try a different mood.')
+  await screen.findByText(/couldn’t verify a new mix or album/)
   expect(screen.queryByText('Example Album')).not.toBeInTheDocument()
   await fireEvent.click(screen.getByRole('button', { name: 'Upbeat' }))
   await screen.findByRole('alert')
@@ -83,7 +83,7 @@ it('starts only the selected ticket once and reports confirmed playback', async 
   post.mockResolvedValueOnce({
     ...response([mix]),
     listening_selection: { status: 'selection_available', token: 'test-ticket', choice_ids: [mix.id], actuation_allowed: false },
-  }).mockResolvedValueOnce({ status: 'started', continuation_tracks: 2, sustained_listening: true })
+  }).mockResolvedValueOnce({ status: 'started', reason: 'advancing_playback_verified', continuation_tracks: 2, sustained_listening: true })
   render(ListeningChoices)
   await fireEvent.click(screen.getByRole('button', { name: 'Relaxing' }))
   const play = await screen.findByRole('button', { name: 'Play on Sonos' })
@@ -98,7 +98,7 @@ it('starts a familiar playlist only through its selected ticket', async () => {
   post.mockResolvedValueOnce({
     ...response([favorite]),
     listening_selection: { status: 'selection_available', token: 'test-ticket', choice_ids: [favorite.id], actuation_allowed: false },
-  }).mockResolvedValueOnce({ status: 'started' })
+  }).mockResolvedValueOnce({ status: 'started', reason: 'advancing_playback_verified' })
   render(ListeningChoices)
   await fireEvent.click(screen.getByRole('button', { name: 'Familiar' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'Play on Sonos' }))
@@ -142,7 +142,7 @@ it('keeps the expressive mood tiles accessible and selection-driven', async () =
   expect(buttons.every(button => button.getAttribute('aria-pressed') === 'false')).toBe(true)
   expect(post).not.toHaveBeenCalled()
   await fireEvent.click(screen.getByRole('button', { name: 'Focus' }))
-  await screen.findByText('No suitable choices yet. Try a different mood.')
+  await screen.findByText(/No verified music matched this mood/)
   expect(screen.getByRole('button', { name: 'Focus' })).toHaveAttribute('aria-pressed', 'true')
   expect(screen.getByRole('button', { name: 'Party' })).toHaveAttribute('aria-pressed', 'false')
   expect(post).toHaveBeenCalledTimes(1)

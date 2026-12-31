@@ -4,6 +4,7 @@ Music discovery and mode-playlist mapping endpoints.
 import hashlib
 import logging
 from dataclasses import asdict
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
@@ -364,14 +365,43 @@ async def get_music_request_status(request: Request) -> dict:
     return service.status()
 
 
-@router.post("/request/preview", dependencies=[Depends(require_api_key)])
-@limiter.limit("6/hour")
+# Only the six bounded listening presets in a direct owner session have
+# the short browsing allowance. Free-form and structured previews stay separate.
+async def _classify_mood_preview(request: Request):
+    if _listening_owner_scope(request) is None:
+        return
+    try:
+        body = await request.json()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid music request") from exc
+    if (isinstance(body, dict) and body.keys() <= {"request", "listening", "count", "tracks_per_artist"}
+            and body.get("listening") is True
+            and body.get("request") in ("relaxing", "upbeat", "party", "focus", "new", "something familiar")
+            and body.get("count", 6) == 6 and body.get("tracks_per_artist", 3) == 3):
+        request.state.music_mood_button = True
+
+
+def _preview_key(request: Request) -> str:
+    from slowapi.util import get_remote_address
+
+    client = get_remote_address(request)
+    return "owner/" + client if getattr(request.state, "music_mood_button", False) else client
+
+
+def _preview_limit(key: str) -> str:
+    return "12/minute" if key.startswith("owner/") else "6/hour"
+
+
+@router.post("/request/preview", dependencies=[Depends(require_api_key), Depends(_classify_mood_preview)])
+@limiter.limit(_preview_limit, key_func=_preview_key)
 async def preview_music_request(request: Request, response: Response) -> dict:
     """Resolve a manual music request and return verified suggestions only."""
     service = getattr(request.app.state, "music_requests", None)
     if service is None:
         raise HTTPException(status_code=503, detail="Music request service not initialized")
     body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid music request")
     try:
         count = int(body.get("count", 6))
         tracks_per_artist = int(body.get("tracks_per_artist", 3))
@@ -423,6 +453,59 @@ async def _require_listening_owner(request: Request) -> str:
     if scope is None:
         raise HTTPException(status_code=401, detail="Owner session required")
     return scope
+
+
+class CatalogQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    kind: Literal["song", "artist", "album", "playlist"]
+    term: str = Field(max_length=120)
+
+
+class CatalogSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    index: Annotated[int, Field(ge=0, lt=100)] | Literal["group"]
+
+
+def _search_service(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    service = getattr(request.app.state, "music_search", None)
+    if service is None:
+        raise HTTPException(status_code=503, detail="Music search is unavailable")
+    return service
+
+
+@router.post("/search")
+@limiter.limit("30/minute")
+async def search_music(
+    body: CatalogQuery, request: Request, response: Response, scope: str = Depends(_require_listening_owner),
+) -> dict:
+    term = body.term.strip()
+    if (not term and body.kind != "playlist") or not body.term.isprintable():
+        raise HTTPException(status_code=400, detail="Enter a music search")
+    return await _search_service(request, response).browse(
+        scope, lambda: _listening_owner_scope(request) == scope, kind=body.kind, term=term,
+    )
+
+
+@router.post("/search/tracks")
+@limiter.limit("30/minute")
+async def browse_songs(
+    body: CatalogSelection, request: Request, response: Response, scope: str = Depends(_require_listening_owner),
+) -> dict:
+    return await _search_service(request, response).browse(
+        scope, lambda: _listening_owner_scope(request) == scope, token=body.token, index=body.index,
+    )
+
+
+@router.post("/search/play")
+@limiter.limit("20/hour")
+async def play_search_selection(
+    body: CatalogSelection, request: Request, response: Response, scope: str = Depends(_require_listening_owner),
+) -> dict:
+    return await _search_service(request, response).play(
+        scope, lambda: _listening_owner_scope(request) == scope, body.token, body.index,
+    )
 
 
 class HostingFavorite(BaseModel):

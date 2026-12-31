@@ -9,3 +9,18 @@ export function notifyOwnerLocked() {
     channel.close()
   } catch { /* An authorized cache is also gated by periodic owner reads. */ }
 }
+
+/** Subscribe for this tab and other owner windows. @param {() => void} clear */
+export function observeOwnerLock(clear) {
+  window.addEventListener(ownerLockEvent, clear)
+  /** @type {BroadcastChannel | undefined} */
+  let channel
+  try {
+    channel = new BroadcastChannel(ownerLockChannelName)
+    channel.onmessage = event => { if (event.data === 'locked') clear() }
+  } catch { /* Same-window events and server checks remain active. */ }
+  return () => {
+    window.removeEventListener(ownerLockEvent, clear)
+    channel?.close()
+  }
+}

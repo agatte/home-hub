@@ -691,6 +691,8 @@ async def lifespan(app: FastAPI):
         sonos_favorites_catalog, music_apple_catalog,
     )
     app.state.music_catalog = music_catalog
+    from backend.services.music_search import MusicSearch
+    app.state.music_search = MusicSearch(app.state)
     music_feedback = MusicFeedbackService()
     app.state.music_feedback = music_feedback
     music_approval = MusicApprovalService()

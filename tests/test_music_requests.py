@@ -336,3 +336,90 @@ def test_listening_new_adjective_means_explicit_discovery():
     assert result.kind == "discovery"
     assert result.semantic_request is None
     assert result.policy == "explore"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text,expected", [
+    ("party", "Party Brass"), ("upbeat", "Upbeat Pop"), ("focus", "Study Piano"),
+    ("something familiar", "Purple Rain"),
+])
+async def test_listening_music_buttons_rank_music_before_soundscapes_and_issue_matching_ticket(text, expected):
+    from unittest.mock import AsyncMock
+    from backend.services.music_listening_choices import build_listening_choices
+    from backend.services.music_session_service import ListeningSessionService
+    from backend.services.playlist_catalog import SonosFavoritesCatalog
+
+    titles = ["Thunderstorms", "Infinite Rain", "Forest Sounds", "Purple Rain",
+              "Party Brass", "Upbeat Pop", "Study Piano", "Party Unknown"]
+    matches = {name: _match("proven", 1) for name in titles[:3]}
+    matches["Purple Rain"] = _match("proven", 0.7)
+    matches.update({name: _match("familiar", 0.2) for name in titles[4:7]})
+    service, _, _, discovery = _service(matches=matches)
+    service._catalog = SonosFavoritesCatalog(SimpleNamespace(
+        connected=True, get_favorites=AsyncMock(return_value=[
+            {"title": name, "uri": f"fixture:{i}"} for i, name in enumerate(titles)
+        ])))
+    discovery.result = SimpleNamespace(
+        status="no_candidates", clusters=(), shadow=True, actuation_allowed=False,
+        to_dict=lambda: {"status": "no_candidates", "clusters": []},
+    )
+    result = await service.preview(MusicRequest(request_text=text, listening=True))
+    cards = build_listening_choices(result.to_dict())["choices"]
+    assert cards[0]["title"] == expected
+    assert not set(titles[:3] + ["Party Unknown"]).intersection(row["title"] for row in cards)
+    ticket = ListeningSessionService(service._app_state, None).issue(result, owner_scope="owner")
+    assert ticket["choice_ids"] == sorted(row["id"] for row in cards)
+    assert ticket["actuation_allowed"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("alias", ["Calm", "Chill", "Soft", "Mellow"])
+async def test_relaxing_prefers_matching_titles_over_unrelated_favorites(alias):
+    titles = ["Live Dance", f"{alias} Piano", "Relaxing Guitar"]
+    service, _, _, _ = _service(
+        matches={name: _match("proven", score) for name, score in zip(titles, (1, 0.5, 0), strict=True)},
+        candidates=[_favorite(name) for name in titles],
+    )
+    result = await service.preview(MusicRequest(request_text="relaxing", listening=True))
+    assert [row.candidate.title for row in result.familiar_suggestions] == titles[::-1]
+
+
+@pytest.mark.asyncio
+async def test_revoked_favorite_cannot_consume_the_last_listening_slot():
+    from unittest.mock import AsyncMock
+
+    service, _, _, _ = _service(
+        matches={"First": _match("proven", 1), "Second": _match("familiar", 0)},
+        candidates=[_favorite("First"), _favorite("Second")],
+    )
+    service._approval_service = SimpleNamespace(latest_actions=AsyncMock(
+        return_value={("sonos_favorite", "first"): "revoke"}))
+    result = await service.preview(MusicRequest(request_text="something familiar", listening=True), count=1)
+    assert [item.candidate.title for item in result.familiar_suggestions] == ["Second"]
+
+
+@pytest.mark.asyncio
+async def test_listening_discovery_cannot_substitute_a_known_favorite_or_issue_empty_ticket():
+    from backend.services.music_session_service import ListeningSessionService
+
+    service, _, catalog, discovery = _service(
+        matches={"Known": _match("proven", 1)}, candidates=[_favorite("Known")])
+    discovery.result = SimpleNamespace(status="source_unavailable", clusters=())
+    result = await service.preview(MusicRequest(request_text="new", listening=True))
+    assert result.status == "source_unavailable" and not result.familiar_suggestions
+    assert not catalog.calls
+    assert ListeningSessionService(service._app_state, None).issue(result, owner_scope="owner") == {
+        "status": "unavailable", "reason": "preview_unavailable",
+    }
+
+
+@pytest.mark.asyncio
+async def test_music_chip_abstains_when_only_soundscape_known_but_preserves_explicit_request():
+    service, _, _, _ = _service(
+        matches={"Rain Sounds": _match("proven", 1)}, candidates=[_favorite("Rain Sounds")])
+    for text, listening, eligible in [
+        ("party", True, False), ("something familiar", True, False),
+        ("rain sounds", True, True), ("relaxing", True, False), ("party", False, True),
+    ]:
+        result = await service.preview(MusicRequest(request_text=text, listening=listening))
+        assert bool(result.familiar_suggestions) is eligible

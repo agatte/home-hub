@@ -1292,7 +1292,11 @@ appropriate—not to maximize automation for its own sake.
 - Sonos Era 100 control: play/pause, volume, next/prev, favorites
 - Mode-to-playlist mapping — each activity mode can auto-play a Sonos favorite
 - Smart auto-play: plays mapped favorite when Sonos is idle on mode change, suggests via toast if busy
-- Apple Music library import with taste profile generation (genre distribution, top artists)
+- **Music → Find music** (#254, #274, #461). From a direct signed-in owner session, submit a song, artist or album to search the US Apple Music catalog. Select an artist or album to see songs. **Playlists** searches saved Sonos playlists and supported favorites by name. Leave it blank to browse up to 100. Household also links here. No import or new favorite is required.
+- Apple receives the submitted catalog terms and exact lookups for song lists and playback checks. HomeHub keeps up to 32 sets of choices in server memory for two minutes each. Typing and switching tabs send nothing. There is no search history, artwork or preview download in this flow. Private Apple library search and Apple catalog playlist search are outside this feature. XML import remains available for an optional taste profile.
+- Only an explicit **Play** can change Sonos from a search result. Each button works once per result set. Pick a song, the first two to five displayed songs for an artist, or a complete verified album of at most 16 tracks. Longer or partial albums allow individual song selection. Recheck the exact selection and current speaker, source, queue and owner before acting. Apple playback also requires the existing household verification.
+- Direct Play requires Normal mode, positive volume and an unmuted speaker. It may stop a playing queue, append, reduce volume to the existing ceiling and switch to the selection. It never clears the queue, raises volume, starts a continuation or retries an uncertain command. A failure can leave the prior source stopped or songs queued. Check Sonos before trying again if the outcome is uncertain, including error 800. Success requires advancing playback.
+- The six signed-in owner mood buttons share 12 previews per minute. Free-form previews keep the six-per-hour limit. Familiar suggestions still require eligible evidence. The music buttons skip obvious soundscape favorites and rank matching titles first for moods. **Something new** uses discovery only and explains missing sources or results. A preview sends no playback command.
 - Music discovery via Last.fm similar artists + iTunes Search metadata; promotional preview playback is retired
 - Recommendation feedback system (like/dismiss with scoring)
 - TTS via edge-tts with duck-and-resume (pauses music, plays speech, resumes)
@@ -2120,7 +2124,10 @@ contributes degradation.
 | GET | `/api/music/mode-playlists` | All mode→vibe mappings + favorites |
 | PUT | `/api/music/mode-playlists/{mode}` | Set mapping (`{favorite_title, auto_play, vibe_tags}`) |
 | DELETE | `/api/music/mode-playlists/{mode}` | Remove mapping |
-| POST | `/api/music/import` | Upload Apple Music XML (multipart) |
+| POST | `/api/music/search` | Direct owner, 30/min. Submit `kind` (song, artist, album, playlist) and `term` up to 120 characters. Only playlist accepts a blank term. |
+| POST | `/api/music/search/tracks` | Direct owner, 30/min. Submit the result token and zero-based album or artist index for a new song list. Direct catalog operations share an 18-call/min budget across clients, including lookups before Play. |
+| POST | `/api/music/search/play` | Direct owner, 20/hour. Redeem one visible result by token and index or the verified `group` on a song list. No caller-supplied URI. |
+| POST | `/api/music/import` | Optional Apple Music XML for taste analysis (multipart) |
 | GET | `/api/music/profile` | Taste profile |
 | GET | `/api/music/catalog/status` | Read-only provider/playback capability; Apple Music ShareLink reports no second credential required plus `queue_test_required` vs household-scoped `live_verified`, and remains non-actuating |
 | GET | `/api/music/assisted-playback/status` | Explicit-only assisted authority/capability; no actuation |

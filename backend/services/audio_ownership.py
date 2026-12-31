@@ -112,7 +112,8 @@ class AudioOwnershipService:
         return self._selected_manual_revision
 
     def selected_manual_epoch(self) -> dict[str, int]:
-        # Only capture inside an admitted shared manual transaction.
+        # Before a slow lookup this is only a veto at admission. Capture a
+        # fresh epoch within the admitted manual transaction for actual writes.
         return dict(self._opportunistic_epochs)
 
     async def set_lifecycle_away(self, away: bool) -> int:
@@ -830,6 +831,7 @@ class AudioOwnershipService:
         intent_revision: int | None = None,
         superseded_result: Any = False,
         admission_guard: Callable[[], bool] | None = None,
+        expected_epoch: dict[str, int] | None = None,
         protect_interruptions: bool = False,
     ) -> Any:
         """Serialize manual writes; explicit Q/T ingress may be superseded.
@@ -851,6 +853,8 @@ class AudioOwnershipService:
                 )
 
             if (superseded() or (admission_guard is not None and not admission_guard())
+                    # Only check this before our own invalidation advances the epoch.
+                    or (expected_epoch is not None and not self.opportunistic_is_current(expected_epoch))
                     or (protect_interruptions and self._lifecycle_away)
                     or (protect_interruptions and any(
                         lease.get("lease_type") == LEASE_TYPE_INTERRUPTION
@@ -865,6 +869,12 @@ class AudioOwnershipService:
             # yielded to a newer command while we still held it.
             if superseded() or (admission_guard is not None and not admission_guard()):
                 return superseded_result
+            if expected_epoch is not None:
+                # Only our invalidation may advance these dimensions. An
+                # announcement can enter while persistence yields under the lock.
+                own_epoch = {key: value + int(key in selected) for key, value in expected_epoch.items()}
+                if not self.opportunistic_is_current(own_epoch):
+                    return superseded_result
             return await operation()
 
     async def snapshot(self) -> dict[str, Any]:
