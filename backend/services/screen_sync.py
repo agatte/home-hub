@@ -522,7 +522,7 @@ def _leased_frame(method):
 
             # Only the native worker can prove that a failed call never
             # reached the bridge. Other adapters are uncertain on entry.
-            if mode == "watching" and light_id in self._last_sent_state:
+            if mode == "watching":
                 from backend.services.hue_service import HueService
 
                 hue = self._hue
@@ -572,6 +572,25 @@ def _leased_frame(method):
     return guarded
 
 
+class _WatchingRestore:
+    """Recheck the static offer on-loop, then commit the original physical guard."""
+
+    restore_watching = True
+
+    def __init__(self, guard, eligible):
+        self._guard = guard
+        self._eligible = eligible
+        self.source_context = guard.source_context
+
+    def current(self):
+        return self._eligible() and self._guard.current()
+
+    def commit(self, authority, lease, light_id, state, protect):
+        if self._eligible():
+            return self._guard.commit(authority, lease, light_id, state, protect)
+        return None
+
+
 class ScreenSyncService:
     """
     Receives RGB colors from any source and applies them to one or more Hue lights.
@@ -614,6 +633,15 @@ class ScreenSyncService:
         self._last_sat: dict[str, float] = {lid: 0.0 for lid in self._targets}
         self._last_bri: dict[str, float] = {lid: 0.0 for lid in self._targets}
         self._last_sent_state: dict[str, dict[str, int]] = {}
+        # A projector handback belongs only to lamps used in this Watching session.
+        self._watching_owner: tuple[int, str] | None = None
+        # Exact accepted target, opaque marker for an uncertain write, or
+        # None after replacement. Session membership keeps the projector limit.
+        self._watching_video_lamps: dict[str, object | None] = {}
+        # Bind smoothing continuity to an actual accepted bedroom video target.
+        self._watching_color_context: dict[
+            str, tuple[dict[str, int], str | None, str | None, dict[str, float]]
+        ] = {}
         self._desk_page_source_by_light: dict[str, str] = {}
         self._desk_ct_guard_by_light: dict[str, Any] = {}
         # Identity ties power-free replay and color history to the exact ACK.
@@ -723,13 +751,10 @@ class ScreenSyncService:
 
         # Only actual choices are installed as overrides. Without posture,
         # preserve the lower limit, even for a value equal to a factory default.
-        bed_limit = None
-        if mode == "watching" and zone == "bed" and posture is None:
-            bed_limit = min(
-                (self._cap_overrides[key] for label in ("upright", "reclined")
-                 if (key := (mode, zone, label, light_id)) in self._cap_overrides),
-                default=None,
-            )
+        bed_limit = (
+            self._selected_bed_limit(light_id)
+            if mode == "watching" and zone == "bed" and posture is None else None
+        )
 
         def bounded(value: int, raw_cap: Optional[int] = None) -> int:
             result = min(value, bed_limit) if bed_limit is not None else value
@@ -1113,12 +1138,14 @@ class ScreenSyncService:
         for light_id in light_ids:
             if light_id in self._targets:
                 self._last_sent_state.pop(light_id, None)
+                self._watching_color_context.pop(light_id, None)
                 self._last_daylight_state.pop(light_id, None)
                 self._desk_edge_targets.pop(light_id, None)
 
     def _drop_physical_claim(self, light_id: str) -> None:
         """Forget ScreenSync cache/ownership after bridge state becomes unknown."""
         self._last_sent_state.pop(light_id, None)
+        self._watching_color_context.pop(light_id, None)
         self._desk_edge_targets.pop(light_id, None)
         self._desk_page_source_by_light.pop(light_id, None)
         self._desk_ct_guard_by_light.pop(light_id, None)
@@ -1146,6 +1173,8 @@ class ScreenSyncService:
                 [light_id], acknowledged_owner_manual=acknowledged_owner_manual,
             )
         self._drop_physical_claim(light_id)
+        if light_id in self._watching_video_lamps:
+            self._watching_video_lamps[light_id] = None
 
     def synchronize_physical_state(
         self, light_id: str, state: dict[str, Any],
@@ -1262,6 +1291,13 @@ class ScreenSyncService:
             # False, cancellation and a rejected publication can all follow
             # a real write. Retire only the contested prior sample. Never
             # retry or remove another lamp's or a newer owner's receipt.
+            if (watching_source == "desktop" and light_id in {"2", "5"}
+                    and "on" in state and (published or disputed())):
+                # Keep the previous static safety target for scene transitions.
+                # Only an eligible Watching return may bypass deduplication.
+                self._watching_video_lamps[light_id] = (
+                    self._last_sent_state[light_id] if published else object()
+                )
             if "on" not in state and (published or disputed()) and self._forget_static_target:
                 # A later static reapply must send its white target even if
                 # the mode cache still matches the pre-tint composition.
@@ -1275,6 +1311,90 @@ class ScreenSyncService:
         engine = getattr(validator, "__self__", None)
         self._cancelled_write_notifier = getattr(engine, "forget_ambiguous_light_write", None)
         self._forget_static_target = getattr(engine, "_forget_dedup_light", None)
+
+    def _selected_bed_limit(self, light_id: str) -> int | None:
+        return min(
+            (self._cap_overrides[key] for label in ("upright", "reclined")
+             if (key := ("watching", "bed", label, light_id)) in self._cap_overrides),
+            default=None,
+        )
+
+    def _watching_return_cap(self, lid, period, zone, posture):
+        if zone != "desk" and (period, lid) in WATCHING_PROJECTOR_CAP:
+            return self.get_cap("watching", lid, zone, posture, period)
+        if zone == "bed" and posture is None:
+            return self._selected_bed_limit(lid)
+        return None
+
+    def _guard_watching_return(self, engine, lid, bri, period, zone, posture):
+        from backend.services.light_applicator import mode_light_receipts, mode_physical_validator
+        from backend.services.lighting_authority import DeskAcceptanceGuard
+
+        receipts = mode_light_receipts.get()
+        presence = engine._presence_fusion
+        if receipts is None or presence is None:
+            return
+        previous = receipts.get(lid) or getattr(mode_physical_validator.get(), "acceptance_guard", None)
+        anchor = time.monotonic()
+        now = engine._now()
+        cutoff = anchor + SCREEN_SYNC_FRESH_SECONDS
+        for seconds, later in engine._watching_period_edges(now, period):
+            if later != period:
+                cutoff = min(cutoff, anchor + seconds)
+        guard = copy(previous) if previous is not None else DeskAcceptanceGuard(engine, presence, cutoff)
+        guard.conflict_not_after = min(cutoff, guard.conflict_not_after or float("inf"))
+
+        def eligible():
+            if (engine._screen_sync is not self or engine._presence_fusion is not presence
+                    or engine._get_time_period() != period
+                    or engine._current_zone_posture() != (zone, posture)
+                    or self._watching_video_lamps.get(lid) is None):
+                return False
+            cap = self._watching_return_cap(lid, period, zone, posture)
+            return cap is None or bri <= cap
+
+        receipts[lid] = _WatchingRestore(guard, eligible)
+
+    def prepare_watching_state(self, states, period, zone, posture, owner, engine):
+        """Reconcile only the current Watching session's bedroom video."""
+        if self._watching_owner is not None and owner != self._watching_owner:
+            # Clearing DND or re-enabling automation changes the owner revision
+            # without writing the bridge. Only the exact unreplaced target still
+            # disproves static deduplication. Never inherit the old frame policy.
+            self._watching_video_lamps = {
+                lid: target for lid, target in self._watching_video_lamps.items()
+                if target is not None and target is self._last_sent_state.get(lid)
+            }
+            self._watching_color_context.clear()
+        self._watching_owner = owner
+        owned = self.fresh_owned_light_ids()
+        adjusted = states.copy()
+        for lid in self._watching_video_lamps:
+            light = states.get(lid, {})
+            if light.get("on") is not True or "bri" not in light:
+                continue
+            # Handback must respect the existing after-dark projector ceilings
+            # and selected Bed limits. Leave ordinary daytime and Desk plans alone.
+            cap = self._watching_return_cap(lid, period, zone, posture)
+            if cap is not None and light["bri"] > cap:
+                adjusted[lid] = {**light, "bri": cap}
+            if self._watching_video_lamps[lid] is not None and lid not in owned:
+                self._guard_watching_return(engine, lid, adjusted[lid]["bri"], period, zone, posture)
+
+        seeds = adjusted.copy()
+        for lid in owned:
+            sample = self._watching_color_context.get(lid)
+            if sample is None:
+                continue
+            target, prior_period, prior_zone, smooth = sample
+            if (target is self._last_sent_state.get(lid)
+                    and (prior_period, prior_zone) == (period, zone)):
+                # The applicator skips live and paused lamps. A camera can
+                # change rooms and return between two frames, so take the
+                # actual accepted sample, never a provisional intervening seed.
+                seeds[lid] = smooth
+        self.prime_from_mode_state("watching", period, seeds)
+        return adjusted
 
     def prime_from_mode_state(
         self,
@@ -1723,6 +1843,10 @@ class ScreenSyncService:
             self._last_hue[light_id] = sh
             self._last_sat[light_id] = ss
             self._last_bri[light_id] = sb
+            if mode == "watching" and source == "desktop" and light_id in {"2", "5"}:
+                self._watching_color_context[light_id] = (
+                    self._last_sent_state[light_id], period, zone, {"hue": sh, "sat": ss, "bri": sb},
+                )
 
         ih, isat, ibri = int(sh), int(ss), int(sb)
         last_sent = self._last_sent_state.get(light_id)

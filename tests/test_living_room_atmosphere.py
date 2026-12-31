@@ -617,6 +617,16 @@ async def test_engine_uses_existing_dedup_and_preserves_l2_l5(
     assert curator.current_status()["application"]["state"] == "held"
 
 
+def _assert_automatic_atmosphere_colors(mock_hue, palette):
+    for lid in LIVING_ROOM_ATMOSPHERE_LIGHT_IDS:
+        actual = mock_hue._lights[lid]
+        if lid in ("3", "4"):
+            assert actual["ct"] == 400
+        else:
+            assert actual["hue"] == palette[lid]["hue"]
+            assert actual["sat"] == palette[lid]["sat"]
+
+
 @pytest.mark.asyncio
 async def test_effect_release_reasserts_atmosphere_static_targets(
     mock_hue, mock_hue_v2, mock_ws,
@@ -654,11 +664,9 @@ async def test_effect_release_reasserts_atmosphere_static_targets(
 
     assert set(post_stop_writes) == set(LIVING_ROOM_ATMOSPHERE_LIGHT_IDS)
     expected = ATMOSPHERES["moss_ember"].palettes["day"]
+    _assert_automatic_atmosphere_colors(mock_hue, expected)
     for light_id in LIVING_ROOM_ATMOSPHERE_LIGHT_IDS:
-        assert {
-            key: mock_hue._lights[light_id][key]
-            for key in ("bri", "hue", "sat")
-        } == {key: expected[light_id][key] for key in ("bri", "hue", "sat")}
+        assert mock_hue._lights[light_id]["bri"] == expected[light_id]["bri"]
     assert engine._last_applied_per_light["6"]["bri"] == mock_hue._lights["6"]["bri"]
 
 
@@ -711,10 +719,7 @@ async def test_engine_live_evening_lux_case_floors_only_atmosphere_lights(
     # Latitude camera lux governs living-room/kitchen, never bedroom L2/L5.
     assert mock_hue._lights["2"]["bri"] == ACTIVITY_LIGHT_STATES["relax"]["evening"]["2"]["bri"]
     assert mock_hue._lights["5"]["bri"] == ACTIVITY_LIGHT_STATES["relax"]["evening"]["5"]["bri"]
-    for light_id in LIVING_ROOM_ATMOSPHERE_LIGHT_IDS:
-        expected = ATMOSPHERES["moss_ember"].palettes["evening"][light_id]
-        assert mock_hue._lights[light_id]["hue"] == expected["hue"]
-        assert mock_hue._lights[light_id]["sat"] == expected["sat"]
+    _assert_automatic_atmosphere_colors(mock_hue, ATMOSPHERES["moss_ember"].palettes["evening"])
 
 
 @pytest.mark.asyncio
@@ -750,10 +755,7 @@ async def test_learner_cannot_replace_atmosphere_owned_lights(
     assert mock_hue._lights["4"]["bri"] == 24
     assert mock_hue._lights["2"]["bri"] == 80
     assert mock_hue._lights["5"]["bri"] == 60
-    for light_id in LIVING_ROOM_ATMOSPHERE_LIGHT_IDS:
-        expected = ATMOSPHERES["moss_ember"].palettes["evening"][light_id]
-        assert mock_hue._lights[light_id]["hue"] == expected["hue"]
-        assert mock_hue._lights[light_id]["sat"] == expected["sat"]
+    _assert_automatic_atmosphere_colors(mock_hue, ATMOSPHERES["moss_ember"].palettes["evening"])
 
 @pytest.mark.asyncio
 async def test_configured_scene_override_wins_before_curator_palette(
@@ -795,7 +797,9 @@ async def test_selector_failure_falls_back_to_ordinary_relax(
     await engine._apply_mode("relax", force_resend=True)
     ordinary = ACTIVITY_LIGHT_STATES["relax"]["evening"]
     assert mock_hue._lights["1"]["bri"] == ordinary["1"]["bri"]
-    assert mock_hue._lights["3"]["hue"] == ordinary["3"]["hue"]
+    for lid in ("3", "4"):
+        assert mock_hue._lights[lid]["bri"] == ordinary[lid]["bri"]
+        assert mock_hue._lights[lid]["ct"] == 400
     assert curator.current_status()["application"]["reason"] == "selector_failure"
 
 
@@ -822,7 +826,9 @@ async def test_disabled_switch_applies_ordinary_relax_in_engine(
     await engine._apply_mode("relax", force_resend=True)
     ordinary = ACTIVITY_LIGHT_STATES["relax"]["evening"]
     assert mock_hue._lights["1"]["bri"] == ordinary["1"]["bri"]
-    assert mock_hue._lights["3"]["hue"] == ordinary["3"]["hue"]
+    for lid in ("3", "4"):
+        assert mock_hue._lights[lid]["bri"] == ordinary[lid]["bri"]
+        assert mock_hue._lights[lid]["ct"] == 400
     status = curator.current_status()
     assert status["selected_atmosphere"] == "listening_glow"
     assert status["application"]["reason"] == "feature_disabled"
