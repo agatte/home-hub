@@ -423,3 +423,38 @@ async def test_music_chip_abstains_when_only_soundscape_known_but_preserves_expl
     ]:
         result = await service.preview(MusicRequest(request_text=text, listening=listening))
         assert bool(result.familiar_suggestions) is eligible
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("button,expected", [
+    ("upbeat", "High Energy"), ("party", "EDM Mix"),
+    ("focus", "Study Beats"), ("relaxing", "Chillout Piano"),
+    ("something familiar", "Weekend Picks"),
+])
+async def test_button_prefers_distinct_musical_matches_and_preserves_explicit_sounds(button, expected):
+    titles = ["Rain Sounds for Focus", "Thunderstorms for Sleep", "Weekend Picks",
+              "High Energy", "EDM Mix", "Study Beats", "Chillout Piano"]
+    service, _, _, _ = _service(
+        candidates=[_favorite(title) for title in titles],
+        matches={name: _match("proven", 1 - index / 10) for index, name in enumerate(titles)},
+    )
+    result = await service.preview(MusicRequest(request_text=button, listening=True))
+    picks = [row.candidate.title for row in result.familiar_suggestions]
+    assert picks[0] == expected
+    assert set(picks).isdisjoint(titles[:2])
+    explicit = await service.preview(MusicRequest(request_text=titles[0], listening=True))
+    assert explicit.familiar_suggestions[0].candidate.title == titles[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("button,opposite", [
+    ("party", "Sleep Music"), ("upbeat", "Calm Piano"),
+    ("focus", "Party Anthems"), ("relaxing", "Upbeat Pop"),
+])
+async def test_button_prefers_neutral_fallback_over_opposite_mood(button, opposite):
+    service, _, _, _ = _service(
+        candidates=[_favorite(opposite), _favorite("Weekend Picks")],
+        matches={opposite: _match("proven", 1), "Weekend Picks": _match("familiar", 0)},
+    )
+    result = await service.preview(MusicRequest(request_text=button, listening=True))
+    assert [row.candidate.title for row in result.familiar_suggestions] == ["Weekend Picks", opposite]

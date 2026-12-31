@@ -1,3 +1,9 @@
+<script context="module">
+  import { writable } from 'svelte/store'
+  // The panel can remount while Sonos is still confirming a lift.
+  const liftPending = writable(false)
+</script>
+
 <script>
   import { onDestroy } from 'svelte'
   import { apiGet, apiPost } from '$lib/api.js'
@@ -12,6 +18,14 @@
   /** @type {HTMLDetailsElement | undefined} */
   let drawer
   let active = false
+  let preview = false
+  let reading = ''
+  let input = ''
+  let inputHint = ''
+  let listing = false
+  let listVersion = 0
+  /** @type {MediaDeviceInfo[]} */
+  let inputs = []
   let message = ''
   let generation = 0
   let startVolume = -1
@@ -26,16 +40,38 @@
   /** @type {ReturnType<typeof setTimeout>} */
   let deadline
   // A lift can still be awaiting confirmation after the microphone stops.
-  $: if (startSession && session !== startSession) {
-    startSession = 0
+  $: if (session !== startSession) {
+    startSession = session
+    input = ''
+    inputs = []
+    inputHint = ''
     stop(active ? 'Party changed. Mic off.' : '')
   } else if (active && startVolume >= 0 && $sonosLiveReport &&
       ($sonosLiveReport.volume !== startVolume || $sonosLiveReport.mute || $sonosLiveReport.state !== 'PLAYING')) {
     stop('Playback changed. Check stopped.')
   }
 
+  async function listInputs() {
+    const version = ++listVersion
+    listing = true
+    inputHint = ''
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices()
+      if (version !== listVersion) return
+      inputs = devices.filter(d => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default')
+      inputHint = inputs.length ? '' : 'Only the browser default is available. Preview to grant mic access, then check again.'
+    } catch {
+      if (version === listVersion) inputHint = 'Cannot list microphones. Check browser permissions.'
+    } finally {
+      if (version === listVersion) listing = false
+    }
+  }
+
   function stop(text = '') {
     generation++
+    listVersion++
+    listing = false
+    reading = ''
     clearInterval(timer)
     clearTimeout(deadline)
     stream?.getTracks().forEach(t => t.stop())
@@ -47,14 +83,22 @@
     message = text
   }
 
-  async function check() {
-    if (active) return
+  /** @param {boolean} meterOnly */
+  async function check(meterOnly) {
+    if (active || $liftPending || document.hidden) return
     const attempt = ++generation
+    const selected = input
+    preview = meterOnly
     let stage = 'audio'
-    startSession = session
+    listVersion++
+    listing = false
     active = true
     message = 'Checking playback…'
-    deadline = setTimeout(() => stop('Check finished. No adjustment requested.'), 90000)
+    deadline = setTimeout(() => {
+      if (attempt === generation) stop(meterOnly
+        ? 'Preview finished. No sustained rise confirmed. No change. Mic off.'
+        : 'Check finished. No adjustment requested.')
+    }, 90000)
     try {
       const policy = /** @type {any} */ (document).permissionsPolicy ?? /** @type {any} */ (document).featurePolicy
       if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || policy?.allowsFeature('microphone') === false) {
@@ -88,11 +132,13 @@
       stage = 'microphone'
       startVolume = current.volume
       const mic = await navigator.mediaDevices.getUserMedia({
-        audio: { autoGainControl:false, noiseSuppression:false, echoCancellation:false }, video:false
+        audio: { autoGainControl:false, noiseSuppression:false, echoCancellation:false,
+          ...(selected ? {deviceId:{exact:selected}} : {}) }, video:false
       })
       if (attempt !== generation) { mic.getTracks().forEach(t => t.stop()); return }
       stage = 'meter'
       stream = mic
+      if (typeof navigator.mediaDevices.enumerateDevices === 'function') void listInputs()
       const analyser = audio.createAnalyser()
       analyser.fftSize = 2048
       audio.createMediaStreamSource(mic).connect(analyser)
@@ -101,8 +147,13 @@
       const levels = []
       message = 'Measuring the starting level for 10 seconds…'
       timer = setInterval(async () => {
-        if (attempt !== generation || document.hidden || audio.state !== 'running' ||
-            mic.getAudioTracks().some(t => t.muted || t.readyState !== 'live')) {
+        if (attempt !== generation) return
+        const tracks = mic.getAudioTracks()
+        if (selected && tracks[0]?.getSettings?.().deviceId !== selected) {
+          return stop('Mic off. Cannot verify the selected microphone. Choose another input.')
+        }
+        if (document.hidden || audio.state !== 'running' || tracks.length !== 1 ||
+            tracks.some(t => t.muted || t.readyState !== 'live')) {
           stop(document.hidden ? 'Mic off. Page hidden.' : audio.state !== 'running'
             ? 'Mic off. Browser audio was interrupted.' : 'Mic off. The microphone went silent or disconnected.')
           return
@@ -110,10 +161,25 @@
         analyser.getFloatTimeDomainData(buffer)
         const power = buffer.reduce((sum, x) => sum + x*x, 0) / buffer.length
         levels.push(10 * Math.log10(Math.max(1e-12, power)))
+        if (meterOnly) {
+          reading = levels[levels.length - 1].toFixed(1) + ' dBFS'
+          if (levels.length >= 20) {
+            const reference = levels.slice(0,20).sort((a,b) => a-b)[10]
+            const rise = levels[levels.length - 1] - reference
+            reading += ' · ' + (rise > 0 ? '+' : '') + rise.toFixed(1) + ' dB from start'
+          }
+        }
         if (levels.length === 20) message = 'Listening for a sustained rise in room sound…'
         if (!sustainedRise(levels)) return
         const volume = startVolume
-        stop('Checking the speaker before adjusting…')
+        if (meterOnly) {
+          const target = Math.min(cap, volume + 2)
+          return stop('Preview · ' + reading + (target > volume
+            ? ' · Would raise Sonos from ' + volume + '% to ' + target + '%. Nothing changed.'
+            : ' · No change.') + ' Mic off.')
+        }
+        stop()
+        $liftPending = true
         try {
           const result = await apiPost('/api/music/hosting/lift', { session_id: session, volume })
           if (generation !== attempt + 1) return
@@ -134,12 +200,17 @@
             const fallback = 'No confirmed adjustment. Check Sonos before retrying.'
             message = 'Mic off. ' + (drawer?.open ? requestDetail(error, fallback) : fallback)
           }
+        } finally {
+          liftPending.set(false)
         }
       }, 500)
     } catch (error) {
       if (attempt !== generation) return dismissRequestToast(error)
       if (stage === 'speaker') return stop('Sonos status unavailable. ' + requestDetail(error, 'Check the speaker.'))
       if (stage === 'microphone' && error && typeof error === 'object' && 'name' in error) {
+        if (selected && (error.name === 'OverconstrainedError' || error.name === 'NotFoundError')) {
+          return stop('Selected microphone unavailable. Check the list and choose another input.')
+        }
         if (error.name === 'NotAllowedError') return stop('Microphone permission was blocked. Check this site’s permission.')
         if (error.name === 'NotFoundError') return stop('No microphone was found on this device.')
         if (error.name === 'NotReadableError') return stop('Cannot open the microphone. It may be in use by another app.')
@@ -158,12 +229,33 @@
   {#if blocked}
     <a data-sveltekit-reload href="/quiet-atlas/household#bar-heading">Reload Household</a>
   {:else}
-    <button type="button" on:click={() => active ? stop('Mic off.') : check()}>{active ? 'Stop mic check' : 'Start mic check'}</button>
+    <label>Microphone
+      <select disabled={active} bind:value={input}>
+        <option value="">Browser default</option>
+        {#if input && !inputs.some(d => d.deviceId === input)}
+          <option value={input}>Selected microphone unavailable</option>
+        {/if}
+        {#each inputs as device, index}
+          <option value={device.deviceId}>{device.label || 'Microphone ' + (index + 1)}</option>
+        {/each}
+      </select>
+    </label>
+    <button type="button" disabled={active || listing} on:click={listInputs}>{listing ? 'Looking for microphones…' : 'List microphones'}</button>
+    {#if inputHint}<p>{inputHint}</p>{/if}
+    <p>Preview measures the same sound without adjusting Sonos. Music and conversation both count.</p>
+    {#if active}
+      <button type="button" on:click={() => stop('Mic off.')}>{preview ? 'Stop preview' : 'Stop mic check'}</button>
+      {#if preview && reading}<p>{reading} · No change so far</p>{/if}
+    {:else}
+      <button type="button" disabled={$liftPending} on:click={() => check(true)}>Preview only</button>
+      <button type="button" disabled={$liftPending} on:click={() => check(false)}>Start mic check</button>
+    {/if}
   {/if}
-  <p role="status">{message}</p>
+  <p role="status">{$liftPending ? 'Mic off. Waiting for the previous adjustment…' : message}</p>
 </details>
 <style>
   summary,button,a {cursor:pointer;color:var(--hh-accent);padding:12px 0;min-height:44px}
   button {border:1px solid var(--hh-line);padding:10px 14px;border-radius:14px;background:var(--hh-control)}
+  select {display:block;max-width:100%;min-height:44px;background:var(--hh-control);color:inherit}
   p {color:var(--hh-muted);line-height:1.5;font-size:14px}
 </style>
