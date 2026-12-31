@@ -7,7 +7,7 @@
 >
 > **Parent document:** `docs/PROJECT_SPEC.md` (system architecture, schema, API)
 > **Status:** Phase 1 complete, Phase 2 complete, Phase 3 started (ConfidenceFusion shipped as shadow-only observability)
-> **Last updated:** August 30, 2026 (YOLO/Desktop authority + Brio runtime reconciliation; implementation history retained)
+> **Camera and brightness guidance checked December 31, 2026.** Other dated sections retain their original scope.
 >
 > **Canonical policy note:** This document owns ML subsystem design and implementation history. The [Product Experience Contract](PROJECT_SPEC.md#product-experience-contract--august-14-2026) owns cross-system product policy. Fixed 95% auto-apply, 70% suggestion, and related thresholds below describe the committed confidence-fusion mechanism; they are not a universal target autonomy policy and do not prove that production is healthy. The decided target graduates each action according to consequence, evidence quality, accepted/dismissed suggestions, reversals, overrides, and operational health. Product-facing “Personality” direction is now temporary **Mood Context**; the older subsystem/code names remain for traceability.
 
@@ -80,8 +80,9 @@ rare.
 4. **Shadow before promote.** Every ML feature runs in shadow mode for 1-2 weeks
    (predicting without acting, logging accuracy) before being promoted to active.
 
-5. **Privacy by architecture.** Camera frames never leave memory. Audio is
-   reduced to mel-spectrograms immediately. Only derived labels persist.
+5. **Sensor data.** Routine presence and audio reports use derived values.
+   A separate protected Latitude diagnostic can return a single image.
+   See [Camera](#camera) and [Microphone](#microphone) for the boundaries.
 
 ### Non-Goals
 
@@ -474,113 +475,71 @@ The Ultralytics checkpoint/export metadata records AGPL-3.0. Keep that licensing
 | **RAM** | OpenVINO/YOLO + MediaPipe/OpenCV; verify live RSS rather than relying on the old MediaPipe-only estimate. |
 | **Cold start** | YOLO and MediaPipe use pretrained artifacts. Authority initialization failure abstains rather than silently falling back to MediaPipe person authority. |
 
-**Posture classification logic (shipped 2026-04-19, commit `1afb41a` + `4ad373a`):**
+**How to interpret a reading**
 
-```python
-# From MediaPipe BlazePose landmarks (normalized 0–1 coords, Y=0 top)
-shoulder_y = mean(left_shoulder.y, right_shoulder.y)  # visible only
-hip_y      = mean(left_hip.y,      right_hip.y)       # visible only
-delta      = hip_y - shoulder_y   # positive when hips below shoulders
+The April posture experiment is [historical](https://github.com/agatte/home-hub/commit/1afb41aa60463e1eeeb90fd2348e109ea71ebe51).
+A person can be present without a confirmed room. A missing posture does
+not establish that the room is empty, and a seated person does not establish
+a particular activity. See [camera location and posture](PROJECT_SPEC.md#camera-location-and-posture-80)
+for source priority and the distinction between Desk, Bed and Couch.
 
-if delta >= POSTURE_UPRIGHT_MIN_DELTA:   # 0.12 — midpoint of observed 0.20 / 0.05
-    posture = "upright"    # Working at desk, standing, sitting up
-else:
-    posture = "reclined"   # Lying down; torso axis horizontal on-screen
+**Latitude brightness and calibration**
 
-# When shoulders or hips aren't visible (face-only detection, pose miss):
-# posture = None. The hysteresis layer preserves the last committed value
-# through these blanks rather than treating None as a reset — pose at
-# Anthony's 2–3m corner distance only fires on ~1 in ~10 polls, so
-# resetting on None would prevent any commit from ever happening.
-```
+The camera measures mean grayscale intensity from 0 to 255. The field
+names use `lux` for compatibility. The Lite's illuminance reading has
+different units. The optional room comparison does not replace either
+camera's brightness channel or operate the lights.
 
-**Mode disambiguation from posture:**
+1. Wait for Latitude to confirm Couch in steady, comfortable room light.
+   Person detection alone, a Desktop reading or a Lite zone cannot meet
+   this condition. A fixed amount of time on the couch is no guarantee.
+2. An explicit calibration uses the active camera. On Latitude’s V4L2
+   capture path the service verifies manual exposure and reads the setting
+   back. It tries up to six positive settings in 100-microsecond units.
+   It accepts a measured mean from 60 through 180 and saves it as
+   `baseline_lux` in `lux_calibration_config`.
+3. Restoring V4L2 settings requires a positive baseline no greater than
+   255, a valid exposure tagged `exposure_units=v4l2_100us` and a successful
+   device check. Negative exposure steps from other backends cannot be
+   used for V4L2.
+   An uncalibrated camera can still report presence.
 
-| Current Detection | + Posture | Refined Mode |
-|-------------------|-----------|-------------|
-| gaming (process) | upright | gaming (confirmed) |
-| watching (process) | reclined | watching (confirmed) |
-| idle (no process) | upright at desk *(desktop pc_agent)* | likely working (browser) |
-| idle (no process) | reclined at couch *(Latitude)* | likely watching/relaxing |
-| any | 15 consecutive absent frames at an approximately two-second cadence | approximately 30 seconds of sustained absence before reporting `idle` (engine signals `signal_presence("camera")` on return; away/home remains `AwayManager`-owned) |
+**When a reading changes the lights**
 
-*Note: post 2026-05-27 Latitude relocation, `zone=desk` is sourced from the desktop pc_agent (not the Latitude camera). The Latitude sees only the couch.*
+- The standard living-room adjustment applies only to Relax. It needs a
+  calibrated, enabled, unpaused camera and a reading between zero and
+  30 seconds old. An ineligible reading adds no brightness adjustment.
+- The curve uses the smoothed value minus the effective baseline plus
+  90. It interpolates between the following points and clamps at the ends.
 
-**Ambient light measurement — adaptive brightness (shipped April 18 2026):**
+  | Adjusted value | Brightness factor |
+  | ---: | ---: |
+  | 20 | 1.30 |
+  | 40 | 1.20 |
+  | 90 | 1.00 |
+  | 180 | 0.85 |
 
-The same webcam frame used for face detection produces a grayscale-mean
-reading for the standard camera-lux brightness multiplier, which currently
-applies to `relax` only. Gaming and watching have a separate bedroom-lux,
-screen-sync envelope; working has no standard camera-lux multiplier.
-Implementation details:
+- Weather can raise the effective baseline. If the weather class stays
+  the same, changes smaller than 0.08 in the factor keep the previous
+  factor. A class change bypasses that threshold. The adjustment scales
+  brightness only. It cannot select a green hue.
+- Daytime Gaming can separately raise the level of lights 1, 3 and 4
+  using ambient readings. Path lighting also has its own calculation.
+- Bedroom lighting uses its own readings for supported screen effects
+  and desk adjustments. A living-room camera reading cannot explain a
+  bedroom lamp level on its own. Manual control, selected scenes and
+  per-lamp limits still matter.
 
-```python
-# Per-frame in camera_service.py
-gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-raw_lux = gray.mean()                          # 0-255 scale
-self._ema_lux = α*raw + (1-α)*self._ema_lux    # α = 0.3, 2s polling → ~20s to 95%
-
-# Per-tick in automation_engine.py
-effective = ema_lux - baseline_lux + 90        # shift curve by calibrated baseline
-multiplier = piecewise_linear(                 # LUX_CURVE anchors:
-    effective,                                 #   20  → 1.30 (pitch dark, max lift)
-    [(20, 1.30), (40, 1.20),                   #   40  → 1.20 (dim room)
-     (90, 1.00), (180, 0.85)]                  #   90  → 1.00 (at calibrated baseline)
-)                                              #   180 → 0.85 (bright room, dim)
-state[light]["bri"] *= multiplier              # per-light, post mode_brightness_config
-```
-
-**Calibration:** auto-exposure must be off — otherwise the sensor
-compensates and `gray.mean()` becomes a constant. `POST /api/camera/calibrate`
-iteratively picks a fixed exposure in `[-12, 0]` whose steady-state
-reading lands in `[60, 180]`, then records that reading as `baseline_lux`.
-The measurement cadence intentionally mirrors `poll_loop` (sleep, single
-frame) so auto-gain control (AGC) reaches its idle state — a prior
-burst-mode binary search inflated readings by ~5× because AGC wound up
-high during rapid frame reads but settled down between sparse live polls.
-
-**Guardrails:**
-- `LUX_MODES = {relax}` for the standard camera-lux multiplier. `gaming` and
-  `watching` use the separate bedroom-lux screen-sync envelope where supported;
-  `working`, `cooking`, and `social` have no standard camera-lux multiplier.
-- Mode-scene overrides (`activate_scene` path) bypass the multiplier
-  entirely — explicit intent wins over adaptation.
-- Manual light overrides (4h timeout) are filtered downstream of the
-  multiplier, so hand-set lamps aren't re-modulated.
-- Hysteresis: skip re-apply if multiplier change < 3%.
-- Stale readings (> 30s old) ignored — protects against paused camera.
-- Kitchen-pair rule preserved (multiplier is a scalar, scales both L3/L4
-  identically).
-- Post-sunset CT cutoff (`ct ≥ 333`) untouched — multiplier only affects
-  `bri`, never color.
-
-**Config:** `lux_calibration_config` in `app_settings` —
-`{exposure_value, target_lux, baseline_lux, calibrated_at}`. Missing
-`baseline_lux` (legacy configs from before Apr 18) falls back to the
-default curve center of 90, preserving old behavior until recalibration.
-
-**Privacy (critical):**
-- Frames are `numpy.ndarray` objects in the camera thread. Never serialized to
-  disk, network, or log. Never exposed via any API or WebSocket endpoint.
-- Only derived labels (`present_upright`, `absent`, etc.) and ambient lux values
-  are stored in the database.
-- Explicit opt-in toggle required in Settings. Camera is disabled by default.
-- Dell Latitude hardware camera LED activates when capturing — provides physical
-  indicator that cannot be bypassed by software.
-- A `CAMERA_ENABLED` env var / app_setting controls the feature. The service
-  does not initialize if disabled.
-
-**Files (shipped Phase 2a + Adaptive Lux):**
-- `backend/services/camera_service.py` — face detection, calibration, EMA lux, poll loop
-- `backend/api/routes/camera.py` — status, enable, calibrate endpoints (no image streaming)
-- `backend/services/automation_engine.py` — `_apply_lux_multiplier`, `lux_to_multiplier`, camera activity reports
-- `frontend-svelte/src/routes/settings/+page.svelte` — Camera toggle + Calibrate button + live lux/baseline/multiplier readout
-- `frontend-svelte/src/lib/stores/camera.js` + `init.js` — camera store, WS handler
-- `tests/test_camera_service.py` + `tests/test_lux_multiplier.py` — 55 tests
+For the implementation, see [camera lifecycle](https://github.com/agatte/home-hub/blob/master/backend/services/camera_service.py),
+[native exposure controls](https://github.com/agatte/home-hub/blob/master/backend/services/camera_exposure.py),
+[room selection](https://github.com/agatte/home-hub/blob/master/backend/services/automation_engine.py) and
+[brightness calculations](https://github.com/agatte/home-hub/blob/master/backend/services/light_state_calculator.py).
 
 #### 3.4.1 Shipped: bedroom lux channel (D4, 2026-06-01/02)
 
-**Status:** Shipped — `LuxChannel` (`backend/services/lux_channel.py`) + desktop lux API routes + `emotion_capture.py` fixed-exposure lux sampler with bounded auto-exposure recovery. The pre-ship design described below ("fuse at `_read_fresh_camera_lux`") was revised during implementation; the actual shipping architecture differs in several key ways but the original rationale (two baselines required, zone-weighting stays Latitude-only, no cross-room contamination) still holds and is documented in `screen_sync.py`.
+**June implementation history.** The following notes describe the initial
+rollout. The current engine also uses eligible bedroom readings for desk
+adjustments. Keep the living-room and bedroom baselines separate.
 
 **What shipped.**
 - New `backend/services/lux_channel.py` — `LuxChannel` class: `ema_lux` / `baseline_lux` / `last_lux_update`, `update()` (EMA + stale-reset semantics matching `CameraService`), `is_fresh()`, `set_baseline()`, `status()`. Property names are duck-typed against `CameraService` so a consumer can read either source identically.
@@ -1022,14 +981,19 @@ class MLDecision(Base):
 
 ### Camera
 
-| Guarantee | Implementation |
-|-----------|---------------|
-| Frames never touch disk | `numpy.ndarray` in camera thread, overwritten each cycle |
-| Frames never leave process | No API endpoint, no WebSocket stream, no network I/O with frame data |
-| Only labels persist | `"present_upright"`, `"absent"`, `ambient_lux=47` stored in DB |
-| Explicit opt-in required | `CAMERA_ENABLED` in `app_settings` table, default `false`. Toggle in Settings UI. |
-| Physical indicator | Dell Latitude hardware camera LED activates on capture (hardware-enforced) |
-| Service gating | `CameraService.__init__()` checks setting; does not open `VideoCapture` if disabled |
+- Routine presence detection processes frames in memory. Derived data can
+  include detections, room labels, confidence, brightness and times.
+  [Optional recording stays disabled](PROJECT_SPEC.md#optional-camera-analysis-cutoff-402-749),
+  even with legacy capture flags set.
+- The [Latitude snapshot route](https://github.com/agatte/home-hub/blob/master/backend/api/routes/camera.py) is a
+  separate diagnostic. With the camera enabled and awake, an authorized
+  request can return one JPEG with `Cache-Control: no-store`. The route
+  does not save the image. The recipient still receives a copy.
+  Desktop snapshot jobs remain disabled.
+- [Startup](https://github.com/agatte/home-hub/blob/master/backend/bootstrap.py) reads the saved `camera_enabled`
+  preference. An absent preference defaults to off. Sleep pauses capture.
+  Check both camera lights when verifying Sleep. The saved preference
+  alone cannot confirm that capture stopped.
 
 ### Microphone
 
@@ -1278,8 +1242,9 @@ New card in Settings with:
 - **Per-feature toggles:** Audio classification (on/off), camera (on/off with
   first-time consent dialog), behavioral prediction (on/off), lighting learning
   (on/off), music learning (on/off)
-- **Camera calibration:** "Calibrate Posture" button → 30-second flow: "Sit
-  normally... now recline..." to set thresholds
+- **Camera calibration.** The old “Calibrate Posture” flow was a proposal.
+  The control in Settings → Automation calibrates [ambient light](#34-camera-presence--posture).
+  It does not change posture thresholds.
 - **Model health:** Per-model status card showing: status (active/shadow/demoted),
   last trained timestamp, accuracy metric, data points used
 - **Data wipe:** "Reset ML Data" button with confirmation dialog
@@ -1530,7 +1495,7 @@ down 30% from baseline.
 - ✓ **Music Bandit** — Thompson sampling playlist selection (`backend/services/ml/music_bandit.py`). Each (mode, time_period, weather_class, favorite_title) arm has Beta(α, β) parameters. 10% forced uniform exploration. Cold start: Beta(3,1) for preferred vibes, Beta(1,1) for others; weather-specific arms warm-start from the matching `any` arm's priors. Rewards from play/skip behavior in `sonos_playback_events` (with `weather_class` column captured at log time). Nightly retrain at 4 AM. API: `GET /api/learning/bandit`, `DELETE /api/learning/bandit/reset`, `GET /api/music/bandit-status` (Phase B, top arms grouped by mode × weather). Integrated into `MusicMapper.pick_playlist()` — falls back to time-of-day heuristic when bandit has no data or only one candidate. Phase B (2026-05-12): weather_class added; legacy 3-tuple arms auto-migrate.
 - ✓ **Audio Scene Classification (YAMNet)** — TFLite-based YAMNet classifier (`backend/services/ml/audio_classifier.py`) maps 521 AudioSet classes to 9 Home Hub scene classes (silence, speech_single, speech_multiple, music, tv_dialog, game_audio, doorbell, cooking, mechanical_noise). The documented shadow configuration runs alongside the desktop RMS detector using the Blue Yeti mic via `ambient_monitor.py --classifier --shadow`. Auto-downloads model (~16MB) from Google's audioset GCS bucket. 521→9 class mapping built dynamically from `yamnet_class_map.csv` at load time. Temporal smoothing (10-frame EMA). Sustained-detection gating: `silence` ≥70% for 60s → exit social/quiet, `game_audio` ≥75% → watching. The `speech_multiple` ≥80% for 30s → social gate was abandoned 2026-05-09 (structurally unreachable in production; the score is still emitted into `all_scores` for analytics — see §3.1). Shadow logs throttled to class changes or every 30s. API: `POST /api/learning/audio-decision`. Registered as Task Scheduler job on desktop (`pythonw.exe`, auto-start on logon).
 - ✓ **Camera person authority + supporting localization** — `CameraService` captures the Latitude frame approximately every 2 seconds. As of `b49c687`, YOLO26n-pose/OpenVINO gates real-person authority; MediaPipe may add conservative Couch localization only after YOLO confirms a person. Authority can be `unknown/blinded`; furniture-only MediaPipe detections cannot create presence. The camera remains opt-in, pauses during Sleeping, and exposes `/api/camera/status` plus `camera_update` diagnostics.
-- ✓ **Adaptive Lux Brightness (shipped April 18, 2026)** — Same camera frames feed a per-poll grayscale mean (`ambient_lux`), EMA-smoothed (α=0.3, 2s poll → ~20s to 95% response), that drives a piecewise-linear standard camera-lux multiplier for `relax` only. `POST /api/camera/calibrate` picks a fixed exposure in `[-12, 0]` and records steady-state `baseline_lux` (typical value 80–150). The multiplier curve is anchored at the calibrated baseline: `(baseline−50 → 1.15×, baseline → 1.00×, baseline+90 → 0.85×)`, clamped outside. The separate bedroom-lux screen-sync envelope handles gaming/watching where supported; working has no standard camera-lux multiplier. Kitchen-pair and post-sunset CT rules remain distinct.
+- ✓ **Adaptive brightness (April 18, 2026).** See [current calibration and lighting behavior](#34-camera-presence--posture) for the native Latitude exposure units, the Relax curve and the separate bedroom channel.
 
 **Remaining (Phase 2b, deferred):**
 ```
