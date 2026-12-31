@@ -13,7 +13,12 @@ describe('Household Night Mail welcome', () => {
     expect(links[0].getAttribute('href')).toBe('/night-mail/travels/index.html')
     expect(links[0].hasAttribute('data-sveltekit-reload')).toBe(true)
     expect(links[0].textContent).toContain('Night Mail')
-    expect(doc.querySelectorAll('nav.jump a[href^="#household-"]')).toHaveLength(4)
+    const shortcuts = [...doc.querySelectorAll('nav.jump a[href^="#household-"]')]
+    const destinations = [
+      '#household-care', '#household-bar', '#household-routines', '#household-guests', '#household-apartment',
+    ]
+    expect(shortcuts.map(link => link.getAttribute('href'))).toEqual(destinations)
+    for (const target of destinations) expect(doc.querySelector(target)).not.toBeNull()
   })
 
   it('uses the current crossing for the caption even at an unanswered zero-star dock', () => {

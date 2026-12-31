@@ -942,3 +942,38 @@ async def test_restart_does_not_reconstruct_passive_retention_timer() -> None:
     assert restarted._learning_tasks == {}
     assert [c for c in events.calls if c["event_type"] == "owned_retained"] == []
     await restarted.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state,size,action", [
+    ("STOPPED", 0, "auto_played"), ("STOPPED", 7, "suggested"),
+    ("PAUSED_PLAYBACK", 7, "suggested"), ("PLAYING", 7, "suggested"),
+])
+async def test_social_auto_uses_only_enabled_mapping_and_protects_queue(state, size, action):
+    sonos = Sonos()
+    sonos.state = state
+    sonos.neutral_evidence["queue_size"] = size
+    mapper = MusicMapper(sonos, Ws(), audio_ownership=await make_authority(MemorySettings()))
+    mapper._cache["social"] = [dict(entry("Manual"), auto_play=False), dict(entry("Party"), id=2)]
+    assert mapper.pick_playlist("social")["favorite_title"] == "Manual"
+    result = await mapper.on_mode_change("social")
+    assert result and result["action"] == action and result["title"] == "Party"
+    assert sonos.play_calls == (["Party"] if action == "auto_played" else [])
+
+
+@pytest.mark.asyncio
+async def test_social_start_timeout_releases_lease_and_reports_uncertainty():
+    from unittest.mock import AsyncMock
+
+    sonos = Sonos()
+    sonos.play_favorite = AsyncMock(side_effect=asyncio.TimeoutError)
+    ws = Ws()
+    authority = await make_authority(MemorySettings())
+    mapper = MusicMapper(sonos, ws, audio_ownership=authority)
+    mapper._cache["social"] = [entry("Party")]
+    assert await mapper.on_mode_change("social") is None
+    sonos.play_favorite.assert_awaited_once()
+    assert (await authority.snapshot())["leases"] == []
+    assert ("music_auto_play_failed", {
+        "mode": "social", "title": "Party", "reason": "start_timeout",
+    }) in ws.broadcasts

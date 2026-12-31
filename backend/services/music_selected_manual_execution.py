@@ -11,6 +11,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from soco.exceptions import SoCoUPnPException
+
 from backend.services.music_continuation import MAX_CONTINUATION_TRACKS
 from backend.services.music_manual_policy import selected_play_volume
 from backend.services.music_mix_execution import MixStartResult, _item_matches
@@ -215,6 +217,10 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             reason = "manual_selection_unavailable"
             return failure()
         evidence = await sonos.get_prepare_evidence()
+        if (isinstance(evidence, dict) and type(evidence.get("queue_size")) is int
+                and evidence["queue_size"] >= MAX_QUEUE_TRACKS):
+            reason = "manual_queue_capacity"
+            return failure()
         if not ordinary_source(sonos, evidence):
             reason = "sonos_muted" if isinstance(evidence, dict) and evidence.get("mute") else reason
             return failure()
@@ -298,7 +304,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             reason = "manual_append_unverified"
 
             def append_one():
-                nonlocal attempted
+                nonlocal attempted, reason
                 container = operation() if resources is not None or cloud else None
                 if (resources is not None or cloud) and container is None:
                     return None
@@ -316,11 +322,16 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                 attempted = True
                 if resources is None and not cloud:
                     return operation()
-                response = device.avTransport.AddURIToQueue([
-                    ("InstanceID", 0), ("EnqueuedURI", candidate.uri),
-                    ("EnqueuedURIMetaData", metadata),
-                    ("DesiredFirstTrackNumberEnqueued", 0), ("EnqueueAsNext", 0),
-                ], timeout=5.0)
+                try:
+                    response = device.avTransport.AddURIToQueue([
+                        ("InstanceID", 0), ("EnqueuedURI", candidate.uri),
+                        ("EnqueuedURIMetaData", metadata),
+                        ("DesiredFirstTrackNumberEnqueued", 0), ("EnqueueAsNext", 0),
+                    ], timeout=5.0)
+                except SoCoUPnPException as exc:
+                    if str(exc.error_code) == "800":
+                        reason = "manual_queue_error_800"
+                    raise
                 count = int(response["NumTracksAdded"])
                 length = int(response["NewQueueLength"])
                 position = int(response["FirstTrackNumberEnqueued"])

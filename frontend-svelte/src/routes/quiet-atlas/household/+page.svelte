@@ -39,31 +39,30 @@
     </nav>
   </header>
   <nav class="jump" aria-label="Household sections">
-    <a href="#household-care">Plants &amp; bar</a>
+    <a href="#household-care">Plants</a>
+    <a href="#household-bar">Home Bar</a>
     <a href="#household-routines">Routines &amp; ambient</a>
     <a href="#household-guests">Guests &amp; network</a>
     <a href="#household-apartment">Apartment</a>
   </nav>
 
-  <section class="household-section" id="household-care" aria-labelledby="care-heading">
-    <div class="section-heading"><p class="eyebrow">01 / EVERYDAY</p><h2 id="care-heading">Care &amp; hospitality</h2></div>
-    <div class="cards">
-      <section class="house-card plant" aria-labelledby="plants-heading">
-        <h3 id="plants-heading">Plants</h3>
-        <p class="description">Care and watering overview.</p>
-        <PlantWidget />
-      </section>
-      <section class="house-card bar" aria-labelledby="bar-heading">
-        <h3 id="bar-heading">Home bar</h3>
-        <p class="description">Inventory, cocktails and orders.</p>
-        {#key barRead}<BarWidget {hosting} />{/key}
-        <BarHosting on:hosting={event => hosting = event.detail} on:refresh={() => barRead += 1} />
-      </section>
+  <section class="household-section" id="household-care" aria-labelledby="plants-heading">
+    <div class="section-heading"><p class="eyebrow">01 / CARE</p><h2 id="plants-heading">Plants</h2></div>
+    <div class="house-card plant">
+      <PlantWidget />
+    </div>
+  </section>
+
+  <section class="household-section" id="household-bar" aria-labelledby="bar-heading">
+    <div class="section-heading"><p class="eyebrow">02 / HOSTING</p><h2 id="bar-heading">Home Bar</h2></div>
+    <div class="house-card bar">
+      {#key barRead}<BarWidget {hosting} />{/key}
+      <BarHosting on:hosting={event => hosting = event.detail} on:refresh={() => barRead += 1} />
     </div>
   </section>
 
   <section class="household-section" id="household-routines" aria-labelledby="routines-heading">
-    <div class="section-heading"><p class="eyebrow">02 / RHYTHM</p><h2 id="routines-heading">Routines &amp; atmosphere</h2></div>
+    <div class="section-heading"><p class="eyebrow">03 / RHYTHM</p><h2 id="routines-heading">Routines &amp; atmosphere</h2></div>
     <div class="cards">
       <section class="house-card" aria-labelledby="routine-heading">
         <h3 id="routine-heading">Routines</h3>
@@ -79,7 +78,7 @@
   </section>
 
   <section class="household-section" id="household-guests" aria-labelledby="guests-heading">
-    <div class="section-heading"><p class="eyebrow">03 / CONNECTION</p><h2 id="guests-heading">Guests &amp; network</h2></div>
+    <div class="section-heading"><p class="eyebrow">04 / CONNECTION</p><h2 id="guests-heading">Guests &amp; network</h2></div>
     <div class="cards">
       <section class="house-card" aria-labelledby="wifi-heading">
         <h3 id="wifi-heading">Guest Wi-Fi</h3>
@@ -95,7 +94,7 @@
   </section>
 
   <section class="household-section" id="household-apartment" aria-labelledby="apartment-heading">
-    <div class="section-heading"><p class="eyebrow">04 / SPACE</p><h2 id="apartment-heading">Apartment</h2></div>
+    <div class="section-heading"><p class="eyebrow">05 / SPACE</p><h2 id="apartment-heading">Apartment</h2></div>
     <div class="house-card apartment">
       <div>
         <h3>Lighting overview</h3>

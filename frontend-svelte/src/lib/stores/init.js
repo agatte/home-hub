@@ -201,7 +201,9 @@ export function initStores() {
           showMusicSuggestion(data)
           break
         case 'music_auto_play_failed':
-          if (data?.mode === 'social') socialMusicNotice.set('Social music could not start. Choose another favorite or check Sonos.')
+          if (data?.mode === 'social') socialMusicNotice.set(data.reason === 'start_timeout'
+            ? 'Sonos took too long to confirm playback. Check what’s playing before retrying.'
+            : 'Social music could not start. Choose another favorite or check Sonos.')
           break
         case 'music_auto_played':
           if (data?.mode === 'social') socialMusicNotice.set('')

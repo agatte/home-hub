@@ -408,3 +408,27 @@ async def test_native_stop_reset_preserves_other_fences(change):
     assert device.writes[-1] == "Stop"
     assert "Play" not in device.writes
     assert not any(w.startswith("Volume:") for w in device.writes)
+
+
+@pytest.mark.asyncio
+async def test_playlist_queue_fault_is_identified_without_retry_or_clear():
+    from soco.exceptions import SoCoUPnPException
+
+    _, device, _, play = await session("favorite", transport="STOPPED")
+    def fault(*args, **kwargs):
+        device.writes.append("Rejected")
+        raise SoCoUPnPException("private details", "800", "private xml")
+    device.AddURIToQueue = fault
+    result = await play()
+    assert device.ids == ["foreign"] and device.writes == ["Rejected"]
+    assert result.status == "indeterminate" and result.reason == "manual_queue_error_800"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [512, 513])
+async def test_full_queue_explains_capacity_before_any_write(size):
+    _, device, _, play = await session("favorite", transport="STOPPED")
+    device.ids = ["foreign"] * size
+    result = await play()
+    assert result.reason == "manual_queue_capacity" and result.status == "suppressed"
+    assert device.writes == []

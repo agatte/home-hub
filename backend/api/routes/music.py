@@ -554,7 +554,7 @@ async def start_listening(
         "favorite_identity_changed", "volume_policy_unavailable",
         "manual_source_unavailable", "manual_selection_unavailable",
         "manual_queue_changed", "manual_queue_capacity", "manual_playlist_unverified",
-        "manual_append_unverified", "manual_stop_unverified", "manual_play_mode_unverified",
+        "manual_append_unverified", "manual_queue_error_800", "manual_stop_unverified", "manual_play_mode_unverified",
         "manual_volume_unavailable", "volume_source_changed", "volume_unverified",
         "volume_evidence_unavailable", "manual_queue_changed_before_play",
         "manual_play_unverified", "travel_mode_active", "returning_home_active",
