@@ -17,13 +17,19 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-async function measure() {
+/** @param {(mocks: {getUserMedia: import('vitest').Mock, enumerateDevices: import('vitest').Mock}) => void | Promise<void>} [beforeStart] */
+async function measure(action = 'Start mic check', beforeStart = () => {}) {
   const stop = vi.fn()
+  const track = {muted:false,readyState:'live',getSettings:() => ({deviceId:'desk'})}
   const getUserMedia = vi.fn(async () => ({
-    getTracks: () => [{stop}], getAudioTracks: () => [{muted:false,readyState:'live'}]
+    getTracks: () => [{stop}], getAudioTracks: () => [track]
   }))
+  const enumerateDevices = vi.fn(async () => [
+    {kind:'audioinput',deviceId:'desk',label:'Desk input'},
+    {kind:'audiooutput',deviceId:'speaker',label:'Speaker'}
+  ])
   vi.stubGlobal('isSecureContext',true)
-  vi.stubGlobal('navigator',{mediaDevices:{getUserMedia}})
+  vi.stubGlobal('navigator',{mediaDevices:{getUserMedia,enumerateDevices}})
   let level = 0.01
   vi.stubGlobal('AudioContext',class {
     state='running'
@@ -36,14 +42,146 @@ async function measure() {
   const view = render(RoomLevel,{session:5,cap:18})
   expect(getUserMedia).not.toHaveBeenCalled()
   await fireEvent.click(screen.getByText('Room volume · Optional mic check'))
-  await fireEvent.click(screen.getByText('Start mic check'))
+  expect(enumerateDevices).not.toHaveBeenCalled()
+  await beforeStart({getUserMedia,enumerateDevices})
+  await fireEvent.click(screen.getByText(action))
   await vi.advanceTimersByTimeAsync(10000)
   expect(getUserMedia).toHaveBeenCalledTimes(1)
-  return { view, stop, async raise() {
+  return { view, stop, track, getUserMedia, enumerateDevices, async raise() {
     level = 0.1
     await vi.advanceTimersByTimeAsync(90000)
   } }
 }
+
+async function selectDesk() {
+  await fireEvent.click(screen.getByText('List microphones'))
+  expect(screen.queryByText('Speaker')).toBeNull()
+  await fireEvent.change(screen.getByRole('combobox'),{target:{value:'desk'}})
+}
+
+it('shows relative sound and a capped preview without writing or sending device info', async () => {
+  vi.mocked(apiGet).mockResolvedValueOnce({state:'PLAYING',volume:17,mute:false})
+  const {getUserMedia,stop,raise} = await measure('Preview only',selectDesk)
+  expect(getUserMedia).toHaveBeenCalledWith(expect.objectContaining({
+    audio:expect.objectContaining({deviceId:{exact:'desk'}})
+  }))
+  expect(screen.getByText(/0.0 dB from start.*No change/)).toBeVisible()
+  await raise()
+  expect(screen.getByText(/\+20.0 dB from start.*17% to 18%.*Mic off/)).toBeVisible()
+  expect(stop).toHaveBeenCalledOnce()
+  expect(vi.mocked(apiGet).mock.calls).toEqual([['/api/sonos/status']])
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it.each(['Preview only','Start mic check'])('rejects a switched microphone in %s',async action => {
+  const {track,stop,raise} = await measure(action,selectDesk)
+  track.getSettings = () => ({deviceId:'other'})
+  await raise()
+  expect(screen.getByText(/cannot verify the selected/i)).toBeVisible()
+  expect(stop).toHaveBeenCalledOnce()
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('keeps a missing selection visible and never retries on the default',async () => {
+  const {getUserMedia} = await measure('Preview only',async mocks => {
+    await selectDesk()
+    mocks.enumerateDevices.mockResolvedValueOnce([])
+    await fireEvent.click(screen.getByText('List microphones'))
+    expect(screen.getByRole('combobox')).toHaveValue('desk')
+    mocks.getUserMedia.mockRejectedValueOnce(new DOMException('private','OverconstrainedError'))
+  })
+  expect(screen.getByRole('status')).toHaveTextContent(/selected microphone unavailable/i)
+  expect(getUserMedia).toHaveBeenCalledOnce()
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it.each(['timeout','hidden','stop','destroy','party'])('ends a quiet preview on %s',async reason => {
+  const {view,stop} = await measure('Preview only')
+  if (reason === 'hidden') {
+    const hidden = vi.spyOn(document,'hidden','get').mockReturnValue(true)
+    try { await fireEvent(document,new Event('visibilitychange')) } finally { hidden.mockRestore() }
+  }
+  if (reason === 'stop') await fireEvent.click(screen.getByText('Stop preview'))
+  if (reason === 'destroy') view.unmount()
+  if (reason === 'party') await view.rerender({session:6,cap:18})
+  if (reason === 'timeout') {
+    await vi.advanceTimersByTimeAsync(80000)
+    expect(screen.getByText(/No sustained rise.*No change/)).toBeVisible()
+  }
+  expect(stop).toHaveBeenCalledOnce()
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('releases a late permission grant without interrupting a new preview',async () => {
+  let finish = () => {}
+  const lateStop = vi.fn()
+  const {stop,raise} = await measure('Preview only',({getUserMedia}) => {
+    getUserMedia.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({getTracks:() => [{stop:lateStop}]})
+    }))
+  })
+  await fireEvent.click(screen.getByText('Stop preview'))
+  await fireEvent.click(screen.getByText('Preview only'))
+  await vi.advanceTimersByTimeAsync(10000)
+  finish()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(lateStop).toHaveBeenCalledOnce()
+  expect(stop).not.toHaveBeenCalled()
+  await raise()
+  expect(screen.getByText(/Would raise Sonos/)).toBeVisible()
+  expect(stop).toHaveBeenCalledOnce()
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('ignores an old input list after starting a preview',async () => {
+  let finish = () => {}
+  const {raise} = await measure('Preview only',async ({enumerateDevices}) => {
+    enumerateDevices.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve([{kind:'audioinput',deviceId:'old',label:'Old input'}])
+    }))
+    await fireEvent.click(screen.getByText('List microphones'))
+  })
+  finish()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(screen.queryByText('Old input')).toBeNull()
+  expect(screen.getByText('Desk input')).toBeInTheDocument()
+  await raise()
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it.each(['success','failure','remount'])('blocks both starts until a pending lift settles (%s)',async outcome => {
+  const {view,getUserMedia,raise} = await measure()
+  let finish = () => {}
+  vi.mocked(apiPost).mockImplementationOnce(() => new Promise((resolve,reject) => {
+    finish = () => outcome === 'failure' ? reject(new Error('offline')) : resolve({status:'adjusted',volume:14})
+  }))
+  await raise()
+  if (outcome === 'remount') {
+    view.unmount()
+    render(RoomLevel,{session:6,cap:18})
+    await fireEvent.click(screen.getByText('Room volume · Optional mic check'))
+  }
+  const preview = screen.getByText('Preview only')
+  const lift = screen.getByText('Start mic check')
+  try {
+    expect(preview).toBeDisabled()
+    expect(lift).toBeDisabled()
+    await fireEvent.click(preview)
+    await fireEvent.click(lift)
+    expect(getUserMedia).toHaveBeenCalledOnce()
+  } finally {
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+  }
+  expect(preview).toBeEnabled()
+  expect(lift).toBeEnabled()
+  if (outcome === 'success') expect(screen.getByRole('status')).toHaveTextContent(/14%/)
+  if (outcome === 'remount') expect(screen.getByRole('status')).not.toHaveTextContent(/14%/)
+  await fireEvent.click(preview)
+  await vi.advanceTimersByTimeAsync(90000)
+  expect(getUserMedia).toHaveBeenCalledTimes(2)
+  expect(apiPost).toHaveBeenCalledOnce()
+})
 
 it.each([false,true])('stops the microphone after a single lift or a manual override (%s)', async manual => {
   const { stop, raise } = await measure()

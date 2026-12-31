@@ -418,27 +418,18 @@ async def test_single_song_preserves_mode_and_exact_queue(monkeypatch, mode, vol
 
 
 @pytest.mark.parametrize("mode", MODES[1:])
-@pytest.mark.parametrize("kind", ["album", "single_album", "artist", "playlist", "favorite"])
-async def test_non_song_selection_still_requires_normal(monkeypatch, mode, kind):
+@pytest.mark.parametrize("kind", ["album", "single_album", "artist"])
+async def test_ordered_selection_still_requires_normal(monkeypatch, mode, kind):
     service, device = await setup(monkeypatch)
     device.play_mode = mode
     if kind == "single_album":
         apple.search.side_effect = apple.lookup.side_effect = None
         apple.search.return_value = (replace(PARENTS["album"], track_count=1),)
         apple.lookup.return_value = (replace(SONGS[0], track_count=1),)
-    if kind == "favorite":
-        service.state.sonos.get_favorites.return_value = [
-            {"source": "favorite", "title": "Example", "uri": "x-rincon-cpcontainer:cloud"},
-        ]
-    search_kind = {"single_album": "album", "favorite": "playlist"}.get(kind, kind)
-    page = await browse(service, search_kind)
-    if search_kind == "playlist":
-        assert page["items"][0]["kind"] == kind
-        choice = 0
-    else:
-        page = await service.browse("owner", allowed, token=page["token"], index=0)
-        assert page["group_size"] == (1 if kind == "single_album" else 2)
-        choice = "group"
+    page = await browse(service, "album" if kind == "single_album" else kind)
+    page = await service.browse("owner", allowed, token=page["token"], index=0)
+    assert page["group_size"] == (1 if kind == "single_album" else 2)
+    choice = "group"
     result = await service.play("owner", allowed, page["token"], choice)
     assert result == {"status": "suppressed", "reason": "sonos_play_mode_owned"}
     assert device.writes == [] and device.ids == ["foreign"] and device.play_mode == mode

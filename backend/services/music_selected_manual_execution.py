@@ -176,18 +176,18 @@ def _source_problem(expected, fresh):
     return "readback"
 
 
-def _prior_queue_intact(rows, updated, index):
-    """Only one insertion. Native queue object IDs can follow their row number."""
-    if updated[:index] != rows[:index] or len(updated) != len(rows) + 1:
+def _prior_queue_intact(rows, updated, index, count=1):
+    """Only one contiguous insertion. Native queue object IDs can follow their row number."""
+    if updated[:index] != rows[:index] or len(updated) != len(rows) + count:
         return False
     for i in range(index, len(rows)):
-        before, after = rows[i], updated[i + 1]
+        before, after = rows[i], updated[i + count]
         if before == after:
             continue
         item = ET.fromstring(before)
         if item.get("id") != f"Q:0/{i + 1}":
             return False
-        item.set("id", f"Q:0/{i + 2}")
+        item.set("id", f"Q:0/{i + 1 + count}")
         if ET.tostring(item, encoding="unicode") != after:
             return False
     return True
@@ -256,14 +256,17 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
     appended = 0
     reason = "manual_source_unavailable"
     device = sonos.device
+    favorite = False
 
     def current():
         return device is not None and sonos.device is device and still_current()
 
     def failure(check=None):
         diagnostic = reason
-        if check and single_song and attempted and reason != "manual_queue_error_800":
-            diagnostic = "song_queue_" + check
+        if check and (single_song or favorite) and attempted and reason != "manual_queue_error_800":
+            # Reuse the queue diagnostics unless their wording assumes one song.
+            prefix = "container_queue_" if favorite and check in {"receipt", "size", "identity"} else "song_queue_"
+            diagnostic = prefix + check
         return MixStartResult("indeterminate" if attempted else "suppressed", diagnostic, appended), None
 
     try:
@@ -284,8 +287,9 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
         # A group button still promises order even if it currently has one row.
         keep_mode = (direct and single_song and plan.kind == "catalog_selection"
                      and len(plan.candidates) == 1 and not continuation)
-        play_mode = evidence["play_mode"] if keep_mode else "NORMAL"
-        if direct and evidence["volume"] == 0:
+        favorite = plan.kind == "favorite"
+        play_mode = evidence["play_mode"] if keep_mode or favorite else "NORMAL"
+        if (direct or play_mode != "NORMAL") and evidence["volume"] == 0:
             reason = "sonos_volume_zero"
             return failure()
         if direct and evidence["play_mode"] != play_mode:
@@ -362,10 +366,9 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                 return failure()
             batches.append((None, None, lambda: _resolve_live_container(device, candidate)))
 
-        favorite = plan.kind == "favorite"
         cloud = favorite and plan.candidates[0].source == "favorite"
         selected_ids = tuple(identity for ids, _, _ in batches for identity in (ids or ()))
-        if direct and cloud:
+        if cloud:
             # The browse copy can outlive a rename or removal in the Sonos app.
             # Verify the live title and resource before disturbing any queue.
             # append_one repeats this lookup immediately before the write.
@@ -402,8 +405,8 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             return True
 
         # A playing queue could roll straight into a partially appended selection.
-        # For direct Play, settle it before the first append, even at low volume.
-        if (direct and evidence["transport_state"] == "PLAYING"
+        # For direct Play and manual favorites, settle it before the first append, even at low volume.
+        if ((direct or favorite) and evidence["transport_state"] == "PLAYING"
                 and evidence["current_uri"] == f"x-rincon-queue:{uid}#0"
                 and not await stop_previous()):
             return failure()
@@ -456,7 +459,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             position = await sonos._safe_mutation_call(append_one)
             if cloud:
                 if not isinstance(position, tuple) or len(position) != 2:
-                    return failure()
+                    return failure("receipt")
                 position, count = position
                 new_size = size + count
             if type(position) is not int:
@@ -464,10 +467,10 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             if not current():
                 return failure("authority")
             # Never search by title or fall back to another copy of a song.
-            # Only a single shuffled song can have a non-tail receipt.
+            # A shuffled favorite must account for one complete block at the reported slot.
             inserted = position != size + 1
             if inserted:
-                if not (keep_mode and play_mode.startswith("SHUFFLE") and 1 <= position <= size):
+                if not ((keep_mode or favorite) and play_mode.startswith("SHUFFLE") and 1 <= position <= size):
                     return failure("receipt")
                 offset = position - 1
                 reason = "manual_queue_changed_before_play"
@@ -514,15 +517,18 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                         position = index + 1
                         inserted = index != size
                     updated = confirmed
+            elif favorite and inserted:
+                if not _prior_queue_intact(rows, updated, offset, new_size - size):
+                    return failure("rows")
             elif updated[:size] != rows:
                 return failure("rows")
             if favorite:
-                actual_resources = tuple(_resources(row) for row in updated[size:])
+                actual_resources = tuple(_resources(row) for row in updated[offset:offset + (new_size - size)])
                 if (
                     not actual_resources or any(row is None for row in actual_resources)
                     or (resources is not None and actual_resources != resources)
                 ):
-                    return failure()
+                    return failure("identity")
             else:
                 actual_resources = _song_resources(updated[offset:offset + 1] if inserted else updated[size:])
                 if (
@@ -538,7 +544,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             expected = dict(evidence, queue_update_id=first[0], queue_size=new_size,
                             queue_first_item_hash=first_hash)
             if inserted and evidence["current_uri"] == f"x-rincon-queue:{uid}#0":
-                # A retained current track shifts one slot if the new row precedes it.
+                # A retained current track shifts by the block length if the new row precedes it.
                 track = evidence["queue_track"]
                 if track:
                     if not 1 <= track <= size or evidence["queue_track_uri"] not in (
@@ -546,7 +552,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                     ):
                         return failure("prior")
                     if track >= position:
-                        expected["queue_track"] = track + 1
+                        expected["queue_track"] = track + (new_size - size)
             if not same_manual_source(expected, fresh):
                 # Empty stopped source can expose its first newly enqueued
                 # song automatically. Do not adopt an arbitrary loaded source.
@@ -563,7 +569,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                         "coordinator", "mute", "volume", "play_mode", "transport_state",
                     ))
                 ):
-                    return failure(_source_problem(expected, fresh) if keep_mode else None)
+                    return failure(_source_problem(expected, fresh) if keep_mode or favorite else None)
             if not current():
                 return failure("authority")
             rows, evidence = updated, fresh
@@ -577,7 +583,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
         # was shuffled. Any observed reordering aborts instead of clearing.
         reason = "manual_play_mode_unverified"
         if evidence["play_mode"] != play_mode:
-            if direct:
+            if direct or favorite:
                 return failure()
 
             def normal_mode():
@@ -684,7 +690,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             MixStartResult("started", "advancing_playback_verified", appended,
                            appended - len(plan.candidates) if plan.kind == "artist_mix" else 0),
             # Later rows belong to the listener. Never authorize suffix continuation.
-            None if inserted else ManualStartProof(first, uid, volume, device, rows, offset),
+            None if inserted or play_mode != "NORMAL" else ManualStartProof(first, uid, volume, device, rows, offset),
         )
     except Exception:
         return failure()
