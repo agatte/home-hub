@@ -67,6 +67,14 @@ the configured address comes up after departure. Without this setup the
 field app is local only. New PC imports wait for the home listener.
 The phone needs no USB driver or location permission.
 
+## Sleep during capture
+
+The receiver requests a temporary systemd sleep inhibitor before opening
+the USB device and releases it after tuner shutdown, including on Stop or
+failure. No power preferences change. Review and idle time do not hold
+the lock. The screen can blank or lock. Keep the lid open. If Ubuntu cannot
+grant the hold, Night Mail reports the error before opening the tuner.
+
 ## Data credits
 
 Town coordinates and weather channels reuse the bundled post chart.
