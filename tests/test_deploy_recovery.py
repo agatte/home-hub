@@ -66,17 +66,18 @@ def test_long_diffs_and_moves_include_both_ends_without_an_early_reader_pipe():
 
 def test_recovery_checks_checkout_and_refreshes_the_bundle_before_restart():
     build = PLAN.split("build_frontend() (")[1].split("\n)")[0]
-    assert build.index('previous=$(<"$version")') < build.index("npm run build || return 1")
+    assert build.index('previous=$(<"$version")') < build.index("npm run build || return $?")
     assert build.index("npm run build") < build.index('current=$(<"$version")')
     assert 'version=build/_app/version.json' in build
     assert '! -s build/index.html' in build
     assert re.search(r'"\$current" == "\$previous".*?return 1', build, re.S)
     positions = [RECOVERY.index(token) for token in (
         'git reset --hard "$target"', "git rev-parse HEAD", '"$restored_head" != "$target"',
-        "if ! build_frontend", "if ! systemctl --user restart home-hub.service",
-        'poll_health "Backend (post-rollback)"',
+        "if ! build_frontend", 'restart_backend "Backend (post-rollback)"',
     )]
     assert positions == sorted(positions)
+    restart = PLAN.split("restart_backend() {")[1].split("\n}")[0]
+    assert restart.index("systemctl --user restart home-hub.service") < restart.index('poll_health "$label"')
 
 
 def test_failed_unit_or_desktop_install_cannot_be_hidden_by_daemon_reload():
@@ -91,7 +92,7 @@ def test_failed_unit_or_desktop_install_cannot_be_hidden_by_daemon_reload():
     assert {cmd.split()[0] for cmd in commands} == {"mkdir", "cp", "chmod", "systemctl"}
     assert any('cp "deployment/$unit"' in cmd for cmd in commands)
     assert any("cp deployment/home-hub-return.desktop" in cmd for cmd in commands)
-    assert all(cmd.endswith(" || return 1") for cmd in commands)
+    assert all(cmd.endswith(" || return $?") for cmd in commands)
     assert re.search(r"if ! install_host_control; then.*?return 1", RECOVERY, re.S)
 
 
@@ -108,14 +109,25 @@ LAST_DEPLOYED=previous
 NEW_HEAD=next
 phase=next
 fault=$1
+if [[ "$fault" == first-fail ]]; then LAST_DEPLOYED=""; fi
+if [[ "$fault" == marker-match ]]; then LAST_DEPLOYED="$NEW_HEAD"; fi
 
-event() { printf '%s\n' "$*" >&2; }
+event() { printf 'EVENT %s\n' "$*" >&2; }
 unexpected() { event "unexpected $*"; exit 92; }
 git() {
     case "$*" in
         'diff --name-only --no-renames previous next')
-            printf '%s\n' frontend-svelte/src/routes/settings/+page.svelte \
-                backend/services/pc_agent/latitude_streaming_detector.py ;;
+            case "$fault" in
+                docs) echo docs/README.md ;;
+                diff-fail) return 17 ;;
+                mkdir-fail) echo deployment/home-hub-ambient.service ;;
+                rollback-deps) printf '%s\n' requirements.txt frontend-svelte/package.json ;;
+                guest-*) echo backend/api/guest_gateway.py ;;
+                tunnel-*) echo backend/api/tunnel_proxy.py ;;
+                ambient-*) echo backend/services/pc_agent/ambient_monitor.py ;;
+                *) printf '%s\n' frontend-svelte/src/routes/settings/+page.svelte \
+                    backend/services/pc_agent/latitude_streaming_detector.py ;;
+            esac ;;
         'reset --hard previous') event restore; phase=previous ;;
         'rev-parse HEAD')
             if [[ "$fault" == moved ]]; then echo unexpected-head; else echo "$phase"; fi ;;
@@ -124,16 +136,28 @@ git() {
 }
 grep() {
     local line
+    case "$fault:$1" in
+        search-error:-qE | unit-search-error:-qF) return 2 ;;
+        build-search-error:-qE) if [[ "$2" == *"svelte|vite"* ]]; then return 2; fi ;;
+        rollback-deps:-qE) if [[ "$phase" == previous ]]; then return 2; fi ;;
+    esac
     while IFS= read -r line; do
         if [[ "$line" =~ $2 ]]; then return 0; fi
     done
     return 1
 }
 sed() { while IFS= read -r line; do :; done; }
-tail() { sed; }
+tail() { while IFS= read -r line; do echo "$line"; done; }
+cd() { [[ "$*" == frontend-svelte ]] || unexpected cd "$@"; }
+npm() {
+    [[ "$*" == "run build" ]] || unexpected npm "$@"
+    event npm-build
+    if [[ "$fault" == npm-fail ]]; then return 17; fi
+}
+mkdir() { event mkdir; return 17; }
 build_frontend() {
     event "build-$phase"
-    [[ "$phase:$fault" != previous:rebuild ]]
+    [[ "$phase:$fault" != previous:rebuild && "$fault" != buildfail ]]
 }
 systemctl() {
     case "$*" in
@@ -141,13 +165,28 @@ systemctl() {
             event "restart-$phase"
             tick=0
             case "$phase:$fault" in
-                next:fail | next:rebuild | next:moved | *:both) return 1 ;;
+                next:fail | next:first-fail | next:rebuild | next:moved | next:rollback-* | *:both) return 1 ;;
             esac ;;
-        '--user status home-hub.service --no-pager') event "status-$phase"; return 3 ;;
-        '--user list-unit-files home-hub-latitude-streaming.service --no-pager')
-            echo 'home-hub-latitude-streaming.service disabled' ;;
-        '--user restart home-hub-latitude-streaming.service') event activate ;;
-        '--user try-restart home-hub-latitude-streaming.service') event preserve ;;
+        '--user status home-hub.service --no-pager') echo private-journal-content; return 3 ;;
+        '--user list-unit-files home-hub-'*'.service --no-pager')
+            case "$fault" in
+                inventory) return 1 ;;
+                missing) echo '0 unit files listed.' ;;
+                *) echo "$3 disabled" ;;
+            esac ;;
+        '--user is-active home-hub-guest-gateway.service')
+            case "$fault" in
+                guest-inactive) echo inactive; return 3 ;;
+                guest-failed) echo failed; return 3 ;;
+                guest-unknown) return 1 ;;
+                *) echo active ;;
+            esac ;;
+        '--user restart home-hub-'*'.service')
+            event activate
+            if [[ "$fault" == *-restart ]]; then return 1; fi ;;
+        '--user try-restart home-hub-'*'.service')
+            event preserve
+            if [[ "$fault" == *-preserve ]]; then return 1; fi ;;
         *) unexpected systemctl "$@" ;;
     esac
 }
@@ -160,7 +199,8 @@ curl() {
         unexpected curl "$@"
     event "poll-$phase"
     case "$phase:$fault:$tick" in
-        next:retry:1) echo 503 ;;
+        next:retry:1 | next:http:* | previous:rollback-http:*) echo 503 ;;
+        next:refused:*) return 7 ;;
         next:timeout:* | *:unreachable:*) return 28 ;;
         *) echo 204 ;;
     esac
@@ -178,10 +218,23 @@ def recovery_fixture(fault):
     else:
         bash = Path("/bin/bash")
 
-    # Exclude checkout synchronization and the real frontend build.
-    start = SCRIPT.index("RESTART_BACKEND=0")
-    builder = SCRIPT.index("build_frontend() (", start)
-    decisions = SCRIPT[start:builder] + SCRIPT[SCRIPT.index("\n)", builder) + 2:]
+    # Exclude checkout synchronization and marker reads.
+    start = SCRIPT.index('if [[ -n "$LAST_DEPLOYED" && "$LAST_DEPLOYED" == "$NEW_HEAD" ]]')
+    decisions = SCRIPT[start:]
+    if fault in {"npm-fail", "stale-build"}:
+        # Keep the real helper. This test source stands in for two immutable,
+        # nonempty build artifacts. Neither cd nor npm touches the filesystem.
+        decisions = decisions.replace("build/_app/version.json", Path(__file__).name)
+        decisions = decisions.replace("build/index.html", Path(__file__).name)
+    else:
+        builder = decisions.index("build_frontend() (")
+        decisions = decisions[:builder] + decisions[decisions.index("\n)", builder) + 2:]
+    if fault in {"first-fail", "rollback-deps"}:
+        # Simulate installation only. Keep the real forward and rollback gates.
+        decisions = decisions.replace("./venv/bin/pip install -r requirements.txt", "event pip-$phase")
+        decisions = decisions.replace("(cd frontend-svelte && npm install)", "event npm-$phase")
+    if fault == "first-fail":
+        decisions = decisions.replace("\n    install_host_control ", "\n    event host-control ")
     marker = 'echo "$NEW_HEAD" > "$MARKER"'
     assert decisions.count(marker) == 1
     decisions = decisions.replace(marker, 'event "marker-$NEW_HEAD"')
@@ -196,22 +249,141 @@ def recovery_fixture(fault):
 
 
 FORWARD = "build-next restart-next"
-ROLLBACK = "status-next restore build-previous restart-previous"
+ROLLBACK = "restore build-previous restart-previous"
+
+
+def events_for(result):
+    return [line[6:] for line in result.stderr.splitlines() if line.startswith("EVENT ")]
 
 
 @pytest.mark.parametrize("fault, code, events", [
     ("retry", 0, f"{FORWARD} poll-next poll-next activate marker-next"),
     ("fail", 1, f"{FORWARD} {ROLLBACK} poll-previous preserve"),
     ("timeout", 1, f"{FORWARD} poll-next poll-next {ROLLBACK} poll-previous preserve"),
-    ("moved", 2, f"{FORWARD} status-next restore"),
-    ("rebuild", 2, f"{FORWARD} status-next restore build-previous"),
+    ("moved", 2, f"{FORWARD} restore"),
+    ("rebuild", 2, f"{FORWARD} restore build-previous"),
     ("both", 2, f"{FORWARD} {ROLLBACK}"),
-    ("unreachable", 2, f"{FORWARD} poll-next poll-next {ROLLBACK} poll-previous poll-previous status-previous"),
+    ("unreachable", 2, f"{FORWARD} poll-next poll-next {ROLLBACK} poll-previous poll-previous"),
 ])
 def test_isolated_recovery_control_flow(fault, code, events):
     result = recovery_fixture(fault)
     assert result.returncode == code, (result.stdout, result.stderr)
-    expected = events.split()
+    assert events_for(result) == events.split()
+    assert "private-journal-content" not in result.stdout + result.stderr
     if fault == "moved":
-        expected.append("Checkout does not match the rollback target.")
-    assert result.stderr.splitlines() == expected
+        assert "Checkout does not match the rollback target." in result.stderr
+    if fault == "retry":
+        assert "Deploy complete" in result.stdout
+        assert "HTTP 503" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("fault, status, detail", [
+    ("fail", 1, "home-hub.service restart failed"),
+    ("http", 1, "HTTP 503"),
+    ("timeout", 1, "timed out (curl 28)"),
+    ("refused", 1, "could not connect (curl 7)"),
+    ("rollback-http", 2, "Backend (post-rollback) failed /health"),
+])
+def test_explains_backend_stop_without_printing_journal(fault, status, detail):
+    result = recovery_fixture(fault)
+    output = result.stdout + result.stderr
+    assert result.returncode == status
+    assert detail in output
+    assert "private-journal-content" not in output
+    if fault != "fail":
+        assert "20 seconds" in output
+    if fault == "rollback-http":
+        assert "HTTP 503" in output
+    assert "marker-next" not in events_for(result)
+
+
+def test_first_deploy_backend_failure_has_no_rollback_or_follow_up():
+    result = recovery_fixture("first-fail")
+    assert result.returncode == 1
+    assert events_for(result) == "pip-next npm-next build-next host-control restart-next".split()
+    assert "No prior deploy recorded" in result.stdout
+    assert "home-hub.service restart failed" in result.stderr
+
+
+def test_matching_marker_skips_effects_and_does_not_claim_runtime_health():
+    result = recovery_fixture("marker-match")
+    assert result.returncode == 0
+    assert events_for(result) == []
+    assert "deployment marker already records next" in result.stdout
+    assert "No installs, builds or restarts ran" in result.stdout
+    assert "Service health was not checked" in result.stdout
+    assert "running services" in result.stdout and "prior warnings" in result.stdout
+    assert "Already deployed" not in result.stdout and "Deploy complete" not in result.stdout
+
+
+def test_rollback_reuses_install_decisions_if_change_search_becomes_unavailable():
+    result = recovery_fixture("rollback-deps")
+    assert result.returncode == 1
+    assert events_for(result) == (
+        "pip-next npm-next build-next restart-next restore "
+        "pip-previous npm-previous build-previous restart-previous poll-previous"
+    ).split()
+
+
+@pytest.mark.parametrize("fault, status, stage, events", [
+    ("diff-fail", 17, "release comparison", ""),
+    ("search-error", 2, "changed file selection", ""),
+    ("build-search-error", 2, "changed file selection", ""),
+    ("npm-fail", 17, "frontend build", "npm-build"),
+    ("mkdir-fail", 17, "host-control installation", "mkdir"),
+    ("stale-build", 1, "frontend build", "npm-build"),
+    ("buildfail", 1, "frontend build", "build-next"),
+    ("ambient-preserve", 1, "home-hub-ambient.service", "restart-next poll-next preserve"),
+])
+def test_stopped_stage_is_distinct_from_recovery(fault, status, stage, events):
+    result = recovery_fixture(fault)
+    assert result.returncode == status
+    assert events_for(result) == events.split()
+    assert stage in result.stderr
+    assert f"exit {status}" in result.stderr
+    assert "rollback was not attempted" in result.stderr
+    if fault == "stale-build":
+        assert "did not refresh the static dashboard" in result.stderr
+    assert "Deploy complete" not in result.stdout
+
+
+@pytest.mark.parametrize("fault, service, detail", [
+    ("stream-restart", "latitude-streaming", "restart failed"),
+    ("tunnel-restart", "tunnel", "restart failed"),
+    ("guest-restart", "guest-gateway", "restart failed"),
+    ("inventory", "latitude-streaming", "could not check installation"),
+    ("unit-search-error", "latitude-streaming", "could not search the service list"),
+    ("guest-unknown", "guest-gateway", "could not check activity"),
+    ("guest-failed", "guest-gateway", "already failed"),
+])
+def test_best_effort_failure_survives_in_final_result(fault, service, detail):
+    result = recovery_fixture(fault)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert events_for(result)[-1] == "marker-next"
+    assert detail in output
+    assert "Deploy complete" not in output
+    assert "with warnings" in result.stdout.splitlines()[-1]
+    assert f"home-hub-{service}.service" in result.stdout.splitlines()[-1]
+    if fault in {"inventory", "unit-search-error", "guest-unknown", "guest-failed"}:
+        assert "activate" not in events_for(result)
+        assert "not installed" not in output and "installed but inactive" not in output
+
+
+@pytest.mark.parametrize("fault", ["docs", "missing", "guest-inactive"])
+def test_intentional_skip_does_not_activate_service_or_warn(fault):
+    result = recovery_fixture(fault)
+    assert result.returncode == 0, result.stderr
+    assert "Deploy complete" in result.stdout
+    assert "warning" not in (result.stdout + result.stderr).lower()
+    assert "activate" not in events_for(result)
+    if fault == "docs":
+        assert events_for(result) == ["marker-next"]
+
+
+def test_rollback_reports_failed_best_effort_restart():
+    result = recovery_fixture("rollback-preserve")
+    assert result.returncode == 1
+    assert events_for(result)[-1] == "preserve"
+    assert "with warnings" in result.stdout.splitlines()[-1]
+    assert "home-hub-latitude-streaming.service" in result.stdout.splitlines()[-1]

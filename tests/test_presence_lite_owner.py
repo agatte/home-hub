@@ -537,10 +537,13 @@ async def test_shadow_reports_confirmed_positions_and_only_counts_confirmed_time
     client, reader = rooms
     monkeypatch.setattr(lite, "_CHECK", 30)
     await asyncio.sleep(.03)
+    # Set the clock before construction so adding the 900 s deadline and
+    # subtracting six ticks cannot round a whole second up in ceil().
+    clock = int(time.monotonic())
+    monkeypatch.setattr(lite, "time", SimpleNamespace(monotonic=lambda: clock))
+    reader._times = dict.fromkeys(reader._values, clock)
     assert (await control(client))["status"] == "running"
     trial = app.state.lite_view.shadow
-    clock = trial.last
-    monkeypatch.setattr(lite, "time", SimpleNamespace(monotonic=lambda: clock))
     for x, label in [(500, "unknown"), (520, "couch"), (None, "hold_couch"),
                      (-550, "unknown"), (-560, "kitchen"), (None, "hold_kitchen")]:
         clock += 1
