@@ -12,13 +12,30 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-30 — Separate the installed release from the room check
+
+The [last confirmed server release](https://github.com/agatte/home-hub/issues/666)
+includes [the comparison](https://github.com/agatte/home-hub/pull/866).
+The earlier [Windows update](https://github.com/agatte/home-hub/pull/865)
+followed its server check. Manual Sleep and explicit wake worked during
+the owner check. Room recognition and camera brightness remain separate
+questions. Several earlier pastes stopped before deployment because their
+starting revision came from an older release.
+
+**Next:** Use [#137](https://github.com/agatte/home-hub/issues/137) for
+the optional room comparison. Start any future release from the latest
+verified postflight. Do not replay the previous handoff.
+
 ### 2026-12-29 — Hosting through Household (#140, #141)
 
-Guest Wi-Fi invitations now lead to the party menu, order tracking and
-existing music and lighting controls. Only an accepted host Social request
-starts ordering. Keep the bar open across scene changes until the host
-ends it. Release Home Bar first. Verify the gateway, phone and room on
-site after the owner-run deployment. The #631 production hold still applies.
+Guests can reach the party menu, order tracking and guest controls after
+accepting an invitation. An accepted host Social request asks Home Bar
+to open ordering. Check that result separately. Scene changes leave an
+open bar available until the host ends it.
+
+**Next:** Verify the guest experience on the phone through
+[#141](https://github.com/agatte/home-hub/issues/141). Keep event and host
+controls in [#140](https://github.com/agatte/home-hub/issues/140).
 
 ### 2026-12-15 — Reducing owner work after successful restores
 
@@ -473,6 +490,17 @@ The reported sunset recurrences cannot be reconstructed as a specific writer/sou
 
 **Next at this dated checkpoint:** Keep the #370 sunset evidence gap explicit through publication review.
 
+## November handoffs
+
+The dashboard, music and maintenance decisions below capture their original
+release order. For remaining device checks use [#461](https://github.com/agatte/home-hub/issues/461)
+and [#254](https://github.com/agatte/home-hub/issues/254). Follow
+[#365](https://github.com/agatte/home-hub/issues/365) for continuity. Confirm
+the current build before acting on any older release note.
+
+<details>
+<summary>November 25–29 decisions, attempts and original next steps</summary>
+
 ### 2026-11-29 — Batched low-risk maintenance (#504 / #14 / #253)
 
 Owner selected coherent low-risk maintenance batches, with Valheim explicitly shelved until requested again. Offline history parsing reproduced impossible date normalization and contradictory recent-activity counts. The candidate shares strict UTC/calendar validation between Journal and recent activity, rejects repeated event IDs and inconsistent totals, and adds regression assertions to the existing frontend unit suite. No stored event data, automation, or live devices are changed. See [#504](https://github.com/agatte/home-hub/issues/504) for exact test/release evidence and [#14](https://github.com/agatte/home-hub/issues/14) for remaining history provenance/coverage; neither is accepted merely by this correction. [#370](https://github.com/agatte/home-hub/issues/370) remains pending natural sunset acceptance.
@@ -584,6 +612,8 @@ Batch 18 [#628](https://github.com/agatte/home-hub/pull/628) merged at 1eaf717c 
 **Source revisions:** #365 @ 2026-11-26T01:52:12Z
 
 **Next:** apply bounded recovery and consolidate during ordinary product milestones; measure recovery elapsed time, records/bytes surfaced, repeat investigations and avoidable prompts, verify natural delivery of newer Markdown when relevant. Two genuine recoveries evidenced; consistent consolidation and quantitative efficiency not proven. Historical extraction screening is complete for the selected cohort; verify reviewed Markdown reaches the existing natural mirror. No automatic chat capture, new infrastructure or host changes.
+
+</details>
 
 ## Earlier milestone / lesson
 

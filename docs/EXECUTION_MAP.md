@@ -1,7 +1,7 @@
 # HomeHub Execution Map
 
 > **Status:** Living execution/orchestration guidance; not product authority.
-> **Last full routing reconciliation:** 2026-10-10 (the October table is historical and must not be used without fresh issue/PR checks; deployment and physical state require independent evidence). See [PROJECT_ADMIN_HUB.md](PROJECT_ADMIN_HUB.md), the completed navigation issue [#339](https://github.com/agatte/home-hub/issues/339), and ongoing knowledge maintenance [#365](https://github.com/agatte/home-hub/issues/365).
+> [Current routing](#current-gate-aware-routing) covers the active work. The [October table](#historical-routing-2026-10-10) is historical. Confirm later decisions on the owning issues and use separate evidence for deployment and physical acceptance.
 > **Evidence baselines:** [`audits/ARCHITECTURE_ORCHESTRATION_AUDIT_2026_09_22.md`](audits/ARCHITECTURE_ORCHESTRATION_AUDIT_2026_09_22.md) and [`audits/LIGHTING_AUTHORITY_AUDIT_2026_10_04.md`](audits/LIGHTING_AUTHORITY_AUDIT_2026_10_04.md). Security remediation is tracked under #284 and canonical children #285-#296.
 > **Product authority:** [`PROJECT_SPEC.md`](PROJECT_SPEC.md).
 
@@ -15,7 +15,7 @@ Use the [native workflow](PROJECT_ADMIN_HUB.md#native-homehub-workflow) for ordi
 
 ## Current gate-aware routing
 
-> **Last reconciled:** 2026-12-21 (board and roadmap routing)
+> **Last reconciled:** 2026-12-31 (release, board and acceptance routing)
 
 Start with the owning issue and its latest decisions. The table identifies
 independent work and what would unlock the next step. It does not rank the
@@ -30,7 +30,12 @@ whole backlog or convey permission to act on a host.
 | [#97](https://github.com/agatte/home-hub/issues/97) recovery | Both manual database restores passed. WD timer enabled | Confirm the first scheduled completion when available. Preserve proofs. No repeat setup. Keep cloud receipts parked and distinguish local failures from delivered alerts. |
 | [#489](https://github.com/agatte/home-hub/issues/489) layout and [#486](https://github.com/agatte/home-hub/issues/486) retention | History filed on D, originals retained on C | Preserve the [current layout](LOCAL_WORKSPACE.md#canonical-workspace) and local recovery copies. Full relocation and space reclamation are separate. Keep deletion paused. |
 | [#217](https://github.com/agatte/home-hub/issues/217) Canvas | Historical C source unresolved | Keep original and D assets protected until identity and independent recovery are established. |
-| [#679](https://github.com/agatte/home-hub/issues/679) lighting | Owner reported deployment | Existing owner retains natural physical acceptance. No repeat deployment. |
+| [#666](https://github.com/agatte/home-hub/issues/666) releases | Owner confirmed server [#866](https://github.com/agatte/home-hub/pull/866) and Windows [#865](https://github.com/agatte/home-hub/pull/865) | Check for newer owner results before preparing a [pinned release](PROJECT_SPEC.md#deployment-workflow). The releases and the room trial are separate. |
+| [#137](https://github.com/agatte/home-hub/issues/137) Couch and Kitchen | Combined comparison available on demand | Compare radar, camera and combined readings during an ordinary Couch → sink → Couch trip. Held locations count as unknown. No automatic control. |
+| [#458](https://github.com/agatte/home-hub/issues/458) camera reliability and [#80](https://github.com/agatte/home-hub/issues/80) room evidence | Manual Sleep and explicit wake observed. Uncalibrated camera brightness. | Keep reclined detection, room agreement and camera brightness separate. No thresholds or automatic actions follow from a trial. |
+| [#244](https://github.com/agatte/home-hub/issues/244) bedroom lighting and [#154](https://github.com/agatte/home-hub/issues/154) Watching | Physical comfort and transitions | Compare the same activity before and after a refresh or room change. Distinguish a projector limit from a brightness reset. |
+| [#679](https://github.com/agatte/home-hub/issues/679) individual controls | Natural phone acceptance | Check which source owns each lamp. A lamp already off and a new Off request during League follow different rules. |
+| [#461](https://github.com/agatte/home-hub/issues/461) phone, [#14](https://github.com/agatte/home-hub/issues/14) replay and [#36](https://github.com/agatte/home-hub/issues/36) scenes | Deployed surfaces need device checks | Reuse normal phone and kiosk use. Check labels, saved choices and missing-data messages. Keep the cloud task hold below. |
 | [#14](https://github.com/agatte/home-hub/issues/14) replay | Cloud product admission held for the quick-navigation task | Require [supported write, effort and task recovery](https://github.com/agatte/home-hub/issues/504#issuecomment-7641750429) and applicable approval. No retry or reassignment around the hold. |
 | [#563](https://github.com/agatte/home-hub/issues/563) Windows | Boot identity blocks that part of the final audit | Resume the original audit in sequence with the exact evidence linked above. |
 | [#631](https://github.com/agatte/home-hub/issues/631) Latitude | Existing access hold and deferred Option B | Revisit supported access after cleanup and audit with separate approval. |
@@ -40,6 +45,9 @@ whole backlog or convey permission to act on a host.
 | [#284](https://github.com/agatte/home-hub/issues/284) security and [#287](https://github.com/agatte/home-hub/issues/287) identity | Decision and rollout boundaries | Confirm current child scope, evidence and approval before changes to trust or credentials. |
 
 ## Dated product checkpoints
+
+<details>
+<summary>Earlier checkpoints and superseded release notes</summary>
 
 Read the following entries as evidence at their stated dates. Use current
 issues and PRs for later integration, release and physical acceptance.
@@ -55,6 +63,8 @@ issues and PRs for later integration, release and physical acceptance.
 > **Historical 2026-10-07 release checkpoint (not a current queue or deploy claim):** #285/#286, #322–#324 and Project Admin recovery PR #329 had been merged through `0f4b2c2`; no supported production rollout was established at that checkpoint. The former #246 → #283 → #276 implementation order is superseded. Durable per-change proof remains in Git/PRs and the owning issues; current runtime evidence must still be checked.
 
 Use the [current routing table](#current-gate-aware-routing) above. Retain the #431/#254 listening, #131 genuine-use and #217 physical acceptance decisions with their owners.
+
+</details>
 
 ## How to use this map
 
@@ -77,7 +87,7 @@ Readiness vocabulary:
 
 The 2026-09-22 Astra audit found that HomeHub's main execution risk is **uneven enforcement and stale contracts**, not the absence of another whole-home framework.
 
-Important current facts:
+Findings at the time of the audit follow. Check the current routing table before using them as a plan.
 
 - Existing ownership/lifecycle chokepoints should be extended, not bypassed with new parallel frameworks.
 - Scene Curator foundations, shared music intelligence, central Sonos ownership, and cross-Activity desk comfort already exist in code; future work must reconcile/extend them rather than rebuild them.
