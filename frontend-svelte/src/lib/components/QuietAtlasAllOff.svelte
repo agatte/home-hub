@@ -1,14 +1,35 @@
 <script>
+  import { onDestroy } from 'svelte'
   import { Power } from 'lucide-svelte'
   import { apiPost } from '$lib/api.js'
+  import { requestDetail } from '$lib/requestErrors.js'
+  import { LIGHTING_GROUPS } from '$lib/quietAtlas/lightingModel.js'
   import { connected, deviceStatus } from '$lib/stores/connection.js'
   import { ambientContext } from '$lib/quietAtlas/ambient.js'
+
+  const configured = LIGHTING_GROUPS.flatMap(group => group.lightIds)
+
+  // The bulk endpoint accounts for every configured lamp exactly once. Only
+  // one extra (the enrolled Gradient) can be dispatched. Other bridge IDs can
+  // be listed as unavailable.
+  /** @param {any} result */
+  function coversLights(result) {
+    const buckets = ['updated', 'blocked', 'unavailable', 'uncertain'].map(key => result?.[key])
+    if (!buckets.every(Array.isArray)) return false
+    const ids = buckets.flat()
+    const seen = new Set(ids)
+    return ids.every(id => typeof id === 'string' && /^[1-9][0-9]{0,9}$/.test(id))
+      && seen.size === ids.length && configured.every(id => seen.has(id))
+      && ids.filter(id => !configured.includes(id) && !result.unavailable.includes(id)).length <= 1
+  }
 
   let armed = false
   /** @type {string | null} */
   let armedState = null
   let pending = false
   let feedback = ''
+  let active = true
+  onDestroy(() => { active = false })
   $: available = $connected && $deviceStatus.hue === true && $deviceStatus.light_command_results === true &&
     ['home','winding_down'].includes($ambientContext?.house_state ?? '')
   $: if (armed && (!available || armedState !== $ambientContext?.house_state)) cancel()
@@ -27,17 +48,20 @@
     try {
       // Existing guarded endpoint; server owns per-fixture authorization.
       const result = await apiPost('/api/lights/all', { on: false }, { timeout: 20000 })
-      const valid = result && ['updated','blocked','unavailable','uncertain'].every(key => Array.isArray(result[key]))
+      if (!active) return
+      const valid = coversLights(result)
       if (valid && result.status === 'ok' && result.updated.length > 0 && !result.blocked.length && !result.unavailable.length && !result.uncertain.length) {
         feedback = ''
-      } else if (valid && result.status === 'partial_failure') {
-        feedback = 'Not all lights could be turned off: ' + result.blocked.length + ' protected, ' + result.unavailable.length + ' unavailable, ' + result.uncertain.length + ' uncertain. Check your lights before another action.'
+      } else if (valid && result.status === 'partial_failure' && (result.blocked.length || result.unavailable.length || result.uncertain.length)) {
+        feedback = 'All Off incomplete. ' + result.updated.length + ' acknowledged, ' + result.blocked.length + ' blocked, ' +
+          result.unavailable.length + ' unavailable, ' + result.uncertain.length + ' uncertain. Check your lights before another action.'
       } else {
         feedback = 'Couldn’t confirm All Off. Check your lights before trying again.'
       }
-    } catch {
-      feedback = 'Couldn’t confirm All Off. Check your lights before trying again.'
-    } finally { pending = false }
+    } catch (error) {
+      // Keep the request toast if there is no inline surface left.
+      if (active) feedback = 'Couldn’t confirm All Off. ' + requestDetail(error, 'Check your lights before trying again.')
+    } finally { if (active) pending = false }
   }
 </script>
 
@@ -55,7 +79,15 @@
       <div class="actions"><button type="button" on:click={cancel}>Cancel</button><button type="button" class="off" disabled={!available || pending} on:click={confirmOff}>Confirm All Off</button></div>
     </div>
   {/if}
-  {#if !available}<p class="feedback" role="status">All Off is available when HomeHub is connected and you’re Home or Winding Down.</p>{/if}
+  {#if !available}
+    <p class="feedback" role="status">
+      {#if !$connected}Reconnect to HomeHub to use All Off.
+      {:else if !$deviceStatus.hue}All Off needs a Hue connection. Check the bridge.
+      {:else if !$deviceStatus.light_command_results}All Off is unavailable until HomeHub can report light command results.
+      {:else if !$ambientContext}All Off is waiting for the current house state.
+      {:else}All Off is available when you’re Home or Winding Down.{/if}
+    </p>
+  {/if}
   {#if feedback}<p class="feedback" role="status">{feedback}</p>{/if}
 </section>
 

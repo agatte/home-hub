@@ -1,6 +1,7 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte'
   import { apiGet } from '$lib/api.js'
+  import { dismissRequestToast, requestDetail } from '$lib/requestErrors.js'
   import { portal } from '$lib/utils/portal.js'
   import { reportedCount } from '$lib/barSummary.js'
   import { Wine, PartyPopper, AlertTriangle } from 'lucide-svelte'
@@ -20,7 +21,8 @@
 
   /** @type {{ party_planning?: boolean, total_bottles: number, low_stock_count: number, total_recipes: number, makeable_count: number, party_mode: boolean, pending_orders: number, session_name: string | null, cocktail_suggestion: { name: string, slug: string, image_url: string | null } | null } | null} */
   let summary = null
-  let error = false
+  let stale = false
+  let error = ''
   let latestRead = 0
   let refreshInterval
   let modalOpen = false
@@ -53,23 +55,30 @@
     const read = ++latestRead
     try {
       const resp = await apiGet('/api/bar/status')
-      if (read === latestRead) {
-        const value = resp?.bar_summary
-        summary = value && typeof value === 'object' && !Array.isArray(value) ? value : null
-        error = summary === null
+      if (read !== latestRead) return
+      if (resp?.status !== undefined && resp.status !== 'ok') {
+        summary = null
+        error = 'Home Bar did not confirm the report. Refresh to check again.'
+        return
       }
+      const value = resp?.bar_summary
+      summary = value && typeof value === 'object' && !Array.isArray(value) ? value : null
+      stale = value?.stale === true
+      error = summary ? '' : 'The report was missing or incomplete.'
       // Only the configured HTTP(S) app destination can be opened.
       if (typeof resp?.bar_app_url === 'string') {
         try {
           const url = new URL(resp.bar_app_url)
-          if (['https:', 'http:'].includes(url.protocol)) barAppUrl = url.href
+          if (['https:', 'http:'].includes(url.protocol)) {
+            barAppUrl = url.href
+            openError = false
+          }
         } catch { /* no usable app destination */ }
       }
-    } catch {
-      if (read === latestRead) {
-        summary = null
-        error = true
-      }
+    } catch (e) {
+      if (read !== latestRead) return dismissRequestToast(e)
+      summary = null
+      error = requestDetail(e, 'Refresh to check again.')
     }
   }
 
@@ -80,12 +89,16 @@
   })
 
   onDestroy(() => {
+    latestRead++
     clearInterval(refreshInterval)
   })
 </script>
 
 {#if summary}
   <div class="bar-content">
+    {#if stale}
+      <div class="bar-stat" role="status">Last report only. Check Home Bar for current orders.</div>
+    {/if}
     <div class="bar-main">
       <div class="bar-icon">
         <Wine size={28} strokeWidth={1.5} />
@@ -96,7 +109,7 @@
 
     <div class="bar-stats">
       <div class="bar-stat stat-makeable">
-        <span>{reportedCount(summary.makeable_count) ?? '\u2014'} cocktails ready</span>
+        <span>{reportedCount(summary.makeable_count) ?? '\u2014'} cocktails {stale ? 'were available' : 'ready'}</span>
       </div>
       {#if (reportedCount(summary.low_stock_count) ?? 0) > 0}
         <div class="bar-stat stat-low">
@@ -104,7 +117,7 @@
           <span>{summary.low_stock_count} low stock</span>
         </div>
       {/if}
-      {#if hosting === undefined && summary.party_mode === true}
+      {#if hosting === undefined && !stale && summary.party_mode === true}
         <div class="bar-stat stat-party">
           <PartyPopper size={14} strokeWidth={1.5} />
           <span>Party mode{summary.session_name ? `: ${summary.session_name}` : ''}</span>
@@ -117,7 +130,7 @@
       {/if}
     </div>
 
-    {#if summary.cocktail_suggestion}
+    {#if !stale && summary.cocktail_suggestion}
       <div class="bar-suggestion">
         Try a <strong>{summary.cocktail_suggestion.name}</strong>
       </div>
@@ -128,7 +141,7 @@
     {/if}
   </div>
 {:else if error}
-  <div class="bar-empty">Bar app unavailable</div>
+  <div class="bar-empty">Home Bar summary unavailable. {error}</div>
 {:else}
   <div class="bar-empty">Loading...</div>
 {/if}

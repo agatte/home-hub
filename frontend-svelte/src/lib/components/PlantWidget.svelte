@@ -1,6 +1,7 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte'
   import { apiGet } from '$lib/api.js'
+  import { dismissRequestToast, requestDetail } from '$lib/requestErrors.js'
   import { portal } from '$lib/utils/portal.js'
   import { plantSummary, allPlantsHappy } from '$lib/plantSummary.js'
   import { Sprout, Droplets, AlertTriangle } from 'lucide-svelte'
@@ -10,7 +11,9 @@
 
   /** @type {ReturnType<typeof plantSummary>} */
   let summary = null
-  let error = false
+  let stale = false
+  let error = ''
+  let latestRead = 0
   let refreshInterval
   let modalOpen = false
   /** @type {HTMLButtonElement | undefined} */
@@ -33,13 +36,17 @@
   }
 
   async function fetchStatus() {
+    const read = ++latestRead
     try {
       const resp = await apiGet('/api/plants/status')
+      if (read !== latestRead) return
       summary = plantSummary(resp?.plant_summary)
-      error = !summary
-    } catch {
+      stale = resp?.plant_summary?.stale === true
+      error = summary ? '' : 'The report was missing or incomplete.'
+    } catch (e) {
+      if (read !== latestRead) return dismissRequestToast(e)
       summary = null
-      error = true
+      error = requestDetail(e, 'Refresh to check again.')
     }
   }
 
@@ -49,12 +56,16 @@
   })
 
   onDestroy(() => {
+    latestRead++
     clearInterval(refreshInterval)
   })
 </script>
 
 {#if summary}
   <div class="plant-content">
+    {#if stale}
+      <div class="plant-stat" role="status">Last report only. Check Plants for current care.</div>
+    {/if}
     <div class="plant-main">
       <div class="plant-icon">
         <Sprout size={28} strokeWidth={1.5} />
@@ -67,7 +78,7 @@
       {#if (summary.needs_water ?? 0) > 0}
         <div class="plant-stat stat-water">
           <Droplets size={14} strokeWidth={1.5} />
-          <span>{summary.needs_water} need water</span>
+          <span>{summary.needs_water} {stale ? 'needed' : 'need'} water</span>
         </div>
       {/if}
       {#if (summary.overdue ?? 0) > 0}
@@ -79,20 +90,20 @@
       {#if (summary.needs_attention ?? 0) > 0}
         <div class="plant-stat stat-overdue">
           <AlertTriangle size={14} strokeWidth={1.5} />
-          <span>{summary.needs_attention} need attention</span>
+          <span>{summary.needs_attention} {stale ? 'needed' : 'need'} attention</span>
         </div>
       {/if}
       {#if summary.total > 0 && (summary.healthy == null || summary.needs_attention == null || summary.healthy + summary.needs_attention < summary.total)}
         <div class="plant-stat">Health not fully reported</div>
       {/if}
-      {#if allPlantsHappy(summary)}
+      {#if !stale && allPlantsHappy(summary)}
         <div class="plant-stat stat-ok">
           <span>All plants happy</span>
         </div>
       {/if}
     </div>
 
-    {#if summary.next_watering}
+    {#if !stale && summary.next_watering}
       <div class="plant-next">
         Water <strong>{summary.next_watering.plant}</strong> {summary.next_watering.label}
       </div>
@@ -103,7 +114,7 @@
     {/if}
   </div>
 {:else if error}
-  <div class="plant-empty">Plant app unavailable</div>
+  <div class="plant-empty">Plant summary unavailable. {error}</div>
 {:else}
   <div class="plant-empty">Loading...</div>
 {/if}

@@ -2,6 +2,7 @@
   import { modeSuggestion, dismissModeSuggestion } from '$lib/stores/modeSuggestion.js'
   import { modeColor, modeLabel } from '$lib/theme.js'
   import { addError } from '$lib/stores/errors.js'
+  import { requestFailure } from '$lib/requestErrors.js'
 
   // Direct fetch (not apiPost) so we can swallow 410 Gone silently —
   // that's the "suggestion auto-expired or was superseded between WS
@@ -9,11 +10,11 @@
   /** @param {string} path */
   async function postSilently(path) {
     try {
-      const res = await fetch(path, { method: 'POST' })
-      if (res.status === 410) return  // expected race; dismiss silently
-      if (!res.ok) addError(`POST ${path}: ${res.status}`)
+      const res = await fetch(path, { method: 'POST', signal: AbortSignal.timeout(8000) })
+      if (res.status === 410) return // expected race, dismiss silently
+      if (!res.ok) addError(requestFailure('POST', path, res.status).message)
     } catch (e) {
-      addError(`POST ${path}: network error`)
+      addError(requestFailure('POST', path, e instanceof Error && e.name === 'TimeoutError' ? 'timeout' : 'network').message)
     }
   }
 

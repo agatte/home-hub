@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte'
   import { apiGet } from '$lib/api.js'
+  import { dismissRequestToast, requestDetail, requestFailure } from '$lib/requestErrors.js'
   import {
     changeConfirmedLighting,
     confirmedBrightnessPercent,
@@ -12,7 +13,8 @@
   let active = false
   let busy = false
   let report = describeLearnedLighting(null)
-  let access = ''
+  let locked = false
+  let problem = ''
   let receipt = ''
   /** @type {{control: import('$lib/quietAtlas/learnedLighting.js').ConfirmedControl, action: 'edit'|'forget'}|null} */
   let draft = null
@@ -26,23 +28,56 @@
     return () => { active = false }
   })
 
+  /** @param {ReturnType<typeof describeLearnedLighting>} result */
+  function hasConfirmed(result) {
+    return result.contexts.some(context => context.lights.some(light => light.brightnessConfirmed))
+  }
+
+  function reportProblem(payload) {
+    if (payload?.persistence_blocked === true) return 'Preference storage is blocked. Refresh after storage recovers.'
+    if (payload?.status === 'disabled') return 'HomeHub reports that lighting learning is off.'
+    return 'HomeHub sent an incomplete preference report. Refresh to check again.'
+  }
+
   async function loadPreferences() {
     loading = true
-    access = ''
+    locked = false
+    problem = ''
     let next = describeLearnedLighting(null)
     try {
-      next = describeLearnedLighting(await apiGet('/api/learning/lighting', { cache: 'no-store' }))
-      if (active && next.contexts.some(context => context.lights.some(light => light.brightnessConfirmed))) {
+      const payload = await apiGet('/api/learning/lighting', { cache: 'no-store' })
+      if (!active) return
+      next = describeLearnedLighting(payload)
+      if (next.state === 'unavailable') {
+        problem = reportProblem(payload)
+      } else if (hasConfirmed(next)) {
         // Same-origin POST supplies Origin, which a GET may omit.
         const response = await fetch('/api/learning/lighting/confirmed/read', {
           method: 'POST', credentials: 'same-origin', redirect: 'error',
           cache: 'no-store', signal: AbortSignal.timeout(8000),
         })
-        if (response.ok) next = describeLearnedLighting(await response.json(), true)
-        else access = response.status === 403 ? 'owner' : 'unavailable'
+        if (!active) return
+        if (response.status === 403) locked = true
+        else if (!response.ok) {
+          problem = requestFailure('POST', '/api/learning/lighting/confirmed/read', response.status).detail
+        } else {
+          const snapshot = await response.json()
+          if (!active) return
+          next = describeLearnedLighting(snapshot, true)
+          if (next.state === 'unavailable') problem = reportProblem(snapshot)
+          else if (hasConfirmed(next) && !next.contexts.some(context => context.controls?.length)) {
+            problem = 'HomeHub sent incomplete editing details. Refresh before making a change.'
+          }
+        }
       }
-    } catch {
-      access = 'unavailable'
+    } catch (error) {
+      if (!active) return dismissRequestToast(error)
+      const kind = error && typeof error === 'object' && 'name' in error ? error.name : ''
+      const fallback = kind === 'TimeoutError' || kind === 'AbortError'
+        ? 'The request timed out. Refresh preferences.'
+        : error instanceof SyntaxError ? 'The reply was unreadable. Refresh preferences.'
+        : 'Check the connection to HomeHub and refresh preferences.'
+      problem = requestDetail(error, fallback)
     } finally {
       if (active) {
         report = next
@@ -82,13 +117,13 @@
   {#if loading}
     <p class="explanation" role="status">Loading learned preferences…</p>
   {:else if report.state === 'unavailable'}
-    <p class="explanation" role="status">Learned preferences unavailable.</p>
+    <p class="explanation" role="status">Learned preferences unavailable. {problem}</p>
     <button type="button" on:click={loadPreferences}>Refresh preferences</button>
   {:else}
-    {#if access === 'owner'}
+    {#if locked}
       <p class="explanation">To edit or forget confirmed brightness, open HomeHub directly at your configured HTTPS or localhost address. Open More and select Unlock owner controls.</p>
-    {:else if access === 'unavailable'}
-      <p class="explanation" role="status">Editing controls could not be refreshed.</p>
+    {:else if problem}
+      <p class="explanation" role="status">Editing controls could not be refreshed. {problem}</p>
       <button type="button" on:click={loadPreferences}>Refresh preferences</button>
     {/if}
     {#if report.counts}

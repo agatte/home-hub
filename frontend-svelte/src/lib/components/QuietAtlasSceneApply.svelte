@@ -1,6 +1,7 @@
 <script>
   import { onDestroy } from 'svelte'
   import { apiGet, apiPost } from '$lib/api.js'
+  import { requestDetail } from '$lib/requestErrors.js'
   import { reviewSceneDraft, sceneListPath, hueLifetime } from '$lib/quietAtlas/controlDraft.js'
 
   /** @type {ReturnType<typeof reviewSceneDraft>} */
@@ -18,6 +19,7 @@
     const intended = scene
     pending = true
     feedback = 'Checking scene…'
+    let sent = false
     try {
       // Re-read the inventory before every explicit apply. No URL query,
       // draft slider, mount, or browse operation can activate a scene.
@@ -25,25 +27,29 @@
       const hue = intended.source === 'bridge'
       const result = await apiGet(sceneListPath(hue))
       if (!active || !connected || document.visibilityState !== 'visible' || scene !== intended) {
-        if (active) feedback = 'Scene was not applied.'
+        if (active) feedback = 'Scene not sent. Return to the scene and check the selection again.'
         return
       }
       const current = reviewSceneDraft(intended.id, result?.scenes, { connected, loading: false, error: '' })
-      if (!current || current.activationKey !== intended.activationKey ||
-          (hue && !hueLifetime(result, started, Date.now()))) {
+      const staleHue = hue && !hueLifetime(result, started, Date.now())
+      if (!current || current.activationKey !== intended.activationKey || staleHue) {
         if (hue) onHueLost()
-        feedback = 'Scene changed or is unavailable. Refresh the library before applying.'
+        feedback = staleHue
+          ? 'Hue scene list expired or unavailable. Refresh Hue scenes before applying.'
+          : 'Scene changed or is unavailable. Refresh the library before applying.'
         return
       }
+      sent = true
       const response = await apiPost(`/api/scenes/${encodeURIComponent(intended.id)}/activate`, {})
       if (!active) return
-      feedback = response?.status === 'ok'
-        ? ''
-        : 'Couldn’t confirm the scene change. Check your lights before trying again.'
-      if (response?.status === 'ok') onApplied()
-    } catch {
+      const accepted = response?.status === 'ok' && response.scene === intended.id && response.source === intended.source
+      feedback = accepted ? '' : 'Couldn’t confirm the scene change. Check your lights before trying again.'
+      if (accepted) onApplied()
+    } catch (error) {
       if (active && scene === intended && intended.source === 'bridge') onHueLost()
-      if (active) feedback = 'Scene could not be confirmed. Check your lights before trying again.'
+      if (active) feedback = sent
+        ? 'Scene could not be confirmed. ' + requestDetail(error, 'Check your lights before trying again.')
+        : 'Scene not sent. ' + requestDetail(error, 'Refresh the library to check this scene.')
     } finally {
       pending = false
     }

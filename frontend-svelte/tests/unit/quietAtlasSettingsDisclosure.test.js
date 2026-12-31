@@ -7,6 +7,8 @@ import SettingsRail from '../../src/lib/components/settings/SettingsRail.svelte'
 import OverviewSection from '../../src/routes/settings/sections/OverviewSection.svelte'
 import { connected, deviceStatus } from '../../src/lib/stores/connection.js'
 import { apiGet, apiPost } from '../../src/lib/api.js'
+import ErrorToast from '../../src/lib/components/ErrorToast.svelte'
+import { errors } from '../../src/lib/stores/errors.js'
 import ScheduleSection from '../../src/routes/settings/sections/ScheduleSection.svelte'
 import RoutineCard from '../../src/lib/components/RoutineCard.svelte'
 
@@ -54,6 +56,37 @@ it('opens sections from the index, exposes the direct parent and follows restore
   expect(within(nav).getByRole('button', { name: /Overview/ })).not.toHaveAttribute('aria-current')
 })
 
+it.each(['Test speaker', 'Send test'].flatMap(label =>
+  ['wide Back', 'narrow Back', 'collapsed Diagnostics', 'unmount'].map(view => ({ label, view }))
+))('shows one $label failure after $view', async ({ label, view }) => {
+  vi.useFakeTimers()
+  const viewport = Object.assign(new EventTarget(), { matches: view === 'narrow Back' })
+  vi.stubGlobal('matchMedia', vi.fn(() => viewport))
+  /** @type {typeof import('../../src/lib/api.js')} */
+  const api = await vi.importActual('../../src/lib/api.js')
+  vi.mocked(apiPost).mockImplementationOnce(api.apiPost)
+  render(ErrorToast)
+  const { rerender, unmount } = render(OverviewSection)
+  await fireEvent.click(screen.getByText('Diagnostics'))
+  const pending = Promise.withResolvers()
+  vi.mocked(fetch).mockReturnValueOnce(pending.promise)
+  await fireEvent.click(screen.getByText(label))
+  if (view === 'unmount') unmount()
+  else if (view === 'collapsed Diagnostics') await fireEvent.click(screen.getByText('Diagnostics'))
+  else await rerender({ indexView: true })
+
+  pending.resolve(new Response('private', { status: 503 }))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(matchMedia).toHaveBeenCalledWith('(max-width: 1120px)')
+  const warning = screen.getByText(/503/)
+  expect(warning.closest(view === 'wide Back' ? '.diagnostics[open]' : '.error-toast')).not.toBeNull()
+  expect(warning).toBeVisible()
+  expect(document.body.textContent).not.toContain('private')
+  expect(apiPost).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(get(errors)).toHaveLength(0)
+})
+
 it('keeps diagnostic actions behind a disclosure and never sends merely by opening it', async () => {
   const { container } = render(OverviewSection)
   const details = container.querySelector('details.diagnostics')
@@ -65,8 +98,8 @@ it('keeps diagnostic actions behind a disclosure and never sends merely by openi
   await fireEvent.click(summary)
   expect(details).toHaveAttribute('open')
   expect(apiPost).not.toHaveBeenCalled()
-  await fireEvent.click(screen.getByRole('button', { name: 'Test TTS' }))
-  expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/sonos/tts', { text: 'Home Hub is connected and working.', volume: 10 })
+  await fireEvent.click(screen.getByRole('button', { name: 'Test speaker' }))
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/sonos/tts', { text: 'This is a HomeHub speaker test.', volume: 10 })
 })
 
 it('describes Sonos playback and keeps the General preference on its existing key', async () => {
@@ -77,14 +110,14 @@ it('describes Sonos playback and keeps the General preference on its existing ke
     render(AudioSection)
     expect(screen.getByText(/ambient sounds and volume levels for Sonos/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Pause ambient sound' })).toBeInTheDocument()
-    expect(screen.getByText(/playback unconfirmed/)).toBeInTheDocument()
+    expect(screen.getByText(/playback unconfirmed/i)).toBeInTheDocument()
     expect(screen.queryByText(/Browser ambient|both surfaces|Now playing|\bIdle\b/i)).not.toBeInTheDocument()
     ambient.update(state => ({ ...state, sonos_ambient_active: true }))
     expect(await screen.findByText(/Now playing on Sonos/)).toBeInTheDocument()
     expect(apiPost).not.toHaveBeenCalled()
     const row = screen.getByText('General').closest('.ambient-mode-row')
     if (!(row instanceof HTMLElement)) throw new Error('Missing General audio preference')
-    await fireEvent.click(within(row).getByRole('checkbox', { name: 'Auto' }))
+    await fireEvent.click(within(row).getByRole('checkbox', { name: 'General auto-play' }))
     expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/ambient/config', { mode_auto_play: { idle: true } })
   } finally {
     ambient.set(initial)
@@ -243,7 +276,7 @@ it('suspends hidden index checks, then refreshes on Overview, Back and resize wi
   const action = Promise.withResolvers()
   vi.mocked(apiPost).mockReturnValueOnce(action.promise)
   await fireEvent.click(screen.getByText('Diagnostics'))
-  const test = screen.getByRole('button', { name: 'Test TTS' })
+  const test = screen.getByRole('button', { name: 'Test speaker' })
   await fireEvent.click(test)
 
   const late = Promise.withResolvers()
@@ -267,7 +300,7 @@ it('suspends hidden index checks, then refreshes on Overview, Back and resize wi
   expect(test).toBeDisabled()
   action.resolve({ status: 'ok' })
   await vi.advanceTimersByTimeAsync(0)
-  expect(screen.getByText('TTS sent to Sonos')).toBeInTheDocument()
+  expect(screen.getByText('Sonos accepted the announcement. Check that you heard it.')).toBeInTheDocument()
   expect(apiPost).toHaveBeenCalledTimes(1)
 
   narrow.matches = true
@@ -309,9 +342,9 @@ it.each([{ status: 'error' }, {}])('requires a positive TTS result from Sonos (%
   vi.mocked(apiPost).mockResolvedValueOnce(result)
   render(OverviewSection)
   await fireEvent.click(screen.getByText('Diagnostics'))
-  await fireEvent.click(screen.getByRole('button', { name: 'Test TTS' }))
-  expect(await screen.findByText('Sonos speech was not confirmed.')).toBeInTheDocument()
-  expect(screen.queryByText('TTS sent to Sonos')).not.toBeInTheDocument()
+  await fireEvent.click(screen.getByRole('button', { name: 'Test speaker' }))
+  expect(await screen.findByText('Sonos did not confirm speech. Check the speaker connection and volume.')).toBeInTheDocument()
+  expect(screen.queryByText('Sonos accepted the announcement. Check that you heard it.')).not.toBeInTheDocument()
   expect(apiPost).toHaveBeenCalledTimes(1)
 })
 
@@ -324,7 +357,7 @@ function morningSettings(rampMinutes = 60) {
   const morning = { name: 'morning_routine', time: '06:40', enabled: false, weekdays: [0,1,2,3,4], volume: 0 }
   vi.mocked(apiGet).mockImplementation(async path => {
     if (path === '/api/routines') return { routines: [morning] }
-    if (path === '/api/automation/schedule') return schedule
+    if (path === '/api/automation/schedule?require_live=true') return schedule
     throw new Error('Unexpected request')
   })
   return schedule
@@ -350,6 +383,9 @@ it('keeps zero volume and rejects an empty wake time before saving a complete mi
   await waitFor(() => expect(input).toHaveValue('00:15'))
   expect(input).toBeEnabled()
   vi.mocked(apiPost).mockResolvedValueOnce({ status: 'error' })
+  vi.mocked(apiGet).mockResolvedValueOnce({ routines: [
+    { name: 'morning_routine', enabled: false, time: '00:15', volume: 0 },
+  ] })
   await fireEvent.change(input, { target: { value: '08:15' } })
   expect(await screen.findByText(/Morning routine save unconfirmed/)).toBeVisible()
   expect(input).toHaveValue('00:15')
@@ -516,4 +552,46 @@ it('rereads an ambiguous toggle and hides controls if the saved state becomes un
   expect(await screen.findByText('Routine report unavailable.')).toBeVisible()
   expect(screen.queryByRole('button')).not.toBeInTheDocument()
   expect(apiPost).toHaveBeenLastCalledWith('/api/routines/morning/config', { enabled: false })
+})
+
+it('shows the affected services even on a successful health request, keeping raw details private', async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({
+    status: 'degraded', details: { camera: 'private' }, tasks_stale: ['camera', 'private'],
+    circuit_breakers: { hue: { state: 'open' } }, sources_untrusted: ['private'],
+    ml: { audio_classifier: { status: 'unhealthy', last_failure: 'private' } },
+    living_room_decision_gate: { status: 'degraded' }, gameday_provider: { degraded: true },
+  })))
+  render(OverviewSection)
+  await screen.findByText('Degraded')
+  expect(screen.getByText(/Check the Latitude camera/)).toHaveTextContent(/service stopped.*Hue requests.*unreliable.*audio reporting.*living room.*game day/)
+  expect(screen.queryByText(/private/)).toBeNull()
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it.each([
+  [new Response('private', { status: 503 }), /503/],
+  [new Response('private'), /unreadable/],
+  [new Response('{}'), /incomplete/],
+])('explains health failures without displaying the raw response', async (reply, expected) => {
+  vi.mocked(fetch).mockResolvedValueOnce(reply)
+  render(OverviewSection)
+  expect(await screen.findByText(/Connection check unverified/)).toHaveTextContent(/** @type {RegExp} */ (expected))
+  expect(screen.queryByText(/private/)).toBeNull()
+})
+
+it.each([
+  [null, /couldn’t confirm/],
+  [{ status: 'error', detail: 'private' }, /couldn’t confirm/],
+  [{ status: 'ok' }, /couldn’t confirm/],
+  [{ status: 'ok', payload: { kind: 'suggestion' } }, /accepted.*Check your device/],
+])('waits for a test receipt and never assumes delivery', async (reply, text) => {
+  vi.mocked(apiPost).mockResolvedValueOnce(reply)
+  const { container } = render(OverviewSection)
+  const summary = container.querySelector('details.diagnostics summary')
+  if (!summary) throw new Error('Missing diagnostics')
+  await fireEvent.click(summary)
+  await fireEvent.click(screen.getByRole('button', { name: 'Send test' }))
+  await screen.findByText(/** @type {RegExp} */ (text))
+  expect(screen.queryByText(/Notification dispatched|private/)).toBeNull()
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/notification/test', { kind: 'suggestion' })
 })

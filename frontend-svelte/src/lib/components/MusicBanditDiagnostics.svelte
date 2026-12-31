@@ -1,26 +1,28 @@
 <script>
   import { onMount } from 'svelte'
   import { apiGet } from '$lib/api.js'
+  import { requestDetail } from '$lib/requestErrors.js'
   import { isBanditStatus } from './musicBanditStatus.js'
 
   /** @typedef {{ title: string, period: string, alpha: number, beta: number, mean: number }} Arm */
   /** @type {{ arm_count: number, total_selections: number, top_arms: Record<string, Record<string, Arm[]>> } | null} */
   let status = null
   let loading = true
-  let failed = false
+  let error = ''
   let requestId = 0
 
   export async function refresh() {
     const currentRequest = ++requestId
     loading = true
-    failed = false
+    error = ''
     status = null
     try {
       const result = await apiGet('/api/music/bandit-status')
-      if (!isBanditStatus(result)) throw new Error('Invalid bandit status')
+      if (result?.status === 'error' || !isBanditStatus(result)) throw new Error()
       if (currentRequest === requestId) status = result
-    } catch {
-      if (currentRequest === requestId) failed = true
+    } catch (e) {
+      const reason = requestDetail(e, 'Refresh to check the latest rankings.')
+      if (currentRequest === requestId) error = 'Bandit diagnostics unavailable. ' + reason
     } finally {
       if (currentRequest === requestId) loading = false
     }
@@ -49,8 +51,8 @@
   <div aria-live="polite" aria-busy={loading}>
     {#if loading}
       <p>Loading bandit diagnostics…</p>
-    {:else if failed}
-      <p>Bandit diagnostics unavailable. Try refreshing.</p>
+    {:else if error}
+      <p role="alert">{error}</p>
     {:else if status}
       <p><strong>{status.arm_count}</strong> stored arms · <strong>{status.total_selections}</strong> recorded selections</p>
       <p>

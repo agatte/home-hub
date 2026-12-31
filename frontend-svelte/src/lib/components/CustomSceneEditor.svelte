@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { get } from 'svelte/store'
   import { apiGet, apiPost, apiPut, apiDelete } from '$lib/api.js'
+  import { requestDetail } from '$lib/requestErrors.js'
   import { lights } from '$lib/stores/lights.js'
   import { hueToHsl, ctToColor } from '$lib/utils/lightColor.js'
   import { SCENE_CATEGORIES } from '$lib/theme.js'
@@ -20,7 +21,11 @@
   export let libraryOnly = false
   export let available = true
   export let saving = false
-  let loaded = false
+  let mounted = false
+  let generation = 0
+  let previewing = false
+  /** @type {number | null | undefined} Undefined until the requested draft has loaded. */
+  let loadedId
 
   let name = ''
   let category = 'custom'
@@ -31,13 +36,19 @@
   /** @type {Array<{name: string, display_name: string}>} */
   let availableEffects = []
   let error = ''
+  let effectError = ''
+  let previewError = ''
+  let previousError = ''
 
   const CATEGORY_OPTIONS = Object.entries(SCENE_CATEGORIES).map(([id, meta]) => ({
     id, label: meta.label,
   }))
 
   function captureCurrent() {
-    if (saving || !available) return
+    if (!locked) lightStates = currentStates()
+  }
+
+  function currentStates() {
     const live = get(lights)
     /** @type {typeof lightStates} */
     const snapshot = {}
@@ -49,12 +60,12 @@
         snapshot[id] = { on: l.on, bri: l.bri, hue: l.hue, sat: l.sat }
       }
     }
-    lightStates = snapshot
+    return snapshot
   }
 
   /** @param {string} id @param {{ct:number}|{hue:number,sat:number}} color */
   function changeDraftColor(id, color) {
-    if (!libraryOnly || !available || !loaded || saving || !/^[1-6]$/.test(id) || lightStates[id]?.on !== true) return
+    if (!libraryOnly || locked || !/^[1-6]$/.test(id) || lightStates[id]?.on !== true) return
     lightStates = { ...lightStates, [id]: withDraftColor(lightStates[id], color) }
   }
 
@@ -80,51 +91,94 @@
     return get(lights)[id]?.name ?? `Light ${id}`
   }
 
-  onMount(async () => {
-    // Load available effects for dropdown
-    try {
-      const data = await apiGet('/api/scenes/effects')
-      availableEffects = data.effects || []
-    } catch {
-      /* no v2 / effects unavailable */
-    }
-
-    if (editingId != null) {
-      // Edit mode — fetch existing scene
-      try {
-        const resp = await apiGet('/api/scenes/custom')
-        const scene = (resp.scenes || []).find((s) => s.id === editingId)
-        if (scene) {
-          name = scene.name
-          category = scene.category || 'custom'
-          effect = scene.effect || null
-          lightStates = scene.light_states || {}
-          loaded = true
-        } else error = 'Scene no longer exists'
-      } catch {
-        error = 'Failed to load scene'
-      }
-    } else {
-      // New mode — seed from current live lights
-      captureCurrent()
-      loaded = true
-    }
+  onMount(() => {
+    mounted = true
+    void loadEffects()
+    return () => { mounted = false; generation++ }
   })
 
+  // Classic can select a different scene without remounting the editor.
+  // A generation also covers a switch away and back to the same ID.
+  $: if (mounted) void loadScene(editingId)
+  $: loaded = loadedId === editingId
+  $: locked = saving || previewing || !available || !loaded
+
+  async function loadEffects() {
+    try {
+      const data = await apiGet('/api/scenes/effects')
+      if (data?.available === true && Array.isArray(data.effects)) availableEffects = data.effects
+      else effectError = 'Effect choices unavailable. Check the Hue bridge before choosing an effect.'
+    } catch (failure) {
+      effectError = 'Effect choices unavailable. ' + requestDetail(failure, 'Check the Hue bridge.')
+    }
+  }
+
+  /** @param {number | null} id */
+  async function loadScene(id) {
+    const ticket = ++generation
+    loadedId = undefined
+    error = ''
+    previewError = ''
+    name = ''
+    category = 'custom'
+    effect = null
+    lightStates = {}
+    if (id === null) {
+      if (available) lightStates = currentStates()
+      loadedId = null
+      return
+    }
+    try {
+      const resp = await apiGet('/api/scenes/custom')
+      if (ticket !== generation) return
+      if (!Array.isArray(resp?.scenes)) throw new Error()
+      const scene = resp.scenes.find((s) => s?.id === id)
+      if (scene) {
+        name = scene.name
+        category = scene.category || 'custom'
+        effect = scene.effect || null
+        lightStates = scene.light_states || {}
+        loadedId = id
+      } else error = 'Scene no longer exists'
+    } catch (failure) {
+      const reason = requestDetail(failure, 'Refresh the library and reopen the scene.')
+      if (ticket === generation) error = 'Saved scene unavailable. ' + reason
+    }
+  }
+
   async function preview() {
-    if (libraryOnly || !available || saving) return
-    // Apply each light state individually via PUT /api/lights/{id}
-    for (const [id, state] of Object.entries(lightStates)) {
+    if (libraryOnly || !available || saving || previewing || loadedId !== editingId) return
+    const ticket = generation
+    previewing = true
+    previewError = ''
+    // Classic sends one request per light. Stop before the next write if
+    // the owner selected a different draft while a request was pending.
+    const targets = Object.entries(lightStates)
+    let unconfirmed = 0
+    let reason = ''
+    for (const [id, state] of targets) {
+      if (ticket !== generation) break
       try {
-        await apiPut(`/api/lights/${id}`, { ...state, transitiontime: 4 })
-      } catch {
-        /* ignore individual failures */
+        const result = await apiPut(`/api/lights/${id}`, { ...state, transitiontime: 4 })
+        if (result?.status !== 'ok' || result.light_id !== id) unconfirmed++
+      } catch (failure) {
+        unconfirmed++
+        if (!mounted) break
+        const detail = requestDetail(failure, '')
+        if (!reason) reason = detail
       }
+    }
+    previewing = false
+    if (ticket !== generation) {
+      if (mounted) previousError = 'The previous scene preview may have changed some lights. Check your lights.' + (reason ? ' ' + reason : '')
+    } else if (unconfirmed) {
+      previewError = `Preview unconfirmed for ${unconfirmed} of ${targets.length} lights. ` +
+        (reason || 'Check your lights before trying again.')
     }
   }
 
   async function save() {
-    if (!available || saving || !loaded) return
+    if (!available || saving || previewing || loadedId !== editingId) return
     if (!name.trim()) {
       error = 'Name is required'
       return
@@ -134,6 +188,8 @@
       return
     }
 
+    const id = loadedId
+    const ticket = generation
     saving = true
     error = ''
     const body = {
@@ -144,39 +200,46 @@
     }
 
     try {
-      if (editingId != null) {
-        const result = await apiPut(`/api/scenes/custom/${editingId}`, body)
-        if (libraryOnly && result?.status !== 'ok') throw new Error('Save unconfirmed. Refresh the library before retrying.')
+      if (id != null) {
+        const result = await apiPut(`/api/scenes/custom/${id}`, body)
+        if (result?.status !== 'ok' || result.id !== id) throw new Error()
       } else {
         const result = await apiPost('/api/scenes/custom', body)
-        if (libraryOnly && result?.status !== 'ok') throw new Error('Save unconfirmed. Refresh the library before retrying.')
+        if (result?.status !== 'ok' || !Number.isSafeInteger(result.id) || result.id < 1 || result.name !== body.name) throw new Error()
       }
-      saving = false
-      onSave()
     } catch (e) {
-      saving = false
-      error = e instanceof Error ? e.message : 'Save failed'
-    }
+      if (!mounted) return
+      const reason = requestDetail(e, 'Refresh the library before saving again.')
+      if (ticket === generation) error = 'Save unconfirmed. ' + reason
+      else previousError = 'Previous scene save unconfirmed. ' + reason
+      return
+    } finally { saving = false }
+    if (ticket === generation) onSave()
   }
 
   async function remove() {
-    if (editingId == null || !available || saving || !loaded) return
+    if (loadedId == null || loadedId !== editingId || !available || saving || previewing) return
     if (!confirm(`Delete scene "${name}"?`)) return
+    const ticket = generation
     saving = true
     try {
-      const result = await apiDelete(`/api/scenes/custom/${editingId}`)
-      if (libraryOnly && result?.status !== 'ok') throw new Error('Delete unconfirmed. Refresh before retrying.')
-      onSave()
+      const result = await apiDelete(`/api/scenes/custom/${loadedId}`)
+      if (result?.status !== 'ok') throw new Error()
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Delete failed'
+      if (!mounted) return
+      const reason = requestDetail(e, 'Refresh the library before deleting again.')
+      if (ticket === generation) error = 'Delete unconfirmed. ' + reason
+      else previousError = 'Previous scene deletion unconfirmed. ' + reason
+      return
     } finally { saving = false }
+    if (ticket === generation) onSave()
   }
 </script>
 
 <div class="scene-editor">
   <div class="editor-header">
     <span class="editor-title">{editingId != null ? 'Edit scene' : 'New scene'}</span>
-    <button class="icon-btn" on:click={onCancel} disabled={saving} aria-label="Cancel">
+    <button class="icon-btn" on:click={onCancel} disabled={saving || previewing} aria-label="Cancel">
       <X size={14} strokeWidth={2} />
     </button>
   </div>
@@ -189,14 +252,14 @@
       bind:value={name}
       maxlength="100"
       aria-label="Scene name"
-      disabled={saving || !available || !loaded}
+      disabled={locked}
     />
   </div>
 
   <div class="editor-row editor-row-split">
     <label class="field">
       <span class="field-label">Category</span>
-      <select class="editor-select" bind:value={category} disabled={saving || !available || !loaded}>
+      <select class="editor-select" bind:value={category} disabled={locked}>
         {#each CATEGORY_OPTIONS as opt}
           <option value={opt.id}>{opt.label}</option>
         {/each}
@@ -205,8 +268,11 @@
 
     <label class="field">
       <span class="field-label">Effect</span>
-      <select class="editor-select" bind:value={effect} disabled={saving || !available || !loaded}>
+      <select class="editor-select" bind:value={effect} disabled={locked}>
         <option value={null}>None</option>
+        {#if effect && !availableEffects.some(e => e.name === effect)}
+          <option value={effect}>Saved effect (unavailable)</option>
+        {/if}
         {#each availableEffects as e}
           <option value={e.name}>{e.display_name}</option>
         {/each}
@@ -214,8 +280,10 @@
     </label>
   </div>
 
+  {#if effectError}<p class="draft-note" role="status">{effectError}</p>{/if}
+
   <div class="editor-capture">
-    <button class="capture-btn" on:click={captureCurrent} disabled={saving || !available || !loaded} title="Snapshot the current live light state">
+    <button class="capture-btn" on:click={captureCurrent} disabled={locked} title="Snapshot the current live light state">
       <Camera size={13} strokeWidth={1.8} />
       Capture current
     </button>
@@ -237,23 +305,23 @@
         ></span>
         <span class="preview-name">{lightName(id)}</span>
         {#if libraryOnly}
-          <label class="draft-power"><input type="checkbox" bind:checked={state.on} disabled={saving || !available || !loaded} /> On</label>
+          <label class="draft-power"><input type="checkbox" bind:checked={state.on} disabled={locked} /> On</label>
           {#if state.on}
-            <label class="draft-brightness">Brightness <input type="range" min="1" max="254" bind:value={state.bri} disabled={saving || !available || !loaded} aria-label={lightName(id) + ' brightness'} /> {state.bri == null ? 'Unspecified' : Math.round(state.bri / 254 * 100) + '%'}</label>
+            <label class="draft-brightness">Brightness <input type="range" min="1" max="254" bind:value={state.bri} disabled={locked} aria-label={lightName(id) + ' brightness'} /> {state.bri == null ? 'Unspecified' : Math.round(state.bri / 254 * 100) + '%'}</label>
             {#if /^[1-6]$/.test(id)}
               <div class="draft-color">
                 <label class="draft-mode">Color mode
-                  <select aria-label={lightName(id) + ' color mode'} value={draftColorMode(state)} disabled={saving || !available || !loaded} on:change={e => chooseColorMode(id, e.currentTarget.value)}>
+                  <select aria-label={lightName(id) + ' color mode'} value={draftColorMode(state)} disabled={locked} on:change={e => chooseColorMode(id, e.currentTarget.value)}>
                     <option value="unspecified" disabled>Not specified</option>
                     <option value="color">Color</option>
                     <option value="temperature">White temperature</option>
                   </select>
                 </label>
                 {#if draftColorMode(state) === 'color'}
-                  <label>Hue <input type="range" min="0" max="65535" value={state.hue} aria-label={lightName(id) + ' hue'} disabled={saving || !available || !loaded} on:input={e => changeDraftColor(id, { hue: e.currentTarget.valueAsNumber, sat: state.sat ?? 0 })} /> {Math.round((state.hue ?? 0) / 65535 * 360)}°</label>
-                  <label>Saturation <input type="range" min="0" max="254" value={state.sat} aria-label={lightName(id) + ' saturation'} disabled={saving || !available || !loaded} on:input={e => changeDraftColor(id, { hue: state.hue ?? 0, sat: e.currentTarget.valueAsNumber })} /> {Math.round((state.sat ?? 0) / 254 * 100)}%</label>
+                  <label>Hue <input type="range" min="0" max="65535" value={state.hue} aria-label={lightName(id) + ' hue'} disabled={locked} on:input={e => changeDraftColor(id, { hue: e.currentTarget.valueAsNumber, sat: state.sat ?? 0 })} /> {Math.round((state.hue ?? 0) / 65535 * 360)}°</label>
+                  <label>Saturation <input type="range" min="0" max="254" value={state.sat} aria-label={lightName(id) + ' saturation'} disabled={locked} on:input={e => changeDraftColor(id, { hue: state.hue ?? 0, sat: e.currentTarget.valueAsNumber })} /> {Math.round((state.sat ?? 0) / 254 * 100)}%</label>
                 {:else if draftColorMode(state) === 'temperature'}
-                  <label>White temperature <input type="range" min="153" max="500" value={state.ct} aria-label={lightName(id) + ' white temperature'} disabled={saving || !available || !loaded} on:input={e => changeDraftColor(id, { ct: e.currentTarget.valueAsNumber })} /> {Math.round(1000000 / (state.ct ?? 350))} K</label>
+                  <label>White temperature <input type="range" min="153" max="500" value={state.ct} aria-label={lightName(id) + ' white temperature'} disabled={locked} on:input={e => changeDraftColor(id, { ct: e.currentTarget.valueAsNumber })} /> {Math.round(1000000 / (state.ct ?? 350))} K</label>
                 {/if}
               </div>
             {/if}
@@ -268,20 +336,22 @@
     {/if}
   </div>
 
+  {#if previousError}<div class="editor-error" role="alert">{previousError}</div>{/if}
+  {#if previewError}<div class="editor-error" role="alert">{previewError}</div>{/if}
   {#if error}
-    <div class="editor-error">{error}</div>
+    <div class="editor-error" role="alert">{error}</div>
   {/if}
 
   <div class="editor-actions">
     {#if editingId != null}
-      <button class="action-btn danger-btn" on:click={remove} disabled={saving || !available || !loaded} aria-label="Delete scene">
+      <button class="action-btn danger-btn" on:click={remove} disabled={locked} aria-label="Delete scene">
         <Trash2 size={13} strokeWidth={1.8} />
         Delete
       </button>
     {/if}
     <div class="action-spacer"></div>
-    {#if !libraryOnly}<button class="action-btn" on:click={preview} disabled={saving || !available}>Preview</button>{/if}
-    <button class="action-btn primary-btn" on:click={save} disabled={saving || !available || !loaded}>
+    {#if !libraryOnly}<button class="action-btn" on:click={preview} disabled={locked}>Preview</button>{/if}
+    <button class="action-btn primary-btn" on:click={save} disabled={locked}>
       <Save size={13} strokeWidth={1.8} />
       {saving ? 'Saving...' : 'Save'}
     </button>

@@ -7,10 +7,19 @@ vi.mock('$lib/api.js', () => ({ apiGet: vi.fn(), apiPost: vi.fn(), apiDelete: vi
 
 beforeEach(() => { vi.resetAllMocks() })
 
+const old = { title: 'Old', uri: 'old', source: 'favorite', playback_supported: true }
+const newer = { title: 'New', uri: 'new', source: 'playlist', playback_supported: true }
+const entry = { id: 3, mode: 'gaming', favorite_title: 'Old', auto_play: false, vibe: null, priority: 0 }
+const report = (gaming, favorites = [old, newer]) => ({
+  mappings: { gaming, working: [], watching: [], social: [], relax: [], cooking: [], pregameday: [] },
+  favorites,
+})
+const receipt = (id, favorite_title) => ({ status: 'ok', id, mode: 'gaming', favorite_title, vibe: null })
+
 it('keeps refresh disabled through the request and favorites reload', async () => {
   const refresh = Promise.withResolvers()
   const reload = Promise.withResolvers()
-  vi.mocked(apiGet).mockResolvedValueOnce({ favorites: [{ title: 'Old', uri: 'old' }] })
+  vi.mocked(apiGet).mockResolvedValueOnce(report([], [old]))
     .mockReturnValueOnce(reload.promise)
   vi.mocked(apiPost).mockReturnValueOnce(refresh.promise)
   render(ModePlaylistMapper)
@@ -21,19 +30,19 @@ it('keeps refresh disabled through the request and favorites reload', async () =
   expect(button).toBeDisabled()
   expect(button).toHaveTextContent('↻ Refresh favorites')
   expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/sonos/favorites/refresh')
-  refresh.resolve({ status: 'ok' })
+  refresh.resolve({ status: 'ok', favorites: [newer] })
   await waitFor(() => expect(apiGet).toHaveBeenCalledTimes(2))
   expect(button).toBeDisabled()
-  reload.resolve({ favorites: [{ title: 'New', uri: 'new' }] })
+  reload.resolve(report([], [newer]))
   await waitFor(() => expect(button).toBeEnabled())
   expect(within(select).getByRole('option', { name: 'New' })).toBeInTheDocument()
 })
 
 it('replaces a saved ID in place, using the submitted selection, and appends a new ID', async () => {
-  vi.mocked(apiGet).mockResolvedValue({
-    mappings: { gaming: [{ id: 3, favorite_title: 'Old' }] },
-    favorites: [{ title: 'Old', uri: 'old' }, { title: 'New', uri: 'new' }],
-  })
+  const updated = { ...entry, auto_play: true }
+  vi.mocked(apiGet).mockResolvedValueOnce(report([entry]))
+    .mockResolvedValueOnce(report([updated]))
+    .mockResolvedValueOnce(report([updated, { ...entry, id: 5, favorite_title: 'New' }]))
   const save = Promise.withResolvers()
   vi.mocked(apiPost).mockReturnValueOnce(save.promise)
   render(ModePlaylistMapper)
@@ -49,11 +58,11 @@ it('replaces a saved ID in place, using the submitted selection, and appends a n
     mode: 'gaming', favorite_title: 'Old', auto_play: true, vibe: null,
   })
   await fireEvent.change(select, { target: { value: 'New' } })
-  save.resolve({ id: 3 })
+  save.resolve(receipt(3, 'Old'))
   await waitFor(() => expect(row.querySelector('.entry-auto')).toHaveTextContent('Auto'))
   const titles = () => Array.from(row.querySelectorAll('.entry-title'), el => el.textContent)
   expect(titles()).toEqual(['Old'])
-  vi.mocked(apiPost).mockResolvedValueOnce({ id: 5 })
+  vi.mocked(apiPost).mockResolvedValueOnce(receipt(5, 'New'))
   await fireEvent.change(select, { target: { value: 'New' } })
   await fireEvent.click(add)
   await waitFor(() => expect(titles()).toEqual(['Old', 'New']))

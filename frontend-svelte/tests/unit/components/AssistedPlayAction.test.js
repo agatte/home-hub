@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { apiGet, apiPost } from '$lib/api.js'
+import { requestFailure } from '$lib/requestErrors.js'
 import AssistedPlayAction from '$lib/components/AssistedPlayAction.svelte'
 import { resetAttemptsForTests, appleMusicTrackId } from '$lib/assistedPlaybackAttempt.js'
 import ApprovedAppleMusicEntry from '$lib/components/ApprovedAppleMusicEntry.svelte'
@@ -21,7 +22,7 @@ const trust = { state: 'approved', playback_eligible: true, explicit_approval: t
 
 const fixtures = {
   '/api/host/status': { mode: 'HOME', can_control: true },
-  '/api/automation/status': {
+  '/api/automation/status?require_live=true': {
     current_mode: 'gaming', house_state: 'home', time_period: 'day', dnd_enabled: false,
   },
   '/api/sonos/status': { state: 'STOPPED', track: '', volume: 25, mute: false },
@@ -56,6 +57,42 @@ describe('AssistedPlayAction', () => {
     expect(screen.queryByRole('button', { name: 'Start approved track' })).not.toBeInTheDocument()
   })
 
+  it.each(['unavailable', 'incomplete', 'network'])('distinguishes %s access from a confirmed refusal', async reason => {
+    const removeToast = vi.fn()
+    if (reason === 'incomplete') vi.mocked(apiGet).mockResolvedValueOnce({ mode: 'HOME' })
+    else {
+      const error = requestFailure('GET', '/api/host/status', reason === 'network' ? 'network' : 503)
+      error.dismissToast = removeToast
+      vi.mocked(apiGet).mockRejectedValueOnce(error)
+    }
+    render(AssistedPlayAction, { candidate, trust })
+    const issue = await screen.findByRole('alert')
+    expect(issue).toHaveTextContent(reason === 'network' ? /connection.*failed/i
+      : reason === 'unavailable' ? /unavailable.*503/i : /didn’t report playback access/i)
+    if (reason !== 'incomplete') expect(removeToast).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText(/only on the Latitude kiosk/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Play approved track' })).not.toBeInTheDocument()
+    await fireEvent.click(screen.getByRole('button', { name: 'Check playback access' }))
+    expect(await revealPlayback()).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(apiGet).toHaveBeenCalledTimes(2)
+    expect(apiPost).not.toHaveBeenCalled()
+  })
+
+  it('ignores an older access grant once the recheck refuses access', async () => {
+    const first = Promise.withResolvers()
+    vi.mocked(apiGet).mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ mode: 'HOME', can_control: false })
+    render(AssistedPlayAction, { candidate, trust })
+    await fireEvent.click(screen.getByRole('button', { name: 'Check playback access' }))
+    expect(await screen.findByText(/only on the Latitude kiosk/)).toBeInTheDocument()
+    first.resolve(fixtures['/api/host/status'])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(screen.getByText(/only on the Latitude kiosk/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Play approved track' })).not.toBeInTheDocument()
+    expect(apiPost).not.toHaveBeenCalled()
+  })
+
   it('does not expose a play action from an ordinary LAN browser', async () => {
     vi.mocked(apiGet).mockImplementation((url) =>
       Promise.resolve(url === '/api/host/status' ? { mode: 'HOME', can_control: false } : fixtures[url])
@@ -79,9 +116,34 @@ describe('AssistedPlayAction', () => {
     expect(apiPost).not.toHaveBeenCalled()
   })
 
+  it.each([{ dnd_enabled: null }, { current_mode: '  ' }, { current_mode: 3 }])(
+    'withholds confirmation for an incomplete activity report %o', async missing => {
+      vi.mocked(apiGet).mockImplementation(url => Promise.resolve(
+        url === '/api/automation/status?require_live=true' ? { ...fixtures[url], ...missing } : fixtures[url],
+      ))
+      render(AssistedPlayAction, { candidate, trust })
+      await fireEvent.click(await revealPlayback())
+      expect(await screen.findByRole('alert')).toHaveTextContent(/activity or Do Not Disturb/)
+      expect(screen.queryByRole('button', { name: 'Start approved track' })).not.toBeInTheDocument()
+      expect(apiPost).not.toHaveBeenCalled()
+    },
+  )
+
+  it('explains a failed status check without asking the owner to retry a play request', async () => {
+    vi.mocked(apiGet).mockImplementation(url => url === '/api/automation/status?require_live=true'
+      ? Promise.reject(requestFailure('GET', url, 503, 'private error')) : Promise.resolve(fixtures[url]))
+    render(AssistedPlayAction, { candidate, trust })
+    await fireEvent.click(await revealPlayback())
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/unavailable.*503.*No playback request was sent/)
+    expect(alert).not.toHaveTextContent(/private|require_live/)
+    expect(apiGet).toHaveBeenCalledWith('/api/automation/status?require_live=true', { cache: 'no-store' })
+    expect(apiPost).not.toHaveBeenCalled()
+  })
+
   it('allows idle Home confirmation without a mode curve', async () => {
     vi.mocked(apiGet).mockImplementation((url) =>
-      Promise.resolve(url === '/api/automation/status'
+      Promise.resolve(url === '/api/automation/status?require_live=true'
         ? { ...fixtures[url], current_mode: 'idle' } : fixtures[url])
     )
     render(AssistedPlayAction, { candidate, trust })
@@ -105,7 +167,7 @@ describe('AssistedPlayAction', () => {
     ['day', 30], ['evening', 25], ['night', 18], ['late_night', 18],
   ])('uses the backend explicit ceiling for idle Home in %s', async (period, ceiling) => {
     vi.mocked(apiGet).mockImplementation((url) => Promise.resolve(
-      url === '/api/automation/status' ? { ...fixtures[url], current_mode: 'idle', time_period: period }
+      url === '/api/automation/status?require_live=true' ? { ...fixtures[url], current_mode: 'idle', time_period: period }
         : url === '/api/sonos/status' ? { ...fixtures[url], volume: ceiling }
           : url === '/api/music/assisted-playback/status'
             ? { ...fixtures[url], manual_policy: { reason: null, time_period: period, volume_ceiling: ceiling } }
@@ -133,7 +195,7 @@ describe('AssistedPlayAction', () => {
 
   it.each(['away', 'sleeping'])('blocks house state %s despite idle activity', async (house) => {
     vi.mocked(apiGet).mockImplementation((url) => Promise.resolve(
-      url === '/api/automation/status' ? { ...fixtures[url], current_mode: 'idle', house_state: house } : fixtures[url],
+      url === '/api/automation/status?require_live=true' ? { ...fixtures[url], current_mode: 'idle', house_state: house } : fixtures[url],
     ))
     render(AssistedPlayAction, { candidate, trust })
     await fireEvent.click(await revealPlayback())

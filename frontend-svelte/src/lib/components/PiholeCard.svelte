@@ -1,11 +1,12 @@
 <script>
   import { onMount, onDestroy } from 'svelte'
   import { apiGet } from '$lib/api.js'
+  import { dismissRequestToast, requestDetail } from '$lib/requestErrors.js'
   import { formatCount, formatPercent, isCount, summaryFromResponse } from './piholeStats.js'
 
   /** @type {Record<string, unknown> | null} */
   let stats = null
-  let error = false
+  let error = ''
   let refreshInterval
 
   let requestVersion = 0
@@ -16,11 +17,11 @@
       const resp = await apiGet('/api/pihole/stats')
       if (version !== requestVersion) return
       stats = summaryFromResponse(resp)
-      error = stats === null
-    } catch {
-      if (version !== requestVersion) return
+      error = stats ? '' : 'The report was missing or incomplete.'
+    } catch (e) {
+      if (version !== requestVersion) return dismissRequestToast(e)
       stats = null
-      error = true
+      error = requestDetail(e, 'Refresh to check again.')
     }
   }
 
@@ -37,6 +38,9 @@
 
 {#if stats}
   <div class="pihole-content">
+    {#if stats.stale === true}
+      <div class="pihole-empty" role="status">Last report only. Stats may be out of date.</div>
+    {/if}
     <div class="pihole-main">
       <div class="pihole-icon">
         <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -69,7 +73,7 @@
     </div>
   </div>
 {:else if error}
-  <div class="pihole-empty">Pi-hole unavailable</div>
+  <div class="pihole-empty">Pi-hole stats unavailable. {error}</div>
 {:else}
   <div class="pihole-empty">Loading...</div>
 {/if}

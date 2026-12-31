@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { apiGet } from '$lib/api.js'
+import { requestFailure } from '$lib/requestErrors.js'
 import { tick } from 'svelte'
 import QRCode from 'qrcode'
 import PlantWidget from '../../src/lib/components/PlantWidget.svelte'
@@ -24,7 +25,7 @@ afterEach(() => {
 
 it('opens Plants despite unavailable summary and offers external recovery', async () => {
   render(PlantWidget)
-  await screen.findByText('Plant app unavailable')
+  await screen.findByText('Plant summary unavailable. Refresh to check again.')
   await fireEvent.click(screen.getByRole('button', { name: /Open Plants/ }))
   expect(await screen.findByTitle('Plant Care App')).toBeInTheDocument()
   const link = screen.getByRole('link', { name: /Open in browser/ })
@@ -106,7 +107,7 @@ it('clears a previous plant summary when a refresh fails and still opens the app
   expect(screen.getByText('All plants happy')).toBeInTheDocument()
   await vi.advanceTimersByTimeAsync(600000)
   await tick()
-  expect(screen.getByText('Plant app unavailable')).toBeInTheDocument()
+  expect(screen.getByText(/Plant summary unavailable/)).toBeInTheDocument()
   expect(screen.queryByText('All plants happy')).toBeNull()
   await fireEvent.click(screen.getByRole('button', { name: /Open Plants/ }))
   expect(screen.getByTitle('Plant Care App')).toBeInTheDocument()
@@ -126,7 +127,11 @@ it.each([
 })
 
 it('clears an earlier bar summary on a failed refresh', async () => {
-  vi.mocked(apiGet).mockResolvedValueOnce({ bar_summary: { total_bottles: 3, makeable_count: 0 }, bar_app_url: 'https://bar.example.test/' }).mockRejectedValue(new Error('unavailable'))
+  const failed = requestFailure('GET', '/api/bar/status', 503, 'private reply')
+  const dismiss = vi.fn()
+  failed.dismissToast = dismiss
+  vi.mocked(apiGet).mockResolvedValueOnce({ bar_summary: { total_bottles: 3, makeable_count: 0 }, bar_app_url: 'https://bar.example.test/' })
+    .mockRejectedValueOnce(failed).mockResolvedValueOnce({ bar_summary: { total_bottles: 4 } })
   vi.useFakeTimers()
   render(BarWidget)
   await Promise.resolve()
@@ -134,42 +139,131 @@ it('clears an earlier bar summary on a failed refresh', async () => {
   expect(screen.getByText('3')).toBeInTheDocument()
   await vi.advanceTimersByTimeAsync(600000)
   await tick()
-  expect(screen.getByText('Bar app unavailable')).toBeInTheDocument()
+  expect(screen.getByText(/Home Bar summary unavailable.*temporarily unavailable.*503/)).toBeInTheDocument()
+  expect(document.body).not.toHaveTextContent('private reply')
+  expect(dismiss).toHaveBeenCalledOnce()
   expect(screen.queryByText('3')).toBeNull()
   await fireEvent.click(screen.getByRole('button', { name: /Open Home Bar/ }))
-  expect(screen.getByTitle('Home Bar')).toBeInTheDocument()
+  expect(screen.getByTitle('Home Bar')).toHaveAttribute('src', 'https://bar.example.test/')
+  await vi.advanceTimersByTimeAsync(600000)
+  expect(screen.getByText('4')).toBeInTheDocument()
+  expect(screen.queryByText(/Home Bar summary unavailable/)).toBeNull()
 })
 
 it.each([null, undefined])('shows unavailable for a missing bar summary', async (summary) => {
   vi.mocked(apiGet).mockResolvedValue({ bar_summary: summary })
   render(BarWidget)
-  expect(await screen.findByText('Bar app unavailable')).toBeInTheDocument()
+  expect(await screen.findByText(/Home Bar summary unavailable.*missing or incomplete/)).toBeInTheDocument()
+})
+
+it('keeps the Bar links but withholds current orders and suggestions until a fresh report', async () => {
+  vi.useFakeTimers()
+  const bar = {
+    total_bottles: 8, makeable_count: 5, party_planning: true, party_mode: true, pending_orders: 2,
+    session_name: 'Fixture session', cocktail_suggestion: { name: 'Fixture cocktail' },
+  }
+  vi.mocked(apiGet).mockResolvedValueOnce({ bar_app_url: 'https://bar.example.test/', bar_summary: { ...bar, stale: true } })
+    .mockResolvedValueOnce({ bar_summary: { ...bar, stale: false } })
+  render(BarWidget)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(screen.getByRole('status')).toHaveTextContent('Last report only')
+  expect(screen.getByText('8')).toBeInTheDocument()
+  expect(screen.getByText('5 cocktails were available')).toBeInTheDocument()
+  expect(document.body).not.toHaveTextContent(/pending orders|Party mode|Fixture session|Fixture cocktail/)
+  expect(screen.getByRole('link', { name: /Plan a party/ })).toHaveAttribute('href', 'https://bar.example.test/plan')
+  await fireEvent.click(screen.getByRole('button', { name: /Open Home Bar/ }))
+  expect(screen.getByTitle('Home Bar')).toHaveAttribute('src', 'https://bar.example.test/')
+  await fireEvent.click(screen.getByRole('button', { name: 'Close bar app' }))
+  await vi.advanceTimersByTimeAsync(600000)
+  expect(screen.queryByText(/Last report only/)).toBeNull()
+  expect(screen.getByText('2 pending orders')).toBeInTheDocument()
+  expect(screen.getByText('5 cocktails ready')).toBeInTheDocument()
 })
 
 it('shows only valid bar counts and a boolean party flag', async () => {
-  vi.mocked(apiGet).mockResolvedValue({ bar_summary: { total_bottles: '3', makeable_count: 0, low_stock_count: -2, pending_orders: 2, party_mode: 'false' } })
+  vi.mocked(apiGet).mockResolvedValue({ bar_summary: { total_bottles: '3', makeable_count: 0, low_stock_count: -2, pending_orders: 2, party_mode: 'false', stale: 'true' } })
   render(BarWidget)
   expect(await screen.findByText('0 cocktails ready')).toBeInTheDocument()
+  expect(screen.queryByText(/Last report only/)).toBeNull()
   expect(screen.getByText('—')).toBeInTheDocument()
   expect(screen.queryByText(/Party mode/)).toBeNull()
   expect(screen.queryByText(/low stock/)).toBeNull()
   expect(screen.queryByText(/pending order/)).toBeNull()
 })
 
-it('keeps the latest bar summary when overlapping reads resolve out of order', async () => {
-  /** @type {(value: any) => void} */
-  let resolveFirst = () => {}
-  vi.mocked(apiGet).mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve })).mockResolvedValueOnce({ bar_summary: { total_bottles: 9, makeable_count: 0 } })
+it('keeps the newer Bar destination for both the party planner and the app', async () => {
+  const first = Promise.withResolvers()
+  vi.mocked(apiGet).mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce({ bar_summary: { total_bottles: 9, party_planning: true }, bar_app_url: 'https://bar.example.test/' })
+    .mockResolvedValueOnce({ bar_summary: null })
   vi.useFakeTimers()
   render(BarWidget)
   await vi.advanceTimersByTimeAsync(600000)
   await tick()
   expect(screen.getByText('9')).toBeInTheDocument()
-  resolveFirst({ bar_summary: { total_bottles: 2, makeable_count: 0 } })
+  first.resolve({ bar_summary: { total_bottles: 2 }, bar_app_url: 'https://old.example.test/' })
   await Promise.resolve()
   await tick()
   expect(screen.getByText('9')).toBeInTheDocument()
   expect(screen.queryByText('2')).toBeNull()
+  expect(screen.getByRole('link', { name: /Plan a party/ })).toHaveAttribute('href', 'https://bar.example.test/plan')
+  await vi.advanceTimersByTimeAsync(600000)
+  expect(screen.getByText(/Home Bar summary unavailable/)).toBeInTheDocument()
+  await fireEvent.click(screen.getByRole('button', { name: /Open Home Bar/ }))
+  expect(screen.getByTitle('Home Bar')).toHaveAttribute('src', 'https://bar.example.test/')
+})
+
+it('clears the address warning on a valid Bar address even without a summary', async () => {
+  vi.useFakeTimers()
+  vi.mocked(apiGet).mockResolvedValue({ bar_summary: null })
+  render(BarWidget)
+  await fireEvent.click(screen.getByRole('button', { name: /Open Home Bar/ }))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(screen.getByRole('status')).toHaveTextContent('Home Bar address unavailable')
+  vi.mocked(apiGet).mockResolvedValueOnce({ bar_app_url: 'https://bar.example.test/' })
+  await vi.advanceTimersByTimeAsync(600000)
+  expect(screen.queryByRole('status')).toBeNull()
+  expect(screen.getByText(/Home Bar summary unavailable/)).toBeInTheDocument()
+  await fireEvent.click(screen.getByRole('button', { name: /Open Home Bar/ }))
+  expect(screen.getByTitle('Home Bar')).toHaveAttribute('src', 'https://bar.example.test/')
+})
+
+it('keeps a newer plant count and clears missing data on recovery', async () => {
+  vi.useFakeTimers()
+  const older = Promise.withResolvers()
+  vi.mocked(apiGet).mockResolvedValueOnce({ plant_summary: null })
+    .mockReturnValueOnce(older.promise).mockResolvedValueOnce({ plant_summary: { total: 6 } })
+  render(PlantWidget)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(screen.getByText(/Plant summary unavailable.*missing or incomplete/)).toBeInTheDocument()
+  await vi.advanceTimersByTimeAsync(1200000)
+  expect(screen.getByText('6')).toBeInTheDocument()
+  older.resolve({ plant_summary: { total: 1 } })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(screen.getByText('6')).toBeInTheDocument()
+  expect(screen.queryByText(/Plant summary unavailable/)).toBeNull()
+})
+
+it.each([
+  { path: '/api/plants/status', widget: PlantWidget, data: { plant_summary: { total: 6 } } },
+  { path: '/api/bar/status', widget: BarWidget, data: { bar_summary: { total_bottles: 6 } } },
+])('silences a stale $path failure during polling and after unmount', async ({ path, widget, data }) => {
+  vi.useFakeTimers()
+  const older = Promise.withResolvers()
+  const pending = Promise.withResolvers()
+  vi.mocked(apiGet).mockReturnValueOnce(older.promise).mockResolvedValueOnce(data).mockReturnValueOnce(pending.promise)
+  const { unmount } = render(widget)
+  await vi.advanceTimersByTimeAsync(600000)
+  const dismiss = vi.fn()
+  older.reject(Object.assign(requestFailure('GET', path, 503), { dismissToast: dismiss }))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(dismiss).toHaveBeenCalledOnce()
+  expect(screen.getByText('6')).toBeInTheDocument()
+  await vi.advanceTimersByTimeAsync(600000)
+  unmount()
+  pending.reject(Object.assign(requestFailure('GET', path, 503), { dismissToast: dismiss }))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(dismiss).toHaveBeenCalledTimes(2)
 })
 
 it('hands the optional guest count to the configured party planner without starting Social', async () => {
@@ -181,4 +275,39 @@ it('hands the optional guest count to the configured party planner without start
   expect(link).toHaveAttribute('href', 'http://bar.example.test:8001/plan#guests=12')
   await fireEvent.input(screen.getByLabelText('Guest count'), { target: { value: '0' } })
   expect(screen.queryByRole('link', { name: /Plan a party/ })).toBeNull()
+})
+
+it.each([true, false])('keeps Household hosting (%s) separate from an older summary', async hosting => {
+  vi.mocked(apiGet).mockResolvedValue({
+    bar_app_url: 'https://bar.example.test/',
+    bar_summary: {
+      stale: true, total_bottles: 8, party_mode: true, pending_orders: 4, party_planning: true,
+      session_name: 'Previous party', cocktail_suggestion: { name: 'Old recommendation' },
+    }
+  })
+  render(BarWidget, { hosting })
+  expect(await screen.findByText(/Last report only/)).toBeVisible()
+  expect(document.body).not.toHaveTextContent(/Previous party|pending orders|Old recommendation/)
+  const expected = hosting ? /Hosting dashboard/ : /Plan a party/
+  expect(screen.getByRole('link', { name: expected })).toHaveAttribute('href', 'https://bar.example.test/plan')
+  expect(screen.queryByRole('link', { name: hosting ? /Plan a party/ : /Hosting dashboard/ })).toBeNull()
+})
+
+it('keeps the last working Bar link and discards a refused response with plausible counts', async () => {
+  vi.useFakeTimers()
+  vi.mocked(apiGet).mockResolvedValueOnce({
+    bar_app_url: 'https://bar.example.test/', bar_summary: { total_bottles: 8 },
+  }).mockResolvedValueOnce({
+    status: 'error', bar_app_url: 'https://unconfirmed.example.test/',
+    bar_summary: { total_bottles: 9, cocktail_suggestion: { name:'Unconfirmed special' } },
+  })
+  render(BarWidget)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(screen.getByText('8')).toBeInTheDocument()
+  await vi.advanceTimersByTimeAsync(600000)
+  expect(screen.getByText(/Home Bar summary unavailable/)).toBeVisible()
+  expect(screen.queryByText('9')).toBeNull()
+  expect(screen.queryByText('Unconfirmed special')).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: /Open Home Bar/ }))
+  expect(screen.getByTitle('Home Bar')).toHaveAttribute('src','https://bar.example.test/')
 })

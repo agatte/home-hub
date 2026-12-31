@@ -138,10 +138,9 @@ class PlantAppService:
             return self._cache
 
         plants = await self._fetch_plants()
-        if plants is None:
-            if self._cache:
-                return self._cache
-            return None
+        if not isinstance(plants, list) or not all(isinstance(row, dict) for row in plants):
+            # A failed read isn't an empty collection. Never mark the cached object itself.
+            return {**self._cache, "stale": True} if self._cache else None
 
         today = datetime.now(tz=timezone.utc).date()
         total = len(plants)

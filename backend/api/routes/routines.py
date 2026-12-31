@@ -99,14 +99,18 @@ async def list_routines(request: Request) -> dict:
     if not scheduler:
         return {"routines": []}
 
-    tasks = scheduler.get_tasks()
-
     morning = getattr(request.app.state, "morning_routine", None)
-    for task in tasks:
-        if task["name"] == "morning_routine" and morning:
-            task["volume"] = morning._morning_volume
+    if not morning:
+        return {"routines": scheduler.get_tasks()}
 
-    return {"routines": tasks}
+    # A timed-out save can still publish. Report the switch, time and volume
+    # together after that save has either committed or failed.
+    async with morning.schedule_lock:
+        tasks = scheduler.get_tasks()
+        for task in tasks:
+            if task["name"] == "morning_routine":
+                task["volume"] = morning._morning_volume
+        return {"routines": tasks}
 
 
 @router.post("/morning/test", dependencies=[Depends(require_owner_or_explicit_key)])

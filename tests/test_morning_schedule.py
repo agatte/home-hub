@@ -104,6 +104,38 @@ async def test_failed_save_changes_nothing(hub, monkeypatch, toggle):
     assert not hub.stored
 
 
+async def test_live_schedule_rejects_defaults_while_starting():
+    app = FastAPI()
+    app.include_router(automation.router)
+    path = "/api/automation/schedule"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://fixture") as client:
+        assert (await client.get(path)).json() == TimeScheduleConfig().model_dump()
+        assert (await client.get(path + "?require_live=true")).status_code == 503
+
+
+async def test_live_schedule_read_waits_for_commit_and_publish(hub, monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def save(key, values):
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(automation, "save_setting", save)
+    monkeypatch.setattr(automation, "_schedule_lock", asyncio.Lock())
+    hub.lights.schedule_config = automation.ScheduleConfig()
+    hub.lights.update_schedule_config.side_effect = lambda data: setattr(hub.lights, "schedule_config", data)
+    pending = asyncio.create_task(automation.edit_schedule("weekday", {"wake_hour": 4}, hub.req))
+    await asyncio.wait_for(entered.wait(), 1)
+    try:
+        read = asyncio.create_task(automation.get_schedule(hub.req, require_live=True))
+        await asyncio.sleep(0)
+        assert not read.done()
+    finally:
+        release.set()
+        await asyncio.wait_for(pending, 1)
+    assert (await asyncio.wait_for(read, 1))["weekday"]["wake_hour"] == 4
+
+
 async def test_lighting_schedule_persists_before_publication(hub, monkeypatch):
     save = AsyncMock(side_effect=OSError("disk full"))
     monkeypatch.setattr(automation, "save_setting", save)
@@ -542,6 +574,46 @@ def test_ramp_start_must_precede_evening(ramp):
     with pytest.raises(ValidationError, match="Ramp must start before evening"):
         TimeScheduleConfig(weekday={"ramp_start_hour": ramp, "evening_start_hour": 18})
     assert TimeScheduleConfig(weekday={"wake_hour": 7, "ramp_start_hour": 7}).weekday.wake_hour == 7
+
+
+@pytest.mark.parametrize("previous", [False, True])
+@pytest.mark.parametrize("succeeds", [True, False])
+async def test_morning_report_waits_for_disconnected_save(hub, monkeypatch, previous, succeeds):
+    """An immediate status refresh must not present the pre-save schedule as final."""
+    hub.morning.configure_schedule(hub.scheduler, hour=6, minute=40, volume=0, enabled=previous)
+    saving, finish = asyncio.Event(), asyncio.Event()
+
+    async def save(key, values):
+        saving.set()
+        await finish.wait()
+        if not succeeds:
+            raise OSError("failed to save")
+        hub.stored[key] = values
+
+    monkeypatch.setattr(routines, "save_setting", save)
+    change = asyncio.create_task(update(hub, 7, 10, volume=11, enabled=not previous))
+    await asyncio.wait_for(saving.wait(), 1)
+    change.cancel()
+    read = asyncio.create_task(routines.list_routines(hub.req))
+    await asyncio.sleep(0)
+    early = read.done()
+    finish.set()
+    with pytest.raises(asyncio.CancelledError if succeeds else OSError):
+        await asyncio.wait_for(change, 1)
+    rows = (await asyncio.wait_for(read, 1))["routines"]
+    assert not early
+    sunrise, wake = rows
+    assert sunrise["enabled"] is wake["enabled"] is (not previous if succeeds else previous)
+    assert (wake["time"], wake["volume"]) == (("07:10", 11) if succeeds else ("06:40", 0))
+    hub.lights.apply_wake_lights.assert_not_awaited()
+    hub.tts.speak.assert_not_awaited()
+
+
+async def test_routine_report_during_startup(hub):
+    hub.req.app.state.morning_routine = None
+    assert (await routines.list_routines(hub.req))["routines"] == hub.scheduler.get_tasks()
+    hub.req.app.state.scheduler = None
+    assert await routines.list_routines(hub.req) == {"routines": []}
 
 
 async def test_disconnect_after_commit_publishes_opt_out_before_unlock(hub, monkeypatch):

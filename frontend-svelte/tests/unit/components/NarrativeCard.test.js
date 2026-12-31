@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte'
+import { requestFailure } from '$lib/requestErrors.js'
 import { apiGet } from '$lib/api.js'
 import NarrativeCard from '$lib/components/analytics/NarrativeCard.svelte'
 import { narrativeHeading, formatNarrativeDate } from '$lib/analytics/narrative.js'
@@ -24,17 +25,28 @@ describe('narrative card', () => {
     await waitFor(() => expect(screen.getByText('No narrative written yet.')).toBeInTheDocument())
   })
 
-  it.each([new Error('HTTP 404'), new Error('network unavailable')])('shows request failures', async (error) => {
-    vi.mocked(apiGet).mockRejectedValue(error)
+  it.each([403,503])('shows only the safe daily summary read failure (%s)', async status => {
+    const error = requestFailure('GET','/api/analytics/digest/daily',status,'private')
+    const dismiss = vi.fn()
+    error.dismissToast = dismiss
+    vi.mocked(apiGet).mockRejectedValueOnce(error)
     render(NarrativeCard)
-    await waitFor(() => expect(screen.getByText(error.message)).toBeInTheDocument())
-    expect(screen.queryByText('No narrative written yet.')).not.toBeInTheDocument()
+    expect(await screen.findByText(/Daily summary unavailable/)).toHaveTextContent(String(status))
+    expect(dismiss).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText(/private|No narrative written/)).toBeNull()
+  })
+
+  it('does not display raw exceptions', async () => {
+    vi.mocked(apiGet).mockRejectedValueOnce(new Error('private diagnostic'))
+    render(NarrativeCard)
+    expect(await screen.findByText(/Daily summary unavailable/)).toHaveTextContent(/Refresh/)
+    expect(document.body.textContent).not.toContain('private')
   })
 
   it('shows malformed responses as errors', async () => {
     vi.mocked(apiGet).mockResolvedValue({ date: '2026-02-30', markdown: 'text', is_today: true })
     render(NarrativeCard)
-    await waitFor(() => expect(screen.getByText('Invalid narrative response')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Daily summary unavailable.*incomplete/)).toBeInTheDocument())
   })
 
   it('preserves undated content and escapes markup', async () => {

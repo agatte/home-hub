@@ -31,7 +31,7 @@
   const MORE_COPY = {
     settings: 'Automation and integrations.',
     journal: 'History and nightly summaries.',
-    personality: 'Mood and learning preferences.',
+    personality: 'Personal feedback and optional facial estimates.',
     apartment: 'Plants, bar, routines, guests and apartment tools.',
     gameday: 'Stadium experience.',
     guest: 'Preview visitor Wi-Fi and tools.',

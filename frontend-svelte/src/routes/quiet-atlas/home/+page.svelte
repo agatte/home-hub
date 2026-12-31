@@ -181,11 +181,13 @@
       const currentController = controller
       const timeout = window.setTimeout(() => currentController.abort(), 8000)
       nextPollAt = Date.now() + 30000
+      let response
       try {
-        const response = await fetch('/api/automation/status', { signal: currentController.signal, cache: 'no-store' })
+        response = await fetch('/api/automation/status?require_live=true', { signal: currentController.signal, cache: 'no-store' })
         if (!response.ok) throw new Error('HomeHub status unavailable')
         const body = await response.json()
         if (!mounted) return
+        if (currentController.signal.aborted) throw new Error('Expired status read')
         const confirmedAt = Date.now()
         const accepted = acceptHomeContextRead(contextSnapshot, ticket, body, confirmedAt)
         if (accepted !== contextSnapshot) {
@@ -201,7 +203,7 @@
         }
       } catch {
         if (!mounted) return
-        const failed = failHomeContextRead(contextSnapshot, ticket)
+        const failed = failHomeContextRead(contextSnapshot, ticket, response, currentController.signal)
         if (failed !== contextSnapshot) {
           contextSnapshot = failed
           contextNowMs = Date.now()
@@ -345,6 +347,11 @@
     </div>
   </section>
 
+  {:else if contextSnapshot.problem}
+    <p class="context-problem" role="status" aria-label="Home status">
+      <strong>{contextSnapshot.reported ? 'The last HomeHub report is out of date.' : 'Home status unavailable.'}</strong>
+      {contextSnapshot.problem}
+    </p>
   {/if}
 
   <section class="phone-actions" aria-labelledby="phone-lighting-title">
@@ -557,6 +564,16 @@
   .motion-ready .foreword h1 {margin-bottom:0;}
   .motion-ready .foreword .eyebrow,.motion-ready .foreword .subhead {display:none;}
   .motion-ready .lighting-dock {margin-top:0;}
+  .context-problem {
+    position:relative;
+    margin:0 0 12px;
+    border-left:3px solid var(--gold);
+    padding:8px 12px;
+    background:var(--stage);
+    font-size:14px;
+    line-height:1.5;
+    overflow-wrap:anywhere;
+  }
   .bedroom-preview-trigger {margin:7px 0;min-height:44px;}
   .bedroom-preview-trigger:disabled {opacity:.55;cursor:default;}
   @media (max-width:700px) {

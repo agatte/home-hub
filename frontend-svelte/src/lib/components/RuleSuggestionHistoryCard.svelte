@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte'
   import { page } from '$app/stores'
+  import { requestMessage } from '$lib/requestErrors.js'
   import { apiGet } from '$lib/api.js'
   import { modeColor, modeLabel } from '$lib/theme.js'
   import BrightnessSuggestionReview from './BrightnessSuggestionReview.svelte'
@@ -25,20 +26,34 @@
   /** @type {SuggestionRow[] | null} */
   let history = null
   let loading = true
+  let issue = ''
+  let revision = 0
   $: reviewParam = $page.url.searchParams.get(brightnessReviewParam)
   $: reviewId = brightnessReviewId(reviewParam)
 
   onMount(loadHistory)
 
   async function loadHistory() {
+    const current = ++revision
     loading = true
+    issue = ''
     try {
-      const res = /** @type {any} */ (await apiGet('/api/rules/suggestions?limit=50'))
-      history = res?.suggestions ?? []
-    } catch {
-      history = []
+      const result = await apiGet('/api/rules/suggestions?limit=50', { cache: 'no-store' })
+      if (current !== revision) return
+      const rows = result?.suggestions
+      if (!Array.isArray(rows) || rows.some(row =>
+        !Number.isSafeInteger(row?.id) || row.id < 1 ||
+        typeof row.fired_at !== 'string' || !Number.isFinite(Date.parse(row.fired_at)) ||
+        typeof row.predicted_mode !== 'string' || typeof row.status !== 'string' ||
+        !Number.isFinite(row.confidence)
+      ) || new Set(rows.map(row => row.id)).size !== rows.length) throw new Error()
+      history = rows
+    } catch (e) {
+      if (current !== revision) return
+      history = null
+      issue = requestMessage(e, 'Suggestion history is incomplete. Check again to see recent suggestions.')
     } finally {
-      loading = false
+      if (current === revision) loading = false
     }
   }
 
@@ -110,6 +125,9 @@
   </form>
   {#if loading}
     <p class="hist-empty">Loading…</p>
+  {:else if issue}
+    <p class="hist-empty" role="alert">{issue}</p>
+    <button class="hist-action" type="button" on:click={loadHistory}>Check again</button>
   {:else if history?.length}
     <div class="hist-list">
       {#each history as row (row.id)}
@@ -128,7 +146,7 @@
     </div>
   {:else}
     <p class="hist-empty">
-      No suggestions yet — the engine hasn't nudged you. Suggestions fire when an enabled rule matches the current time slot and you're idle.
+      No suggestions yet. Mode and brightness suggestions will appear here.
     </p>
   {/if}
 </section>

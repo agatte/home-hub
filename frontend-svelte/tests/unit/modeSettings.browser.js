@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { render, fireEvent, screen, waitFor } from '@testing-library/svelte'
 import ModesSection from '../../src/routes/settings/sections/ModesSection.svelte'
+import { requestFailure } from '$lib/requestErrors.js'
 import { apiGet, apiPost, apiPut, apiDelete } from '$lib/api.js'
 
 vi.mock('$lib/api.js', () => ({ apiGet: vi.fn(), apiPost: vi.fn(), apiPut: vi.fn(), apiDelete: vi.fn() }))
@@ -15,7 +16,7 @@ const volume = Object.fromEntries(
 let overrides
 beforeEach(() => {
   vi.resetAllMocks()
-  overrides = [{ mode: 'gaming', time_period: 'day', scene_name: 'Saved scene' }]
+  overrides = [{ mode: 'gaming', time_period: 'day', scene_name: 'Saved scene', scene_id: 'old', scene_source: 'bridge' }]
   vi.mocked(apiGet).mockImplementation(async path => {
     if (path === liveBrightnessPath) return brightness
     if (path === volumePath) return volume
@@ -36,7 +37,7 @@ const set = async (slider, value) => {
 
 it('shows loaded and replaced scene labels and current values in the open accordion', async () => {
   vi.mocked(apiPut).mockImplementationOnce(async () => {
-    overrides = [{ mode: 'gaming', time_period: 'day', scene_name: 'Another scene' }]
+    overrides = [{ mode: 'gaming', time_period: 'day', scene_name: 'Another scene', scene_id: 'new', scene_source: 'preset' }]
     return { status: 'ok' }
   })
   vi.mocked(apiDelete).mockImplementationOnce(async () => { overrides = []; return { status: 'ok' } })
@@ -224,4 +225,23 @@ it('withholds volume controls if neither response supplies complete valid curves
   await set(first('.brightness-row input'), 140)
   expect(first('.mode-summary')).toHaveTextContent('140% bri')
   expect(screen.getByRole('alert')).toHaveTextContent('Could not verify volume')
+})
+
+it.each(['volume', 'brightness'])('explains a denied %s edit while checking the result, even when the check fails', async field => {
+  render(ModesSection)
+  await screen.findByText('Saved scene')
+  const readback = Promise.withResolvers()
+  const failure = requestFailure('POST', field === 'volume' ? volumePath : brightnessPath, 403, 'private')
+  const dismiss = vi.fn()
+  failure.dismissToast = dismiss
+  vi.mocked(apiPost).mockRejectedValueOnce(failure)
+  vi.mocked(apiGet).mockReturnValueOnce(readback.promise)
+  if (field === 'volume') await fireEvent.change(first('.fade-input'), { target: { value: '8' } })
+  else await set(first('.brightness-row input'), 145)
+  await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1))
+  expect(screen.getByText(/Access denied.*403/)).toBeVisible()
+  readback.reject(requestFailure('GET', field === 'volume' ? volumePath : liveBrightnessPath, 503, 'private'))
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/Access denied.*403.*Could not verify.*503/))
+  expect(document.body.textContent).not.toMatch(/private|\/api\//)
+  expect(apiPost).toHaveBeenCalledTimes(1)
 })

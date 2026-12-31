@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { Network } from 'lucide-svelte'
   import { apiGet, apiPost, apiDelete } from '$lib/api.js'
+  import { dismissRequestToast, requestDetail, requestMessage } from '$lib/requestErrors.js'
   import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
   import SettingGroup from '$lib/components/settings/SettingGroup.svelte'
   import SettingButton from '$lib/components/settings/SettingButton.svelte'
@@ -40,127 +41,265 @@
   let newDnsIp = ''
   let newBlocklistUrl = ''
   let newAllowDomain = ''
-  let pending = { guest: '', dns: '', lists: '', allow: '' }
+  const sources = {
+    guest: { path: '/api/guest/status', label: 'guest access' },
+    dns: { path: '/api/pihole/dns', label: 'local DNS' },
+    lists: { path: '/api/pihole/lists', label: 'blocklists' },
+    allow: { path: '/api/pihole/allow', label: 'the allowlist' },
+  }
+  /** @typedef {keyof typeof sources} Group */
+  /** @typedef {{text: string, warning: boolean}} Notice */
+  /** @typedef {(uncertain: boolean) => Notice} Verify */
+  /** @type {Partial<Record<Group, Notice>>} */
+  let notices = {}
+  // A failed read can be repeated. Never retain or repeat the write itself.
+  /** @type {Partial<Record<Group, {problem: () => string, verify: Verify}>>} */
+  const checks = {}
+  let pending = { guest: 'read', dns: 'read', lists: 'read', allow: 'read' }
+  let disposed = false
 
-  onMount(async () => {
-    try { guestAccess = await apiGet('/api/guest/status') } catch { guestAccess = null }
-    try {
-      const resp = /** @type {any} */ (await apiGet('/api/pihole/dns'))
-      dnsHosts = resp.dns_hosts || []
-    } catch { dnsHosts = null }
-    try {
-      const resp = /** @type {any} */ (await apiGet('/api/pihole/lists'))
-      blocklists = resp.lists || []
-    } catch { blocklists = null }
-    try {
-      const resp = /** @type {any} */ (await apiGet('/api/pihole/allow'))
-      allowDomains = resp.allow || []
-    } catch { allowDomains = null }
+  onMount(() => {
+    void read('guest')
+    // Keep Pi-hole reads in order. They share a backend login.
+    void loadPiHole()
+    return () => { disposed = true }
   })
 
-  /**
-   * Keep conflicting edits locked through the readback that replaces the list.
-   * @param {keyof typeof pending} group
-   * @param {string} action
-   * @param {() => Promise<void>} update
-   */
-  async function save(group, action, update) {
-    if (pending[group]) return
-    pending[group] = action
+  async function loadPiHole() {
+    await read('dns')
+    if (!disposed) await read('lists')
+    if (!disposed) await read('allow')
+  }
+
+  /** @param {any} rows @param {string[]} fields */
+  function checkedRows(rows, fields) {
+    if (!Array.isArray(rows)) throw new Error('Missing records')
+    const keys = new Set()
+    for (const row of rows) {
+      const values = fields.map(field => row?.[field])
+      const key = JSON.stringify(values)
+      if (!values.every(value => typeof value === 'string' && value.trim()) || keys.has(key)) {
+        throw new Error('Invalid records')
+      }
+      keys.add(key)
+    }
+    return rows
+  }
+
+  /** @param {any} report */
+  function checkedGuest(report) {
+    const flags = ['wifi_configured', 'guest_app_ready', 'gateway_configured', 'gateway_reachable', 'public_reachable']
+    if (!flags.every(key => typeof report[key] === 'boolean') ||
+        report.guest_app_ready !== (report.gateway_reachable && report.public_reachable) ||
+        (report.gateway_reachable && !report.gateway_configured) ||
+        (report.public_reachable && !report.gateway_reachable) ||
+        (report.ssid != null && typeof report.ssid !== 'string') ||
+        (report.public_url != null && typeof report.public_url !== 'string') ||
+        report.gateway_configured !== !!report.public_url ||
+        (report.active_sessions != null && (!Number.isSafeInteger(report.active_sessions) || report.active_sessions < 0))) {
+      throw new Error('Incomplete guest status')
+    }
+    return report
+  }
+
+  /** @param {Group} group */
+  function checkAgain(group) {
+    if (!pending[group] && !disposed) void read(group)
+  }
+
+  /** @param {Group} group */
+  async function read(group) {
+    const { path, label } = sources[group]
+    const check = checks[group]
+    pending[group] ||= 'read'
+    notices[group] = undefined
     try {
-      await update()
-    } catch {
-      // The API reports request failures in the dashboard error store.
+      const report = await apiGet(path, { cache: 'no-store' })
+      if (disposed) return
+      if (report?.status !== 'ok') throw new Error('Missing status')
+      if (group === 'guest') guestAccess = checkedGuest(report)
+      if (group === 'dns') dnsHosts = checkedRows(report.dns_hosts, ['ip', 'hostname'])
+      if (group === 'lists') {
+        // Pi-hole can return both types for the same URL. The actions in
+        // this section add or remove only block subscriptions.
+        if (!Array.isArray(report.lists)) throw new Error('Missing subscriptions')
+        const rows = report.lists.filter(/** @param {any} row */ row => row?.type !== 'allow')
+        if (rows.some(/** @param {any} row */ row => row?.type != null && row.type !== 'block')) {
+          throw new Error('Unrecognized subscription type')
+        }
+        blocklists = checkedRows(rows, ['address'])
+      }
+      if (group === 'allow') allowDomains = checkedRows(report.allow, ['domain'])
+      if (check) {
+        const problem = check.problem()
+        const result = check.verify(!!problem)
+        notices[group] = problem
+          ? { warning: true, text: result.text + ' ' + problem }
+          : result
+        checks[group] = undefined
+      }
+    } catch (error) {
+      if (disposed) return dismissRequestToast(error)
+      // Unknown is neither empty nor editable. Drafts stay intact until a
+      // fresh read confirms their exact target.
+      if (group === 'guest') guestAccess = null
+      if (group === 'dns') dnsHosts = null
+      if (group === 'lists') blocklists = null
+      if (group === 'allow') allowDomains = null
+      const receipt = check ? (check.problem() || 'HomeHub acknowledged the request.') + ' ' : ''
+      notices[group] = {
+        warning: true,
+        text: receipt + 'Could not load ' + label + '. ' +
+          requestDetail(error, 'Check again before making changes.'),
+      }
     } finally {
-      pending[group] = ''
+      if (!disposed) pending[group] = ''
+    }
+  }
+
+  /**
+   * A successful response is separate from the observed result. Hold the
+   * section lock through a single fresh read even if a receipt was lost.
+   * @param {Group} group
+   * @param {string} action
+   * @param {Array<() => Promise<any>>} writes
+   * @param {Verify} verify
+   */
+  async function save(group, action, writes, verify) {
+    if (pending[group] || checks[group] || disposed) return
+    pending[group] = action
+    notices[group] = undefined
+    /** @type {unknown} */
+    let failure
+    let unconfirmed = 0
+    // Navigation does not cancel a batch the owner already requested. Finish
+    // each distinct write once, then skip the read if this view has closed.
+    for (const write of writes) {
+      try {
+        const result = await write()
+        if (result?.status !== 'ok') unconfirmed++
+      } catch (error) {
+        unconfirmed++
+        if (failure) dismissRequestToast(error)
+        else failure = error
+      }
+    }
+    if (disposed) return
+    // Keep the first write toast until a mounted panel can show the result.
+    const prefix = action === 'seed' ? `${unconfirmed} of ${writes.length} list requests went unconfirmed. ` : ''
+    function problem() {
+      return unconfirmed ? prefix + requestMessage(failure, 'HomeHub did not confirm the request. Check the latest status.') : ''
+    }
+    checks[group] = { problem, verify }
+    await read(group)
+  }
+
+  /** @param {string} name @param {boolean} present @param {boolean} adding */
+  function listed(name, present, adding) {
+    if (present === adding) {
+      return { warning: false, text: name + (present ? ' is listed.' : ' is no longer listed.') }
+    }
+    return {
+      warning: true,
+      text: name + (present ? ' is still listed.' : ' is missing from the latest list.') + ' Check the entry before trying again.',
     }
   }
 
   function revokeGuestSessions() {
-    return save('guest', 'revoke', async () => {
-      await apiPost('/api/guest/revoke')
-      guestAccess = await apiGet('/api/guest/status')
+    return save('guest', 'revoke', [() => apiPost('/api/guest/revoke')], uncertain => {
+      if (uncertain) return { warning: true, text: 'Revoking guest sessions and invitations was not confirmed.' }
+      if (!guestAccess.gateway_reachable || guestAccess.active_sessions == null) {
+        return { warning: true, text: 'HomeHub acknowledged revocation. Refresh to check active sessions.' }
+      }
+      return guestAccess.active_sessions === 0
+        ? { warning: false, text: 'Guest sessions and invitations revoked. No active sessions reported.' }
+        : { warning: true, text: 'Guest sessions are still active. Review access before trying again.' }
     })
   }
 
   function addDnsHost() {
-    if (!newDnsHostname || !newDnsIp) return
-    return save('dns', 'add', async () => {
-      await apiPost('/api/pihole/dns', { ip: newDnsIp, hostname: newDnsHostname })
-      newDnsHostname = ''
-      newDnsIp = ''
-      const resp = /** @type {any} */ (await apiGet('/api/pihole/dns'))
-      dnsHosts = resp.dns_hosts || []
+    const hostname = newDnsHostname
+    const ip = newDnsIp
+    if (!hostname || !ip) return
+    return save('dns', 'add', [() => apiPost(sources.dns.path, { ip, hostname })], () => {
+      const present = !!dnsHosts?.some(row => row.ip === ip && row.hostname === hostname)
+      if (present) {
+        newDnsHostname = ''
+        newDnsIp = ''
+      }
+      return listed('DNS record', present, true)
     })
   }
 
   /** @param {{ip: string, hostname: string}} record */
-  function deleteDnsHost(record) {
-    return save('dns', 'remove', async () => {
-      await apiDelete(`/api/pihole/dns/${record.ip}/${record.hostname}`)
-      dnsHosts = (dnsHosts || []).filter(
-        (/** @type {any} */ r) => !(r.ip === record.ip && r.hostname === record.hostname)
-      )
-    })
+  function deleteDnsHost({ ip, hostname }) {
+    return save('dns', 'remove', [
+      () => apiDelete(`${sources.dns.path}/${encodeURIComponent(ip)}/${encodeURIComponent(hostname)}`),
+    ], () => listed('DNS record', !!dnsHosts?.some(row => row.ip === ip && row.hostname === hostname), false))
   }
 
   /** @param {string} url */
   function addBlocklist(url) {
-    return save('lists', 'add', async () => {
-      await apiPost('/api/pihole/lists', { address: url })
-      const resp = /** @type {any} */ (await apiGet('/api/pihole/lists'))
-      blocklists = resp.lists || []
-      newBlocklistUrl = ''
+    return save('lists', 'add', [() => apiPost(sources.lists.path, { address: url })], () => {
+      const present = !!blocklists?.some(row => row.address === url)
+      if (present) newBlocklistUrl = ''
+      return listed('Blocklist', present, true)
     })
   }
 
   /** @param {string} address */
   function deleteBlocklist(address) {
-    return save('lists', 'remove', async () => {
-      await apiDelete(`/api/pihole/lists/${encodeURIComponent(address)}`)
-      blocklists = (blocklists || []).filter((/** @type {any} */ l) => l.address !== address)
-    })
+    return save('lists', 'remove', [
+      () => apiDelete(`${sources.lists.path}/${encodeURIComponent(address)}`),
+    ], () => listed('Blocklist', !!blocklists?.some(row => row.address === address), false))
   }
 
   function refreshGravity() {
-    return save('lists', 'gravity', async () => {
-      // The server allows five minutes for the refresh.
-      await apiPost('/api/pihole/gravity', {}, { timeout: 310000 })
-      const resp = /** @type {any} */ (await apiGet('/api/pihole/lists'))
-      blocklists = resp.lists || []
-    })
+    // The server allows five minutes. List contents cannot confirm a rebuild.
+    return save('lists', 'gravity', [
+      () => apiPost('/api/pihole/gravity', {}, { timeout: 310000 }),
+    ], uncertain => ({
+      warning: uncertain,
+      text: uncertain ? 'Gravity refresh was not confirmed.' : 'HomeHub reported the gravity refresh complete.',
+    }))
   }
 
   function addAllRecommendedLists() {
-    return save('lists', 'seed', async () => {
-      const existing = new Set((blocklists || []).map((/** @type {any} */ l) => l.address))
-      for (const list of RECOMMENDED_LISTS) {
-        if (!existing.has(list.url)) {
-          try { await apiPost('/api/pihole/lists', { address: list.url }) } catch {}
+    const missing = RECOMMENDED_LISTS.filter(list => !blocklists?.some(row => row.address === list.url))
+    if (!missing.length) {
+      notices.lists = { warning: false, text: 'All curated lists were already present. No changes requested.' }
+      return
+    }
+    return save('lists', 'seed',
+      missing.map(list => () => apiPost(sources.lists.path, { address: list.url })),
+      () => {
+        const count = RECOMMENDED_LISTS.filter(list => blocklists?.some(row => row.address === list.url)).length
+        const partial = count !== RECOMMENDED_LISTS.length
+        return {
+          warning: partial,
+          text: `${count} of ${RECOMMENDED_LISTS.length} curated lists are present.` +
+            (partial ? ' Review the list before adding missing entries.' : ''),
         }
-      }
-      const resp = /** @type {any} */ (await apiGet('/api/pihole/lists'))
-      blocklists = resp.lists || []
-    })
+      })
   }
 
   function addAllowDomain() {
     const domain = newAllowDomain.trim().toLowerCase()
     if (!domain) return
-    return save('allow', 'add', async () => {
-      await apiPost('/api/pihole/allow', { domain, comment: 'added from dashboard' })
-      newAllowDomain = ''
-      const resp = /** @type {any} */ (await apiGet('/api/pihole/allow'))
-      allowDomains = resp.allow || []
+    return save('allow', 'add', [
+      () => apiPost(sources.allow.path, { domain, comment: 'added from dashboard' }),
+    ], () => {
+      const present = !!allowDomains?.some(row => row.domain === domain)
+      if (present) newAllowDomain = ''
+      return listed('Domain', present, true)
     })
   }
 
   /** @param {string} domain */
   function deleteAllowDomain(domain) {
-    return save('allow', 'remove', async () => {
-      await apiDelete(`/api/pihole/allow/${encodeURIComponent(domain)}`)
-      allowDomains = (allowDomains || []).filter((/** @type {any} */ d) => d.domain !== domain)
-    })
+    return save('allow', 'remove', [
+      () => apiDelete(`${sources.allow.path}/${encodeURIComponent(domain)}`),
+    ], () => listed('Domain', !!allowDomains?.some(row => row.domain === domain), false))
   }
 
   /** @param {string} url */
@@ -181,17 +320,20 @@
   icon={Network}
 >
   <SettingGroup title="Guest access" hint="Visitors join the isolated Google Guest Network. HomeHub guest controls use a separate HTTPS gateway rather than sharing the Latitude onto the guest LAN.">
+    {#if notices.guest}
+      <p class="muted" role={notices.guest.warning ? 'alert' : 'status'}>{notices.guest.text}</p>
+    {/if}
     {#if guestAccess}
       <div class="guest-status-grid">
         <div><span>Guest network</span><strong>{guestAccess.ssid || 'Not configured'}</strong></div>
         <div><span>Wi-Fi QR</span><strong>{guestAccess.wifi_configured ? 'Ready' : 'Not ready'}</strong></div>
         <div><span>Guest app</span><strong>{guestAccess.guest_app_ready ? 'Ready' : guestAccess.gateway_reachable ? 'Public route offline' : guestAccess.gateway_configured ? 'Gateway offline' : 'Not configured'}</strong></div>
-        <div><span>Active sessions</span><strong>{guestAccess.active_sessions ?? '?'}</strong></div>
+        <div><span>Active sessions</span><strong>{guestAccess.active_sessions ?? 'Unknown'}</strong></div>
       </div>
       {#if guestAccess.public_url}
         <p class="dns-note">Guest app: <code>{guestAccess.public_url}</code>. The guest password is intentionally never shown here.</p>
       {:else}
-        <p class="dns-note">Guest Wi-Fi can be shared by QR, but the guest app gateway is not configured yet.</p>
+        <p class="dns-note">The guest app gateway is not configured.</p>
       {/if}
       {#if guestAccess.gateway_reachable}
         <SettingButton variant="ghost" loading={pending.guest === 'revoke'} on:click={revokeGuestSessions}>
@@ -199,16 +341,17 @@
         </SettingButton>
       {/if}
     {:else}
-      <p class="muted">Guest access status unavailable.</p>
+      <SettingButton loading={!!pending.guest} on:click={() => checkAgain('guest')}>
+        {pending.guest ? 'Checking guest access…' : 'Check guest access again'}
+      </SettingButton>
     {/if}
   </SettingGroup>
 
-  {#if dnsHosts === null && blocklists === null && allowDomains === null}
-    <p class="muted">Pi-hole not detected. Set <code>PIHOLE_API_URL</code> + <code>PIHOLE_API_KEY</code> in <code>.env</code> to enable.</p>
-  {/if}
-
-  {#if dnsHosts !== null}
-    <SettingGroup title="Pi-hole local DNS" hint="Advanced: aliases here resolve only for clients using Pi-hole directly. Default Google Wifi clients do not resolve the historical .lan aliases through Pi-hole; HomeHub itself is available via mDNS at homehub-dashboard.local.">
+  <SettingGroup title="Pi-hole local DNS" hint="Advanced: aliases here resolve only for clients using Pi-hole directly. Default Google Wifi clients do not resolve the historical .lan aliases through Pi-hole; HomeHub itself is available via mDNS at homehub-dashboard.local.">
+    {#if notices.dns}
+      <p class="muted" role={notices.dns.warning ? 'alert' : 'status'}>{notices.dns.text}</p>
+    {/if}
+    {#if dnsHosts !== null}
       <p class="dns-note">Existing records are shown for maintenance; adding a record here does not make it resolve through Google Wifi's default DNS.</p>
 
       {#if dnsHosts.length > 0}
@@ -250,11 +393,18 @@
           on:click={addDnsHost}
         >Add</SettingButton>
       </div>
-    </SettingGroup>
-  {/if}
+    {:else}
+      <SettingButton loading={!!pending.dns} on:click={() => checkAgain('dns')}>
+        {pending.dns ? 'Checking local DNS…' : 'Check local DNS again'}
+      </SettingButton>
+    {/if}
+  </SettingGroup>
 
-  {#if blocklists !== null}
-    <SettingGroup title="Blocklists" hint="Ad / tracker / malware DNS filters. Changes take effect after a gravity refresh; Pi-hole also refreshes subscribed lists on its own schedule.">
+  <SettingGroup title="Blocklists" hint="Ad / tracker / malware DNS filters. Changes take effect after a gravity refresh; Pi-hole also refreshes subscribed lists on its own schedule.">
+    {#if notices.lists}
+      <p class="muted" role={notices.lists.warning ? 'alert' : 'status'}>{notices.lists.text}</p>
+    {/if}
+    {#if blocklists !== null}
       {#if blocklists.length > 0}
         <div class="rows">
           {#each blocklists as list (list.address)}
@@ -293,11 +443,18 @@
         </SettingButton>
         <span class="muted-mini">{RECOMMENDED_LISTS.length} lists · ads, malware, tracking, phishing | HaGeZi TIF intentionally excluded</span>
       </div>
-    </SettingGroup>
-  {/if}
+    {:else}
+      <SettingButton loading={!!pending.lists} on:click={() => checkAgain('lists')}>
+        {pending.lists ? 'Checking blocklists…' : 'Check blocklists again'}
+      </SettingButton>
+    {/if}
+  </SettingGroup>
 
-  {#if allowDomains !== null}
-    <SettingGroup title="Allowlist" hint="Domains to never block — your safety net for false positives, like an email “click” link a blocklist caught. A bulk functionality allowlist is also subscribed directly on Pi-hole.">
+  <SettingGroup title="Allowlist" hint="Domains to never block — your safety net for false positives, like an email “click” link a blocklist caught. A bulk functionality allowlist is also subscribed directly on Pi-hole.">
+    {#if notices.allow}
+      <p class="muted" role={notices.allow.warning ? 'alert' : 'status'}>{notices.allow.text}</p>
+    {/if}
+    {#if allowDomains !== null}
       {#if allowDomains.length > 0}
         <div class="rows">
           {#each allowDomains as entry (entry.domain)}
@@ -335,8 +492,12 @@
           on:click={addAllowDomain}
         >Allow</SettingButton>
       </div>
-    </SettingGroup>
-  {/if}
+    {:else}
+      <SettingButton loading={!!pending.allow} on:click={() => checkAgain('allow')}>
+        {pending.allow ? 'Checking allowlist…' : 'Check allowlist again'}
+      </SettingButton>
+    {/if}
+  </SettingGroup>
 </SettingsSection>
 
 <style>
@@ -376,12 +537,12 @@
     line-height: 1.6;
   }
 
-  .muted code {
-    background: rgba(255, 255, 255, 0.06);
-    padding: 1px 6px;
-    border-radius: 4px;
-    font-family: ui-monospace, Menlo, Consolas, monospace;
-    font-size: 11px;
+  .muted[role] {
+    padding: 8px 0;
+    overflow-wrap: anywhere;
+  }
+
+  .muted[role='alert'] {
     color: var(--text-primary);
   }
 
@@ -472,6 +633,7 @@
   .defaults-row {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 12px;
     margin-top: 6px;
   }

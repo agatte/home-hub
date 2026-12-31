@@ -1,6 +1,7 @@
 <script>
   import { onDestroy } from 'svelte'
   import { apiGet, apiPost } from '$lib/api.js'
+  import { dismissRequestToast, requestDetail } from '$lib/requestErrors.js'
   import { sonosLiveReport } from '$lib/stores/sonos.js'
   import { sustainedRise } from '$lib/roomLevel.js'
 
@@ -8,6 +9,8 @@
   export let session
   /** @type {number} */
   export let cap
+  /** @type {HTMLDetailsElement | undefined} */
+  let drawer
   let active = false
   let message = ''
   let generation = 0
@@ -22,8 +25,12 @@
   let timer
   /** @type {ReturnType<typeof setTimeout>} */
   let deadline
-  $: if (active && (session !== startSession || (startVolume >= 0 && $sonosLiveReport &&
-    ($sonosLiveReport.volume !== startVolume || $sonosLiveReport.mute || $sonosLiveReport.state !== 'PLAYING')))) {
+  // A lift can still be awaiting confirmation after the microphone stops.
+  $: if (startSession && session !== startSession) {
+    startSession = 0
+    stop(active ? 'Party changed. Mic off.' : '')
+  } else if (active && startVolume >= 0 && $sonosLiveReport &&
+      ($sonosLiveReport.volume !== startVolume || $sonosLiveReport.mute || $sonosLiveReport.state !== 'PLAYING')) {
     stop('Playback changed. Check stopped.')
   }
 
@@ -43,6 +50,7 @@
   async function check() {
     if (active) return
     const attempt = ++generation
+    let stage = 'audio'
     startSession = session
     active = true
     message = 'Checking playback…'
@@ -58,18 +66,32 @@
       context = audio
       await audio.resume()
       if (attempt !== generation) return
+      stage = 'speaker'
       const current = await apiGet('/api/sonos/status')
       if (attempt !== generation) return
-      if (current.state !== 'PLAYING' || current.mute !== false || !Number.isInteger(current.volume) ||
-          current.volume <= 0 || current.volume >= cap) {
-        stop('Use audible playback below the volume cap first.')
-        return
+      if (current?.state === 'disconnected') return stop('Sonos is disconnected. Check the speaker connection.')
+      if (current?.state === 'error') return stop('Sonos could not report playback. Check the speaker connection.')
+      if (!current || typeof current.state !== 'string' || typeof current.mute !== 'boolean' ||
+          !Number.isInteger(current.volume) || current.volume < 0 || current.volume > 100) {
+        return stop('Sonos sent an incomplete playback report. Check the speaker.')
       }
+      if (['TRANSITIONING', 'ZPSTR_BUFFERING'].includes(current.state)) {
+        return stop('Playback is changing. Wait for the track to start.')
+      }
+      if (['PAUSED_PLAYBACK', 'STOPPED', 'NO_MEDIA_PRESENT'].includes(current.state)) {
+        return stop('Start playback on Sonos before checking room volume.')
+      }
+      if (current.state !== 'PLAYING') return stop('Unrecognized playback state. Check playback in Sonos.')
+      if (current.mute) return stop('Sonos is muted. Unmute it before checking room volume.')
+      if (current.volume <= 0) return stop('Sonos volume is at zero. Choose an audible level first.')
+      if (current.volume >= cap) return stop('Sonos is at or above the volume cap of ' + cap + '%. No adjustment needed.')
+      stage = 'microphone'
       startVolume = current.volume
       const mic = await navigator.mediaDevices.getUserMedia({
         audio: { autoGainControl:false, noiseSuppression:false, echoCancellation:false }, video:false
       })
       if (attempt !== generation) { mic.getTracks().forEach(t => t.stop()); return }
+      stage = 'meter'
       stream = mic
       const analyser = audio.createAnalyser()
       analyser.fftSize = 2048
@@ -81,7 +103,8 @@
       timer = setInterval(async () => {
         if (attempt !== generation || document.hidden || audio.state !== 'running' ||
             mic.getAudioTracks().some(t => t.muted || t.readyState !== 'live')) {
-          stop('Check stopped.')
+          stop(document.hidden ? 'Mic off. Page hidden.' : audio.state !== 'running'
+            ? 'Mic off. Browser audio was interrupted.' : 'Mic off. The microphone went silent or disconnected.')
           return
         }
         analyser.getFloatTimeDomainData(buffer)
@@ -93,19 +116,43 @@
         stop('Checking the speaker before adjusting…')
         try {
           const result = await apiPost('/api/music/hosting/lift', { session_id: session, volume })
-          if (generation === attempt + 1) message = result?.status === 'adjusted'
-            ? 'One adjustment requested · ' + result.volume + '%. Mic off.' : 'Room changed. No confirmed adjustment. Mic off.'
-        } catch { if (generation === attempt + 1) message = 'Check Sonos before retrying. Mic off.' }
+          if (generation !== attempt + 1) return
+          if (result?.status === 'adjusted' && Number.isInteger(result.volume) &&
+              result.volume > volume && result.volume <= Math.min(100, volume + 2, cap)) {
+            message = 'One adjustment requested · ' + result.volume + '%. Mic off.'
+          } else if (result?.status === 'suppressed' && result.reason === 'party_changed') {
+            message = 'Mic off. The party or audio controls changed. No adjustment made.'
+          } else if (result?.status === 'suppressed' && result.reason === 'changed') {
+            message = 'Mic off. Playback or audio controls could not be confirmed. Check Sonos before retrying.'
+          } else if (result?.status === 'suppressed' && result.reason === 'room_unavailable') {
+            message = 'Mic off. The room is unavailable for an adjustment. Check Social mode.'
+          } else {
+            message = 'Mic off. No confirmed adjustment. Check Sonos before retrying.'
+          }
+        } catch (error) {
+          if (generation === attempt + 1) {
+            const fallback = 'No confirmed adjustment. Check Sonos before retrying.'
+            message = 'Mic off. ' + (drawer?.open ? requestDetail(error, fallback) : fallback)
+          }
+        }
       }, 500)
-    } catch {
-      if (attempt === generation) stop('Mic check unavailable. Check browser permission and speaker status.')
+    } catch (error) {
+      if (attempt !== generation) return dismissRequestToast(error)
+      if (stage === 'speaker') return stop('Sonos status unavailable. ' + requestDetail(error, 'Check the speaker.'))
+      if (stage === 'microphone' && error && typeof error === 'object' && 'name' in error) {
+        if (error.name === 'NotAllowedError') return stop('Microphone permission was blocked. Check this site’s permission.')
+        if (error.name === 'NotFoundError') return stop('No microphone was found on this device.')
+        if (error.name === 'NotReadableError') return stop('Cannot open the microphone. It may be in use by another app.')
+      }
+      stop(stage === 'microphone' ? 'The browser could not open the microphone. Check its input settings.'
+        : 'The browser could not start the audio meter. Check browser audio settings.')
     }
   }
   onDestroy(() => stop())
 </script>
 <svelte:document on:visibilitychange={() => { if (active && document.hidden) stop('Mic off. Page hidden.') }} />
 <svelte:window on:pagehide={() => stop()} />
-<details on:toggle={event => { if (!event.currentTarget.open && active) stop('Mic off.') }}>
+<details bind:this={drawer} on:toggle={event => { if (!event.currentTarget.open && active) stop('Mic off.') }}>
   <summary>Room volume · Optional mic check</summary>
   <p>This device measures sound locally for up to 90 seconds. A sustained rise can lift Sonos once by up to 2 points, capped at {cap}%. Music can affect the reading. No audio is saved or sent.</p>
   {#if blocked}

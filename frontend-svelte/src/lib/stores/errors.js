@@ -9,7 +9,10 @@ let nextId = 0
 export function addError(message) {
   const id = nextId++
   errors.update((list) => [...list, { id, message }])
-  setTimeout(() => {
-    errors.update((list) => list.filter((e) => e.id !== id))
-  }, 5000)
+  const dismiss = () => errors.update((list) => list.filter((e) => e.id !== id))
+  const timer = setTimeout(dismiss, 5000)
+  return () => {
+    clearTimeout(timer)
+    dismiss()
+  }
 }

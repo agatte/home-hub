@@ -6,7 +6,7 @@
 
 <SettingsSection
   title="Music"
-  description="Map each mode to a Sonos favorite. Optional vibe tags (energetic / mellow / hype) feed the music bandit's context-aware picks."
+  description="Choose Sonos favorites for each mode. Vibe tags help HomeHub choose between them. Auto allows playback when the mode changes."
   icon={Music}
   flush
 >

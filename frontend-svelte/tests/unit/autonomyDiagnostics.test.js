@@ -15,9 +15,8 @@ describe('autonomy diagnostic presentation', () => {
   })
 
   it('distinguishes failed reads and describes shadow-only eligibility', () => {
-    expect(card).toContain('Autonomy diagnostics unavailable. Try refreshing.')
-    expect(card).toContain('{:else if !loading && !loadError}')
-    expect(card).toContain('Comparison data unavailable or not yet recorded.')
+    expect(card).toContain('readFailureNotices(failures)')
+    expect(card).toContain('No eligible samples for this comparison.')
     expect(card).toContain('Only mode changes tagged “manual” count here.')
     expect(card).toContain('Historical target')
     expect(card).toContain('fusion cannot apply or override modes')

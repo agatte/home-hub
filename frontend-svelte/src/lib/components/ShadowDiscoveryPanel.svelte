@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte'
   import { apiGet, apiPost } from '$lib/api.js'
+  import { requestDetail } from '$lib/requestErrors.js'
   import AssistedPlayAction from '$lib/components/AssistedPlayAction.svelte'
 
   /** @type {((trackId: string) => void) | null} */
@@ -43,31 +44,94 @@
   let familiarSuggestions = []
   /** @type {any | null} */
   let result = null
-  let feedbackMode = activeMode
-  let feedbackPolicy = policy
-  /** @type {string | null} */
-  let feedbackIntent = null
-  /** @type {Record<string, { action: string, state: string, clientEventId: string }>} */
+  let previewId = 0
+  /** @type {{ mode: string, policy: string, intent: string | null }} */
+  let feedbackContext = { mode: activeMode, policy, intent: null }
+  /** @typedef {{ action: string, state: string, clientEventId: string, reason?: string }} Save */
+  /** @type {Record<string, Save>} */
   let evaluations = {}
-  /** @type {Record<string, { action: string, state: string, clientEventId: string }>} */
+  /** @type {Record<string, Save>} */
   let trustUpdates = {}
+  let statusError = ''
+  let statusRequest = 0
+
+  /** @type {HTMLDivElement | undefined} */
+  let panel
+
+  // A closed Music drawer cannot show an inline warning in place of the toast.
+  /** @param {unknown} error @param {string} fallback */
+  function writeReason(error, fallback) {
+    return panel?.isConnected && !panel.closest('details:not([open])')
+      ? requestDetail(error, fallback) : fallback
+  }
 
   export async function refreshStatus() {
+    const current = ++statusRequest
+    statusLoading = true
+    statusError = ''
+    let sourceReason = ''
+    let liveReason = ''
     const [discoveryStatus, currentContext] = await Promise.all([
-      apiGet('/api/music/discovery/status').catch(() => null),
-      apiGet('/api/music/live-context/status').catch(() => null),
+      apiGet('/api/music/discovery/status').catch(e => { sourceReason = requestDetail(e, '') }),
+      apiGet('/api/music/live-context/status').catch(e => { liveReason = requestDetail(e, '') }),
     ])
-    capability = discoveryStatus
-    liveCapability = currentContext
+    if (current !== statusRequest) return
+    capability = typeof discoveryStatus?.source_enabled === 'boolean' && discoveryStatus.actuation_allowed === false
+      ? discoveryStatus : null
+    liveCapability = currentContext?.actuation_allowed === false
+      && (['inactive', 'suppressed'].includes(currentContext.status)
+        || (currentContext.status === 'active' && currentContext.consumer)) ? currentContext : null
+    if (!capability || !liveCapability) {
+      const missing = !capability && !liveCapability ? 'Discovery and live context'
+        : !capability ? 'Discovery source' : 'Live context'
+      statusError = missing + ' unavailable. ' + (sourceReason || liveReason || 'Refresh to check the music sources.')
+    }
     statusLoading = false
   }
 
+  // Empty results are meaningful only when the preview explicitly reports them.
+  /** @param {any} preview @param {string} mode @param {string} style */
+  function validPreview(preview, mode, style) {
+    if (preview?.actuation_allowed !== false || !Array.isArray(preview.clusters)
+        || (preview.mode != null && preview.mode !== mode)
+        || (preview.policy != null && preview.policy !== style)) return false
+    const clusters = preview.clusters
+    if (!clusters.length) return ['source_unavailable', 'no_candidates'].includes(preview.status)
+    return preview.status === 'shadow_ready'
+      && clusters.every(c => typeof c?.artist_name === 'string' && c.artist_name
+        && Array.isArray(c.tracks) && c.tracks.every(/** @param {any} t */ t => t?.provider_id && t.track_name)
+        && new Set(c.tracks.map(/** @param {any} t */ t => t.provider_id)).size === c.tracks.length
+        && (!c.matched_semantics || Array.isArray(c.matched_semantics)))
+      && new Set(clusters.map(c => c.artist_name)).size === clusters.length
+  }
+
+  /** @param {any} payload */
+  function validRequest(payload) {
+    const items = payload?.familiar_suggestions
+    return payload?.actuation_allowed === false && payload.resolved_request && Array.isArray(items)
+      && items.every(s => s?.candidate?.provider_id && s.candidate.title
+        && (!s.trust || (typeof s.trust.state === 'string' && typeof s.trust.playback_eligible === 'boolean')))
+      && new Set(items.map(s => s.candidate.provider_id)).size === items.length
+      && (payload.discovery === null
+        || validPreview(payload.discovery, payload.resolved_request.mode, payload.resolved_request.policy))
+      && (items.length || payload.discovery?.clusters?.length
+        ? payload.status === 'shadow_ready' : ['source_unavailable', 'no_candidates'].includes(payload.status))
+  }
+
+  let alive = true
   onMount(() => {
     void refreshStatus()
+    return () => { alive = false }
   })
 
-  /** @param {'manual' | 'live' | 'request'} kind */
-  function startPreview(kind) {
+  /**
+   * @param {'manual' | 'live' | 'request'} kind
+   * @param {string} path
+   * @param {Record<string, unknown> | undefined} body
+   * @param {(payload: any) => void} show
+   */
+  async function runPreview(kind, path, body, show) {
+    const current = ++previewId
     loading = true
     runKind = kind
     error = null
@@ -79,76 +143,66 @@
     familiarSuggestions = []
     evaluations = {}
     trustUpdates = {}
-  }
-
-  async function preview() {
-    startPreview('manual')
-    feedbackMode = activeMode
-    feedbackPolicy = policy
-    feedbackIntent = intent.trim() || null
     try {
-      const query = new URLSearchParams({
-        mode: activeMode,
-        policy,
-        count: '6',
-        tracks_per_artist: '3',
-      })
-      if (intent.trim()) query.set('intent', intent.trim())
-      result = await apiPost(
-        `/api/music/discovery/preview?${query}`,
-        undefined,
-        { timeout: 30000 },
-      )
-    } catch {
-      error = 'Discovery preview failed'
+      const payload = await apiPost(path, body, { timeout: 30000 })
+      if (current === previewId) show(payload)
+    } catch (e) {
+      const reason = requestDetail(e, 'Check the music sources and try again later.')
+      const label = { manual: 'Discovery', live: 'Live', request: 'Music' }[kind]
+      if (current === previewId) error = label + ' preview unavailable. ' + reason
     } finally {
-      loading = false
-      runKind = null
+      if (current === previewId) {
+        loading = false
+        runKind = null
+      }
     }
   }
 
-  async function previewLive() {
-    startPreview('live')
-    try {
-      const query = new URLSearchParams({ policy, count: '6', tracks_per_artist: '3' })
-      const payload = await apiPost(`/api/music/live-context/preview?${query}`, undefined, { timeout: 30000 })
-      liveStatus = payload?.status || null
-      liveContext = payload?.live_context || null
-      result = payload?.discovery || null
-      feedbackMode = liveContext?.consumer || activeMode
-      feedbackPolicy = policy
-      feedbackIntent = liveContext?.semantic_request || null
-    } catch {
-      error = 'Live-context discovery preview failed'
-    } finally {
-      loading = false
-      runKind = null
-    }
+  function preview() {
+    const context = { mode: activeMode, policy, intent: intent.trim() || null }
+    const query = new URLSearchParams({ mode: context.mode, policy, count: '6', tracks_per_artist: '3' })
+    if (context.intent) query.set('intent', context.intent)
+    return runPreview('manual', `/api/music/discovery/preview?${query}`, undefined, payload => {
+      if (!validPreview(payload, context.mode, context.policy)) throw new Error()
+      result = payload
+      feedbackContext = context
+    })
+  }
+
+  function previewLive() {
+    // Selectors remain editable while HomeHub resolves the live context.
+    const style = policy
+    const query = new URLSearchParams({ policy: style, count: '6', tracks_per_artist: '3' })
+    return runPreview('live', `/api/music/live-context/preview?${query}`, undefined, payload => {
+      const source = payload?.live_context
+      if (payload?.actuation_allowed !== false || !source) throw new Error()
+      if (source.status === 'active') {
+        if (!source.consumer || !validPreview(payload.discovery, source.consumer, style)
+            || payload.status !== payload.discovery.status) throw new Error()
+        feedbackContext = { mode: source.consumer, policy: style, intent: source.semantic_request || null }
+      } else if (!['inactive', 'suppressed'].includes(source.status)
+          || payload.status !== source.status || payload.discovery !== null) {
+        throw new Error()
+      }
+      liveStatus = payload.status
+      liveContext = source
+      result = payload.discovery
+    })
   }
 
   /** @param {string} requestText */
-  async function previewRequest(requestText) {
-    startPreview('request')
-    try {
-      const payload = await apiPost('/api/music/request/preview', {
-        request: requestText,
-        mode: activeMode,
-        count: 6,
-        tracks_per_artist: 3,
-      }, { timeout: 30000 })
-      requestStatus = payload?.status || null
-      requestResolution = payload?.resolved_request || null
-      familiarSuggestions = payload?.familiar_suggestions || []
-      result = payload?.discovery || null
-      feedbackMode = requestResolution?.mode || activeMode
-      feedbackPolicy = requestResolution?.policy || policy
-      feedbackIntent = requestResolution?.semantic_request || null
-    } catch {
-      error = 'Music request preview failed'
-    } finally {
-      loading = false
-      runKind = null
-    }
+  function previewRequest(requestText) {
+    const body = { request: requestText, mode: activeMode, count: 6, tracks_per_artist: 3 }
+    return runPreview('request', '/api/music/request/preview', body, payload => {
+      if (!validRequest(payload) || payload.resolved_request.mode !== body.mode) throw new Error()
+      requestStatus = payload.status
+      requestResolution = payload.resolved_request
+      familiarSuggestions = payload.familiar_suggestions
+      result = payload.discovery
+      feedbackContext = {
+        mode: requestResolution.mode, policy: requestResolution.policy, intent: requestResolution.semantic_request || null,
+      }
+    })
   }
 
   /** @param {'feedback' | 'trust'} kind */
@@ -159,6 +213,7 @@
 
   /** @param {any} cluster @param {string} action */
   async function evaluate(cluster, action) {
+    if (!result?.clusters?.includes(cluster)) return
     const artist = cluster?.artist_name
     const track = cluster?.tracks?.[0]
     if (!artist || !track?.provider || !track?.provider_id) return
@@ -170,20 +225,23 @@
 
     evaluations = { ...evaluations, [artist]: { action, state: 'saving', clientEventId } }
     try {
-      await apiPost('/api/music/discovery/feedback', {
+      const payload = await apiPost('/api/music/discovery/feedback', {
         client_event_id: clientEventId,
         action,
         target_kind: 'artist',
         artist_name: artist,
         provider: track.provider,
         provider_id: track.provider_id,
-        mode: feedbackMode,
-        policy: feedbackPolicy,
-        intent: feedbackIntent,
+        ...feedbackContext,
       })
+      if (evaluations[artist]?.clientEventId !== clientEventId) return
+      if (payload?.status !== 'ok' || payload.feedback?.client_event_id !== clientEventId
+          || payload.feedback.action !== action) throw new Error()
       evaluations = { ...evaluations, [artist]: { action, state: 'saved', clientEventId } }
-    } catch {
-      evaluations = { ...evaluations, [artist]: { action, state: 'error', clientEventId } }
+    } catch (e) {
+      if (!alive || evaluations[artist]?.clientEventId !== clientEventId) return
+      const reason = writeReason(e, 'Check the connection before trying again.')
+      evaluations = { ...evaluations, [artist]: { action, state: 'error', clientEventId, reason } }
     }
   }
 
@@ -214,12 +272,20 @@
         provider: candidate.provider,
         provider_id: candidate.provider_id,
       })
+      if (trustUpdates[key]?.clientEventId !== clientEventId) return
+      if (payload?.status !== 'ok' || payload.approval?.client_event_id !== clientEventId
+          || payload.approval.action !== action || trustKey({ candidate: payload.approval }) !== key
+          || payload.current_approval_action !== action || trustKey(payload) !== key
+          || typeof payload.trust?.playback_eligible !== 'boolean' || typeof payload.trust.state !== 'string'
+          || payload.trust.explicit_approval !== (action === 'approve')) throw new Error()
       familiarSuggestions = familiarSuggestions.map((item) => (
-        trustKey(item) === key ? { ...item, trust: payload?.trust || item.trust } : item
+        trustKey(item) === key ? { ...item, trust: payload.trust } : item
       ))
       trustUpdates = { ...trustUpdates, [key]: { action, state: 'saved', clientEventId } }
-    } catch {
-      trustUpdates = { ...trustUpdates, [key]: { action, state: 'error', clientEventId } }
+    } catch (e) {
+      if (!alive || trustUpdates[key]?.clientEventId !== clientEventId) return
+      const reason = writeReason(e, 'Refresh to check the current approval before trying again.')
+      trustUpdates = { ...trustUpdates, [key]: { action, state: 'error', clientEventId, reason } }
     }
   }
 
@@ -252,7 +318,7 @@
   }
 </script>
 
-<div class="discovery-lab">
+<div bind:this={panel} class="discovery-lab">
   <div class="lab-header">
     <div>
       <div class="lab-kicker">Music Intelligence</div>
@@ -260,6 +326,8 @@
       <p>Tell HomeHub what you want to hear, or start with a quick pick.</p>
     </div>
   </div>
+
+  {#if statusError}<div class="lab-message lab-error" role="alert">{statusError}</div>{/if}
 
   <div class="lab-controls primary-controls">
     <label class="intent-field">
@@ -314,7 +382,7 @@
       <summary>Source details</summary>
       <div class="source-status" class:capability-off={!capability?.source_enabled}>
         {#if statusLoading}Checking sources…{:else if capability?.source_enabled}Last.fm source ready{capability?.semantic_enabled ? ' · semantics ready' : ''}{:else}Discovery source unavailable{/if}
-        {#if !statusLoading && liveCapability?.status === 'active'}<span>Live: {liveCapability.consumer}{liveCapability.semantic_request ? ` · ${liveCapability.semantic_request}` : ''}</span>{:else if !statusLoading}<span>No live music context active</span>{/if}
+        {#if !statusLoading && liveCapability?.status === 'active'}<span>Live: {liveCapability.consumer}{liveCapability.semantic_request ? ` · ${liveCapability.semantic_request}` : ''}</span>{:else if !statusLoading && liveCapability?.status === 'inactive'}<span>No live music context active</span>{:else if !statusLoading && liveCapability?.status === 'suppressed'}<span>Live music context is suppressed.</span>{/if}
       </div>
     </details>
   </details>
@@ -389,7 +457,7 @@
             {:else if trustUpdates[trustKey(suggestion)]?.state === 'saved'}
               <small class="trust-status">Saved · trust policy updated</small>
             {:else if trustUpdates[trustKey(suggestion)]?.state === 'error'}
-              <small class="trust-status trust-error">Couldn’t save approval</small>
+              <small role="alert" class="trust-status trust-error">Approval unconfirmed. {trustUpdates[trustKey(suggestion)].reason}</small>
             {/if}
             <details>
               <summary>Why HomeHub chose this</summary>
@@ -414,7 +482,7 @@
   {/if}
 
   {#if error}
-    <div class="lab-message lab-error">{error}</div>
+    <div class="lab-message lab-error" role="alert">{error}</div>
   {:else if result?.status === 'source_unavailable'}
     <div class="lab-message">Discovery is unavailable because the source is not configured.</div>
   {:else if result?.status === 'no_candidates'}
@@ -529,7 +597,7 @@
             {:else if evaluations[cluster.artist_name]?.state === 'saved'}
               <small>Saved</small>
             {:else if evaluations[cluster.artist_name]?.state === 'error'}
-              <small class="evaluation-error">Couldn’t save feedback</small>
+              <small role="alert" class="evaluation-error">Feedback unconfirmed. {evaluations[cluster.artist_name].reason}</small>
             {:else}
               <small>Helps future recommendations</small>
             {/if}
@@ -537,7 +605,7 @@
         </article>
       {/each}
     </div>
-  {:else if !loading && !result && !familiarSuggestions.length && !requestStatus}
+  {:else if !error && !loading && !result && !familiarSuggestions.length && !requestStatus && !liveStatus}
     <div class="lab-idle">
       <strong>Start with a request above.</strong>
       <span>HomeHub will suggest music and explain why. Nothing here starts audio yet.</span>

@@ -1,3 +1,4 @@
+import { requestDetail } from '../requestErrors.js'
 import { parseEventTimestamp } from './eventTimestamp.js'
 
 export const JOURNAL_DAYS = 7
@@ -180,7 +181,7 @@ export function parseJournalFeed(kind,body) {
   return {total:page.total,limit:page.limit,offset:page.offset,rows,items}
 }
 
-/** @typedef {{kind:string,coverage:'bounded'|'partial'|'unavailable',items:Moment[],recorded:number}} JournalReport */
+/** @typedef {{kind:string,coverage:'bounded'|'partial'|'unavailable',items:Moment[],recorded:number,issue?:string}} JournalReport */
 /**
  * @param {(path:string) => Promise<unknown>} get
  * @param {string} kind
@@ -211,7 +212,8 @@ export async function readJournalDay(get, kind, {start, end}, current = () => tr
     let page
     try {
       page = parseJournalFeed(kind, await get(`/api/events/${kind}?days=${JOURNAL_DAYS}&limit=${JOURNAL_LIMIT}&offset=${offset}`))
-    } catch {
+    } catch (error) {
+      report.issue = requestDetail(error, 'Couldn’t read these events. Refresh to check again.')
       return report
     }
     if (!current() || !page || page.offset !== offset || page.limit !== JOURNAL_LIMIT) return report

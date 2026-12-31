@@ -4,6 +4,7 @@
 // production the SvelteKit build is mounted at / by the same FastAPI server.
 
 import { addError } from '$lib/stores/errors.js'
+import { requestFailure } from '$lib/requestErrors.js'
 
 // Default per-request timeout. Long enough for the slowest legitimate
 // endpoints (TTS synth+play ~3-4s, Last.fm-backed recommendations ~5-6s
@@ -28,27 +29,31 @@ async function safeFetch(method, path, fetcher, { timeout = DEFAULT_TIMEOUT_MS }
   let text = ''
   try {
     res = await fetcher(ac.signal)
-    if (res.ok) text = await res.text()
-  } catch (e) {
-    if (ac.signal.aborted) {
-      addError(`${method} ${path}: timed out (${timeout}ms)`)
-    } else {
-      addError(`${method} ${path}: network error`)
+    // Only these camera actions use a known error code contract. Keep the body
+    // read inside the same deadline as the request.
+    if (res.ok || (method === 'POST' && (path === '/api/camera/calibrate' || path === '/api/camera/enable')
+        && [409, 422, 500, 503].includes(res.status))) {
+      text = await res.text()
     }
-    throw e
+  } catch {
+    const error = requestFailure(method, path, ac.signal.aborted ? 'timeout' : 'network')
+    error.dismissToast = addError(error.message)
+    throw error
   } finally {
     if (timeoutId !== null) clearTimeout(timeoutId)
   }
   if (!res.ok) {
-    addError(`${method} ${path}: ${res.status}`)
-    throw Object.assign(new Error(`${method} ${path} failed: ${res.status}`), { status: res.status })
+    const error = requestFailure(method, path, res.status, text)
+    error.dismissToast = addError(error.message)
+    throw error
   }
   if (!text) return null
   try {
     return JSON.parse(text)
-  } catch (e) {
-    addError(`${method} ${path}: malformed JSON response`)
-    throw e
+  } catch {
+    const error = requestFailure(method, path, 'invalid')
+    error.dismissToast = addError(error.message)
+    throw error
   }
 }
 
@@ -84,21 +89,36 @@ export async function apiPost(path, body, options) {
 }
 
 /**
+ * @param {'PUT' | 'PATCH'} method
+ * @param {string} path
+ * @param {unknown} body
+ * @param {{ timeout?: number }} [options]
+ */
+function writeJson(method, path, body, options) {
+  return safeFetch(method, path, (signal) => fetch(path, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  }), options)
+}
+
+/**
  * @param {string} path
  * @param {unknown} body
  * @param {{ timeout?: number }} [options]
  */
 export async function apiPut(path, body, options) {
-  return safeFetch(
-    'PUT', path,
-    (signal) => fetch(path, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal,
-    }),
-    options,
-  )
+  return writeJson('PUT', path, body, options)
+}
+
+/**
+ * @param {string} path
+ * @param {unknown} body
+ * @param {{ timeout?: number }} [options]
+ */
+export async function apiPatch(path, body, options) {
+  return writeJson('PATCH', path, body, options)
 }
 
 /**

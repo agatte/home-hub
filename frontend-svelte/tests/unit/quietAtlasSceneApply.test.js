@@ -14,7 +14,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
   vi.mocked(apiGet).mockResolvedValue({ scenes: rows })
-  vi.mocked(apiPost).mockResolvedValue({ status: 'ok' })
+  vi.mocked(apiPost).mockResolvedValue({ status: 'ok', scene: rows[0].id, source: rows[0].source })
 })
 afterEach(() => vi.restoreAllMocks())
 

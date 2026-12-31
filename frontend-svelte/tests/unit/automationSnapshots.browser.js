@@ -1,10 +1,13 @@
-import { cleanup, render, screen } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { tick } from 'svelte'
 import { get } from 'svelte/store'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { apiGet, apiPost } from '$lib/api.js'
+import { apiDelete, apiGet, apiPost } from '$lib/api.js'
+import { socialMusicNotice } from '$lib/stores/sonos.js'
 import { automation } from '$lib/stores/automation.js'
 import { initStores, setManualMode } from '$lib/stores/init.js'
+import { camera } from '$lib/stores/camera.js'
+import AutomationSection from '../../src/routes/settings/sections/AutomationSection.svelte'
 import HomeModes from '$lib/components/QuietAtlasHomeModeControls.svelte'
 import DndSection from '../../src/routes/settings/sections/DndSection.svelte'
 
@@ -32,12 +35,17 @@ const tile = name => screen.getByRole('button', { name })
 /** @type {Array<PromiseWithResolvers<unknown>>} */
 const reads = []
 let stop = () => {}
+/** @type {PromiseWithResolvers<unknown>} */
+let startupCamera
 
 beforeEach(() => {
   vi.resetAllMocks()
   reads.length = 0
+  camera.set(null)
+  startupCamera = Promise.withResolvers()
   vi.mocked(apiGet).mockImplementation(path => {
-    if (path !== '/api/automation/status') return Promise.resolve({})
+    if (path === '/api/camera/status') return startupCamera.promise
+    if (path !== '/api/automation/status?require_live=true') return Promise.resolve({})
     const request = Promise.withResolvers()
     reads.push(request)
     return request.promise
@@ -49,6 +57,32 @@ beforeEach(() => {
 afterEach(() => {
   stop()
   cleanup()
+})
+
+it('a camera observation before either startup read settles can veto an older Couch report', async () => {
+  // Both the layout and Settings request status on a direct page load.
+  const stale = {
+    status: 'ok', enabled: true, configured: true, paused: false,
+    zone: 'couch', last_detection: 'present', calibrated: false, calibrating: false,
+    presence: { sources: { latitude: { fresh: true, zone: 'couch', face_present: true, age_s: 2 } } },
+  }
+  const pending = Promise.withResolvers()
+  vi.mocked(apiGet).mockImplementation(path => path === '/api/camera/status' ? pending.promise : Promise.resolve({}))
+  render(AutomationSection)
+  await tick()
+  expect(get(camera)).toBeNull()
+  expect(vi.mocked(apiGet).mock.calls.filter(([path]) => path === '/api/camera/status')).toHaveLength(2)
+  socket.message({ type: 'camera_update', data: { detection: 'unknown', zone: null } })
+  pending.resolve(stale)
+  expect(await screen.findByText(/Latitude · Couch/)).toBeVisible()
+  expect(tile('Calibrate')).toBeDisabled()
+  startupCamera.resolve(stale)
+  await tick()
+  expect(tile('Calibrate')).toBeDisabled()
+  vi.mocked(apiGet).mockResolvedValueOnce(stale)
+  await fireEvent.click(tile('Refresh detection'))
+  await waitFor(() => expect(tile('Calibrate')).toBeEnabled())
+  expect(apiPost).not.toHaveBeenCalled()
 })
 
 it.each(['status first', 'socket first'])('keeps newer individual fields with %s', async order => {
@@ -132,4 +166,70 @@ it('keeps missing ownership unknown even on a latched status and ignores late re
   reads[1].resolve(status)
   await tick()
   expect(get(automation)).toMatchObject({ house_state: null, override_user_owned: null, dnd: { enabled: null } })
+})
+
+it('checks DND after a missed socket report and keeps a more recent live cancellation', async () => {
+  reads[0].resolve({ ...status, dnd_enabled: false })
+  vi.mocked(apiPost).mockResolvedValueOnce({ status: 'ok', enabled: true })
+  await fireEvent.click(await screen.findByText('6 hours'))
+  await fireEvent.click(tile('Enable Do Not Disturb'))
+  expect(apiPost).toHaveBeenCalledWith('/api/automation/dnd', { duration_minutes: 360 })
+  await waitFor(() => expect(reads).toHaveLength(2))
+  dnd({ enabled: false })
+  reads[1].resolve(status)
+  expect(await screen.findByRole('alert')).toHaveTextContent(/activation.*unconfirmed/i)
+  expect(get(automation).dnd.enabled).toBe(false)
+  expect(apiPost).toHaveBeenCalledTimes(1)
+})
+
+it('can recover DND without a socket frame after clearing', async () => {
+  reads[0].resolve(status)
+  vi.mocked(apiDelete).mockResolvedValueOnce({ status: 'ok', enabled: false })
+  await fireEvent.click(await screen.findByText('Clear Do Not Disturb'))
+  await waitFor(() => expect(reads).toHaveLength(2))
+  reads[1].resolve({ ...status, dnd_enabled: false })
+  await screen.findByText('Inactive')
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(apiDelete).toHaveBeenCalledTimes(1)
+})
+
+it.each([new Error('untrusted detail'), { status: 'error', detail: 'untrusted detail' }])(
+  'checks ambiguous DND responses without repeating commands or exposing details %#', async result => {
+    reads[0].resolve(status)
+    if (result instanceof Error) vi.mocked(apiDelete).mockRejectedValueOnce(result)
+    else vi.mocked(apiDelete).mockResolvedValueOnce(result)
+    await fireEvent.click(await screen.findByText('Clear Do Not Disturb'))
+    await waitFor(() => expect(reads).toHaveLength(2))
+    reads[1].reject(new Error('untrusted detail'))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/clearing.*unconfirmed/i)
+    expect(document.body.textContent).not.toContain('untrusted detail')
+    expect(apiDelete).toHaveBeenCalledTimes(1)
+  }
+)
+
+it('accepts a live DND confirmation without a second status request', async () => {
+  reads[0].resolve(status)
+  vi.mocked(apiDelete).mockImplementationOnce(async () => {
+    dnd({ enabled: false })
+    return { status: 'ok', enabled: false }
+  })
+  await fireEvent.click(await screen.findByText('Clear Do Not Disturb'))
+  await screen.findByText('Inactive')
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(reads).toHaveLength(1)
+})
+
+it('keeps a Social timeout uncertain until a matching success without requesting playback', () => {
+  socket.message({ type: 'music_auto_play_failed', data: { mode: 'social', reason: 'start_timeout' } })
+  const notice = get(socialMusicNotice)
+  expect(notice).toMatch(/too long to confirm playback.*before retrying/i)
+  socket.message({ type: 'music_auto_played', data: { mode: 'gaming' } })
+  expect(get(socialMusicNotice)).toBe(notice)
+  socket.message({ type: 'music_auto_played', data: { mode: 'social' } })
+  expect(get(socialMusicNotice)).toBe('')
+  socket.message({ type: 'music_auto_play_failed', data: { mode: 'social', reason: 'start_timeout' } })
+  socket.connection(false)
+  socket.connection(true)
+  expect(get(socialMusicNotice)).toBe('')
+  expect(apiPost).not.toHaveBeenCalled()
 })

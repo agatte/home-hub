@@ -519,3 +519,224 @@ it('clears stale trial totals on bad data and allows a status check without rest
   expect(screen.getByText(/No trial running/)).toBeInTheDocument()
   expect(request.mock.calls.every(([path, options]) => path === trialPath && !options.method)).toBe(true)
 })
+
+it.each([
+  [503, /Radar.*503/],
+  [429, /Radar.*429/],
+  [200, /invalid radar reading/i],
+])('explains why the viewer closed without echoing data for status %s', async (status, reason) => {
+  request.mockResolvedValueOnce(reply({status: 'ok', targets: 'private message'}, Number(status)))
+  render(PresenceLite)
+  await tap()
+  await vi.advanceTimersByTimeAsync(10)
+  expect(readout()).toBeNull()
+  expect(screen.getByRole('status')).toHaveTextContent(/** @type {RegExp} */(reason))
+  expect(document.body).not.toHaveTextContent('private message')
+  expect(request).toHaveBeenCalledTimes(1)
+})
+
+it('distinguishes a dropped connection from stale readings', async () => {
+  request.mockRejectedValueOnce(new Error('private connection path'))
+  render(PresenceLite)
+  await tap()
+  await tick()
+  expect(screen.getByRole('status')).toHaveTextContent(/connection to HomeHub/i)
+  expect(document.body).not.toHaveTextContent('private connection path')
+  request.mockReturnValueOnce(new Promise(() => {}))
+  await tap()
+  await vi.advanceTimersByTimeAsync(5500)
+  expect(screen.getByRole('status')).toHaveTextContent(/timed out/i)
+  expect(request.mock.calls[1][1].signal.aborted).toBe(true)
+})
+
+it('directs a refused outline read to the trial and live viewer first', async () => {
+  await openLayout(vi.fn(), { status: 'unavailable', detail: 'private' })
+  expect(readout()).toHaveTextContent(/Room trial/)
+  expect(readout()).toHaveTextContent(/viewer/i)
+  expect(readout()).not.toHaveTextContent('private')
+  expect(screen.queryByLabelText('Zone editor')).toBeNull()
+})
+
+it('keeps the zone write uncertain on HTTP failure and requires a fresh read', async () => {
+  const post = vi.fn(() => reply({detail: 'private'}, 503))
+  await openLayout(post)
+  await previewTriangle()
+  await fireEvent.click(button('Confirm on sensor'))
+  await vi.advanceTimersByTimeAsync(1100)
+  expect(readout()).toHaveTextContent(/503/)
+  expect(readout()).toHaveTextContent(/unconfirmed/i)
+  expect(readout()).toHaveTextContent(/reopen/i)
+  expect(readout()).not.toHaveTextContent('private')
+  expect(button('Review')).toBeDisabled()
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
+it('never tells an owner to recreate existing zones while the viewer is closed', async () => {
+  request.mockResolvedValueOnce(reply({ status: 'idle' }))
+  render(PresenceLite)
+  await fireEvent.click(button('Room trial'))
+  await tick()
+  expect(screen.getByText(/No trial running/)).toHaveTextContent(/View sensor/)
+  expect(screen.getByText(/No trial running/)).not.toHaveTextContent(/configure|Edit zones/)
+  expect(request).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  {device: snapshot, reason: /firmware 1\.6\.0/i},
+  {device: firmware, reason: /zone setup.*unknown/i},
+  {device: {...firmware, zone_configured: [true, false, false, false]}, reason: /Edit zones/},
+])('explains a missing trial prerequisite %# without assuming a sensor failure', async ({device, reason}) => {
+  request.mockResolvedValueOnce(reply(device)).mockResolvedValueOnce(reply({status: 'idle'}))
+  render(PresenceLite)
+  await tap()
+  await fireEvent.click(button('Room trial'))
+  await tick()
+  expect(screen.getByText(/No trial running/)).toHaveTextContent(reason)
+  expect(screen.queryByRole('button', { name: 'Start 15-minute trial' })).toBeNull()
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('distinguishes an unconfirmed start from a failed stop without replaying either write', async () => {
+  const writes = []
+  request.mockImplementation(async (path, options) => {
+    if (path !== trialPath) return reply({ ...firmware, zone_configured: [true, true, false, false] })
+    if (options.method !== 'POST') return reply({ status: 'idle' })
+    const {action} = JSON.parse(options.body)
+    writes.push(action)
+    if (action === 'start') return reply({status:'unavailable', detail:'private'})
+    return reply({ detail:'private' }, 503)
+  })
+  render(PresenceLite)
+  await tap()
+  await fireEvent.click(button('Room trial'))
+  await tick()
+  await fireEvent.change(screen.getByLabelText('Couch'), { target: { value: 'zone_1' } })
+  await fireEvent.change(screen.getByLabelText('Kitchen'), { target: { value: 'zone_2' } })
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'Combined comparison' }))
+  await fireEvent.click(button('Start 15-minute trial'))
+  await tick()
+  expect(screen.getByRole('alert')).toHaveTextContent(/start.*unconfirmed/i)
+  expect(screen.getByRole('alert')).not.toHaveTextContent('private')
+  await fireEvent.click(button('Stop trial'))
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(screen.getByRole('alert')).toHaveTextContent(/stop.*unconfirmed/i)
+  expect(screen.getByRole('alert')).toHaveTextContent(/503/)
+  expect(screen.getByRole('alert')).not.toHaveTextContent('private')
+  await fireEvent.click(button('Check again'))
+  await tick()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByRole('checkbox', { name: 'Combined comparison' })).not.toBeChecked()
+  expect(writes).toEqual(['start', 'stop'])
+})
+
+it('flags a mismatched stop acknowledgement and leaves a read-only check', async () => {
+  request.mockResolvedValueOnce(reply(activeTrial)).mockResolvedValueOnce(reply(combinedTrial))
+    .mockResolvedValueOnce(reply({ status: 'idle' }))
+  render(PresenceLite)
+  await fireEvent.click(button('Room trial'))
+  await tick()
+  await fireEvent.click(button('Stop trial'))
+  await tick()
+  expect(screen.getByRole('alert')).toHaveTextContent(/stop.*unconfirmed/i)
+  expect(screen.queryByText('Confirmed 0:05')).toBeNull()
+  await fireEvent.click(button('Check again'))
+  await tick()
+  expect(screen.getByText(/No trial running/)).toBeInTheDocument()
+  expect(request.mock.calls.filter(([,o]) => o.method === 'POST')).toHaveLength(1)
+})
+
+it('explains a lost trial update and dismisses the notice after a valid poll', async () => {
+  request.mockResolvedValueOnce(reply(activeTrial)).mockResolvedValueOnce(reply({status:'running', room:'private'}))
+    .mockResolvedValueOnce(reply(activeTrial))
+  render(PresenceLite)
+  await fireEvent.click(button('Room trial'))
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(screen.getByRole('alert')).toHaveTextContent(/trial.*invalid/i)
+  expect(document.body).not.toHaveTextContent('private')
+  expect(button('Stop trial')).toBeEnabled()
+  await fireEvent.click(button('Check again'))
+  await tick()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByText('Couch 0:07')).toBeInTheDocument()
+})
+
+const configuredLite = { ...firmware, zone_configured: [true, true, false, false] }
+
+async function prepareTrial(onStart) {
+  request.mockImplementation(async (path, options) => {
+    if (path !== trialPath) return reply(configuredLite)
+    if (options.method === 'POST') return onStart(JSON.parse(options.body))
+    return reply({ status: 'idle' })
+  })
+  render(PresenceLite)
+  await tap()
+  await fireEvent.click(button('Room trial'))
+  await tick()
+  await choosePair()
+}
+
+async function choosePair() {
+  await fireEvent.change(screen.getByLabelText('Couch'), { target: { value: 'zone_1' } })
+  await fireEvent.change(screen.getByLabelText('Kitchen'), { target: { value: 'zone_2' } })
+}
+
+it('does not ask to reopen an already active viewer while its first reading is pending', async () => {
+  request.mockResolvedValueOnce(reply({status:'idle'})).mockResolvedValueOnce(reply({status:'waiting'}))
+  render(PresenceLite)
+  await fireEvent.click(button('Room trial'))
+  await tick()
+  await tap()
+  await tick()
+  expect(button('Stop viewing')).toBeEnabled()
+  expect(screen.getByText(/No trial running/)).toHaveTextContent(/waiting/i)
+  expect(screen.getByText(/No trial running/)).not.toHaveTextContent(/open view sensor/i)
+})
+
+it('withholds an idle claim when radar goes offline midway through a start request', async () => {
+  const started = Promise.withResolvers()
+  const post = vi.fn(() => started.promise)
+  await prepareTrial(post)
+  await fireEvent.click(button('Start 15-minute trial'))
+  request.mockResolvedValueOnce(reply({status:'offline'}))
+  await vi.advanceTimersByTimeAsync(550)
+  expect(readout()).toBeNull()
+  expect(screen.queryByText(/No trial running/)).toBeNull()
+  expect(screen.getByText(/Starting trial/)).toBeInTheDocument()
+  started.resolve(reply({ status: 'unavailable' }))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(screen.getByRole('alert')).toHaveTextContent(/start unconfirmed.*check again.*view sensor/i)
+  expect(screen.getByRole('alert')).not.toHaveTextContent(/keep view sensor open/i)
+  expect(button('Stop trial')).toBeEnabled()
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  {status:'offline'},
+  {status:'waiting'},
+  {...configuredLite, zone_configured:[true, null, true, true]},
+])('clears unsent comparison consent when the selected zones disappear %#', async lost => {
+  const post = vi.fn((_body) => reply(activeTrial))
+  await prepareTrial(post)
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'Combined comparison' }))
+  request.mockResolvedValueOnce(reply(lost))
+  await vi.advanceTimersByTimeAsync(510)
+  if (lost.status === 'offline') await tap()
+  await vi.advanceTimersByTimeAsync(510)
+  await choosePair()
+  expect(screen.getByRole('checkbox', { name: 'Combined comparison' })).not.toBeChecked()
+  await fireEvent.click(button('Start 15-minute trial'))
+  await tick()
+  expect(post).toHaveBeenCalledExactlyOnceWith({action:'start',couch:'zone_1',kitchen:'zone_2'})
+})
+
+it.each([combinedTrial, {status:'idle'}])('does not treat an unexpected response as a confirmed radar-only start %#', async data => {
+  const post = vi.fn(() => reply(data))
+  await prepareTrial(post)
+  await fireEvent.click(button('Start 15-minute trial'))
+  await vi.advanceTimersByTimeAsync(1600)
+  expect(screen.queryByText('Confirmed 0:05')).toBeNull()
+  expect(screen.getByRole('alert')).toHaveTextContent(/start unconfirmed/i)
+  expect(button('Stop trial')).toBeEnabled()
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(request.mock.calls.filter(([path]) => path === trialPath)).toHaveLength(2)
+})

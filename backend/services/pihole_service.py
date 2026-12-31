@@ -236,31 +236,43 @@ class PiholeService:
             data = await self._get("/api/stats/summary")
         except PiholeUnreachableError:
             if self._summary_cache:
-                return self._summary_cache
+                return {**self._summary_cache, "stale": True}
             raise
 
-        queries = data.get("queries", {})
-        gravity = data.get("gravity", {})
-        clients = data.get("clients", {})
+        if not isinstance(data, dict):
+            return None
 
+        def count(group: str, field: str) -> Optional[int]:
+            block = data.get(group)
+            value = block.get(field) if isinstance(block, dict) else None
+            return value if type(value) is int and value >= 0 else None
+
+        # A partial response is useful, but a missing counter isn't a measured zero.
+        queries = data.get("queries")
+        pct = queries.get("percent_blocked") if isinstance(queries, dict) else None
+        measured_pct = type(pct) in (int, float) and 0 <= pct <= 100
+        total = count("queries", "total")
         summary = {
-            "total_queries": queries.get("total", 0),
-            "blocked": queries.get("blocked", 0),
-            "percent_blocked": round(queries.get("percent_blocked", 0), 1),
-            "unique_domains": queries.get("unique_domains", 0),
-            "forwarded": queries.get("forwarded", 0),
-            "cached": queries.get("cached", 0),
-            "domains_on_blocklist": gravity.get("domains_being_blocked", 0),
-            "active_clients": clients.get("active", 0),
-            "total_clients": clients.get("total", 0),
-            "status": "enabled" if queries.get("total", 0) >= 0 else "unknown",
+            "total_queries": total,
+            "blocked": count("queries", "blocked"),
+            "percent_blocked": round(pct, 1) if measured_pct else None,
+            "unique_domains": count("queries", "unique_domains"),
+            "forwarded": count("queries", "forwarded"),
+            "cached": count("queries", "cached"),
+            "domains_on_blocklist": count("gravity", "domains_being_blocked"),
+            "active_clients": count("clients", "active"),
+            "total_clients": count("clients", "total"),
+            "status": "enabled" if total is not None else "unknown",
         }
+        shown = ("total_queries", "blocked", "percent_blocked", "domains_on_blocklist", "active_clients")
+        if all(summary[key] is None for key in shown):
+            return None
 
         self._summary_cache = summary
         self._summary_cache_time = now
         logger.info(
-            "Pi-hole stats updated: %d queries, %.1f%% blocked",
-            summary["total_queries"],
+            "Pi-hole stats updated: %s queries, percent blocked %s",
+            total,
             summary["percent_blocked"],
         )
         return summary

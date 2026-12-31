@@ -69,12 +69,12 @@ describe('Quiet Atlas opt-in Insights archetype', () => {
 describe('Quiet Atlas Insights source-qualified current context', () => {
   it('reuses guarded Home context without claiming room or automation causation', () => {
     expect(route).toContain('InsightsContextReadout')
-    expect(readout).toContain("fetch('/api/automation/status'")
+    expect(readout).toContain("fetch('/api/automation/status?require_live=true'")
     expect(readout).toContain("cache: 'no-store'")
     expect(readout).toContain('homeContextPresentation(snapshot, nowMs)')
     expect(readout).toContain('invalidateHomeContextRead(snapshot)')
-    expect(readout).toContain('REST receipt is not source-sensor freshness')
-    expect(readout).toContain('CONTEXT NOT VERIFIED')
+    expect(readout).toContain('This report can’t confirm who is in a room')
+    expect(readout).toContain('Status unverified')
     expect(readout).not.toMatch(/\b(apiPost|apiPut|activateScene|setLight|hueWrite)\s*\(/)
     expect(compile(readout, { filename: 'InsightsContextReadout.svelte', generate: 'dom', css: 'external' }).warnings).toEqual([])
   })

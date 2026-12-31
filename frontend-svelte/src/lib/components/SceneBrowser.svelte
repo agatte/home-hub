@@ -32,6 +32,7 @@
   let activeEffect = null
 
   let editorOpen = false
+  let editorPending = false
   /** @type {number | null} */
   let editingId = null
 
@@ -96,11 +97,13 @@
   })
 
   function openNewEditor() {
+    if (editorPending) return
     editingId = null
     editorOpen = true
   }
 
   function openEditEditor(scene) {
+    if (editorPending) return
     // Custom scene IDs are "custom_{db_id}" — extract numeric id
     const match = /^custom_(\d+)$/.exec(scene.id)
     if (!match) return
@@ -163,7 +166,7 @@
         </button>
       {/each}
     </div>
-    <button class="new-scene-btn" on:click={openNewEditor} title="Create custom scene">
+    <button class="new-scene-btn" on:click={openNewEditor} disabled={editorPending} title="Create custom scene">
       <Plus size={13} strokeWidth={2} />
       <span>New</span>
     </button>
@@ -172,6 +175,7 @@
   {#if editorOpen}
     <CustomSceneEditor
       {editingId}
+      bind:saving={editorPending}
       onSave={handleEditorSave}
       onCancel={handleEditorCancel}
     />
@@ -224,6 +228,7 @@
           {#if scene.source === 'custom'}
             <button
               class="scene-edit-btn"
+              disabled={editorPending}
               on:click|stopPropagation={() => openEditEditor(scene)}
               aria-label="Edit scene"
               title="Edit"
@@ -327,7 +332,12 @@
     transition: color 0.15s, border-color 0.15s, background 0.15s;
   }
 
-  .new-scene-btn:hover {
+  .new-scene-btn:disabled, .scene-wrap:hover .scene-edit-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .new-scene-btn:enabled:hover {
     color: var(--accent);
     border-color: var(--accent);
     background: rgba(74, 108, 247, 0.08);
@@ -437,7 +447,7 @@
     padding: 0;
   }
 
-  .scene-edit-btn:hover {
+  .scene-edit-btn:enabled:hover {
     color: var(--accent);
     border-color: var(--accent);
   }

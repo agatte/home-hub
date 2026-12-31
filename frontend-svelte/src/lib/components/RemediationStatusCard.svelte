@@ -1,6 +1,7 @@
 <script>
-  import { onMount } from 'svelte'
+  import { onMount, onDestroy } from 'svelte'
   import { apiGet } from '$lib/api.js'
+  import { dismissRequestToast, requestDetail } from '$lib/requestErrors.js'
 
   import { remediationMode, remediationCount, remediationHistory, remediationTimeAgo } from './remediationPresentation.js'
 
@@ -8,13 +9,25 @@
   let status = null
   let loading = true
 
+  let failure = ''
+  let mounted = true
+  onDestroy(() => { mounted = false })
+
   onMount(async () => {
     try {
-      status = await apiGet('/api/remediation/status')
-    } catch {
-      status = null
+      const data = await apiGet('/api/remediation/status')
+      if (!mounted) return
+      if (typeof data?.mode !== 'string' || !data.mode.trim() ||
+          (data.status !== undefined && data.status !== 'ok')) {
+        failure = 'HomeHub returned an incomplete status. Reload Learning to check again.'
+        return
+      }
+      status = data
+    } catch (error) {
+      if (!mounted) return dismissRequestToast(error)
+      failure = requestDetail(error, 'Check the connection to HomeHub and reload Learning.')
     } finally {
-      loading = false
+      if (mounted) loading = false
     }
   })
 
@@ -39,8 +52,8 @@
 
   {#if loading}
     <p class="rem-empty">Loading…</p>
-  {:else if !status}
-    <p class="rem-empty">Status unavailable.</p>
+  {:else if failure}
+    <p class="rem-empty" role="status">Remediation status unavailable. {failure}</p>
   {:else}
     <p class="rem-sub">
       {#if mode === 'propose_only'}
@@ -50,16 +63,16 @@
       {:else if mode === 'disabled'}
         Subsystem off — no monitoring-driven fixes or proposals.
       {:else}
-        Remediation mode unavailable.
+        HomeHub reported an unknown remediation mode. Reload Learning to check again.
       {/if}
     </p>
 
     {#if recent === null}
-      <p class="rem-empty">Recent history unavailable.</p>
+      <p class="rem-empty" role="status">Recent remediation history unavailable. Reload Learning to check for entries.</p>
     {:else if recent.length}
       <div class="rem-list">
         {#each recent as row (row.id)}
-          <div class="rem-row" title={row.detail ?? ''}>
+          <div class="rem-row">
             <span class="rem-time">{remediationTimeAgo(row.timestamp)}</span>
             <span class="rem-action">{row.action.replace(/_/g, ' ')}</span>
             <span class="rem-result rem-result-{row.result}">{row.result}</span>

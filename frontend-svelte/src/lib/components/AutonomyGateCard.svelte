@@ -1,6 +1,7 @@
 <script>
-  import { onMount } from 'svelte'
+  import { onMount, onDestroy } from 'svelte'
   import { apiGet } from '$lib/api.js'
+  import { dismissRequestToast, readFailureNotices, requestDetail } from '$lib/requestErrors.js'
   import { validAccuracy, validRate, bestStrategyKey } from '$lib/quietAtlas/autonomyDiagnostics.js'
 
   const TARGET_PER_DAY = 2.0
@@ -8,27 +9,67 @@
   let overrideRate = null
   let compare = null
   let loading = true
-  let loadError = false
+  let mounted = true
+  /** @type {Record<string, string>} */
+  let failures = {}
+  const incomplete = 'HomeHub returned incomplete data. Refresh to check again.'
+
+  function failed(label, error) {
+    if (!mounted) return dismissRequestToast(error)
+    failures[label] = requestDetail(error, 'Check the connection to HomeHub and refresh.')
+  }
+
+  function validCount(value) {
+    return Number.isSafeInteger(value) && value >= 0
+  }
+
+  async function loadRates() {
+    try {
+      const data = await apiGet('/api/learning/override-rate')
+      if (!mounted) return
+      if (data?.status !== 'ok' || !['7d', '30d'].every(key => {
+        const row = data[key]
+        return validRate(row?.overrides_per_day) &&
+          [row.overrides, row.total_manual, row.cold_switches].every(validCount)
+      })) {
+        failures['Override rates'] = incomplete
+        return
+      }
+      overrideRate = data
+    } catch (error) {
+      failed('Override rates', error)
+    }
+  }
+
+  async function loadComparison() {
+    try {
+      const data = await apiGet('/api/learning/compare?days=14')
+      if (!mounted) return
+      // An empty comparison still reports every strategy, with zero samples and null accuracy.
+      if (data?.status !== 'ok' || data.window_days !== 14 || !STRATEGY_ORDER.every(key => {
+        const row = data.strategies?.[key]
+        return validCount(row?.total) && (row.total === 0 ? row.accuracy === null : validAccuracy(row.accuracy))
+      })) {
+        failures['Strategy comparison'] = incomplete
+        return
+      }
+      compare = data
+    } catch (error) {
+      failed('Strategy comparison', error)
+    }
+  }
 
   async function fetchAll() {
     loading = true
-    loadError = false
-    try {
-      const [o, c] = await Promise.all([
-        apiGet('/api/learning/override-rate'),
-        apiGet('/api/learning/compare?days=14'),
-      ])
-      overrideRate = o
-      compare = c
-    } catch {
-      overrideRate = null
-      compare = null
-      loadError = true
-    }
-    loading = false
+    failures = {}
+    overrideRate = null
+    compare = null
+    await Promise.all([loadRates(), loadComparison()])
+    if (mounted) loading = false
   }
 
   onMount(fetchAll)
+  onDestroy(() => { mounted = false })
 
   /** @param {number} v */
   function rateColor(v) {
@@ -68,7 +109,7 @@
     if (!compare?.strategies) return []
     return STRATEGY_ORDER
       .filter((k) => compare.strategies[k])
-      .map((k) => ({ key: k, label: STRATEGY_LABELS[k], ...compare.strategies[k] }))
+      .map((k) => ({ ...compare.strategies[k], key: k, label: STRATEGY_LABELS[k] }))
   })()
 
   $: bestKey = bestStrategyKey(strategies)
@@ -83,9 +124,9 @@
     </button>
   </h2>
 
-  {#if loadError}
-    <p class="empty" role="status">Autonomy diagnostics unavailable. Try refreshing.</p>
-  {/if}
+  {#each readFailureNotices(failures) as notice}
+    <p class="empty" role="status">{notice}</p>
+  {/each}
 
   <!-- Override rate section -->
   <div class="gate-section">
@@ -132,7 +173,9 @@
       <span class="section-target">Backfilled fusion-decision rows; missing or stale signal votes are skipped</span>
     </div>
 
-    {#if strategies.length}
+    {#if compare && strategies.every(s => s.total === 0)}
+      <p class="empty">No eligible samples for this comparison.</p>
+    {:else if strategies.length}
       <div class="strategy-list">
         {#each strategies as s}
           <div class="strategy-row" class:best={s.key === bestKey}>
@@ -159,8 +202,6 @@
           </div>
         {/each}
       </div>
-    {:else if !loading && !loadError}
-      <p class="empty">Comparison data unavailable or not yet recorded.</p>
     {/if}
   </div>
 

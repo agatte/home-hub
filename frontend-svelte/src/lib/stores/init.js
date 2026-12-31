@@ -5,6 +5,7 @@
 
 import { validBrightnessSuggestion, validModeSuggestion } from '../quietAtlas/suggestionValidation.js'
 import { receiveAmbientContext, resetAmbientContext } from '../quietAtlas/ambient.js'
+import { get } from 'svelte/store'
 import { HubSocket } from '$lib/ws.js'
 import { apiGet, apiPost, apiDelete } from '$lib/api.js'
 import { lights, setLightsFromList, applyLightUpdate } from './lights.js'
@@ -17,7 +18,8 @@ import { modeSuggestion, showModeSuggestion, dismissModeSuggestion } from './mod
 import { brightnessSuggestion, brightnessSuggestionResolution, showBrightnessSuggestion, dismissBrightnessSuggestion } from './brightnessSuggestion.js'
 import { ambient } from './ambient.js'
 import { camera } from './camera.js'
-import { pipeline } from './pipeline.js'
+import { pipeline, backfillPipeline, receivePipeline } from './pipeline.js'
+import { dismissRequestToast, requestDetail } from '../requestErrors.js'
 
 /** @type {HubSocket | null} */
 let socket = null
@@ -46,11 +48,12 @@ async function refreshAutomationStatus() {
   const frames = []
   pendingFrames = frames
   try {
-    const status = await apiGet('/api/automation/status')
+    const status = await apiGet('/api/automation/status?require_live=true', { cache: 'no-store' })
     if (pendingFrames !== frames || !status) return
     automation.update(prev => frames.reduce(mergeAutomationUpdate, mergeAutomationUpdate(prev, status)))
-  } catch {
-    // Live reports remain authoritative if the read fails.
+  } catch (error) {
+    // Preserve the current read warning, but ignore a superseded session.
+    if (pendingFrames !== frames) dismissRequestToast(error)
   } finally {
     if (pendingFrames === frames) pendingFrames = null
   }
@@ -144,6 +147,7 @@ export function initStores() {
 
   resetSuggestions()
   sonosLiveReport.set(null)
+  socialMusicNotice.set('')
   resetAmbientContext()
   lightCommandTracker.reset()
   deviceStatus.update((prev) => ({ ...prev, light_command_results: false }))
@@ -161,12 +165,19 @@ export function initStores() {
     .then((data) => camera.set(/** @type {any} */ (data)))
     .catch(() => {})
 
-  apiGet('/api/automation/pipeline')
-    .then((data) => {
-      const d = /** @type {any} */ (data)
-      pipeline.set({ current: d.current, history: d.history || [] })
-    })
-    .catch(() => {})
+  let historyEpoch = 0
+  async function refreshPipeline() {
+    const read = ++historyEpoch
+    pipeline.set({ current: null, history: [], loading: true })
+    try {
+      const report = await apiGet('/api/automation/pipeline')
+      if (read === historyEpoch) backfillPipeline(report)
+    } catch (error) {
+      const reason = requestDetail(error, 'Activity history was incomplete. Refresh to check again.')
+      if (read !== historyEpoch) return
+      pipeline.update(live => live.current ? live : { current: null, history: [], historyIssue: reason })
+    }
+  }
 
   // WebSocket dispatch — parity with HubContext.handleMessage in the React app.
   socket = new HubSocket(
@@ -242,13 +253,12 @@ export function initStores() {
           ambient.set(data)
           break
         case 'camera_update':
-          camera.update((prev) => prev ? { ...prev, ...data, last_detection: data.detection } : prev)
+          // A first observation can rule out an older pending status check.
+          // It cannot confirm the preference or enable calibration by itself.
+          camera.update(prev => ({ ...prev, ...data, last_detection: data?.detection }))
           break
         case 'pipeline_state':
-          pipeline.update((prev) => ({
-            current: data,
-            history: [...prev.history.slice(-29), data],
-          }))
+          if (socketConnected) receivePipeline(data)
           break
         default:
           console.warn('[ws] Unknown message type:', type, data)
@@ -268,9 +278,13 @@ export function initStores() {
       contextEpoch += 1
       resetSuggestions()
       sonosLiveReport.set(null)
+      socialMusicNotice.set('')
       resetAmbientContext()
       if (isConnected) {
-        if (!statusRequested) refreshAutomationStatus()
+        if (!statusRequested) {
+          refreshAutomationStatus()
+          refreshPipeline()
+        }
         statusRequested = true
         // The handshake grants capability, not current fixture state. A socket
         // update received during the snapshot wins for that fixture.
@@ -285,6 +299,7 @@ export function initStores() {
       connected.set(isConnected)
       if (!isConnected) {
         statusRequested = false
+        historyEpoch += 1
         resetAutomation()
         lightCommandTracker.disconnect()
         deviceStatus.update((prev) => ({ ...prev, light_command_results: false }))
@@ -296,13 +311,17 @@ export function initStores() {
   // settings can still report status while the socket is connecting.
   statusRequested = true
   refreshAutomationStatus()
+  refreshPipeline()
 
   return () => {
+    historyEpoch += 1
+    pipeline.set({ current: null, history: [] })
     connectionEpoch += 1
     socketConnected = false
     resetAutomation()
     resetSuggestions()
     sonosLiveReport.set(null)
+    socialMusicNotice.set('')
     resetAmbientContext()
     lightCommandTracker.reset()
     socket?.close()
@@ -364,7 +383,7 @@ export async function setManualMode(mode, onBarResult) {
     return 'acknowledged'
   } catch (e) {
     console.error('Mode override not confirmed:', e)
-    return /failed: 40[13]\b/.test(e instanceof Error ? e.message : String(e)) ? 'denied' : 'uncertain'
+    return e && typeof e === 'object' && 'status' in e && (e.status === 401 || e.status === 403) ? 'denied' : 'uncertain'
   } finally {
     modeRequestPending = false
   }
@@ -375,11 +394,32 @@ export async function playFavorite(title) {
   await apiPost(`/api/sonos/favorites/${encodeURIComponent(title)}/play`)
 }
 
+// A write receipt can arrive before a socket update or after a newer
+// cancellation. Read the current mode once if we missed confirmation.
+async function changeDND(/** @type {boolean} */ enable, durationMinutes = 120) {
+  const session = automationSession
+  let acknowledged = false
+  // A pending status read must replay this boundary too. Only a later
+  // enabled flag can verify DND again, even if the write receipt is lost.
+  receiveAutomation({ dnd_enabled: null, dnd_expiry_utc: null, dnd_minutes_remaining: null })
+  try {
+    const result = enable
+      ? await apiPost('/api/automation/dnd', { duration_minutes: durationMinutes })
+      : await apiDelete('/api/automation/dnd')
+    acknowledged = result?.status === 'ok' && result.enabled === enable
+  } finally {
+    if (session === automationSession && (!acknowledged || get(automation).dnd.enabled !== enable)) {
+      await refreshAutomationStatus()
+    }
+  }
+  return acknowledged && session === automationSession && get(automation).dnd.enabled === enable
+}
+
 /** @param {number} durationMinutes */
 export async function enableDND(durationMinutes = 120) {
-  await apiPost('/api/automation/dnd', { duration_minutes: durationMinutes })
+  return changeDND(true, durationMinutes)
 }
 
 export async function clearDND() {
-  await apiDelete('/api/automation/dnd')
+  return changeDND(false)
 }

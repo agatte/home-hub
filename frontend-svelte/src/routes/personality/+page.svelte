@@ -1,72 +1,95 @@
 <script>
   import { onMount } from 'svelte'
   import { apiGet, apiPost } from '$lib/api.js'
-
-  // Live mood vector + preview HSV. Polled every 5s while the page is
-  // mounted — short enough to feel live, long enough that the underlying
-  // 2s camera cadence has time to refresh between polls.
-  /** @type {{ vector: any, enabled: boolean, reason?: string, preview_hsv?: {hue: number, sat: number, bri: number} } | null} */
-  let current = null
+  import { dismissRequestToast, requestDetail } from '$lib/requestErrors.js'
 
   const preferences = /** @type {const} */ ([
     {
       key: 'personality_enabled',
-      label: 'Personality layer',
-      hint: 'Turning this on can resume Latitude emotion detection, desktop emotion detection and desktop presence according to your saved preferences. Manage desktop presence in Automation.',
+      label: 'Desktop presence and facial estimates',
+      hint: 'Turning this on can resume desktop presence and facial estimates on either camera, depending on your saved choices.',
     },
     {
       key: 'emotion_enabled',
-      label: 'Emotion detection (Latitude)',
-      hint: 'Experimental facial-feature estimates from the Latitude webcam; requires its camera service.',
+      label: 'Latitude facial estimates',
+      hint: 'Requires the Latitude camera. You can keep the camera on for presence with estimates off.',
     },
     {
       key: 'desktop_emotion_enabled',
-      label: 'Emotion detection (desktop)',
-      hint: 'Experimental facial-feature estimates from the desktop webcam; requires the Home Hub Agent Supervisor. Fresh desktop evidence can take precedence.',
+      label: 'Desktop facial estimates',
+      hint: 'Uses the desktop webcam through the HomeHub agent. Desktop presence can use this webcam independently.',
     },
     {
       key: 'mood_ring_enabled',
       label: 'Mood-ring light',
-      hint: 'Stored experimental preference; this does not confirm that a mood-driven light is active.',
+      hint: 'This old preference cannot control a light. Uncheck it to clear the saved choice.',
     },
   ])
   /** @typedef {typeof preferences[number]['key']} Preference */
-  /** @typedef {Record<Preference, boolean> & {calibration_bias: {valence: number, arousal: number, focus: number}}} Settings */
+  /** @typedef {{valence: number, arousal: number, focus: number}} Scores */
+  /** @typedef {Record<Preference, boolean> & {desktop_presence_enabled: boolean, calibration_bias: Scores}} Settings */
   /** @type {Settings | null} */
   let settings = null
+  let loadingSettings = true
   let savingSettings = false
+  let refreshAfterSave = false
   let settingsError = ''
+  let settingsReadError = ''
   let settingsRevision = 0
   let disposed = false
+  $: canEstimate = settings?.personality_enabled && (settings.emotion_enabled || settings.desktop_emotion_enabled)
 
-  /** @type {{count: number, samples: any[]} | null} */
-  let history = null
-  /** @type {{count: number, samples: any[]} | null} */
-  let calHistory = null
-
-  // Calibration form state — sliders start at the detector's last
-  // reading (if any) so the user only nudges where they disagree.
+  // A check-in always starts with the owner's own answers.
   let selfV = 0
   let selfA = 0
   let selfF = 0.5
   let submitting = false
   let submitMsg = ''
 
-  async function loadCurrent() {
-    try {
-      const report = await apiGet('/api/personality/mood/current')
-      current = typeof report?.enabled !== 'boolean' ? null
-        : report.enabled ? report : { enabled: false, reason: report.reason, vector: null }
-    } catch {
-      current = null
-    }
+  /** @type {(Scores & {confidence: number, source: string, expires: number}) | null} */
+  let estimate = null
+  let pairEstimate = false
+  let checking = false
+  let estimateMsg = ''
+  let estimateRevision = 0
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let expiry
+
+  /** @typedef {'feedback' | 'estimates'} RecordKind */
+  /** @type {RecordKind | null} */
+  let recordKind = null
+  /** @type {{count: number, rows: {time: string, scores: Scores}[]} | null} */
+  let records = null
+  let loadingRecords = false
+  let recordsRevision = 0
+  let recordsError = ''
+
+  function clearEstimate(message = '') {
+    estimateRevision++
+    clearTimeout(expiry)
+    checking = false
+    pairEstimate = false
+    estimate = null
+    estimateMsg = message
+  }
+
+  function closeRecords() {
+    recordsRevision++
+    loadingRecords = false
+    recordKind = null
+    recordsError = ''
+    records = null
+  }
+
+  function clearReports() {
+    clearEstimate()
+    closeRecords()
   }
 
   /** @param {any} report @returns {Settings} */
   function checkedSettings(report) {
-    const bias = report?.calibration_bias
     if (!preferences.every(({ key }) => typeof report?.[key] === 'boolean') ||
-        ![bias?.valence, bias?.arousal, bias?.focus].every(Number.isFinite)) {
+        typeof report.desktop_presence_enabled !== 'boolean') {
       throw new Error('Incomplete preferences')
     }
     return report
@@ -74,34 +97,40 @@
 
   async function loadSettings() {
     const revision = ++settingsRevision
+    settingsReadError = ''
     try {
-      const report = checkedSettings(await apiGet('/api/personality/settings'))
+      const report = checkedSettings(await apiGet('/api/personality/settings', { cache: 'no-store' }))
       if (revision === settingsRevision) settings = report
-    } catch {
-      if (revision === settingsRevision) settings = null
+    } catch (error) {
+      if (revision !== settingsRevision) return dismissRequestToast(error)
+      settings = null
+      settingsReadError = requestDetail(error, 'The saved preference report was incomplete. Refresh to check it.')
+    } finally {
+      if (revision === settingsRevision) loadingSettings = false
     }
   }
 
-  async function loadHistory() {
-    try {
-      history = /** @type {any} */ (await apiGet('/api/personality/mood/history?hours=24'))
-      calHistory = /** @type {any} */ (
-        await apiGet('/api/personality/calibration/history?limit=20')
-      )
-    } catch {}
-  }
-
   onMount(() => {
-    /** @type {ReturnType<typeof setInterval> | undefined} */
-    let pollTimer
-
-    void Promise.all([loadCurrent(), loadSettings(), loadHistory()]).then(() => {
-      if (!disposed) pollTimer = setInterval(loadCurrent, 5000)
-    })
-
+    void loadSettings()
+    function visibilityChanged() {
+      clearReports()
+      if (document.hidden) return
+      // A choice may have changed in another tab. Never offer a check against
+      // the previous tab's saved permissions while the new read is pending.
+      settings = null
+      loadingSettings = true
+      settingsError = ''
+      if (savingSettings) {
+        settingsRevision++
+        refreshAfterSave = true
+      } else void loadSettings()
+    }
+    document.addEventListener('visibilitychange', visibilityChanged)
     return () => {
       disposed = true
-      clearInterval(pollTimer)
+      settingsRevision++
+      clearReports()
+      document.removeEventListener('visibilitychange', visibilityChanged)
     }
   })
 
@@ -109,37 +138,144 @@
   async function toggleSetting(key, input) {
     if (!settings) return
     const body = { [key]: input.checked }
-    // The browser flips a checkbox before change fires. Keep the confirmed
-    // preference on screen until the server reports what it stored.
+    // Keep the confirmed preference on screen until the server reports what it stored.
     input.checked = settings[key]
     if (savingSettings) return
     savingSettings = true
     settingsError = ''
     settingsRevision++
+    clearReports()
     try {
       const report = checkedSettings(await apiPost('/api/personality/settings', body))
       if (report[key] !== body[key]) throw new Error('Preference not confirmed')
-      settings = report
-    } catch {
+      if (!refreshAfterSave) settings = report
+    } catch (error) {
       if (!disposed) {
-        await loadSettings()
+        // Leave a failed write's notification visible until the latest
+        // read can replace it with a durable inline explanation.
+        do {
+          refreshAfterSave = false
+          await loadSettings()
+        } while (!disposed && refreshAfterSave)
+        if (disposed) return
+        const detail = requestDetail(error, '')
         settingsError = settings
           ? 'Could not confirm the change. Showing the latest stored preferences.'
-          : 'Could not verify the stored preferences. Reload this page to check them.'
+          : 'Could not verify the stored preferences. ' + settingsReadError
+        if (detail && !settingsError.includes(detail)) settingsError += ' ' + detail
         if (!body[key] && key !== 'mood_ring_enabled' && settings?.[key] !== false) {
           settingsError += ' Sensing may continue or resume after a restart.'
         }
       }
     } finally {
       savingSettings = false
+      if (!disposed && refreshAfterSave) {
+        refreshAfterSave = false
+        void loadSettings()
+      }
+    }
+  }
+
+  // A stored adjustment can reduce focus. An actual focus score cannot.
+  /** @param {any} values */
+  function validAdjustment(values) {
+    return [values?.valence, values?.arousal, values?.focus].every(Number.isFinite)
+      && Math.abs(values.valence) <= 0.5 && Math.abs(values.arousal) <= 0.5
+      && Math.abs(values.focus) <= 0.3
+  }
+
+  /** @param {any} values */
+  function validScores(values) {
+    return [values?.valence, values?.arousal, values?.focus].every(Number.isFinite)
+      && Math.abs(values.valence) <= 1 && Math.abs(values.arousal) <= 1
+      && values.focus >= 0 && values.focus <= 1
+  }
+
+  const expired = 'This estimate expired. Check again to include a new reading.'
+  async function checkEstimate() {
+    if (!canEstimate || savingSettings || checking || submitting) return
+    clearEstimate()
+    checking = true
+    const revision = estimateRevision
+    const started = Date.now()
+    try {
+      const report = await apiGet('/api/personality/mood/current', { cache: 'no-store' })
+      if (revision !== estimateRevision) return
+      const v = report?.vector
+      if (report?.reason === 'service_unavailable') estimateMsg = 'The estimate service is unavailable.'
+      else if (report?.enabled === false) estimateMsg = 'The service reports that estimates are off.'
+      else if (report?.reason === 'no_fresh_face') estimateMsg = 'No recent estimate is available.'
+      else {
+        const source = v?.factors?.source
+        const allowed = source === 'desktop' ? settings?.desktop_emotion_enabled
+          : source === 'latitude' && settings?.emotion_enabled
+        if (report?.enabled !== true || !settings?.personality_enabled || !allowed ||
+            !validScores(v) || !Number.isFinite(v.confidence) || v.confidence < 0 || v.confidence > 1 ||
+            !Number.isFinite(v.age_seconds) || v.age_seconds < 0) throw new Error('Invalid estimate')
+        // Match EmotionService's 30-second freshness window and count time in transit.
+        const expires = started + 30000 - Math.max(0, v.age_seconds * 1000)
+        const remaining = expires - Date.now()
+        if (remaining <= 0) return clearEstimate(expired)
+        estimate = {
+          valence: v.valence, arousal: v.arousal, focus: v.focus, confidence: v.confidence,
+          source: source === 'desktop' ? 'Desktop' : 'Latitude', expires,
+        }
+        expiry = setTimeout(() => clearEstimate(expired), remaining)
+      }
+    } catch (error) {
+      if (revision !== estimateRevision) return dismissRequestToast(error)
+      const detail = requestDetail(error, 'The reading was incomplete or didn’t match your preferences.')
+      estimateMsg = 'Estimate unavailable. ' + detail + ' You can still save your feedback.'
+    } finally {
+      if (revision === estimateRevision) checking = false
+    }
+  }
+
+  /** @param {RecordKind} kind */
+  async function showRecords(kind) {
+    const closing = recordKind === kind
+    closeRecords()
+    if (closing) return
+    recordKind = kind
+    loadingRecords = true
+    const revision = recordsRevision
+    const feedback = kind === 'feedback'
+    const path = feedback ? '/api/personality/calibration/history?limit=20' : '/api/personality/mood/history?hours=24'
+    try {
+      const result = await apiGet(path, { cache: 'no-store' })
+      if (revision !== recordsRevision) return
+      if (!Array.isArray(result?.samples) || result.count !== result.samples.length) throw new Error('Incomplete history')
+      // The feedback API is newest first. The estimate API is oldest first and
+      // can return thousands of samples. Only render its most recent reading.
+      const samples = feedback ? result.samples : result.samples.slice(-1)
+      const rows = samples.map(sample => {
+        const scores = feedback ? sample?.self : sample
+        const timestamp = sample?.timestamp
+        if (!validScores(scores) || typeof timestamp !== 'string') throw new Error('Invalid record')
+        // SQLite may omit the offset on a stored UTC timestamp.
+        const date = new Date(/(Z|[+-]\d\d:\d\d)$/i.test(timestamp) ? timestamp : timestamp + 'Z')
+        if (!Number.isFinite(date.valueOf())) throw new Error('Invalid time')
+        return { time: date.toLocaleString(), scores }
+      })
+      records = { count: result.count, rows }
+    } catch (error) {
+      if (revision !== recordsRevision) return dismissRequestToast(error)
+      records = null
+      const label = feedback ? 'recent feedback' : 'past estimates'
+      recordsError = 'Could not load ' + label + '. ' + requestDetail(error, 'The history reply was incomplete. Reopen to check it.')
+    } finally {
+      if (revision === recordsRevision) loadingRecords = false
     }
   }
 
   async function submitCalibration() {
+    if (submitting) return
+    const det = pairEstimate ? estimate : null
+    if (det && det.expires <= Date.now()) return clearEstimate(expired)
     submitting = true
     submitMsg = ''
+    closeRecords()
     try {
-      const det = current?.vector
       const payload = {
         self_valence: selfV,
         self_arousal: selfA,
@@ -149,47 +285,23 @@
         detected_focus: det?.focus ?? null,
         detected_confidence: det?.confidence ?? null,
       }
-      const res = /** @type {any} */ (
-        await apiPost('/api/personality/calibration', payload)
-      )
-      const bias = res?.bias
-      if (bias?.fit) {
-        submitMsg = `Bias refit on ${bias.samples_used} samples (V=${bias.valence.toFixed(2)} A=${bias.arousal.toFixed(2)} F=${bias.focus.toFixed(2)})`
-      } else {
-        submitMsg = `Saved (${bias?.samples_used ?? 0}/${10} until bias fit)`
-      }
-      await loadHistory()
+      const res = await apiPost('/api/personality/calibration', payload)
+      if (res?.status !== 'ok') throw new Error('Unconfirmed save')
+      submitMsg = det ? 'Feedback saved with the estimate.' : 'Feedback saved.'
+      clearReports()
       if (!disposed && !savingSettings) await loadSettings()
-    } catch (e) {
-      submitMsg = e instanceof Error ? e.message : 'Submit failed'
+    } catch (error) {
+      if (disposed) return
+      const detail = requestDetail(error, 'The save confirmation was missing.')
+      submitMsg = 'Could not confirm that your feedback was saved. ' + detail + ' Check recent feedback before trying again.'
     } finally {
       submitting = false
     }
   }
 
-  function snapToDetected() {
-    const v = current?.vector
-    if (!v) return
-    selfV = v.valence
-    selfA = v.arousal
-    selfF = v.focus
-  }
-
-  // Hue API → CSS color for the preview swatch. Approximate; the real
-  // lamp does CIE-space gamut clipping the bridge handles for us.
-  /** @param {{hue: number, sat: number, bri: number} | null | undefined} hsv */
-  function hsvToCss(hsv) {
-    if (!hsv) return 'rgba(180,180,180,0.5)'
-    const h = (hsv.hue / 65535) * 360
-    const s = (hsv.sat / 254) * 100
-    const v = 30 + (hsv.bri / 254) * 60  // visible-band lightness, never black
-    return `hsl(${h.toFixed(0)} ${s.toFixed(0)}% ${v.toFixed(0)}%)`
-  }
-
-  /** @param {number | null | undefined} n */
-  function fmt(n) {
-    if (n === null || n === undefined) return '—'
-    return n.toFixed(2)
+  /** @param {Scores} scores */
+  function describe(scores) {
+    return `Mood tone ${scores.valence.toFixed(2)} · Energy ${scores.arousal.toFixed(2)} · Focus ${scores.focus.toFixed(2)}`
   }
 </script>
 
@@ -199,478 +311,264 @@
   <header class="workspace-head">
     <p class="eyebrow">HOMEHUB / PERSONAL SPACE</p>
     <h1>Personalization</h1>
-    <p class="sub">Make HomeHub more personal, on your terms. Review what it reports, tell it how you actually feel, and choose which existing features are enabled.</p>
     <nav class="section-nav" aria-label="Personalization sections">
-      <a href="#mood">Observations</a><a href="#calibrate">Your feedback</a><a href="#preferences">Preferences</a><a href="#history">History</a>
+      <a href="#calibrate">Your feedback</a>
+      <a href="#preferences">Camera choices</a>
+      <a href="#history">Saved records</a>
     </nav>
   </header>
 
-  <!-- Live reading -->
-  <div class="widget mood-widget" id="mood">
-    <p class="section-kicker">01 / OBSERVATIONS</p>
-    <h2 class="widget-title">Latest reported mood estimate</h2>
-    <p class="hint-block">Experimental camera-derived estimates may lag and are not proof of how you feel. Face confidence describes detector evidence, not certainty about your mood. The color swatch is a preview, not a physical lighting reading.</p>
-    {#if !current}
-      <p class="empty" role="status">No mood report available.</p>
-    {:else if current.reason === 'service_unavailable'}
-      <p class="empty" role="status">The mood service is unavailable.</p>
-    {:else if !current.enabled}
-      <p class="empty">The mood service reports that estimates are off. Camera capture and desktop presence have separate controls.</p>
-    {:else if !current.vector}
-      <p class="empty">
-        {current.reason === 'no_fresh_face'
-          ? 'The mood service has no fresh face estimate.'
-          : 'The mood service is enabled but no reading is available.'}
-      </p>
-    {:else}
-      <div class="reading">
-        <div
-          class="swatch"
-          style="background: {hsvToCss(current.preview_hsv)}; box-shadow: 0 0 30px {hsvToCss(current.preview_hsv)};"
-          title="Mood-ring color preview only"
-        ></div>
-        <div class="gauges">
-          <div class="gauge">
-            <span class="label">Mood tone</span>
-            <span class="value">{fmt(current.vector.valence)}</span>
-            <span class="hint">{current.vector.valence > 0.1 ? 'Positive estimate' : current.vector.valence < -0.1 ? 'Negative estimate' : 'Near neutral'}</span>
-          </div>
-          <div class="gauge">
-            <span class="label">Energy</span>
-            <span class="value">{fmt(current.vector.arousal)}</span>
-            <span class="hint">{current.vector.arousal > 0.1 ? 'Higher estimate' : current.vector.arousal < -0.1 ? 'Lower estimate' : 'Near neutral'}</span>
-          </div>
-          <div class="gauge">
-            <span class="label">Focus</span>
-            <span class="value">{fmt(current.vector.focus)}</span>
-            <span class="hint">{current.vector.focus > 0.6 ? 'Higher estimate' : current.vector.focus > 0.4 ? 'Mid-range estimate' : 'Lower estimate'}</span>
-          </div>
-          <div class="gauge">
-            <span class="label">Face confidence</span>
-            <span class="value">{fmt(current.vector.confidence)}</span>
-            <span class="hint">Detector signal</span>
-          </div>
-        </div>
+  <div class="personal-grid">
+    <section class="widget" id="calibrate">
+      <p class="eyebrow">01 / YOUR FEEDBACK</p>
+      <h2>How do you feel?</h2>
+      <p>Save your own ratings with or without a camera. Your feedback won’t change your lights or activity mode.</p>
+
+      <div class="sliders">
+        <label>
+          <span>Mood tone <strong>{selfV.toFixed(2)}</strong></span>
+          <input type="range" min="-1" max="1" step="0.05" disabled={submitting} bind:value={selfV} />
+          <span class="ends"><em>Low mood</em><em>Positive mood</em></span>
+        </label>
+        <label>
+          <span>Energy <strong>{selfA.toFixed(2)}</strong></span>
+          <input type="range" min="-1" max="1" step="0.05" disabled={submitting} bind:value={selfA} />
+          <span class="ends"><em>Calm</em><em>Energized</em></span>
+        </label>
+        <label>
+          <span>Focus <strong>{selfF.toFixed(2)}</strong></span>
+          <input type="range" min="0" max="1" step="0.05" disabled={submitting} bind:value={selfF} />
+          <span class="ends"><em>Less focused</em><em>Very focused</em></span>
+        </label>
       </div>
-      {#if current.vector.factors?.top_blendshapes?.length}
-        <details class="factors"><summary>Detector input details</summary>
-          <p>Top inputs:
-          {#each current.vector.factors.top_blendshapes as bs, i}
-            <code>{bs.name}={bs.value.toFixed(2)}</code>{#if i < current.vector.factors.top_blendshapes.length - 1},
+
+      <div class="actions" id="mood">
+        <button class="primary" type="button" on:click={submitCalibration} disabled={submitting}>
+          {submitting ? 'Saving…' : 'Save my feedback'}
+        </button>
+        {#if canEstimate}
+          <button type="button" on:click={checkEstimate} disabled={checking || savingSettings || submitting}>
+            {checking ? 'Checking…' : 'Check estimate'}
+          </button>
+        {/if}
+      </div>
+      {#if submitMsg}<p role="status">{submitMsg}</p>{/if}
+      <div class="comparison">
+        {#if estimateMsg}
+          <p role="status">{estimateMsg}</p>
+        {:else if estimate}
+          <p class="reading" role="status">
+            <strong>Latest input · {estimate.source}</strong>
+            {describe(estimate)}
+          </p>
+          <p>Face confidence ({estimate.confidence.toFixed(2)}) measures the detector signal. It cannot tell how you feel.</p>
+          <label class="toggle">
+            <input type="checkbox" bind:checked={pairEstimate} disabled={submitting} />
+            <span>Include this estimate with my feedback</span>
+          </label>
+        {/if}
+      </div>
+    </section>
+
+    <section class="widget" id="preferences">
+      <p class="eyebrow">02 / CAMERA CHOICES</p>
+      <h2>Sensing preferences</h2>
+      <p>HomeHub can record experimental facial estimates in the background. Turn off the two estimate options to keep presence sensing separate.</p>
+      {#if settingsError}<p role="alert">{settingsError}</p>{/if}
+      {#if savingSettings}<p role="status">Checking the saved preferences…</p>{/if}
+      {#if settings}
+        <div class="preferences">
+          {#each preferences as preference (preference.key)}
+            {#if preference.key !== 'mood_ring_enabled' || settings.mood_ring_enabled}
+              <label class="toggle">
+                <input
+                  type="checkbox"
+                  checked={settings[preference.key]}
+                  disabled={savingSettings}
+                  on:change={(event) => toggleSetting(preference.key, event.currentTarget)}
+                />
+                <span><strong>{preference.label}</strong><small>{preference.hint}</small></span>
+              </label>
             {/if}
           {/each}
-          </p>
-        </details>
+        </div>
+        {#if !settings.personality_enabled}
+          <p>The main switch is off. You can still change your saved choices.</p>
+        {/if}
+        <p>Your desktop presence preference is <strong>{settings.desktop_presence_enabled ? 'on' : 'off'}</strong>.
+          Manage it and the Latitude camera in <a href="/quiet-atlas/settings?section=automation">Automation</a>.
+          The desktop agent checks for changes about every 30 seconds.</p>
+        <p>Saved choices don’t show whether a camera is running. When both cameras contribute, recent desktop readings take priority.</p>
+        {#if validAdjustment(settings.calibration_bias)}
+          <details>
+            <summary>Stored calibration adjustment</summary>
+            <p>HomeHub uses at least ten paired ratings to calculate these adjustments. The service loads them at startup.</p>
+            <p>{describe(settings.calibration_bias)}</p>
+          </details>
+        {/if}
+      {:else if loadingSettings}
+        <p>Loading saved preferences…</p>
+      {:else if !settingsError}
+        <p role="alert">Could not load saved preferences. {settingsReadError}</p>
+      {/if}
+    </section>
+  </div>
+
+  <section class="widget" id="history">
+    <p class="eyebrow">03 / SAVED RECORDS</p>
+    <h2>History</h2>
+    <p>Review your last 20 ratings or a summary of camera estimates from the past 24 hours. Opening a record won’t turn on sensing.</p>
+    <div class="actions">
+      <button type="button" aria-expanded={recordKind === 'feedback'} on:click={() => showRecords('feedback')}>
+        Recent feedback
+      </button>
+      <button type="button" aria-expanded={recordKind === 'estimates'} on:click={() => showRecords('estimates')}>
+        Past estimates
+      </button>
+    </div>
+    {#if recordKind}
+      {#if loadingRecords}
+        <p role="status">Loading records…</p>
+      {:else if !records}
+        <p role="status">{recordsError}</p>
+      {:else if records.count === 0}
+        <p role="status">{recordKind === 'feedback' ? 'No feedback recorded.' : 'No estimates recorded in the last 24 hours.'}</p>
+      {:else}
+        {#if recordKind === 'estimates'}
+          <p>Latest recorded estimate · {records.count} {records.count === 1 ? 'sample' : 'samples'} in 24 hours.
+            Gaps cannot tell you who was home.</p>
+        {/if}
+        <ol aria-label={recordKind === 'feedback' ? 'Your saved ratings' : 'Last camera estimate'}>
+          {#each records.rows as row}
+            <li><strong>{row.time}</strong> <span>{describe(row.scores)}</span></li>
+          {/each}
+        </ol>
       {/if}
     {/if}
-  </div>
-
-  <div class="personal-grid">
-  <!-- Calibration form -->
-  <div class="widget" id="calibrate">
-    <p class="section-kicker">02 / YOUR FEEDBACK</p>
-    <h2 class="widget-title">
-      How do you feel?
-      <button class="ghost-btn" type="button" on:click={snapToDetected} disabled={!current?.vector}>
-        Use reported estimate
-      </button>
-    </h2>
-    <p class="hint-block">
-      Your own rating is the reference. Saving feedback records your answers; at least ten paired detector and self-report samples are needed to fit a stored calibration adjustment.
-    </p>
-
-    <div class="sliders">
-      <label>
-        <span>Mood tone <strong>{selfV.toFixed(2)}</strong></span>
-        <input type="range" min="-1" max="1" step="0.05" bind:value={selfV} />
-        <span class="ends"><em>Low mood</em><em>Positive mood</em></span>
-      </label>
-      <label>
-        <span>Energy <strong>{selfA.toFixed(2)}</strong></span>
-        <input type="range" min="-1" max="1" step="0.05" bind:value={selfA} />
-        <span class="ends"><em>Calm</em><em>Energized</em></span>
-      </label>
-      <label>
-        <span>Focus <strong>{selfF.toFixed(2)}</strong></span>
-        <input type="range" min="0" max="1" step="0.05" bind:value={selfF} />
-        <span class="ends"><em>Less focused</em><em>Very focused</em></span>
-      </label>
-    </div>
-
-    <div class="submit-row">
-      <button class="primary-btn" on:click={submitCalibration} disabled={submitting}>
-        {submitting ? 'Saving…' : 'Save my feedback'}
-      </button>
-      {#if submitMsg}<span class="submit-msg" role="status">{submitMsg}</span>{/if}
-    </div>
-  </div>
-
-  <!-- Settings -->
-  <div class="widget" id="preferences">
-    <p class="section-kicker">03 / YOUR CHOICES</p>
-    <h2 class="widget-title">Personality preferences</h2>
-    <p class="hint-block">You can change saved preferences while Personality is off. These settings do not confirm live camera or lamp activity.</p>
-    {#if settingsError}<p role="alert">{settingsError}</p>{/if}
-    {#if savingSettings}<p role="status">Checking the saved preferences…</p>{/if}
-    {#if settings}
-      <div class="toggle-row">
-        {#each preferences as preference (preference.key)}
-          <label class="toggle" class:disabled={savingSettings}>
-            <input
-              type="checkbox"
-              checked={settings[preference.key]}
-              disabled={savingSettings}
-              on:change={(e) => toggleSetting(preference.key, e.currentTarget)}
-            />
-            <span><strong>{preference.label}</strong><small>{preference.hint}</small></span>
-          </label>
-        {/each}
-      </div>
-
-      <details class="bias-readout">
-        <summary>Stored calibration adjustment</summary>
-        <span class="label">Model offsets (not live validation):</span>
-        <code>V {settings.calibration_bias.valence.toFixed(3)}</code>
-        <code>A {settings.calibration_bias.arousal.toFixed(3)}</code>
-        <code>F {settings.calibration_bias.focus.toFixed(3)}</code>
-      </details>
-    {:else}
-      <p class="empty" role="status">No settings report available.</p>
-    {/if}
-  </div>
-
-  </div>
-
-  <!-- History -->
-  <div class="widget" id="history">
-    <p class="section-kicker">04 / RECORDED PATTERNS</p>
-    <h2 class="widget-title">
-      Observations over the last 24 hours
-      <span class="count">{history ? history.count + ' samples' : 'Unavailable'}</span>
-    </h2>
-    <p class="hint-block">Recorded model samples only. Gaps do not establish absence, and the color and height are visual encodings, not your actual feelings or a physical light reading.</p>
-    {#if history && history.samples.length}
-      {@const latest = history.samples[history.samples.length - 1]}
-      <div class="history-latest"><span>Latest recorded sample</span><strong>{new Date(latest.timestamp).toLocaleString()}</strong><span>Mood tone {fmt(latest.valence)} · Energy {fmt(latest.arousal)} · Focus {fmt(latest.focus)}</span></div>
-      <details class="history-details"><summary>Explore recorded sample strip (oldest to newest)</summary>
-      <div class="history-strip" role="region" aria-label="Recorded sample colors and heights">
-        {#each history.samples as s}
-          {@const hsv = hsvToCss({
-            hue: Math.round(((s.valence + 1) / 2) * 30000 + 5000),
-            sat: Math.round(180 + s.confidence * 60),
-            bri: Math.round(120 + s.arousal * 80),
-          })}
-          <div
-            class="tick"
-            style="background: {hsv}; height: {30 + s.focus * 30}px;"
-            title={`${new Date(s.timestamp).toLocaleString()}\nV=${s.valence.toFixed(2)} A=${s.arousal.toFixed(2)} F=${s.focus.toFixed(2)} (conf=${s.confidence.toFixed(2)})`}
-          ></div>
-        {/each}
-      </div>
-      </details>
-    {:else if history}
-      <p class="empty">No samples recorded in the last 24 hours.</p>
-    {:else}
-      <p class="empty" role="status">No history report available.</p>
-    {/if}
-    {#if calHistory}
-      <p class="cal-count">Recent feedback records (up to 20): <strong>{calHistory.count}</strong></p>
-    {:else}
-      <p class="cal-count">Feedback history unavailable.</p>
-    {/if}
-  </div>
+  </section>
 </main>
 
 <style>
   .page {
-    max-width: 1080px;
-    min-width:0;color:var(--hh-ink);--text-primary:var(--hh-ink);--text-muted:var(--hh-muted);--border:var(--hh-line);--accent:var(--hh-accent);--font-body:var(--hh-font);--font-display:var(--hh-display);
+    max-width: 1180px;
     margin: 0 auto;
-    padding: clamp(18px,3vw,42px) var(--hh-gutter) 44px;
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
+    padding: clamp(18px, 3vw, 42px) var(--hh-gutter) 44px;
+    color: var(--hh-ink);
   }
-  .workspace-head {display:grid;gap:8px;}
-  .eyebrow {font-size:11px;letter-spacing:.14em;font-weight:750;color:var(--hh-accent);}
-  header h1 {font:500 clamp(36px,5vw,60px)/1.1 var(--hh-display);letter-spacing:-.04em;}
-  header .sub {color:var(--hh-muted);font-size:14px;line-height:1.6;}
-  .section-nav {display:flex;flex-wrap:wrap;gap:8px;margin-top:6px;}
-  .section-nav a {display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:8px 12px;background:var(--hh-control);border:1px solid var(--hh-line);border-radius:var(--hh-radius-control);color:var(--hh-ink);text-decoration:none;font-size:13px;}
-  .section-nav a:hover {background:var(--hh-control-hover);}
+  .page, .personal-grid {
+    display: grid;
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+    gap: clamp(16px, 2vw, 24px);
+  }
+  .workspace-head, .preferences, .sliders, .toggle span, .reading {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+  }
+  .eyebrow {
+    color: var(--hh-accent);
+    font-size: 11px;
+    font-weight: 750;
+    letter-spacing: .14em;
+  }
+  h1, h2 {
+    font: 500 clamp(36px, 5vw, 60px)/1.1 var(--hh-display);
+    letter-spacing: -.035em;
+    margin: 0;
+  }
+  h2 {
+    margin: 6px 0 12px;
+    font-size: clamp(23px, 3vw, 31px);
+    letter-spacing: -.025em;
+  }
   .widget {
-    min-width:0;overflow-wrap:anywhere;scroll-margin-top:80px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    scroll-margin-top: 80px;
     background: var(--hh-card-background);
     border: 1px solid var(--hh-line);
     border-radius: var(--hh-radius-panel);
-    padding: 20px;
+    padding: clamp(16px, 2.7vw, 32px);
     backdrop-filter: blur(12px);
   }
-  .widget-title {
-    font-family: var(--hh-display);
-    font-size: 24px;
-    letter-spacing: 0;
-    color: var(--text-primary);
-    margin: 0 0 16px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
+  #mood { scroll-margin-top: 110px; }
+  p, li, small, .ends {
+    margin: 0;
+    color: var(--hh-muted);
+    font-size: 14px;
+    line-height: 1.55;
   }
-  .reading {
-    display: grid;
-    grid-template-columns: 120px minmax(0,1fr);
-    gap: 18px;
-    align-items: center;
-  }
-  .swatch {
-    width: 120px;
-    height: 120px;
-    border-radius: 60px;
-    border: 1px solid rgba(255, 255, 255, 0.15);
-  }
-  .gauges {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0,1fr));
-    gap: 12px;
-  }
-  .gauge {
-    display: flex;
-    flex-direction: column;
-  }
-  .gauge .label {
-    font-size: 10px;
-    letter-spacing: 1.5px;
-    text-transform: uppercase;
-    color: var(--text-muted);
-  }
-  .gauge .value {
-    font-family: var(--font-display, 'Bebas Neue'), sans-serif;
-    font-size: 28px;
-    color: var(--text-primary);
-    line-height: 1;
-    margin: 4px 0 2px;
-  }
-  .gauge .hint {
-    font-size: 11px;
-    color: var(--text-muted);
-  }
-  .factors {
+  .widget > p + p, .sliders, .preferences, .actions, .comparison > *, details, ol, .actions + p {
     margin-top: 14px;
-    font-size: 11px;
-    color: var(--text-muted);
   }
-  .factors code {
-    background: rgba(255, 255, 255, 0.04);
-    padding: 1px 6px;
-    border-radius: 4px;
-    margin-right: 4px;
-  }
-  .empty {
-    color: var(--text-muted);
-    font-style: italic;
-    margin: 8px 0;
-  }
-  .hint-block {
-    color: var(--text-muted);
-    font-size: 12px;
-    margin: 0 0 16px;
-  }
-  .sliders {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-  .sliders label {
-    display: grid;
-    grid-template-columns: minmax(0,200px) minmax(0,1fr);
-    align-items: center;
-    gap: 12px;
-  }
-  .sliders label > span:first-child {
-    font-size: 13px;
-    color: var(--text-primary);
-  }
-  .sliders input[type='range'] {
-    width: 100%;
-  }
-  .ends {
-    grid-column: 2;
-    display: flex;
-    justify-content: space-between;
-    color: var(--text-muted);
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: 1px;
-  }
-  .submit-row {
-    display: flex;
-    gap: 12px;
-    align-items: center;
-    margin-top: 18px;
-  }
-  .primary-btn {
-    padding: 8px 18px;
-    border-radius: 8px;
-    border: 1px solid var(--accent, #b78a52);
-    background: var(--accent, #b78a52);
-    color: #1a1a1a;
-    font-weight: 600;
-    letter-spacing: 1px;
-    cursor: pointer;
-    text-transform: uppercase;
-    font-size: 12px;
-  }
-  .primary-btn:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-  .ghost-btn {
-    padding: 4px 12px;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-    background: transparent;
-    color: var(--text-muted);
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 1px;
-    cursor: pointer;
-  }
-  .ghost-btn:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-  .submit-msg {
-    color: var(--text-muted);
-    font-size: 12px;
-  }
-  .toggle-row {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-  .toggle {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    cursor: pointer;
-  }
-  .toggle.disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-  .toggle input {
-    margin-top: 3px;
-  }
-  .toggle span {
-    color: var(--text-primary);
-    font-size: 13px;
-    line-height: 1.5;
-  }
-  .bias-readout {
-    margin-top: 16px;
-    padding-top: 12px;
-    border-top: 1px solid var(--border);
+  strong, a, summary, [role='alert'] { color: var(--hh-ink); }
+  a { text-underline-offset: 3px; }
+  .section-nav, .actions {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
     gap: 8px;
-    font-size: 12px;
   }
-  .bias-readout .label {
-    color: var(--text-muted);
+  .section-nav a, button, .toggle, .sliders label {
+    box-sizing: border-box;
+    min-width: 0;
+    min-height: 44px;
+    background: var(--hh-control);
+    border: 1px solid var(--hh-line);
+    border-radius: var(--hh-radius-control);
+    color: var(--hh-ink);
+    font-size: 14px;
+    cursor: pointer;
   }
-  .bias-readout code {
-    background: rgba(255, 255, 255, 0.04);
-    padding: 2px 8px;
-    border-radius: 4px;
-    color: var(--text-primary);
+  .section-nav a, button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 14px;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: normal;
   }
-  .history-strip {
+  .section-nav a:hover, button:not(.primary):hover, button[aria-expanded='true'] {
+    background: var(--hh-control-hover);
+  }
+  button[aria-expanded='true'] { border-color: var(--hh-accent); }
+  button.primary { background: var(--hh-accent); color: var(--hh-canvas); }
+  button:disabled, input:disabled { opacity: .6; cursor: not-allowed; }
+  :is(a, button, input, summary):focus-visible { outline: 3px solid var(--hh-focus); outline-offset: 2px; }
+  .sliders label {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px 14px;
+  }
+  .sliders span, li {
     display: flex;
-    align-items: flex-end;
-    gap: 2px;
-    height: 80px;
-    overflow-x: auto;
-    padding-bottom: 4px;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
   }
-  .tick {
-    width: 6px;
-    border-radius: 2px;
-    flex-shrink: 0;
-    opacity: 0.85;
+  .sliders strong { color: var(--hh-accent); font-variant-numeric: tabular-nums; }
+  input { accent-color: var(--hh-accent); cursor: pointer; }
+  input[type='range'] { width: 100%; min-width: 0; min-height: 44px; margin: 0; }
+  .ends, small { font-size: 13px; line-height: 1.45; }
+  em { font-style: normal; }
+  .toggle {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px;
   }
-  .count {
-    font-family: var(--font-body, 'Source Sans 3'), sans-serif;
-    color: var(--text-muted);
-    font-size: 11px;
-    letter-spacing: 1px;
-    text-transform: uppercase;
+  .toggle span { gap: 4px; }
+  .toggle input { flex: none; width: 20px; height: 20px; margin: 0; }
+  details, li { border-top: 1px solid var(--hh-line); }
+  summary { cursor: pointer; min-height: 44px; padding: 12px 0; font-size: 14px; }
+  ol { padding: 0; list-style: none; }
+  li { padding: 12px 0; font-variant-numeric: tabular-nums; }
+  @media (min-width: 821px) {
+    .personal-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
   }
-  .cal-count {
-    margin-top: 12px;
-    color: var(--text-muted);
-    font-size: 12px;
+  @media (max-width: 600px) {
+    .page { padding: 18px 16px 32px; }
+    .section-nav a, button { flex: 1 1 auto; }
   }
-
-  /* Mobile: stack the slider rows and the reading card so nothing
-     forces horizontal scroll at 390px. The 1280 kiosk surface keeps
-     its side-by-side layout above the 640px breakpoint. */
-  @media (max-width: 640px) {
-    .sliders label {
-      grid-template-columns: 1fr;
-    }
-    .ends {
-      grid-column: 1;
-    }
-    .reading {
-      grid-template-columns: 1fr;
-      justify-items: center;
-      text-align: center;
-    }
-    .gauges {
-      grid-template-columns: repeat(2, minmax(0,1fr));
-      gap: 16px;
-    }
-  }
-  .mood-widget {background:radial-gradient(ellipse at 100% 0%,rgba(141,117,175,.09),transparent 65%),var(--hh-card-background);}
-  .widget-title,.submit-row {flex-wrap:wrap;gap:10px;}
-  .primary-btn,.ghost-btn {min-height:44px;white-space:normal;}
-  .sliders input[type='range'] {min-width:0;min-height:44px;accent-color:var(--hh-accent);}
-  .toggle {min-height:44px;align-items:center;}
-  .toggle input {flex:0 0 auto;width:20px;height:20px;accent-color:var(--hh-accent);}
-  .section-nav a:focus-visible,.primary-btn:focus-visible,.ghost-btn:focus-visible,.toggle input:focus-visible,.sliders input:focus-visible {outline:3px solid var(--hh-focus);outline-offset:2px;}
-  @media(max-width:600px) {.page{padding:18px 16px 32px;}.widget{padding:16px;}.section-nav a{flex:1 1 auto;}.widget-title{font-size:21px;}.hint-block{line-height:1.55;}}
-  .page{max-width:1180px;gap:clamp(16px,2vw,24px);}
-  .section-kicker{font-size:10px;font-weight:750;letter-spacing:.15em;color:var(--hh-accent);margin:0 0 8px;}
-  .personal-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(16px,2vw,24px);align-items:start;}
-  .widget{padding:clamp(18px,2.7vw,32px);border-radius:var(--hh-radius-panel);}
-  .widget-title{font-size:clamp(23px,3vw,31px);letter-spacing:-.025em;margin:0 0 12px;}
-  .hint-block{font-size:13px;line-height:1.6;max-width:75ch;}
-  .reading{grid-template-columns:minmax(80px,120px) minmax(0,1fr);gap:24px;}
-  .gauges{gap:10px;width:100%;}
-  .gauge{background:var(--hh-control);border:1px solid var(--hh-line);padding:14px 12px;border-radius:var(--hh-radius-control);min-width:0;}
-  .gauge .label{letter-spacing:.06em;font-size:11px;}
-  .gauge .value{font-size:clamp(24px,3vw,34px);margin:9px 0 6px;font-variant-numeric:tabular-nums;}
-  .gauge .hint{font-size:12px;line-height:1.4;}
-  .sliders{gap:12px;}
-  .sliders label{grid-template-columns:minmax(0,1fr);gap:4px;background:var(--hh-control);border-radius:var(--hh-radius-control);padding:12px 14px;}
-  .sliders label>span:first-child{display:flex;justify-content:space-between;gap:8px;font-weight:600;}
-  .sliders label strong{font-variant-numeric:tabular-nums;color:var(--hh-accent);}
-  .ends{grid-column:1;font-size:11px;letter-spacing:0;text-transform:none;}
-  .ends em{font-style:normal;}
-  .toggle-row{gap:8px;}
-  .toggle{border:1px solid var(--hh-line);border-radius:var(--hh-radius-control);padding:12px;gap:12px;background:var(--hh-control);}
-  .toggle span{display:grid;gap:4px;min-width:0;}
-  .toggle small{font-size:12px;color:var(--hh-muted);line-height:1.45;}
-  .factors summary,.bias-readout summary,.history-details summary{cursor:pointer;min-height:44px;padding:10px 0;color:var(--hh-ink);font-size:13px;line-height:1.5;}
-  .bias-readout{display:block;}
-  .bias-readout code{display:inline-block;margin:4px;}
-  .history-latest{display:grid;gap:5px;border:1px solid var(--hh-line);border-radius:var(--hh-radius-control);background:var(--hh-control);padding:16px;margin:12px 0;color:var(--hh-muted);font-size:13px;line-height:1.5;}
-  .history-latest strong{color:var(--hh-ink);font-size:16px;}
-  .history-details{margin-top:12px;}
-  .history-strip{max-width:100%;height:auto;min-height:80px;flex-wrap:wrap;overflow-x:visible;row-gap:8px;}
-  summary:focus-visible{outline:3px solid var(--hh-focus);outline-offset:2px;}
-  .primary-btn,.ghost-btn{letter-spacing:.02em;text-transform:none;font-size:13px;border-radius:var(--hh-radius-control);}
-  @media(max-width:820px){.personal-grid{grid-template-columns:1fr;}}
-  @media(max-width:640px){.reading{grid-template-columns:1fr;justify-items:center;gap:16px;text-align:left;}.swatch{width:88px;height:88px;}.gauges{grid-template-columns:repeat(2,minmax(0,1fr));}.gauge{padding:12px;}.submit-row .primary-btn{width:100%;}.section-nav a{flex:1 1 42%;}}
 </style>

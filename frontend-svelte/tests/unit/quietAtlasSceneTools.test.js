@@ -31,7 +31,7 @@ describe('Functional scene tools', () => {
     expect(screen.getByRole('button', { name: 'Try for 30 seconds' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Candle' })).toBeDisabled()
     await fireEvent.click(screen.getByRole('button', { name: 'End preview' }))
-    await screen.findByText(/Newer lighting changes were kept/)
+    await screen.findByText(/couldn’t confirm a full restore/)
     expect(apiPost).toHaveBeenLastCalledWith('/api/scenes/try/cancel', {})
   })
   it('does not try a changed or missing scene', async () => {

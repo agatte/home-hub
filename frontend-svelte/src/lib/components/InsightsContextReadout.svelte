@@ -33,13 +33,15 @@
       const current = controller
       const timeout = window.setTimeout(() => current.abort(), 8000)
       nextPollAt = Date.now() + 30000
+      let response
       try {
-        const response = await fetch('/api/automation/status', {
+        response = await fetch('/api/automation/status?require_live=true', {
           signal: current.signal, cache: 'no-store',
         })
         if (!response.ok) throw new Error('HomeHub status unavailable')
         const body = await response.json()
         if (!mounted) return
+        if (current.signal.aborted) throw new Error('Expired status read')
         const receivedAt = Date.now()
         const accepted = acceptHomeContextRead(snapshot, ticket, body, receivedAt)
         if (accepted !== snapshot) {
@@ -50,7 +52,7 @@
         }
       } catch {
         if (!mounted) return
-        const failed = failHomeContextRead(snapshot, ticket)
+        const failed = failHomeContextRead(snapshot, ticket, response, current.signal)
         if (failed !== snapshot) {
           snapshot = failed
           nowMs = Date.now()
@@ -109,18 +111,18 @@
 <section class="context-readout" aria-labelledby="insights-context-title" data-status={report.status}>
   <div class="context-caption">
     <div>
-      <p class="context-eyebrow">CURRENT / SOURCE-QUALIFIED</p>
+      <p class="context-eyebrow">HOUSE AND ACTIVITY</p>
       <h2 id="insights-context-title">HomeHub reports</h2>
     </div>
     <span class="context-status" role="status">
-      {report.status === 'recent' ? 'RECENT REST REPORT' : 'CONTEXT NOT VERIFIED'}
+      {report.status === 'recent' ? 'Updated recently' : 'Status unverified'}
     </span>
   </div>
   <div class="context-values">
     <div class="context-value"><span>HOUSE STATE</span><strong>{report.house}</strong></div>
     <div class="context-value"><span>ACTIVITY</span><strong>{report.activity}</strong></div>
   </div>
-  <p class="context-note">{report.note}. REST receipt is not source-sensor freshness, proof of a person, a physical room, or why automation acted.</p>
+  <p class="context-note">{report.note}{report.note.endsWith('.') ? '' : '.'} This report can’t confirm who is in a room, when a sensor last checked or why the lights changed.</p>
 </section>
 
 <style>

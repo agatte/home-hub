@@ -33,7 +33,7 @@ function modeHarness({ post, get } = {}) {
 }
 
 test('unauthenticated denied Mode request never patches effective state', async () => {
-  const h = modeHarness({ post: async () => { throw Error('POST /api/automation/override failed: 401') } })
+  const h = modeHarness({ post: async () => { throw Object.assign(Error('Sign in'), { status: 401 }) } })
   assert.equal(await h.issueMode('relax'), 'denied')
   assert.equal(h.updates.length, 0)
   assert.equal(h.calls.length, 1)

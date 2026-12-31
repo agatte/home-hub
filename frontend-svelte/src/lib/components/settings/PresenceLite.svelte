@@ -1,5 +1,6 @@
 <script>
   import { onMount } from 'svelte'
+  import { requestFailure } from '$lib/requestErrors.js'
   import { ownerLoginTransport } from '$lib/quietAtlas/brightnessSuggestionReview.js'
   import { ownerLockChannelName, ownerLockEvent } from '$lib/quietAtlas/ownerLockEvents.js'
   import LiteRoomTrial from './LiteRoomTrial.svelte'
@@ -69,6 +70,7 @@
     const controller = new AbortController()
     editRequest = controller
     editMessage = writing ? 'Checking the sensor and applying one outline…' : 'Reading zone outlines…'
+    let problem = 'Lost the connection to HomeHub.'
     const limit = window.setTimeout(() => controller.abort(), 14000)
     try {
       const response = await fetch('/api/owner/presence-lite/' + (writing ? 'zone' : 'layout'), {
@@ -78,9 +80,17 @@
       })
       if (editRequest !== controller) return
       if ([401, 403, 404].includes(response.status)) return stop(denied)
-      if (!response.ok) throw new Error()
+      if (!response.ok) {
+        problem = requestFailure(writing ? 'POST' : 'GET', '/api/owner/presence-lite', response.status).detail
+        throw new Error()
+      }
+      problem = 'The sensor reply was invalid.'
       const data = await response.json()
       if (editRequest !== controller || controller.signal.aborted || document.hidden) throw new Error()
+      if (data?.status === 'unavailable') {
+        problem = 'Keep the viewer open. Check Room trial and finish any active trial before editing.'
+        throw new Error()
+      }
       if (!writing) {
         if (!validLayout(data)) throw new Error()
         endTrace()
@@ -94,13 +104,17 @@
       } else if (data.status === 'stale') {
         blocked = true
         editMessage = 'The layout changed. Close and reopen the editor before making another edit.'
-      } else throw new Error()
+      } else {
+        if (data.status === 'unconfirmed') problem = 'HomeHub couldn’t verify the saved outline.'
+        throw new Error()
+      }
     } catch {
       if (editRequest !== controller) return
+      if (controller.signal.aborted) problem = 'The request timed out.'
       blocked = writing
       editMessage = writing
-        ? 'Change unconfirmed. Close and reopen the editor to check the sensor before trying again.'
-        : 'Could not read the layout. Check firmware 1.6.0 and the connection, then try again.'
+        ? 'Change unconfirmed. ' + problem + ' Close and reopen the editor to check the sensor before trying again.'
+        : 'Could not read the layout. ' + problem
     } finally {
       window.clearTimeout(limit)
       if (editRequest === controller) editRequest = null
@@ -198,7 +212,8 @@
     live = true
     const start = performance.now()
     const limit = sample ? 2000 : 5000
-    const expired = () => stop('No fresh reading. Check the connection and try again.')
+    const expired = () => stop('Radar timed out. Check the connection and reopen View sensor.')
+    let problem = 'Radar lost its connection to HomeHub. Reopen View sensor when connected.'
     timer = window.setTimeout(expired, limit)
     try {
       const response = await fetch('/api/owner/presence-lite', {
@@ -206,7 +221,8 @@
       })
       if (request !== controller) return
       if ([401, 403, 404].includes(response.status)) return stop(denied)
-      if (!response.ok) return expired()
+      if (!response.ok) return stop('Radar · ' + requestFailure('GET', '/api/owner/presence-lite', response.status).detail)
+      problem = 'Invalid radar reading. Reopen View sensor for a fresh reading.'
       const data = await response.json()
       if (request !== controller) return
       if (document.visibilityState !== 'visible' || performance.now() - start >= limit) return expired()
@@ -223,10 +239,10 @@
       } else if (data.status === 'ok') {
         sample = parse(data)
         note = ''
-      } else return expired()
+      } else return stop(problem)
       timer = window.setTimeout(read, Math.max(100, 500 - (performance.now() - start)))
     } catch {
-      if (!controller.signal.aborted) expired()
+      if (!controller.signal.aborted) stop(problem)
     }
   }
 
@@ -342,7 +358,7 @@
     </section>
   {/if}
   {#if trial}
-    <LiteRoomTrial configured={sample?.firmware === '1.6.0' ? sample.configured : []} close={() => trial = false} deny={() => stop(denied)} />
+    <LiteRoomTrial {live} configured={sample?.configured ?? []} firmware={sample?.firmware ?? null} close={() => trial = false} deny={() => stop(denied)} />
   {:else if !locked}
     <SettingRow label="Couch and kitchen" hint="Check or stop a background trial.">
       <SettingButton on:click={() => {

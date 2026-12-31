@@ -1,9 +1,13 @@
 <script>
   import { onDestroy } from 'svelte'
+  import { requestFailure } from '$lib/requestErrors.js'
   import SettingButton from './SettingButton.svelte'
 
   /** @type {(boolean|null)[]} */
   export let configured = []
+  /** @type {string|null} */
+  export let firmware = null
+  export let live = false
   /** @type {() => void} */
   export let deny
   /** @type {() => void} */
@@ -25,15 +29,24 @@
   let combined = false
   let couch = ''
   let kitchen = ''
-  $: zones = configured.flatMap((enabled, i) => enabled === true ? ['zone_' + (i + 1)] : [])
-  $: if (!zones.includes(couch)) couch = ''
-  $: if (!zones.includes(kitchen)) kitchen = ''
+  $: zones = firmware === '1.6.0'
+    ? configured.flatMap((enabled, i) => enabled === true ? ['zone_' + (i + 1)] : [])
+    : []
+  // An unsent comparison choice belongs to this view and its available zones.
+  $: {
+    if (zones.length < 2 || (couch && !zones.includes(couch)) || (kitchen && !zones.includes(kitchen))) {
+      combined = false
+    }
+    if (!zones.includes(couch)) couch = ''
+    if (!zones.includes(kitchen)) kitchen = ''
+  }
   $: valid = zones.includes(couch) && zones.includes(kitchen) && couch !== kitchen
 
   /** @typedef {{room:keyof typeof combinedLabels,camera:keyof typeof cameraLabels,mode:keyof typeof modes,light:keyof typeof lightBands,confirmed_s:number,conflict_s:number,unknown_s:number}} Comparison */
   /** @type {{room:keyof typeof labels,remaining_s:number,couch_s:number,kitchen_s:number,unknown_s:number,comparison?:Comparison}|null} */
   let result = null
   let state = 'checking'
+  let notice = ''
   let sending = false
   let timer = 0
   /** @type {AbortController|null} */
@@ -71,8 +84,13 @@
     const controller = new AbortController()
     request = controller
     sending = !!action
-    const body = action === 'start' ? { action, couch, kitchen, ...(combined ? { combined: true } : {}) } : { action }
-    if (action === 'start') combined = false
+    let problem = 'Lost the connection to HomeHub.'
+    const compare = action === 'start' && combined
+    const body = action === 'start' ? { action, couch, kitchen, ...(compare ? { combined: true } : {}) } : { action }
+    if (action === 'start') {
+      combined = false
+      state = 'starting'
+    }
     timer = window.setTimeout(() => controller.abort(), action === 'start' ? 14000 : 4000)
     try {
       const response = await fetch('/api/owner/presence-lite/shadow', {
@@ -82,20 +100,38 @@
       })
       if (request !== controller) return
       if ([401, 403, 404].includes(response.status)) return deny()
-      if (!response.ok) throw new Error()
+      if (!response.ok) {
+        problem = requestFailure(action ? 'POST' : 'GET', '/api/owner/presence-lite/shadow', response.status).detail
+        throw new Error()
+      }
+      problem = 'HomeHub sent an invalid trial reply.'
       const data = await response.json()
       if (request !== controller || controller.signal.aborted || document.hidden) throw new Error()
+      if (data?.status === 'unavailable') {
+        problem = 'HomeHub couldn’t confirm the trial for this session.'
+        throw new Error()
+      }
+      if (action === 'stop' && data?.status !== 'idle') throw new Error()
+      if (action === 'start' && (data?.status !== 'running' || (!compare && Object.hasOwn(data, 'comparison')))) {
+        throw new Error()
+      }
       if (data?.status === 'running' && known(labels, data.room) &&
           [data.remaining_s, data.couch_s, data.kitchen_s, data.unknown_s].every(seconds) &&
           (!Object.hasOwn(data, 'comparison') || validComparison(data.comparison))) {
         result = data
-      } else if (data?.status === 'idle' || data?.status === 'unavailable') {
+      } else if (data?.status === 'idle') {
         result = null
       } else throw new Error()
       state = data.status
+      notice = ''
     } catch {
       if (request !== controller) return
+      if (controller.signal.aborted) problem = 'The request timed out.'
       result = null
+      const label = action === 'start' ? 'Start unconfirmed' : action === 'stop' ? 'Stop unconfirmed' : 'Trial status unavailable'
+      notice = label + '. ' + problem + (action === 'start'
+        ? ' Check again. If idle, use View sensor and verify both zones before retrying.'
+        : ' Check again before starting another trial.')
       state = 'unconfirmed'
     } finally {
       if (request === controller) {
@@ -143,7 +179,21 @@
     <p>Last seen counts as unknown. Return to Room trial to check or stop.</p>
   {:else if state === 'idle'}
     {#if zones.length < 2}
-      <p>No trial running. Open View sensor and configure two zones with Edit zones.</p>
+      <p>No trial running in this session.
+        {#if !live}
+          Open View sensor to check your zones.
+        {:else if !configured.length}
+          Waiting for the first sensor reading.
+        {:else if !firmware}
+          Waiting for the sensor’s firmware version.
+        {:else if firmware !== '1.6.0'}
+          This trial needs sensor firmware 1.6.0.
+        {:else if configured.includes(null)}
+          Zone setup is still unknown. Wait for a fresh reading.
+        {:else}
+          Use Edit zones to set up two separate zones.
+        {/if}
+      </p>
     {:else}
       <div class="zones">
         <label>Couch
@@ -163,13 +213,15 @@
       <p>Compare radar, camera and combined room estimates. Show current mode and experimental light bands.</p>
       <SettingButton variant="accent" disabled={!valid || sending} on:click={() => check('start')}>Start 15-minute trial</SettingButton>
     {/if}
+  {:else if state === 'starting'}
+    <p role="status">Starting trial…</p>
   {:else if state === 'checking'}
     <p>Checking trial…</p>
   {:else}
-    <p>Trial status unavailable. Check again before starting another trial.</p>
+    <p role="alert">{notice}</p>
     <SettingButton disabled={sending} on:click={() => check()}>Check again</SettingButton>
   {/if}
-  {#if result || state === 'unconfirmed' || state === 'unavailable'}
+  {#if result || state === 'unconfirmed'}
     <SettingButton disabled={sending} on:click={() => check('stop')}>Stop trial</SettingButton>
   {/if}
   <SettingButton disabled={sending} on:click={close}>Close panel</SettingButton>

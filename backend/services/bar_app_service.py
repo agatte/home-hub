@@ -78,7 +78,7 @@ class BarAppService:
                 data = resp.json()
 
                 summary = data.get("bar_summary")
-                if summary:
+                if isinstance(summary, dict) and summary:
                     self._cache = summary
                     self._cache_time = now
                     logger.info(
@@ -93,9 +93,7 @@ class BarAppService:
 
         except Exception as e:
             logger.warning("Bar app fetch failed: %s", e)
-            if self._cache:
-                return self._cache
-            return None
+            return {**self._cache, "stale": True} if self._cache else None
 
     async def notify_party_mode(self, activate: bool) -> bool:
         """Tell the bar app to activate or deactivate party mode.

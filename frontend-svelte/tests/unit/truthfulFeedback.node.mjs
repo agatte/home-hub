@@ -19,12 +19,13 @@ function setup() {
   let ws, sendOK = true
   class HubSocket { constructor(onMessage, onConnection) { ws = { onMessage, onConnection } } connect() {} close() {} send(type, data) { sends.push({ type, data }); return sendOK } }
   const noop = () => {}, dummy = store({})
-  const ctx = { validBrightnessSuggestion, validModeSuggestion, HubSocket, automation, sonos, sonosLiveReport, console: { error: noop, warn: noop },
-    apiGet: path => { if (path === '/api/rules/suggestions?status=pending&limit=20') { const d=deferred(); pendingReads.push(d); return d.promise } if (path === '/api/sonos/status') return initialSonos.promise; if (path === '/api/automation/status') { const d = gets.length ? deferred() : initial; gets.push(d); return d.promise } return Promise.resolve({}) },
+  const ctx = { validBrightnessSuggestion, validModeSuggestion, HubSocket, automation, sonos, sonosLiveReport, socialMusicNotice: store(''), console: { error: noop, warn: noop },
+    apiGet: path => { if (path === '/api/rules/suggestions?status=pending&limit=20') { const d=deferred(); pendingReads.push(d); return d.promise } if (path === '/api/sonos/status') return initialSonos.promise; if (path === '/api/automation/status?require_live=true') { const d = gets.length ? deferred() : initial; gets.push(d); return d.promise } return Promise.resolve({}) },
     apiPost: () => { const d = deferred(); posts.push(d); return d.promise }, apiDelete: noop,
     initialAutomationState, mergeAutomationUpdate,
     lightCommandTracker: { reset: noop, disconnect: noop, setCapability: noop, receive: noop },
-    deviceStatus: dummy, connected: dummy, ambient: dummy, camera: dummy, pipeline: dummy,
+    deviceStatus: dummy, connected: dummy, ambient: dummy, camera: dummy,
+    pipeline: store({ current: null, history: [] }), backfillPipeline: noop, receivePipeline: noop, dismissRequestToast: noop, requestDetail: (_e, fallback) => fallback,
     receiveAmbientContext: noop, resetAmbientContext: noop,
     modeSuggestion, brightnessSuggestion, brightnessSuggestionResolution,
     showModeSuggestion: v => modeSuggestion.set(v), showBrightnessSuggestion: v => brightnessSuggestion.set(v),
@@ -39,10 +40,10 @@ const tick = () => new Promise(resolve => setImmediate(resolve))
 
 test('denied, expired and timed out mode requests never predict success', async () => {
   const h = setup()
-  for (const [message, expected] of [['POST /api/automation/override failed: 401', 'denied'], ['POST /api/automation/override failed: 403', 'denied'], ['timeout', 'uncertain']]) {
+  for (const [status, expected] of [[401, 'denied'], [403, 'denied'], [0, 'uncertain'], [409, 'uncertain']]) {
     const request = h.setManualMode('gaming')
     assert.equal(h.automation.value.mode, 'home')
-    h.posts.at(-1).reject(new Error(message))
+    h.posts.at(-1).reject(Object.assign(new Error('Check current mode'), { status }))
     assert.equal(await request, expected)
     assert.equal(h.automation.value.mode, 'home')
   }

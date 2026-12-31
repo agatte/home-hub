@@ -1,7 +1,9 @@
 <script>
+  import { playbackProblem } from '$lib/quietAtlas/musicPlaybackReport.js'
   import { onDestroy } from 'svelte'
   import { ArrowUpRight, Headphones, Music2, Sparkles, Disc3, Moon, Zap, Heart, Users } from 'lucide-svelte'
   import { apiPost } from '$lib/api.js'
+  import { requestDetail } from '$lib/requestErrors.js'
 
   const moods = [
     { label: 'Relaxing', request: 'relaxing', palette: 'calm', icon: Moon, note: 'Slow down' },
@@ -26,6 +28,14 @@
   let alive = true
   onDestroy(() => { alive = false })
 
+  /** @param {any} choice */
+  function validChoice(choice) {
+    return typeof choice?.id === 'string' && choice.id && typeof choice.title === 'string' && choice.title
+      && ['album', 'artist_mix', 'favorite'].includes(choice.kind)
+      && (choice.kind !== 'artist_mix' || (Array.isArray(choice.tracks)
+        && choice.tracks.every(/** @param {any} track */ track => typeof track?.title === 'string')))
+  }
+
   /** @param {string} value */
   async function findMusic(value) {
     const text = value.trim()
@@ -45,8 +55,11 @@
       }, { timeout: 30000 })
       if (!alive) return
       const listening = response?.listening
-      if (!listening || listening.actuation_allowed !== false || !Array.isArray(listening.choices)) {
-        error = 'Listening choices are unavailable. Try again later.'
+      if (response?.status === 'source_unavailable' || response?.status === 'error'
+          || listening?.actuation_allowed !== false || !['ready', 'partial', 'unavailable'].includes(listening.status)
+          || !Array.isArray(listening.choices) || !listening.choices.every(validChoice)
+          || new Set(listening.choices.map(/** @param {any} c */ c => c.id)).size !== listening.choices.length) {
+        error = 'Listening choices are unavailable. Check the music sources and try again later.'
         return
       }
       result = listening
@@ -63,8 +76,9 @@
           preview_unavailable: 'The music preview is unavailable right now.',
         })[ticket?.reason] || 'Sonos playback is unavailable right now.'
       }
-    } catch {
-      if (alive) error = 'Could not find music right now. Try again in a moment.'
+    } catch (e) {
+      const reason = requestDetail(e, 'Try again in a moment.')
+      if (alive) error = 'Listening choices are unavailable. ' + reason
     } finally {
       if (alive) busy = false
     }
@@ -99,60 +113,18 @@
         } else if (['mix_member_not_verified', 'current_taste_or_approval_veto', 'favorite_identity_changed'].includes(reason)) {
           playbackMessage = 'This selection is no longer eligible for playback. Find music again.'
         } else {
-          playbackMessage = ({
-            sonos_busy: 'Sonos already has an active or retained source. HomeHub did not replace it.',
-            sonos_queue_changed: 'The Sonos queue changed. HomeHub left it untouched.',
-            sonos_queue_owned: 'The existing Sonos queue belongs to another session.',
-            sonos_muted: 'Sonos is muted. HomeHub left mute unchanged.',
-            manual_source_unavailable: 'The speaker source is unsupported or could not be verified.',
-            manual_selection_unavailable: 'This music selection could not be verified.',
-            manual_queue_changed: 'The queue or source changed before playback.',
-            manual_queue_capacity: 'The existing queue is too large for a verified new selection. HomeHub did not clear it.',
-            manual_playlist_unverified: 'The saved playlist contents could not be verified.',
-            manual_volume_unavailable: 'The permitted start volume could not be verified.',
-            volume_source_changed: 'The speaker changed before volume could be adjusted.',
-            volume_evidence_unavailable: 'The speaker state could not be verified for volume adjustment.',
-            travel_mode_active: 'HomeHub is in travel mode.',
-            returning_home_active: 'HomeHub is still returning home.',
-            apartment_away: 'HomeHub is in Away.',
-            house_authority_unavailable: 'The current occupancy state could not be verified.',
-            tts_active: 'A spoken announcement is using Sonos.',
-            ambient_playback_owned: 'An ambient audio operation is using Sonos.',
-            sonos_volume_zero: 'Sonos volume is zero. HomeHub left it unchanged.',
-            sonos_volume_above_policy: 'The permitted start volume changed before playback.',
-            volume_cap_source_changed: 'The speaker or queue changed before volume could be adjusted.',
-            volume_cap_evidence_changed: 'The speaker changed before volume could be adjusted.',
-            volume_cap_evidence_unavailable: 'The speaker state could not be verified for volume adjustment.',
-            volume_cap_authority_changed: 'Another audio action took priority before volume could be adjusted.',
-            volume_cap_selection_changed: 'The music selection changed before volume could be adjusted.',
-            volume_cap_unavailable: 'Automatic start-volume adjustment is unavailable.',
-            volume_or_authority_unavailable: 'The allowed start volume or playback authority could not be verified.',
-            audio_ownership_busy: 'Another audio operation owns Sonos right now.',
-            authority_changed: 'Another audio action or house-state change took priority.',
-            runtime_policy_refused: 'The current house or audio policy does not allow music to start.',
-            sonos_unavailable: 'Sonos is not available right now.',
-            queue_context_unavailable: 'The Sonos queue could not be verified.',
-            sonos_play_mode_owned: 'The speaker is using a different playback mode.',
-          })[reason] || `Your ${label} did not start. HomeHub could not verify the playback conditions.`
+          playbackMessage = playbackProblem(receipt) || `Your ${label} did not start. HomeHub could not verify the playback conditions.`
           playbackMessage += ' Find music again when ready.'
         }
       } else {
-        playbackMessage = ({
-          volume_cap_unverified: 'The volume adjustment could not be confirmed. HomeHub did not proceed to playback.',
-          volume_cap_outcome_unknown: 'The volume adjustment could not be confirmed. HomeHub did not proceed to playback.',
-          volume_unverified: 'The volume adjustment could not be confirmed. HomeHub did not proceed to playback.',
-          manual_queue_error_800: 'Sonos returned error 800 while adding music. Check the queue before retrying.',
-          manual_append_unverified: 'The new queue entries could not be verified.',
-          manual_stop_unverified: 'The previous source could not be stopped safely.',
-          manual_play_mode_unverified: 'The new playback order could not be verified.',
-          manual_queue_changed_before_play: 'The queue or source changed during playback setup.',
-          manual_play_unverified: 'Sonos did not confirm the new playback command.',
-          playback_start_unverified: 'Sonos did not confirm advancing playback.',
-        })[receipt?.reason] || 'Playback could not be confirmed.'
-        playbackMessage += ' Check Sonos before trying again.'
+        playbackMessage = playbackProblem(receipt)
       }
-    } catch {
-      if (alive) playbackMessage = 'Playback could not be confirmed. Check Sonos before trying again.'
+    } catch (e) {
+      if (!alive) return
+      const guidance = requestDetail(e, '')
+      const refused = guidance && e instanceof Error && 'status' in e && [401, 403, 429].includes(Number(e.status))
+      playbackMessage = refused ? guidance
+        : 'Playback could not be confirmed. Check Sonos before trying again.'
     } finally {
       if (alive) starting = false
     }

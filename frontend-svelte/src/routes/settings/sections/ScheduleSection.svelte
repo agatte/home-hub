@@ -1,7 +1,8 @@
 <script>
-  import { onMount } from 'svelte'
+  import { onDestroy, onMount } from 'svelte'
   import { Calendar } from 'lucide-svelte'
   import { apiGet, apiPost } from '$lib/api.js'
+  import { accessRefusal, dismissRequestToast, readFailureNotices, requestDetail } from '$lib/requestErrors.js'
   import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
   import SettingGroup from '$lib/components/settings/SettingGroup.svelte'
   import SettingRow from '$lib/components/settings/SettingRow.svelte'
@@ -21,7 +22,11 @@
   /** @type {string | null} */
   let saving = null
 
+  /** @type {Record<string, string>} */
+  let loadFailures = {}
+  let mounted = true
   let scheduleMessage = ''
+  let scheduleWarnings = { weekday: '', weekend: '' }
   let routineMessage = ''
   const VALID_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/
   $: currentSchedule = scheduleConfig?.[scheduleDay]
@@ -29,23 +34,56 @@
   $: shorterRamp = RAMP_OPTIONS.filter(minutes => minutes < rampMinutes).at(-1)
   $: longerRamp = RAMP_OPTIONS.find(minutes => minutes > rampMinutes)
 
+  const integerIn = (value, min, max) => Number.isInteger(value) && value >= min && value <= max
+  const matches = (config, updates) => Object.entries(updates).every(([key, value]) => config?.[key] === value)
+
+  function validSchedule(config) {
+    return ['weekday', 'weekend'].every(key => {
+      const day = config?.[key]
+      if (!day || !integerIn(day.wake_brightness, 1, 254) || !integerIn(day.ramp_duration_minutes, 10, 240)) return false
+      const { wake_hour: wake, ramp_start_hour: ramp, evening_start_hour: evening,
+        winddown_start_hour: winddown, late_night_start_hour: late } = day
+      return [wake, ramp, evening, winddown, late].every(hour => integerIn(hour, 0, 23))
+        && wake <= ramp && ramp < evening && evening < winddown && winddown <= late
+    })
+  }
+
+  function validMorning(config) {
+    return typeof config?.enabled === 'boolean' && integerIn(config.hour, 0, 23)
+      && integerIn(config.minute, 0, 59) && integerIn(config.volume, 0, 100)
+  }
+
+  async function readSchedule() {
+    const schedule = await apiGet('/api/automation/schedule?require_live=true', { cache: 'no-store' })
+    if (!validSchedule(schedule) || (schedule.status !== undefined && schedule.status !== 'ok')) throw new Error()
+    return schedule
+  }
+
+  async function readMorning() {
+    const report = await apiGet('/api/routines')
+    if (report?.status !== undefined && report.status !== 'ok') throw new Error()
+    const data = routineReport(report)
+    const morning = data.routines.find(r => r.name === 'morning_routine')
+    if (typeof morning?.time !== 'string' || !VALID_TIME.test(morning.time)) throw new Error()
+    const [hour, minute] = morning.time.split(':').map(Number)
+    const config = { hour, minute, enabled: morning.enabled, volume: morning.volume }
+    if (!validMorning(config)) throw new Error()
+    return config
+  }
+
+  onDestroy(() => { mounted = false })
+
   onMount(async () => {
     try {
-      const schedule = await apiGet('/api/automation/schedule')
-      if (!schedule?.weekday || !schedule?.weekend) throw new Error()
-      scheduleConfig = schedule
-    } catch {
-      scheduleMessage = 'Light schedule unavailable.'
+      scheduleConfig = await readSchedule()
+    } catch (error) {
+      loadFailures['Light schedule'] = requestDetail(error, 'Reload to check the weekday and weekend schedules.')
     }
+    if (!mounted) return
     try {
-      const data = routineReport(await apiGet('/api/routines'))
-      const morning = data.routines.find(r => r.name === 'morning_routine')
-      if (!morning || !VALID_TIME.test(morning.time) || typeof morning.enabled !== 'boolean' ||
-          !Number.isInteger(morning.volume) || morning.volume < 0 || morning.volume > 100) throw new Error()
-      const [hour, minute] = morning.time.split(':').map(Number)
-      routineConfig = { hour, minute, enabled: morning.enabled, volume: morning.volume }
-    } catch {
-      routineMessage = 'Morning routine unavailable.'
+      routineConfig = await readMorning()
+    } catch (error) {
+      loadFailures['Morning routine'] = requestDetail(error, 'Reload to check the routine before editing.')
     }
   })
 
@@ -66,14 +104,30 @@
       return
     }
     saving = 'schedule'
+    scheduleWarnings[scheduleDay] = ''
     scheduleMessage = 'Saving light schedule…'
     try {
       const result = await apiPost('/api/automation/schedule/' + scheduleDay, updates)
-      if (result?.status !== 'ok' || !result.config?.weekday || !result.config?.weekend) throw new Error()
+      if (result?.status !== 'ok' || !validSchedule(result.config) || !matches(result.config[scheduleDay], updates)) throw new Error()
       scheduleConfig = result.config
       scheduleMessage = 'Light schedule saved.'
-    } catch {
-      scheduleMessage = 'Light schedule save unconfirmed. Showing the last confirmed times.'
+    } catch (error) {
+      if (!mounted) return
+      scheduleMessage = 'Checking the light schedule…'
+      scheduleWarnings[scheduleDay] = accessRefusal(error)
+      // A lost reply may follow a committed edit. Read both days without
+      // resubmitting, and keep the warning with the day that was edited.
+      try {
+        scheduleConfig = await readSchedule()
+        if (!mounted) return
+        scheduleWarnings[scheduleDay] = 'Light schedule save unconfirmed. Showing the latest reported times. ' + requestDetail(error, '')
+      } catch (readError) {
+        if (!mounted) return dismissRequestToast(readError)
+        scheduleConfig = null
+        scheduleWarnings[scheduleDay] = ['Light schedule save unconfirmed.', requestDetail(error, ''), 'Current times unavailable.',
+          requestDetail(readError, 'Reload before editing.')].filter(Boolean).join(' ')
+      }
+      scheduleMessage = ''
     } finally {
       saving = null
     }
@@ -86,11 +140,25 @@
     routineMessage = 'Saving morning routine…'
     try {
       const result = await apiPost('/api/routines/morning/config', updates)
-      if (result?.status !== 'ok' || !result.config) throw new Error()
+      if (result?.status !== 'ok' || !validMorning(result.config) || !matches(result.config, updates)) throw new Error()
+      const { routine, config } = result
+      if (routine !== undefined && (routine?.name !== 'morning_routine' || routine.enabled !== config.enabled ||
+          routine.time !== pad(config.hour) + ':' + pad(config.minute))) throw new Error()
       routineConfig = result.config
       routineMessage = 'Morning routine saved.'
-    } catch {
-      routineMessage = 'Morning routine save unconfirmed. Showing the last confirmed settings.'
+    } catch (error) {
+      if (!mounted) return
+      routineMessage = [accessRefusal(error), 'Checking the morning routine…'].filter(Boolean).join(' ')
+      try {
+        routineConfig = await readMorning()
+        if (!mounted) return
+        routineMessage = 'Morning routine save unconfirmed. Showing the latest reported settings. ' + requestDetail(error, '')
+      } catch (readError) {
+        if (!mounted) return dismissRequestToast(readError)
+        routineConfig = null
+        routineMessage = ['Morning routine save unconfirmed.', requestDetail(error, ''), 'Current settings unavailable.',
+          requestDetail(readError, 'Reload before editing.')].filter(Boolean).join(' ')
+      }
     } finally {
       saving = null
     }
@@ -141,6 +209,9 @@
   description="When lighting cycles transition through the day, and what wakes you up. Indiana DST handled."
   icon={Calendar}
 >
+  {#each readFailureNotices(loadFailures) as problem}
+    <p role="alert">{problem}</p>
+  {/each}
   {#if scheduleConfig && currentSchedule}
     <div class="day-tabs" role="tablist">
       <button
@@ -223,6 +294,7 @@
   {/if}
 
   {#if scheduleMessage}<p role="status">{scheduleMessage}</p>{/if}
+  {#if scheduleWarnings[scheduleDay]}<p role="alert">{scheduleWarnings[scheduleDay]}</p>{/if}
 
   {#if routineConfig}
     <SettingGroup title="Morning routine" hint="Weekday briefing on Sonos. The bedroom sunrise starts 30 minutes earlier.">
