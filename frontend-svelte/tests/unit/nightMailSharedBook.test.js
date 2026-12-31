@@ -152,7 +152,7 @@ describe('HomeHub travel book', () => {
     for (const { route, url, options } of calls) {
       expect(url).toBe('/api/night-mail/' + route)
       expect(options).toMatchObject({
-        credentials: 'same-origin', mode: 'same-origin', cache: 'no-store', redirect: 'error',
+        credentials: 'same-origin', mode: 'same-origin', referrerPolicy: 'same-origin', cache: 'no-store', redirect: 'error',
         method: route === 'atlas' ? 'GET' : 'POST', headers: { 'X-Night-Mail': 'window-2' }
       })
     }
@@ -255,6 +255,33 @@ describe('HomeHub travel book', () => {
     expect(commands[1].replaceGeneration).toBe(7)
     expect($('playPending').hidden).toBe(true)
     expect($('stop').hidden).toBe(false)
+  })
+
+  it('preserves the phone origin on unlock and distinguishes connection rejection', async () => {
+    const submit = vi.fn(async (_url, _options) => Response.json({}, { status: 403 }))
+    const { $, run, ready } = game(submit)
+    await ready
+    const unlock = () => run("$('login').onsubmit({preventDefault(){}})")
+    $('password').value = 'fixture'
+    await unlock()
+    expect(submit).toHaveBeenLastCalledWith('/api/owner/session', expect.objectContaining({
+      mode: 'same-origin', referrerPolicy: 'same-origin', credentials: 'same-origin',
+      method: 'POST', redirect: 'error',
+    }))
+    expect($('password').value).toBe('')
+    expect($('loginError').textContent).toContain('connection')
+    expect($('loginError').textContent).not.toContain('password')
+    submit.mockResolvedValueOnce(Response.json({}, { status: 401 }))
+    await unlock()
+    expect($('loginError').textContent).toContain('owner password')
+    submit.mockResolvedValueOnce(Response.json({}, { status: 429 }))
+    await unlock()
+    expect($('loginError').textContent).toContain('Too many')
+    const reload = vi.fn()
+    run('location').reload = reload
+    submit.mockResolvedValueOnce(Response.json({ authenticated: true }))
+    await unlock()
+    expect(reload).toHaveBeenCalledOnce()
   })
 
   it('asks for owner unlock only over a secure connection', async () => {
