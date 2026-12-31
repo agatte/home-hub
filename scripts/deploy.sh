@@ -27,12 +27,13 @@
 # known; first-time deploys exit 1 like before with no rollback path.
 #
 # Exit codes:
-#   0 — success (or already up-to-date)
-#   1 — deploy failed; system was rolled back to last known good SHA
-#       (or first-time deploy failed and there was nothing to roll back to)
+#   0 — recorded (possibly with service warnings) or already up-to-date
+#   1 — backend failed and rolled back, or no prior deploy was recorded
 #   2 — deploy AND rollback failed; system is broken, manual recovery needed
 #   3 — lifecycle hold blocks deployment (Travel / RETURNING_HOME)
 #   4 — invalid arguments or production Git contract (including target mismatch)
+# Other failed stages retain the command's exit code, which can overlap the
+# above. Follow the reported stage and recovery outcome, not the code alone.
 
 set -euo pipefail
 
@@ -91,7 +92,6 @@ if [[ "$UPSTREAM" != "origin/master" ]]; then
 fi
 if ! git diff --quiet || ! git diff --cached --quiet; then
     echo "Production checkout has tracked local changes; refusing deployment." >&2
-    git status --short >&2
     exit 4
 fi
 
@@ -102,6 +102,7 @@ if ! SELECTED_TARGET=$(git rev-parse --verify --quiet 'refs/remotes/origin/maste
 fi
 if [[ -n "$EXPECTED_TARGET" && "$SELECTED_TARGET" != "$EXPECTED_TARGET" ]]; then
     echo "Fetched origin/master ($SELECTED_TARGET) does not match expected target ($EXPECTED_TARGET); refusing deployment." >&2
+    echo "Stop here. Check HEAD and .last-deployed-sha separately before preparing a new reviewed release." >&2
     exit 4
 fi
 if ! git merge-base --is-ancestor "$START_HEAD" "$SELECTED_TARGET"; then
@@ -138,7 +139,8 @@ if [[ -f "$MARKER" ]]; then
 fi
 
 if [[ -n "$LAST_DEPLOYED" && "$LAST_DEPLOYED" == "$NEW_HEAD" ]]; then
-    echo "Already deployed at ${NEW_HEAD:0:7}. Nothing to do."
+    echo "The deployment marker already records ${NEW_HEAD:0:7}. No installs, builds or restarts ran."
+    echo "Service health was not checked. Verify running services and review any prior warnings."
     exit 0
 fi
 
@@ -149,25 +151,45 @@ RESTART_TUNNEL=0
 RESTART_GUEST_GATEWAY=0
 INSTALL_KIOSK_RECYCLE=0
 INSTALL_HOST_CONTROL=0
+INSTALL_PYTHON_DEPS=0
+INSTALL_FRONTEND_DEPS=0
 REBUILD_FRONTEND=0
+
+# Keep the failing command's exit status. This path never initiates recovery.
+stage_failed() {
+    local status="${2:-$?}"
+    echo "Stopped during $1 (exit $status). Automatic rollback was not attempted." >&2
+    echo "Check HEAD, .last-deployed-sha and service state before another attempt." >&2
+    exit "$status"
+}
 
 # A here-string avoids a producer SIGPIPE under pipefail when grep finds
 # an early match in a long diff. Include both ends of moved paths below.
 changed() {
-    grep -qE "$1" <<< "$CHANGED"
+    local status=0
+    grep -qE "$1" <<< "$CHANGED" || status=$?
+    # Only grep status 1 means no match. A search error cannot skip required work.
+    if (( status > 1 )); then
+        stage_failed "changed file selection" "$status"
+    fi
+    return "$status"
 }
 
 build_frontend() (
-    cd frontend-svelte || return 1
+    cd frontend-svelte || return $?
     local version=build/_app/version.json previous="" current
     if [[ -f "$version" ]]; then
-        previous=$(<"$version") || return 1
+        previous=$(<"$version") || return $?
     fi
-    npm run build || return 1
+    npm run build || return $?
     # The static adapter emits index.html and a new SvelteKit version per build.
     # A successful command alone cannot distinguish a leftover bundle.
-    if [[ ! -s build/index.html || ! -s "$version" ]] \
-            || ! current=$(<"$version") || [[ "$current" == "$previous" ]]; then
+    if [[ ! -s build/index.html || ! -s "$version" ]]; then
+        echo "Frontend build did not produce the static dashboard or version file." >&2
+        return 1
+    fi
+    current=$(<"$version") || return $?
+    if [[ "$current" == "$previous" ]]; then
         echo "Frontend build did not refresh the static dashboard." >&2
         return 1
     fi
@@ -179,9 +201,9 @@ if [[ -z "$LAST_DEPLOYED" ]]; then
     echo "First-time deploy at ${NEW_HEAD:0:7} — rebuilding everything"
     echo
     echo "→ Reinstalling Python deps..."
-    ./venv/bin/pip install -r requirements.txt
+    ./venv/bin/pip install -r requirements.txt || stage_failed "Python dependency installation"
     echo "→ Running npm install..."
-    (cd frontend-svelte && npm install)
+    (cd frontend-svelte && npm install) || stage_failed "frontend dependency installation"
     REBUILD_FRONTEND=1
     RESTART_BACKEND=1
     RESTART_AMBIENT=1
@@ -194,20 +216,22 @@ else
     echo "Deploying ${LAST_DEPLOYED:0:7} → ${NEW_HEAD:0:7}"
     echo
 
-    CHANGED=$(git diff --name-only --no-renames "$LAST_DEPLOYED" "$NEW_HEAD")
+    CHANGED=$(git diff --name-only --no-renames "$LAST_DEPLOYED" "$NEW_HEAD") || stage_failed "release comparison"
     echo "Changed files:"
     echo "$CHANGED" | sed 's/^/  /'
     echo
 
     if changed '^requirements\.txt$'; then
         echo "→ requirements.txt changed; reinstalling Python deps..."
-        ./venv/bin/pip install -r requirements.txt
+        ./venv/bin/pip install -r requirements.txt || stage_failed "Python dependency installation"
+        INSTALL_PYTHON_DEPS=1
         RESTART_BACKEND=1
     fi
 
     if changed '^frontend-svelte/(package\.json|package-lock\.json)$'; then
         echo "→ frontend package manifest changed; running npm install..."
-        (cd frontend-svelte && npm install)
+        (cd frontend-svelte && npm install) || stage_failed "frontend dependency installation"
+        INSTALL_FRONTEND_DEPS=1
         REBUILD_FRONTEND=1
     fi
 
@@ -250,7 +274,7 @@ fi
 
 if [[ "$REBUILD_FRONTEND" == "1" ]]; then
     echo "→ Rebuilding frontend..."
-    build_frontend
+    build_frontend || stage_failed "frontend build"
     # Frontend is served by the backend — restart it so the kiosk sees
     # a new build_id and auto-reloads via WebSocket.
     RESTART_BACKEND=1
@@ -260,17 +284,60 @@ fi
 # post-deploy checks. Bound a stalled connection or response by the same budget.
 poll_health() {
     local label="$1" deadline=$((SECONDS + 20)) remaining code
+    local last="No HTTP response arrived." status
     while (( SECONDS < deadline )); do
-        sleep 1 || return 1
+        sleep 1 || { echo "$label /health check interrupted." >&2; return 1; }
         remaining=$((deadline - SECONDS))
         (( remaining > 0 )) || break
         if code=$(curl -s --connect-timeout "$remaining" --max-time "$remaining" \
-                --output /dev/null --write-out '%{http_code}' http://localhost:8000/health) \
-                && [[ "$code" == 2?? ]]; then
-            echo "  ✓ $label responded (HTTP $code)"
-            return 0
+                --output /dev/null --write-out '%{http_code}' http://localhost:8000/health); then
+            if [[ "$code" == 2?? ]]; then
+                echo "  ✓ $label responded (HTTP $code)"
+                return 0
+            fi
+            last="The last response was HTTP $code."
+        else
+            status=$?
+            case "$status" in
+                7) last="The last request could not connect (curl 7)." ;;
+                28) last="The last request timed out (curl 28)." ;;
+                *) last="The last request failed (curl exit $status)." ;;
+            esac
         fi
     done
+    echo "$label failed /health after 20 seconds. $last" >&2
+    return 1
+}
+
+restart_backend() {
+    local label="$1"
+    systemctl --user restart home-hub.service || {
+        echo "$label — home-hub.service restart failed (systemctl exit $?). Skipped /health." >&2
+        return 1
+    }
+    poll_health "$label"
+}
+
+# Preserve best-effort service policy, but surface incomplete checks and
+# failed restarts again in the final deployment or recovery result.
+SERVICE_WARNINGS=""
+service_warning() {
+    echo "Warning for $1. $2." >&2
+    SERVICE_WARNINGS="${SERVICE_WARNINGS:+$SERVICE_WARNINGS, }$1"
+}
+
+unit_installed() {
+    local unit="$1" inventory status=0
+    if ! inventory=$(systemctl --user list-unit-files "$unit" --no-pager); then
+        service_warning "$unit" "Skipped restart because systemd could not check installation"
+        return 1
+    fi
+    grep -qF "$unit" <<< "$inventory" || status=$?
+    case "$status" in
+        0) return 0 ;;
+        1) echo "  ($unit not installed — see deployment/$unit)" ;;
+        *) service_warning "$unit" "Skipped restart because grep could not search the service list (exit $status)" ;;
+    esac
     return 1
 }
 
@@ -304,17 +371,16 @@ rollback() {
         fi
     fi
 
-    # Re-run the same install / rebuild gates. CHANGED is the same diff
-    # we used on the forward path, so the affected files are the same
-    # set being reverted.
-    if changed '^requirements\.txt$'; then
+    # Replay only the installs that ran. Recovery must not depend on a second
+    # successful search of the release diff after the checkout is restored.
+    if [[ "$INSTALL_PYTHON_DEPS" == "1" ]]; then
         echo "→ Reinstalling Python deps (rollback)..."
         if ! ./venv/bin/pip install -r requirements.txt; then
             echo "✗ pip install failed during rollback"
             return 1
         fi
     fi
-    if changed '^frontend-svelte/(package\.json|package-lock\.json)$'; then
+    if [[ "$INSTALL_FRONTEND_DEPS" == "1" ]]; then
         echo "→ Running npm install (rollback)..."
         if ! (cd frontend-svelte && npm install); then
             echo "✗ npm install failed during rollback"
@@ -330,19 +396,14 @@ rollback() {
     fi
 
     echo "→ Restarting home-hub.service (rollback)..."
-    if ! systemctl --user restart home-hub.service; then
-        echo "✗ systemctl restart failed during rollback"
-        return 1
-    fi
-
-    if poll_health "Backend (post-rollback)"; then
+    if restart_backend "Backend (post-rollback)"; then
         # Restart ambient_monitor too if the original deploy did — its
         # source has been reverted along with everything else. A failure
         # here doesn't fail the rollback (no health check on ambient).
         if [[ "$RESTART_AMBIENT" == "1" ]]; then
             echo "→ Restarting home-hub-ambient.service (rollback)..."
             systemctl --user try-restart home-hub-ambient.service || \
-                echo "  (ambient restart failed; main service is still healthy)"
+                service_warning home-hub-ambient.service "Rollback restart failed"
         fi
         if [[ "$RESTART_LATITUDE_STREAMING" == "1" ]]; then
             restart_latitude_streaming "rollback"
@@ -353,66 +414,60 @@ rollback() {
         return 0
     fi
 
-    echo "✗ Rollback health check ALSO failed!"
-    systemctl --user status home-hub.service --no-pager | tail -20 || true
     return 1
 }
 
 restart_latitude_streaming() {
     local suffix="${1:-}"
     local action=restart
-    if systemctl --user list-unit-files home-hub-latitude-streaming.service \
-            --no-pager | grep -q "home-hub-latitude-streaming.service"; then
-        if [[ "$suffix" == "rollback" ]]; then
-            # Recovery must not start a detector that was stopped before deployment.
-            action=try-restart
-            echo "→ Restarting home-hub-latitude-streaming.service (${suffix})..."
-        else
-            echo "→ Restarting home-hub-latitude-streaming.service..."
-        fi
-        systemctl --user "$action" home-hub-latitude-streaming.service || \
-            echo "  (latitude streaming restart failed; main backend is unaffected)"
+    unit_installed home-hub-latitude-streaming.service || return 0
+    if [[ "$suffix" == "rollback" ]]; then
+        # Recovery must not start a detector that was stopped before deployment.
+        action=try-restart
+        echo "→ Restarting home-hub-latitude-streaming.service (rollback)..."
     else
-        echo "  (home-hub-latitude-streaming.service not installed — see deployment/home-hub-latitude-streaming.service)"
+        echo "→ Restarting home-hub-latitude-streaming.service..."
     fi
+    systemctl --user "$action" home-hub-latitude-streaming.service || \
+        service_warning home-hub-latitude-streaming.service "Service restart failed"
 }
 
 restart_guest_gateway() {
-    local suffix="${1:-}"
-    if ! systemctl --user list-unit-files home-hub-guest-gateway.service \
-            --no-pager | grep -q "home-hub-guest-gateway.service"; then
-        echo "  (home-hub-guest-gateway.service not installed ? see deployment/home-hub-guest-gateway.service)"
-        return 0
-    fi
+    local suffix="${1:-}" activity
+    unit_installed home-hub-guest-gateway.service || return 0
     # Installation and activation are separate gates. Do not implicitly expose
     # the guest service before its public ingress is explicitly authorized.
-    if ! systemctl --user is-active --quiet home-hub-guest-gateway.service; then
-        echo "  (home-hub-guest-gateway.service installed but inactive; not starting it automatically)"
+    if ! activity=$(systemctl --user is-active home-hub-guest-gateway.service); then
+        case "$activity" in
+            inactive) echo "  (home-hub-guest-gateway.service is inactive. Leaving it stopped.)" ;;
+            failed) service_warning home-hub-guest-gateway.service "Service already failed. Leaving it stopped" ;;
+            *) service_warning home-hub-guest-gateway.service "Skipped restart because systemd could not check activity" ;;
+        esac
         return 0
     fi
     if [[ -n "$suffix" ]]; then
-        echo "? Restarting home-hub-guest-gateway.service (${suffix})..."
+        echo "→ Restarting home-hub-guest-gateway.service (${suffix})..."
     else
-        echo "? Restarting home-hub-guest-gateway.service..."
+        echo "→ Restarting home-hub-guest-gateway.service..."
     fi
     systemctl --user restart home-hub-guest-gateway.service || \
-        echo "  (guest gateway restart failed; main backend is unaffected)"
+        service_warning home-hub-guest-gateway.service "Service restart failed"
 }
 
 install_host_control() {
     echo "→ Syncing HomeHub host-control assets..."
-    mkdir -p "$HOME/.config/systemd/user" "$HOME/.local/share/applications" || return 1
+    mkdir -p "$HOME/.config/systemd/user" "$HOME/.local/share/applications" || return $?
     for unit in home-hub.service home-hub-tunnel.service home-hub-guest-gateway.service home-hub-latitude-streaming.service home-hub-ambient.service home-hub-kiosk-recycle.service home-hub-kiosk-recycle.timer; do
         if [[ -f "deployment/$unit" ]]; then
-            cp "deployment/$unit" "$HOME/.config/systemd/user/$unit" || return 1
+            cp "deployment/$unit" "$HOME/.config/systemd/user/$unit" || return $?
         fi
     done
     if [[ -f deployment/home-hub-return.desktop ]]; then
-        cp deployment/home-hub-return.desktop "$HOME/.local/share/applications/home-hub-return.desktop" || return 1
-        chmod 0644 "$HOME/.local/share/applications/home-hub-return.desktop" || return 1
+        cp deployment/home-hub-return.desktop "$HOME/.local/share/applications/home-hub-return.desktop" || return $?
+        chmod 0644 "$HOME/.local/share/applications/home-hub-return.desktop" || return $?
     fi
-    chmod +x scripts/homehub-hostctl.sh || return 1
-    systemctl --user daemon-reload || return 1
+    chmod +x scripts/homehub-hostctl.sh || return $?
+    systemctl --user daemon-reload || return $?
 }
 
 install_kiosk_recycle_timer() {
@@ -422,35 +477,35 @@ install_kiosk_recycle_timer() {
     fi
 
     echo "→ Installing home-hub-kiosk-recycle.timer..."
-    mkdir -p "$HOME/.config/systemd/user"
-    cp deployment/home-hub-kiosk-recycle.service "$HOME/.config/systemd/user/"
-    cp deployment/home-hub-kiosk-recycle.timer "$HOME/.config/systemd/user/"
-    chmod +x scripts/recycle-kiosk.sh
-    systemctl --user daemon-reload
+    mkdir -p "$HOME/.config/systemd/user" || return $?
+    cp deployment/home-hub-kiosk-recycle.service "$HOME/.config/systemd/user/" || return $?
+    cp deployment/home-hub-kiosk-recycle.timer "$HOME/.config/systemd/user/" || return $?
+    chmod +x scripts/recycle-kiosk.sh || return $?
+    systemctl --user daemon-reload || return $?
     systemctl --user enable --now home-hub-kiosk-recycle.timer
 }
 
 if [[ "$INSTALL_HOST_CONTROL" == "1" ]]; then
-    install_host_control
+    install_host_control || stage_failed "host-control installation"
 fi
 if [[ "$RESTART_BACKEND" == "1" ]]; then
     echo "→ Restarting home-hub.service (systemd --user)..."
-    if ! systemctl --user restart home-hub.service || ! poll_health "Backend"; then
-        echo "✗ Backend restart or health check failed!"
-        echo
-        systemctl --user status home-hub.service --no-pager | tail -20 || true
-
+    if ! restart_backend "Backend"; then
         if [[ -n "$LAST_DEPLOYED" ]]; then
             if rollback "$LAST_DEPLOYED"; then
                 echo
-                echo "↩ Rolled back to ${LAST_DEPLOYED:0:7} (deploy of ${NEW_HEAD:0:7} failed)."
+                if [[ -n "$SERVICE_WARNINGS" ]]; then
+                    echo "↩ Rolled back to ${LAST_DEPLOYED:0:7} with warnings. Verify $SERVICE_WARNINGS."
+                else
+                    echo "↩ Rolled back to ${LAST_DEPLOYED:0:7} (deploy of ${NEW_HEAD:0:7} failed)."
+                fi
                 # Marker is unchanged — still points at LAST_DEPLOYED — so
                 # the next deploy will diff cleanly from the rollback target.
                 exit 1
             fi
             echo
             echo "✗✗ Both deploy AND rollback failed. System is in an inconsistent state."
-            echo "    Inspect logs and run 'git status' to recover manually."
+            echo "    Stop here. Check the checkout, deployment marker and services before manual recovery."
             exit 2
         fi
 
@@ -462,7 +517,7 @@ fi
 
 if [[ "$RESTART_AMBIENT" == "1" ]]; then
     echo "→ Restarting home-hub-ambient.service..."
-    systemctl --user try-restart home-hub-ambient.service
+    systemctl --user try-restart home-hub-ambient.service || stage_failed "home-hub-ambient.service restart"
 fi
 
 if [[ "$RESTART_LATITUDE_STREAMING" == "1" ]]; then
@@ -477,23 +532,24 @@ if [[ "$RESTART_TUNNEL" == "1" ]]; then
     # Best-effort: home-hub-tunnel.service is a one-time manual install
     # (see deployment/home-hub-tunnel.service). If it isn't installed yet,
     # skip cleanly so deploy doesn't fail on Latitudes pre-Phase 5.
-    if systemctl --user list-unit-files home-hub-tunnel.service \
-            --no-pager | grep -q "home-hub-tunnel.service"; then
+    if unit_installed home-hub-tunnel.service; then
         echo "→ Restarting home-hub-tunnel.service..."
         systemctl --user restart home-hub-tunnel.service || \
-            echo "  (tunnel restart failed; main backend is unaffected)"
-    else
-        echo "  (home-hub-tunnel.service not installed — see deployment/home-hub-tunnel.service)"
+            service_warning home-hub-tunnel.service "Service restart failed"
     fi
 fi
 
 # Do not enable a previously stopped timer before backend recovery is ruled out.
 if [[ "$INSTALL_KIOSK_RECYCLE" == "1" ]]; then
-    install_kiosk_recycle_timer
+    install_kiosk_recycle_timer || stage_failed "kiosk timer installation"
 fi
 
-# Record success — only reached if every step above passed (set -e).
-echo "$NEW_HEAD" > "$MARKER"
+# Record the applied release. Optional service warnings still need verification.
+echo "$NEW_HEAD" > "$MARKER" || stage_failed "deployment marker update"
 
 echo
-echo "✓ Deploy complete."
+if [[ -n "$SERVICE_WARNINGS" ]]; then
+    echo "Deployment recorded with warnings. Verify $SERVICE_WARNINGS before accepting this release."
+else
+    echo "✓ Deploy complete."
+fi
