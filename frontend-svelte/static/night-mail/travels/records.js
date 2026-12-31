@@ -3,7 +3,8 @@ let version=0,signature='',skyStatus='cached',blockSave=false,inFlight=null,wait
 let scanReport=null,scanWarnings=[],amendments=new Map(),held=new Set(),activeScreen=false,settingsBefore=null
 let mix={music:38,effects:58,guide:50,receiver:40,muted:false},bookMarks=[],attachments={},lastResume=null
 let checking=false
-const transport={mode:'same-origin',credentials:'same-origin',cache:'no-store',redirect:'error'}
+// Travel pages suppress referrers. Preserve Origin only on same-origin API requests.
+const transport={mode:'same-origin',referrerPolicy:'same-origin',credentials:'same-origin',cache:'no-store',redirect:'error'}
 const canUnlock=location.protocol==='https:'||(location.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(location.hostname))
 
 function lockBook(){
@@ -31,7 +32,10 @@ $('login').onsubmit=async event=>{
    ...transport,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})
   })
   if(!response.ok){
-   put('loginError',response.status===429?'Too many attempts. Try again later.':'Check your password and direct HomeHub connection.')
+   const message=response.status===429?'Too many attempts. Try again later.':
+    response.status===403?'HomeHub rejected this connection. Reopen Night Mail at its direct address.':
+    response.status===401?'HomeHub could not verify the owner password.':'HomeHub could not complete sign-in. Try again later.'
+   put('loginError',message)
    return
   }
   if(!loaded){location.reload();return}
