@@ -10,7 +10,7 @@
   $: prevEntry = history.rows[1]
   $: mode = historicalMode(lastEntry)
   $: prevMode = historicalMode(prevEntry)
-  $: summary = history.status === 'invalid' ? 'History unavailable' : !history.rows.length ? 'No history reported' :
+  $: summary = $pipeline.loading ? 'Checking history…' : $pipeline.historyIssue || history.status === 'invalid' ? 'History unavailable' : !history.rows.length ? 'No history reported' :
     prevEntry && prevMode !== 'unknown' && mode !== 'unknown' && prevMode !== mode ? `${decisionModeLabel(prevMode)} \u2192 ${decisionModeLabel(mode)}` : decisionModeLabel(mode)
   $: summaryColor = modeColor(mode)
   $: ago = historyTime(lastEntry?.timestamp).ago
@@ -34,7 +34,11 @@
 
 {#if open}
   <div class="drawer">
-    {#if history.status === 'invalid'}
+    {#if $pipeline.loading}
+      <div class="empty" role="status">Checking history…</div>
+    {:else if $pipeline.historyIssue}
+      <div class="empty" role="status">{$pipeline.historyIssue}</div>
+    {:else if history.status === 'invalid'}
       <div class="empty">History unavailable</div>
     {:else if history.rows.length === 0}
       <div class="empty">No history reported</div>
@@ -131,7 +135,7 @@
   }
 
   .empty {
-    color: rgba(255, 255, 255, 0.3);
+    color: rgba(255, 255, 255, 0.75);
     font-size: 12px;
     padding: 16px 0;
     text-align: center;

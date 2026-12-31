@@ -271,6 +271,22 @@ covers both active consumers and the historical bedroom rules.
 | Navigation capture and replay | Use one checkpoint and a bounded remaining life per camera. [Replay compatibility](replay/NAVIGATION_V1.md#camera-timing-and-older-checkpoints) describes which historical checkpoints can be interpreted. |
 | Historical Relax and Watching sleep rules | The periodic loop calls neither rule. Constants, the legacy setting, direct calculation tests and expiry of an already saved sleep stamp remain compatible. Changing the old flag cannot enable a rule. Wind-down and morning decisions stay with #138 and #139. |
 
+**Latitude calibration.** A person without a room can count as present
+without qualifying for calibration. A new Couch candidate needs 15 seconds
+of support. With fusion available, calibration also requires a positive
+Latitude Couch report no more than eight seconds old at submission. A
+Desktop or Lite report cannot satisfy that check. The dashboard lets the
+owner refresh detection and explains a refusal using a known error code.
+A rejected calibration does not authorize a camera restart or another try.
+
+The camera's brightness number is the mean grayscale value on a 0–255
+scale. The Lite measures illuminance in lux. Keep them separate. The
+camera preview uses a calibrated living-room sample up to 30 seconds old
+and a positive baseline. Paused, disabled, unavailable, uncalibrated or
+out-of-window data gives a neutral multiplier. The preview is the camera
+curve alone. Mode, weather, lamp limits and manual control can all affect
+the final result. The Lite comparison has no lighting authority.
+
 Scene furniture in Apartment Canvas, sleep records, audio descriptions,
 peripheral names and activity or emotion examples grant no camera authority.
 Desktop location belongs to #201, seated posture calibration to #56 and a
@@ -393,12 +409,14 @@ experience, not only a static mode switch.
 
 ### Mood Context
 
-**SHIPPED/CURRENT.** The opt-in “Personality” subsystem can shadow-log a
-face-derived valence/arousal/focus vector, collect self-reports, and route
-constrained text vibe requests. The current form pairs self-report with a live
-reading at submission time. It does not implement the target evidence window
-or an authorized passive emotional-response loop. See
-[PERSONALITY_LAYER.md](PERSONALITY_LAYER.md).
+**Current behavior.** Personalization accepts feedback without a camera.
+The page reads saved preferences when opened. Estimates and history are
+requested separately. A fresh estimate is paired only if the owner checks
+the box to include it. Enabling optional estimates can still record samples
+independently of this page. Neither feedback nor facial estimates change the
+lights or the current activity. Explicit text requests remain separate.
+[Personalization](PERSONALITY_LAYER.md) describes the controls and the
+limits of the available evidence.
 
 **DECIDED TARGET.** Product terminology is **Mood Context**, a temporary,
 practical preference with six states:
@@ -1252,6 +1270,8 @@ appropriate—not to maximize automation for its own sake.
 - Native Hue scenes and dynamic effects (candlelight, fireplace, sparkle, prism, glisten, opal) with 5-min cache on bridge scene fetches
 - Social mode — "Velvet Speakeasy" single static palette (dusty rose statement on L1 + cognac amber L2 + matched burnt-orange kitchen pendants). Sub-styles removed in favor of a grown-up cocktail-lounge aesthetic tuned for small hangouts.
 - Relax mode — "Moss & Candlelight" biophilic palette: warm ember on living-room lamps (L1/L2), muted moss/sage kitchen pendants (L3/L4), and a calibrated palette-specific architectural wash on L6. The living-room atmosphere curator owns L1/L3/L4/L6 while preserving manual per-light ownership. **Relax is static by policy:** no autonomous Hue dynamic effect runs in any time period or because of weather; explicit user-requested effects remain available. Late-night variants use the accepted amber/burgundy Plant Wash direction.
+- **Automatic kitchen color.** The Relax palette above describes the authored scene. Ordinary automatic Relax, including drift, and automatic Rust keep L3 and L4 warm white (`ct=400`) at the computed level when on. A failed scene recall uses that same fallback. An active mapped scene or Do Not Disturb stops drift. Explicit mode requests, successful scenes and individually held lights retain their own colors. Effects keep their colors while they own a lamp. During the legacy dim-warm wake step, a thunderstorm may lower brightness while preserving the kitchen hue. The optional Latitude video path can still send screen colors.
+- **Watching refresh.** For each bedroom lamp, preserve the last accepted desktop video color and level through a routine refresh in the same session, room and time period. Respect pauses and the current projector limits when handing a lamp back. A rejected target cannot seed the next frame. A location change can still change the limit.
 - **Screen sync for Gaming and Watching** — Desktop capture targets bedroom L2/L5. Generic Gaming deliberately ignores sampled RGB and holds its canonical period-specific state on those fixtures; Rust is the game-specific exception, holding a fixed ember color while screen luminance drives bounded brightness and the Rust event service may apply bounded damage/under-fire treatment. League champion ownership can temporarily exclude owned lights from generic ScreenSync. Watching retains dynamic RGB translation with period/zone-specific caps and bedroom-lux/weather envelope logic. L6 remains excluded from ScreenSync unless a later audited design explicitly changes its architectural role.
 - **Gaming/day functional surround:** after palette/profile resolution and the ordinary mode/weather brightness composition, a brightness-only overlay protects L1 and paired L3/L4 during dark daytime conditions. At the default `1.0x` Gaming brightness, clouds floor them at `155/50`, rain at `170/70`, and thunderstorms at `180/75`; credible dark Latitude lux may lift them further within nominal `190/85` lift caps. The floors and lift caps scale with the configured Gaming brightness multiplier, preserving that user control. The overlay is strictly lift-only: it never reduces a brighter upstream state, and bright or contradictory lux never cancels a weather floor. It never changes hue/saturation or L2/L5, and does not run in evening/night/late-night.
 - Manual override with a 4-hour auto-timeout. Autonomous overrides expire on

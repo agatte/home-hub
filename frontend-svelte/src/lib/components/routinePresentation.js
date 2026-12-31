@@ -4,7 +4,7 @@ const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 export function routineReport(data) {
-  if (!record(data) || !Array.isArray(data.routines) || !data.routines.every(r => record(r) && typeof r.name === 'string' && r.name.trim())) return { phase: 'unavailable', routines: [] }
+  if (!record(data) || (data.status !== undefined && data.status !== 'ok') || !Array.isArray(data.routines) || !data.routines.every(r => record(r) && typeof r.name === 'string' && r.name.trim())) return { phase: 'unavailable', routines: [] }
   const matches = data.routines.filter(r => r.name === 'morning_routine')
   if (matches.length > 1) return { phase: 'unavailable', routines: [] }
   return { phase: matches.length ? 'ready' : 'missing', routines: data.routines }

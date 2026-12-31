@@ -6,25 +6,32 @@
   /** @type {ReturnType<typeof plantSummary>} */
   let summary = null
   let loaded = false
-  let unavailable = false
+  let reason = ''
+  let stale = false
 
   onMount(async () => {
     try {
       const res = await fetch('/api/guest/plants')
       if (!res.ok) {
-        unavailable = true
+        reason = res.status === 401 || res.status === 403
+          ? 'Ask your host for a new invitation.'
+          : res.status === 502 || res.status === 503
+            ? 'The plant app hasn’t provided a report. Try again later.'
+            : 'Reopen Plants to check the report again.'
         return
       }
       const body = await res.json()
-      summary = plantSummary(body?.plant_summary)
+      if (body?.status === undefined || body.status === 'ok') summary = plantSummary(body?.plant_summary)
+      stale = body?.plant_summary?.stale === true
+      if (!summary) reason = 'The plant report was incomplete. Try again later.'
     } catch {
-      unavailable = true
+      reason = 'Check your connection and reopen Plants.'
     } finally {
       loaded = true
     }
   })
 
-  $: nextWatering = summary?.next_watering
+  $: nextWatering = stale ? null : summary?.next_watering
 
 </script>
 
@@ -42,10 +49,17 @@
     <section class="guest-card">
       <p class="muted">Loading…</p>
     </section>
-  {:else if unavailable || !summary}
+  {:else if !summary}
     <section class="guest-card">
       <div class="card-head"><Sprout size={20} strokeWidth={1.5} /><h2>Plants</h2></div>
       <p class="muted">Plant information is unavailable right now.</p>
+      <p class="muted" role="status">{reason}</p>
+    </section>
+  {:else if stale}
+    <section class="guest-card">
+      <h2>Last plant report</h2>
+      <p><strong>{summary.total}</strong> plants</p>
+      <p class="muted" role="status">The plant app couldn’t refresh. Current care details are unavailable.</p>
     </section>
   {:else}
     <section class="guest-card">

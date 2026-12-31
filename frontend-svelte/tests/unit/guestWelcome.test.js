@@ -136,6 +136,38 @@ it('does not invent missing guest health and rejects inconsistent counts', async
   vi.unstubAllGlobals()
 })
 
+it.each([
+  [401, /new invitation/], [403, /new invitation/], [503, /hasn’t provided a report/],
+])('gives guests safe plant guidance for %i', async (status, message) => {
+  const { default: GuestPlants } = await import('../../src/routes/guest/plants/+page.svelte')
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status, json: async () => ({ detail: 'private' }) }))
+  render(GuestPlants)
+  expect(await screen.findByRole('status')).toHaveTextContent(message)
+  expect(screen.queryByText(/private/)).toBeNull()
+})
+
+it('labels old plant totals without presenting old watering advice as current', async () => {
+  const { default: GuestPlants } = await import('../../src/routes/guest/plants/+page.svelte')
+  const plant_summary = {
+    total: 5, healthy: 2, needs_water: 1, overdue: 0,
+    next_watering: { plant: 'Fern', label: 'today' }, stale: true,
+  }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ plant_summary }) }))
+  render(GuestPlants)
+  expect(await screen.findByText('5')).toBeVisible()
+  expect(screen.getByText(/Last plant report/)).toBeVisible()
+  expect(screen.queryByText(/today|thirsty|healthy/i)).toBeNull()
+})
+
+it('labels old bar counts without a fresh suggestion or claim of availability', async () => {
+  const bar_summary = { total_bottles: 5, makeable_count: 3, suggested: { name: 'Old pick' }, stale: true }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ bar_summary }) }))
+  render(GuestBar)
+  expect(await screen.findByText('5')).toBeVisible()
+  expect(screen.getByText(/Last bar report/)).toBeVisible()
+  expect(screen.queryByText(/Old pick|drinks you can make/i)).toBeNull()
+})
+
 it('renders only valid guest bar counts and boolean party status', async () => {
   const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ bar_summary: { total_bottles: 0, makeable_count: '5', party_mode: 'false' } }) })
   vi.stubGlobal('fetch', fetcher)

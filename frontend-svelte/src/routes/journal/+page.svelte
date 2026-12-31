@@ -3,6 +3,7 @@
   import JournalTimeMachine from '$lib/components/JournalTimeMachine.svelte'
   import { BookOpen, CalendarDays, Lightbulb, Music, Activity, RefreshCw, ChevronLeft, ChevronRight } from 'lucide-svelte'
   import { apiGet, apiPost } from '$lib/api.js'
+  import { requestDetail } from '$lib/requestErrors.js'
   import { JOURNAL_DAYS, JOURNAL_FEEDS, journalLocalDate, shiftJournalDate, journalYesterday, journalDateLabel, journalMomentTime, journalDayBounds, compareJournalInstants, readJournalDay } from '$lib/quietAtlas/journalMoments.js'
 
   /** @type {{date:string,size_bytes:number,modified_utc:string}[]} */
@@ -10,7 +11,7 @@
   let today = journalLocalDate(Date.now())
   let activeDate = today
   let markdown = ''
-  let listError = false
+  let listError = ''
   let loadError = ''
   let listLoading = true
   let loading = false
@@ -80,13 +81,14 @@
   }
 
   async function loadEntries() {
-    listLoading=true;listError=false
+    listLoading=true;listError=''
     try {
       const data=/** @type {any} */(await apiGet('/api/journal/entries'))
-      if(!Array.isArray(data?.entries)||data.entries.some((/** @type {any} */ e)=>!e||!validDate(e.date)))throw Error('Invalid journal list')
+      if((data?.status!==undefined&&data.status!=='ok')||!Array.isArray(data?.entries)||data.entries.some((/** @type {any} */ e)=>!e||!validDate(e.date)))throw Error('Invalid journal list')
       if(alive)entries=data.entries
-    } catch {
-      if(alive){listError=true;entries=[]}
+    } catch (error) {
+      const reason = requestDetail(error, 'The list of dates could not be verified.')
+      if(alive){listError=reason;entries=[]}
     } finally {
       if(alive)listLoading=false
     }
@@ -122,10 +124,11 @@
     loading=true
     try {
       const data=/** @type {any} */(await apiGet(`/api/journal/${date}`))
-      if(data?.date!==date||typeof data.markdown!=='string')throw Error('Invalid journal entry')
+      if(data?.date!==date||typeof data.markdown!=='string'||(data.status!==undefined&&data.status!=='ok'))throw Error('Invalid journal entry')
       if(current())markdown=data.markdown
-    } catch {
-      if(current())loadError='Saved summary unavailable'
+    } catch (error) {
+      const reason = requestDetail(error, 'Check the selected date and refresh.')
+      if(current())loadError='Saved summary unavailable. ' + reason
     } finally {
       if(current())loading=false
     }
@@ -136,15 +139,17 @@
     if(listLoading||loading||regenerating||!validDate(date))return
     regenerating=true;loadError=''
     try {
-      await apiPost(`/api/journal/generate/${date}`)
+      const result = await apiPost(`/api/journal/generate/${date}`)
+      if (result?.status !== 'ok' || result.date !== date) throw new Error()
       if(!alive)return
       await loadEntries()
       if(alive){
-        if(listError||!entries.some(e=>e.date===date))loadError='Generation requested; saved summary could not be verified.'
+        if(listError||!entries.some(e=>e.date===date))loadError='The saved summary could not be verified. Refresh the archive before generating again.'
         else await selectDate(date)
       }
-    } catch {
-      if(alive)loadError='Could not generate the summary.'
+    } catch (error) {
+      const reason = requestDetail(error, 'Check the archive for the requested date before generating again.')
+      if(alive)loadError='Summary generation unconfirmed. ' + reason
     } finally {if(alive)regenerating=false}
   }
 
@@ -254,6 +259,9 @@
           <div class="count-card"><span>{JOURNAL_FEEDS[index].label}</span><strong>{feed.coverage==='bounded'||feed.items.length ? feed.items.length : '—'}</strong><small>{coverageLabels[feed.coverage]}</small></div>
         {/each}
       </div>
+      {#each feeds as feed, index (feed.kind)}
+        {#if feed.issue}<p class="notice warning" role="status">{JOURNAL_FEEDS[index].label} · {feed.issue}</p>{/if}
+      {/each}
       <div class="filters" role="group" aria-label="Filter moments">
         {#each filters as item}<button type="button" aria-pressed={filter===item.id} class:active={filter===item.id} on:click={()=>{filter=item.id;visibleLimit=12}}>{item.label}</button>{/each}
       </div>
@@ -306,7 +314,7 @@
       </div>
     </div>
     <p class="coverage">Nightly summaries are generated from recorded modes, lights, music and scenes. Mode durations may include estimates; they do not confirm your activity, presence or sleep.</p>
-    {#if listError}<p class="notice warning" role="status">The summary archive is unavailable. <button type="button" class="rail-action" disabled={busy} on:click={async()=>{await loadEntries();if(alive)await selectDate(activeDate)}}>Retry</button></p>{/if}
+    {#if listError}<p class="notice warning" role="status">The summary archive is unavailable. {listError} <button type="button" class="rail-action" disabled={busy} on:click={async()=>{await loadEntries();if(alive)await selectDate(activeDate)}}>Retry</button></p>{/if}
     {#if loadError}<p class="notice warning" role="status">{loadError}</p>{/if}
     {#if listLoading||loading}<p class="notice" role="status">Reading summary…</p>
     {:else if markdown}<div class="journal-content">{@html renderMarkdown(markdown)}</div>

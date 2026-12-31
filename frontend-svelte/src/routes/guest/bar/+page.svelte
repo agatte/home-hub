@@ -15,7 +15,7 @@
   /** @typedef {{id:number,name:string,category?:string,glass_type?:string}} Drink */
   /** @type {{active:boolean,session_id:number,name:string,last_call:boolean,recipes:Drink[]} | null} */
   let menu = null
-  /** @type {{total_bottles?:number,makeable_count?:number,suggested?:{name?:string}} | null} */
+  /** @type {{total_bottles?:number,makeable_count?:number,suggested?:{name?:string},stale?:boolean} | null} */
   let summary = null
   /** @type {Drink | null} */
   let selected = null
@@ -64,6 +64,10 @@
     }
   }
 
+  function refusedMenu(value) {
+    return value?.stale === true || (value?.status !== undefined && value.status !== 'ok')
+  }
+
   function validOrder(value) {
     return Number.isSafeInteger(value?.id) && value.id > 0 &&
       typeof value.recipe_name === 'string' && Object.hasOwn(labels, value.status)
@@ -83,7 +87,7 @@
       if (receipt) {
         const progress = await request('/orders/' + receipt)
         if (epoch !== version) return
-        if (!validOrder(progress) || progress.id !== receipt) throw new Error()
+        if (!validOrder(progress) || progress.id !== receipt || progress.stale === true) throw new Error()
         order = progress
         // Tickets do not include party state. A menu failure must never discard a receipt.
         const state = await request('/menu').catch(reason => {
@@ -91,7 +95,8 @@
           return null
         })
         if (epoch !== version || expired) return
-        if (state?.active === false || (state?.active === true && Number.isSafeInteger(state.session_id))) {
+        if (!refusedMenu(state) && (state?.active === false ||
+            (state?.active === true && Number.isSafeInteger(state.session_id) && state.session_id > 0))) {
           menu = state
         } else {
           menu = null
@@ -105,14 +110,16 @@
           return null
         })
         if (epoch !== version) return
+        if (refusedMenu(next)) throw new Error()
         if (typeof next?.active !== 'boolean') {
-          const { bar_summary } = await request('')
+          const { bar_summary, status } = await request('')
           if (epoch !== version) return
+          if (status !== undefined && status !== 'ok') throw new Error()
           if (!bar_summary || typeof bar_summary !== 'object' || Array.isArray(bar_summary)) throw new Error()
           summary = bar_summary
           menu = selected = null
         } else {
-          if (next.active && (!Number.isSafeInteger(next.session_id) || !Array.isArray(next.recipes))) throw new Error()
+          if (next.active && (!Number.isSafeInteger(next.session_id) || next.session_id <= 0 || !Array.isArray(next.recipes))) throw new Error()
           if (!next.active || menu?.session_id !== next.session_id ||
               (selected && !next.recipes.some(drink => drink.id === selected?.id))) {
             selected = null
@@ -131,12 +138,15 @@
       if (code === 401 || code === 403) expire()
       else if (code === 404 && receipt) {
         remember(0)
-        order = null
+        order = menu = selected = null
+        error = ''
         notice = 'That order is no longer available. Check with your host.'
         return void refresh()
       } else {
         error = code === 429 ? 'Give it a moment. We’ll check again soon.' :
-          receipt ? 'Unable to update your drink. Reconnecting…' : 'The menu is unavailable. Reconnecting…'
+          receipt ? 'Unable to update your drink. Reconnecting…' :
+          summary ? 'The bar report couldn’t refresh. Ask your host what’s available.' :
+          'The menu is unavailable. Reconnecting…'
       }
     } finally {
       if (epoch === version) schedule()
@@ -237,14 +247,14 @@
   {:else}
     {#if error}<p role="alert">{error} <button class="link" on:click={refresh}>Retry</button></p>{/if}
     {#if notice}<p role="status">{notice}</p>{/if}
-    {#if menu?.active && menu.last_call}
+    {#if !error && menu?.active && menu.last_call}
       <p class="last" role="status"><strong>Last call</strong> · The bar is closing soon. {order ? 'Check your ticket for pickup.' : 'Place your final order now.'}</p>
-    {:else if menu && !menu.active && order}
+    {:else if !error && menu && !menu.active && order}
       <p class="last" role="status"><strong>The bar is closed</strong> · Thanks for joining us! Unfinished orders have been cancelled.</p>
     {/if}
     {#if order}
       <section class="guest-card ticket" role="status">
-        <p class="eyebrow">Your order</p>
+        <p class="eyebrow">{error ? 'Last reported order' : 'Your order'}</p>
         <h2>{order.recipe_name}</h2>
         {#if order.status !== 'cancelled'}
           <ol aria-label="Drink progress">
@@ -254,8 +264,10 @@
             {/each}
           </ol>
         {/if}
-        <strong>{labels[order.status]}</strong>
-        {#if menu?.active === false}
+        {#if !error}<strong>{labels[order.status]}</strong>{/if}
+        {#if error}
+          <p>Check with your host for the latest status.</p>
+        {:else if menu?.active === false}
           <p>Ordering has ended.</p>
         {:else if order.status === 'ready'}
           <p>Come pick it up at the bar.</p>
@@ -266,8 +278,9 @@
           <button class="primary" on:click={backToMenu}>Back to menu <ArrowRight size={18} /></button>
         {/if}
       </section>
+    {:else if error && menu}
+      <p>The menu may have changed. Refresh before ordering.</p>
     {:else if menu?.active}
-
       {#if selected}
         <form class="guest-card ticket" on:submit|preventDefault={submit}>
           <button type="button" class="link" disabled={sending} on:click={() => show(null)}><ArrowLeft size={16} /> All drinks</button>
@@ -325,6 +338,12 @@
         <Wine size={24} />
         <h2>The bar is closed</h2>
         <p>Ordering has ended. Thanks for joining us!</p>
+      </section>
+    {:else if summary && (summary.stale === true || error)}
+      <section class="guest-card ticket">
+        <h2>Last bar report</h2>
+        <p><strong>{reportedCount(summary.total_bottles) ?? '—'}</strong> bottles</p>
+        {#if !error}<p role="status">The bar couldn’t refresh. Ask your host what’s available.</p>{/if}
       </section>
     {:else if summary}
       <section class="guest-card ticket">

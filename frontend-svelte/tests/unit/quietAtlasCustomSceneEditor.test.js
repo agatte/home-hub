@@ -15,7 +15,9 @@ beforeEach(() => {
   vi.mocked(apiGet).mockImplementation(async path => path.endsWith('/effects')
     ? { available: true, effects: [] }
     : { scenes: [{ id: 7, name: 'Saved scene', category: 'custom', light_states: { '1': { on: true, bri: 100, ct: 350 } } }] })
-  vi.mocked(apiPost).mockResolvedValue({ status: 'ok', id: 8 })
+  vi.mocked(apiPost).mockImplementation(async (_path, body) => ({
+    status: 'ok', id: 8, name: /** @type {{name: string}} */ (body).name,
+  }))
   vi.mocked(apiPut).mockResolvedValue({ status: 'ok', id: 7 })
   vi.mocked(apiDelete).mockResolvedValue({ status: 'ok' })
 })

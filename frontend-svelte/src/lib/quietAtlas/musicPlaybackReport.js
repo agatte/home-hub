@@ -13,3 +13,71 @@ export function musicPlaybackReport(value) {
 export function recentPlaybackReport(report, receivedAt, now, available) {
   return available && report && receivedAt !== null && now >= receivedAt && now - receivedAt <= 30000 ? report : null
 }
+
+// The same player serves Listening and Household. A hold happens before
+// playback. An uncertain reply can follow an actual queue or volume change.
+const held = new Map(Object.entries({
+  dnd_active: 'Do Not Disturb is on.',
+  sleeping_active: 'HomeHub is in Sleep.',
+  authority_unavailable: 'HomeHub couldn’t confirm permission to start music.',
+  manual_append_unverified: 'HomeHub couldn’t verify the selection and the current queue. Nothing was added.',
+  room_unavailable: 'The room is unavailable for playback. Check HomeHub status.',
+  changed: 'The room or another audio action changed before playback.',
+  sonos_busy: 'Sonos already has an active or retained source. HomeHub did not replace it.',
+  sonos_queue_changed: 'The Sonos queue changed. HomeHub left it untouched.',
+  sonos_queue_owned: 'The existing Sonos queue belongs to another session.',
+  sonos_muted: 'Sonos is muted. HomeHub left mute unchanged.',
+  manual_source_unavailable: 'HomeHub couldn’t verify a supported speaker source. Check the active room and source in Sonos.',
+  manual_selection_unavailable: 'This music selection could not be verified.',
+  manual_queue_changed: 'The queue or source changed before playback.',
+  manual_queue_capacity: 'This selection exceeds HomeHub’s queue limit. Your queue is unchanged.',
+  manual_playlist_unverified: 'HomeHub couldn’t verify the playlist contents or fit them in the queue. Try a shorter playlist.',
+  manual_volume_unavailable: 'HomeHub couldn’t verify a safe starting volume. Check Sonos.',
+  volume_source_changed: 'The speaker changed before volume could be adjusted.',
+  volume_evidence_unavailable: 'The speaker state could not be verified for volume adjustment.',
+  travel_mode_active: 'HomeHub is in travel mode.',
+  returning_home_active: 'HomeHub is still returning home.',
+  apartment_away: 'HomeHub is in Away.',
+  house_authority_unavailable: 'The current occupancy state could not be verified.',
+  tts_active: 'A spoken announcement is using Sonos.',
+  ambient_playback_owned: 'An ambient audio operation is using Sonos.',
+  sonos_volume_zero: 'Sonos volume is zero. HomeHub left it unchanged.',
+  sonos_volume_above_policy: 'The permitted start volume changed before playback.',
+  volume_cap_source_changed: 'The speaker or queue changed before volume could be adjusted.',
+  volume_cap_evidence_changed: 'The speaker changed before volume could be adjusted.',
+  volume_cap_evidence_unavailable: 'The speaker state could not be verified for volume adjustment.',
+  volume_cap_authority_changed: 'Another audio action took priority before volume could be adjusted.',
+  volume_cap_selection_changed: 'The music selection changed before volume could be adjusted.',
+  volume_cap_unavailable: 'Automatic start-volume adjustment is unavailable.',
+  volume_or_authority_unavailable: 'The allowed start volume or playback authority could not be verified.',
+  audio_ownership_busy: 'Another audio operation owns Sonos right now.',
+  authority_changed: 'Another audio action or house-state change took priority.',
+  runtime_policy_refused: 'The current house or audio policy does not allow music to start.',
+  sonos_unavailable: 'Sonos is not available right now.',
+  queue_context_unavailable: 'The Sonos queue could not be verified.',
+  sonos_play_mode_owned: 'The speaker is using a different playback mode.',
+}))
+const uncertain = new Map(Object.entries({
+  manual_volume_unavailable: 'HomeHub couldn’t confirm a safe starting volume. The queue may have changed.',
+  volume_source_changed: 'The speaker source changed during the volume check. The queue may have changed.',
+  volume_evidence_unavailable: 'Sonos didn’t report the volume. The queue may have changed.',
+  volume_cap_unverified: 'The volume adjustment could not be confirmed. HomeHub did not proceed to playback.',
+  volume_cap_outcome_unknown: 'The volume adjustment could not be confirmed. HomeHub did not proceed to playback.',
+  volume_unverified: 'The volume adjustment could not be confirmed. HomeHub did not proceed to playback.',
+  manual_queue_error_800: 'Sonos returned error 800 while adding music. Check the queue before retrying.',
+  manual_append_unverified: 'Sonos couldn’t confirm the addition. Check the queue before retrying.',
+  manual_stop_unverified: 'The previous source could not be stopped safely.',
+  manual_play_mode_unverified: 'The new playback order could not be verified.',
+  manual_queue_changed_before_play: 'The queue or source changed during playback setup.',
+  manual_play_unverified: 'Sonos did not confirm the new playback command.',
+  playback_start_unverified: 'Sonos did not confirm advancing playback.',
+}))
+
+/** @param {{status?:unknown, reason?:unknown} | null | undefined} receipt */
+export function playbackProblem(receipt) {
+  const reason = typeof receipt?.reason === 'string' ? receipt.reason : ''
+  if (receipt?.status === 'suppressed') return held.get(reason) ?? ''
+  const message = uncertain.get(reason) || 'Playback was not confirmed.'
+  if (reason === 'manual_queue_error_800' || reason === 'manual_append_unverified') return message
+  return message + ' Check Sonos before retrying.'
+}

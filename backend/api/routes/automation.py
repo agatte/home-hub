@@ -684,9 +684,9 @@ async def get_agent_health(request: Request) -> dict:
     return {**health, "watchdog": watchdog}
 
 @router.get("/status")
-async def get_status(request: Request) -> AutomationStatus:
-    """Get the full automation engine status."""
-    engine = getattr(request.app.state, "automation", None)
+async def get_status(request: Request, require_live: bool = False) -> AutomationStatus:
+    """Legacy callers keep their defaults. The dashboard requires a running engine."""
+    engine = _settings_engine(request, require_live=require_live)
     if not engine:
         return AutomationStatus()
 
@@ -1747,9 +1747,14 @@ def _dict_to_schedule_config(data: dict) -> ScheduleConfig:
 
 
 @router.get("/schedule")
-async def get_schedule(request: Request) -> dict:
-    """Get the current time-based lighting schedule."""
-    engine = getattr(request.app.state, "automation", None)
+async def get_schedule(request: Request, require_live: bool = False) -> dict:
+    """Settings must see the published schedule, even after a lost save response."""
+    async with _schedule_lock:
+        return _schedule_snapshot(request, require_live=require_live)
+
+
+def _schedule_snapshot(request: Request, *, require_live: bool) -> dict:
+    engine = _settings_engine(request, require_live=require_live)
     if not engine:
         return TimeScheduleConfig().model_dump()
 
@@ -1803,7 +1808,7 @@ async def edit_schedule(
 ) -> dict:
     """Merge a dashboard edit with the latest committed schedule."""
     async with _schedule_lock:
-        values = await get_schedule(request)
+        values = _schedule_snapshot(request, require_live=True)
         if not updates or updates.keys() - values[day].keys():
             raise HTTPException(status_code=422, detail="Expected lighting schedule fields")
         values[day].update(updates)

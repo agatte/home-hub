@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from 'svelte'
   import { Moon } from 'lucide-svelte'
   import { automation } from '$lib/stores/automation.js'
+  import { requestDetail, requestMessage } from '$lib/requestErrors.js'
   import { enableDND, clearDND } from '$lib/stores/init.js'
   import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
   import SettingButton from '$lib/components/settings/SettingButton.svelte'
@@ -10,7 +11,7 @@
     { label: '1 hour',       minutes: 60  },
     { label: '2 hours',      minutes: 120 },
     { label: '4 hours',      minutes: 240 },
-    { label: 'All evening',  minutes: 360 },
+    { label: '6 hours',      minutes: 360 },
   ]
 
   let selectedMinutes = 120
@@ -18,55 +19,80 @@
   let error = null
   /** @type {string | null} */
   let saving = null
+  /** @type {boolean | null} */
+  let requested = null
 
   $: dndState = $automation.dnd
+  $: expiry = dndState.enabled && dndState.expiry_utc != null ? Date.parse(dndState.expiry_utc) : null
 
   let tickNow = Date.now()
-  /** @type {ReturnType<typeof setInterval> | null} */
+  let mounted = false
+  /** @type {ReturnType<typeof setTimeout> | null} */
   let tickTimer = null
-  onMount(() => { tickTimer = setInterval(() => { tickNow = Date.now() }, 30_000) })
-  onDestroy(() => { if (tickTimer) clearInterval(tickTimer) })
+  onMount(() => { mounted = true })
+  onDestroy(() => {
+    mounted = false
+    if (tickTimer) clearTimeout(tickTimer)
+  })
+
+  function countdown(until) {
+    if (tickTimer) clearTimeout(tickTimer)
+    tickNow = Date.now()
+    if (until > tickNow) tickTimer = setTimeout(() => countdown(until), Math.min(30_000, until - tickNow))
+  }
+
+  // A local deadline ends the old claim. Wait for HomeHub to report the next state.
+  $: if (mounted) countdown(expiry)
+  $: enabled = expiry == null || expiry > tickNow ? dndState.enabled : null
+  $: if (error && requested !== null && enabled === requested) error = null
 
   $: remainingLabel = (() => {
-    let m
-    if (dndState.expiry_utc) {
-      m = Math.max(0, Math.round((new Date(dndState.expiry_utc).getTime() - tickNow) / 60_000))
-    } else {
-      m = dndState.minutes_remaining
-    }
-    if (m == null || !Number.isFinite(m)) return null
+    const m = expiry == null ? dndState.minutes_remaining : Math.ceil((expiry - tickNow) / 60_000)
+    if (m == null || !Number.isFinite(m) || m <= 0) return null
     return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`
   })()
 
-  async function activate() {
+  /** @param {'enable' | 'clear'} action */
+  async function change(action) {
+    if (saving || enabled !== (action === 'clear') || (expiry != null && expiry <= Date.now())) return
     error = null
-    saving = 'enable'
-    try { await enableDND(selectedMinutes) }
-    catch (e) { error = e instanceof Error ? e.message : 'Failed to enable DND' }
-    finally { saving = null }
-  }
-
-  async function deactivate() {
-    error = null
-    saving = 'clear'
-    try { await clearDND() }
-    catch (e) { error = e instanceof Error ? e.message : 'Failed to clear DND' }
-    finally { saving = null }
+    requested = action === 'enable'
+    saving = action
+    const warning = action === 'enable'
+      ? 'Do Not Disturb activation is unconfirmed.'
+      : 'Clearing Do Not Disturb is unconfirmed.'
+    const next = 'Check the current status before trying again.'
+    const fallback = warning + ' ' + next
+    try {
+      const confirmed = action === 'enable' ? await enableDND(selectedMinutes) : await clearDND()
+      if (!confirmed) error = fallback
+    } catch (e) {
+      if (!mounted) return
+      if (e && typeof e === 'object' && 'status' in e && typeof e.status === 'number' && e.status >= 400 && e.status < 500) {
+        error = requestMessage(e, fallback)
+      } else {
+        error = warning + ' ' + requestDetail(e, next)
+      }
+    } finally {
+      saving = null
+    }
   }
 </script>
 
 <SettingsSection
   title="Do Not Disturb"
-  description="Lock the current state. Autonomous mode changes, auto-play, TTS, and routines all pause until DND clears."
+  description="Pause automatic mode changes, music starts, announcements and routines for a set time."
   icon={Moon}
 >
-  <div class="dnd-card" class:active={dndState.enabled}>
+  <div class="dnd-card" class:active={enabled}>
     <div class="dnd-status">
-      <span class="status-dot" class:on={dndState.enabled}></span>
+      <span class="status-dot" class:on={enabled}></span>
       <div class="status-meta">
-        {#if dndState.enabled == null}
+        {#if saving}
+          <span class="status-headline" role="status">{saving === 'enable' ? 'Locking…' : 'Clearing…'}</span>
+        {:else if enabled == null}
           <span class="status-headline">Status unavailable</span>
-        {:else if dndState.enabled}
+        {:else if enabled}
           <span class="status-headline">{remainingLabel ? `Active · ${remainingLabel} left` : 'Active'}</span>
           <span class="status-sub">The apartment will hold its current mode and lighting.</span>
         {:else}
@@ -75,14 +101,14 @@
       </div>
     </div>
 
-    {#if dndState.enabled === false}
+    {#if enabled === false}
       <div class="duration-row" role="radiogroup" aria-label="DND duration">
         {#each DURATIONS as opt (opt.minutes)}
           <button
             type="button"
             class="duration-pill"
             class:selected={selectedMinutes === opt.minutes}
-            role="radio"
+            role="radio" disabled={!!saving}
             aria-checked={selectedMinutes === opt.minutes}
             on:click={() => (selectedMinutes = opt.minutes)}
           >
@@ -91,20 +117,20 @@
         {/each}
       </div>
       <div class="action-row">
-        <SettingButton variant="accent" loading={saving === 'enable'} on:click={activate}>
+        <SettingButton variant="accent" loading={saving === 'enable'} disabled={!!saving} on:click={() => change('enable')}>
           {saving === 'enable' ? 'Locking…' : 'Enable Do Not Disturb'}
         </SettingButton>
       </div>
-    {:else if dndState.enabled}
+    {:else if enabled}
       <div class="action-row">
-        <SettingButton variant="ghost" loading={saving === 'clear'} on:click={deactivate}>
+        <SettingButton variant="ghost" loading={saving === 'clear'} disabled={!!saving} on:click={() => change('clear')}>
           {saving === 'clear' ? 'Clearing…' : 'Clear Do Not Disturb'}
         </SettingButton>
       </div>
     {/if}
 
     {#if error}
-      <p class="error">{error}</p>
+      <p class="error" role="alert">{error}</p>
     {/if}
   </div>
 </SettingsSection>

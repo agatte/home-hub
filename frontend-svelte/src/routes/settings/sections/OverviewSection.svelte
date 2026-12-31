@@ -3,6 +3,7 @@
   import { Activity } from 'lucide-svelte'
   import { connected } from '$lib/stores/connection.js'
   import { apiPost } from '$lib/api.js'
+  import { requestMessage } from '$lib/requestErrors.js'
   import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
   import SettingGroup from '$lib/components/settings/SettingGroup.svelte'
   import SettingRow from '$lib/components/settings/SettingRow.svelte'
@@ -18,6 +19,7 @@
   /** @type {any} */
   let health = null
   let healthPhase = 'checking'
+  let healthExplanation = ''
   /** @type {Date | null} */
   let lastSuccessfulCheck = null
   /** @type {(() => Promise<void>) | undefined} */
@@ -30,6 +32,9 @@
   let saving = null
   /** @type {string | null} */
   let actionFeedback = null
+  let disposed = false
+  /** @type {HTMLDetailsElement | undefined} */
+  let diagnostics
 
   // HTTP health and this browser's authenticated live socket are separate
   // evidence. Never turn missing or stale socket frames into device outages.
@@ -38,7 +43,6 @@
     let active = null
     /** @type {ReturnType<typeof setTimeout> | null} */
     let activeTimeout = null
-    let disposed = false
 
     function invalidate() {
       const previous = active
@@ -46,6 +50,7 @@
       if (activeTimeout !== null) clearTimeout(activeTimeout)
       activeTimeout = null
       previous?.abort()
+      healthExplanation = 'Refresh to get a current reading.'
       health = null
       healthPhase = 'unavailable'
     }
@@ -62,17 +67,24 @@
         activeTimeout = null
         health = null
         healthPhase = 'unavailable'
+        healthExplanation = 'Latitude didn’t respond within eight seconds.'
         request.abort()
       }, 8000)
       activeTimeout = timer
+      let problem = 'Couldn’t reach Latitude. Check the connection and refresh.'
       try {
         // Use a quiet, bounded same-origin diagnostic read. Expected
         // unavailability is rendered here, not as a recurring global toast.
         const response = await fetch('/health', {
           credentials: 'same-origin', cache: 'no-store', signal: request.signal,
         })
-        if (!response.ok) throw new Error('Health unavailable')
+        if (!response.ok) {
+          problem = 'Latitude returned HTTP ' + response.status + '. Refresh to check again.'
+          throw new Error('Health unavailable')
+        }
+        problem = 'Latitude sent an unreadable health report.'
         const snapshot = await response.json()
+        problem = 'The health report is incomplete. Refresh to check again.'
         if (!['healthy', 'degraded'].includes(snapshot?.status)) throw new Error('Invalid health snapshot')
         if (!disposed && active === request) {
           health = snapshot
@@ -82,6 +94,7 @@
       } catch {
         if (!disposed && active === request) {
           health = null
+          healthExplanation = problem
           healthPhase = 'unavailable'
         }
       } finally {
@@ -132,32 +145,59 @@
     return value === true ? 'Connected' : value === false ? 'Offline' : 'Unknown'
   }
 
+  // Health can be degraded even on HTTP 200. Name the affected systems
+  // using known fields only. Details may include private exception text.
+  /** @param {any} report */
+  function healthHint(report) {
+    if (report?.status !== 'degraded') return 'HomeHub service on Latitude'
+    const issues = []
+    const stale = Array.isArray(report.tasks_stale) ? report.tasks_stale : []
+    if (report.details?.camera || stale.includes('camera')) issues.push('Check the Latitude camera in Automation.')
+    if (stale.some((task) => task !== 'camera')) issues.push('A background service stopped checking in.')
+    if (report.circuit_breakers?.hue?.state === 'open') issues.push('Hue requests are paused after connection failures.')
+    if (report.circuit_breakers?.sonos?.state === 'open') issues.push('Sonos requests are paused after connection failures.')
+    if (Array.isArray(report.sources_untrusted) && report.sources_untrusted.length) issues.push('Some sensor readings are unreliable.')
+    if (report.ml?.audio_classifier?.status === 'unhealthy') issues.push('Check desktop audio reporting.')
+    if (Object.entries(report.ml ?? {}).some(([key, model]) => key !== 'audio_classifier' && model?.status === 'unhealthy')) {
+      issues.push('An activity predictor is unavailable.')
+    }
+    if (report.living_room_decision_gate?.status === 'degraded') issues.push('The living room comparison is unhealthy.')
+    if (report.gameday_provider?.degraded || report.gameday_provider?.status === 'unhealthy') issues.push('The game day feed is unavailable.')
+    return issues.join(' ') || 'A service reported a problem without identifying the cause. Refresh connections to check again.'
+  }
+
   async function testTTS() {
+    if (saving) return
     saving = 'tts'
     actionFeedback = null
     try {
       const result = await apiPost('/api/sonos/tts', {
-        text: 'Home Hub is connected and working.',
+        text: 'This is a HomeHub speaker test.',
         volume: 10,
       })
       actionFeedback = result?.status === 'ok'
-        ? 'TTS sent to Sonos'
-        : 'Sonos speech was not confirmed.'
+        ? 'Sonos accepted the announcement. Check that you heard it.'
+        : 'Sonos did not confirm speech. Check the speaker connection and volume.'
     } catch (e) {
-      actionFeedback = e instanceof Error ? `TTS failed: ${e.message}` : 'TTS failed'
+      if (disposed || panelHidden || !diagnostics?.open) return
+      actionFeedback = requestMessage(e, 'No announcement receipt. Check Sonos before playing another test.')
     } finally {
       saving = null
     }
   }
 
   async function fireNotification() {
+    if (saving) return
     saving = 'notif'
     actionFeedback = null
     try {
-      await apiPost('/api/notification/test', { kind: 'suggestion' })
-      actionFeedback = 'Notification dispatched (desktop + ntfy)'
+      const result = await apiPost('/api/notification/test', { kind: 'suggestion' })
+      actionFeedback = result?.status === 'ok' && result.payload?.kind === 'suggestion'
+        ? 'HomeHub accepted the test. Check your device for the notification.'
+        : 'HomeHub couldn’t confirm the test. Check your device before sending another.'
     } catch (e) {
-      actionFeedback = e instanceof Error ? `Notification failed: ${e.message}` : 'Notification failed'
+      if (disposed || panelHidden || !diagnostics?.open) return
+      actionFeedback = requestMessage(e, 'No notification receipt. Check your device before sending another.')
     } finally {
       saving = null
     }
@@ -175,7 +215,7 @@
         {#if healthPhase === 'checking'}
           <span>Checking connections…</span>
         {:else if healthPhase === 'unavailable'}
-          <span>Connection check unverified.</span>
+          <span>Connection check unverified. {healthExplanation}</span>
         {/if}
         {#if lastSuccessfulCheck}
           <span>
@@ -190,12 +230,12 @@
         Refresh connections
       </button>
     </div>
-    <SettingRow label="Server" hint="Backend health (HTTP)">
+    <SettingRow label="Server" hint={healthHint(health)}>
       <span class="status-pill" class:ok={health?.status === 'healthy'} class:warn={health?.status === 'degraded'}>
         {healthPhase === 'checking' ? 'Checking' : healthPhase === 'unavailable' ? 'Unverified' : health?.status === 'degraded' ? 'Degraded' : 'Reachable'}
       </span>
     </SettingRow>
-    <SettingRow label="Live updates" hint={$connected ? 'WebSocket connected' : 'No WebSocket ? page may be stale'}>
+    <SettingRow label="Live updates" hint={$connected ? 'This page receives changes as they happen.' : 'This page may be out of date. Check the connection.'}>
       <span class="status-pill" class:ok={$connected}>{$connected ? 'Connected' : 'Disconnected'}</span>
     </SettingRow>
     <SettingRow label="Hue Bridge" hint="Lighting + scenes">
@@ -221,18 +261,18 @@
 
   <HueDiscovery place="settings" />
 
-  <details class="diagnostics">
+  <details class="diagnostics" bind:this={diagnostics}>
     <summary><span><strong>Diagnostics</strong><small>Test notifications and speaker announcements</small></span><span class="disclosure" aria-hidden="true">⌄</span></summary>
     <p class="diagnostic-note">These tests send real notifications or play audio when you press a test button.</p>
     <SettingGroup>
-    <SettingRow label="Test TTS" hint="Plays 'Home Hub is connected and working.' on Sonos at volume 10">
+    <SettingRow label="Speaker announcement" hint="Plays 'This is a HomeHub speaker test.' on Sonos at volume 10">
       <SettingButton variant="ghost" disabled={!!saving} loading={saving === 'tts'} on:click={testTTS}>
-        {saving === 'tts' ? 'Speaking…' : 'Test TTS'}
+        {saving === 'tts' ? 'Speaking…' : 'Test speaker'}
       </SettingButton>
     </SettingRow>
-    <SettingRow label="Test notification" hint="Fires a synthetic 'suggestion' through WS + ntfy.sh push">
+    <SettingRow label="Test notification" hint="Sends a test suggestion even when Do Not Disturb is on.">
       <SettingButton variant="ghost" disabled={!!saving} loading={saving === 'notif'} on:click={fireNotification}>
-        {saving === 'notif' ? 'Firing…' : 'Fire notification'}
+        {saving === 'notif' ? 'Sending…' : 'Send test'}
       </SettingButton>
     </SettingRow>
     {#if actionFeedback}

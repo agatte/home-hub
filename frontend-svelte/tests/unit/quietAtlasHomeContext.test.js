@@ -64,6 +64,21 @@ describe('Quiet Atlas read-only HomeHub context source', () => {
     expect(homeContextStatus(confirmed, 500)).toBe('stale') // clock rollback
   })
 
+  it('explains a denied refresh, leaves the old room unverified and recovers on a good report', () => {
+    const initial = reading(valid('home', 'working'))
+    const retry = beginHomeContextRead(initial.state)
+    const denied = failHomeContextRead(retry.state, retry.ticket, new Response('private detail', { status: 403 }))
+    const stale = homeContextPresentation(denied, 1100)
+    expect(stale).toMatchObject({ status: 'stale', house: 'Unverified', activity: 'Unverified' })
+    expect(stale.note).toMatch(/out of date.*Access denied.*403/)
+    expect(stale.note).not.toMatch(/private|Working/)
+    const again = beginHomeContextRead(denied)
+    const recovered = acceptHomeContextRead(again.state, again.ticket, valid('home', 'watching'), 1200)
+    expect(homeContextPresentation(recovered, 1300)).toMatchObject({ status: 'recent', activity: 'Watching' })
+    expect(homeContextPresentation(recovered, 1300).note).not.toMatch(/denied|403/)
+    expect(failHomeContextRead(recovered, retry.ticket)).toBe(recovered)
+  })
+
   it('does not render invalid replies as live context', () => {
     const online = homeContextConnectionChanged(newHomeContextSnapshot(), true)
     const { state, ticket } = beginHomeContextRead(online)
@@ -103,7 +118,7 @@ describe('Quiet Atlas read-only HomeHub context source', () => {
   })
 
   it('wires only GET source into opt-in Home, without lighting commands or fabricated room data', () => {
-    expect(route).toContain("fetch('/api/automation/status'")
+    expect(route).toContain("fetch('/api/automation/status?require_live=true'")
     expect(route).toContain('cache: \'no-store\'')
     expect(route).toContain('new AbortController()')
     expect(route).toContain('homeContextPresentation(contextSnapshot, contextNowMs)')

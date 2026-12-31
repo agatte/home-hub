@@ -11,7 +11,7 @@
         role="status"
         aria-live="polite"
         aria-atomic="true"
-        transition:fly={{ y: 30, duration: 250 }}
+        in:fly={{ y: 30, duration: 250 }}
       >
         <svg class="error-toast-icon" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
           <circle cx="10" cy="10" r="8" />
@@ -34,15 +34,18 @@
     flex-direction: column;
     gap: 8px;
     width: min(340px, calc(100vw - 48px));
-    pointer-events: none;
+    max-height: min(28dvh, 180px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .error-toast {
     display: flex;
+    flex-shrink: 0;
     align-items: center;
     gap: 8px;
     padding: 10px 16px;
-    background: rgba(220, 38, 38, 0.15);
+    background: rgba(55, 27, 28, 0.96);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
     border: 1px solid rgba(220, 38, 38, 0.3);
@@ -59,7 +62,8 @@
     font-family: var(--font-body);
     font-size: 13px;
     color: #fca5a5;
-    line-height: 1.3;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
   }
 
   @media (max-width: 768px) {

@@ -1,4 +1,5 @@
 import { automationStateFromStatus, houseStateLabel, activityLabel } from '$lib/stores/automation.js'
+import { requestFailure } from '$lib/requestErrors.js'
 import { validTicket } from './readTicket.js'
 export { beginRead as beginHomeContextRead } from './readTicket.js'
 
@@ -26,20 +27,20 @@ export function validateHomeContextResponse(input) {
   }
 }
 
-/** @returns {{connected:boolean,generation:number,requestId:number,pending:boolean,receivedAt:number|null,reported:{houseState:string|null,activity:string|null}|null,failed:boolean}} */
+/** @returns {{connected:boolean,generation:number,requestId:number,pending:boolean,receivedAt:number|null,reported:{houseState:string|null,activity:string|null}|null,failed:boolean,problem:string}} */
 export function newHomeContextSnapshot() {
-  return { connected: false, generation: 0, requestId: 0, pending: false, receivedAt: null, reported: null, failed: false }
+  return { connected: false, generation: 0, requestId: 0, pending: false, receivedAt: null, reported: null, failed: false, problem: '' }
 }
 
 /** @param {ReturnType<typeof newHomeContextSnapshot>} state @param {boolean} connected */
 export function homeContextConnectionChanged(state, connected) {
   if (state.connected === connected) return state
-  return { ...state, connected, generation: state.generation + 1, pending: false, receivedAt: null, failed: false }
+  return { ...state, connected, generation: state.generation + 1, pending: false, receivedAt: null, failed: false, problem: '' }
 }
 
 /** Invalidate a read on tab suspension; previous report remains historical. */
 export function invalidateHomeContextRead(state) {
-  return { ...state, generation: state.generation + 1, pending: false, receivedAt: null }
+  return { ...state, generation: state.generation + 1, pending: false, receivedAt: null, failed: false, problem: '' }
 }
 
 /** @param {ReturnType<typeof newHomeContextSnapshot>} state
@@ -50,16 +51,20 @@ export function acceptHomeContextRead(state, ticket, body, nowMs) {
   if (!validTicket(state, ticket)) return state
   const reported = validateHomeContextResponse(body)
   if (!reported || !Number.isFinite(nowMs) || nowMs < 0) {
-    return { ...state, pending: false, receivedAt: null, failed: true }
+    return { ...state, pending: false, receivedAt: null, failed: true,
+      problem: 'House state or activity was missing or invalid. Wait for the next report.' }
   }
-  return { ...state, pending: false, receivedAt: nowMs, reported, failed: false }
+  return { ...state, pending: false, receivedAt: nowMs, reported, failed: false, problem: '' }
 }
 
-/** @param {ReturnType<typeof newHomeContextSnapshot>} state @param {{generation:number,requestId:number}|null} ticket */
-export function failHomeContextRead(state, ticket) {
-  return validTicket(state, ticket)
-    ? { ...state, pending: false, receivedAt: null, failed: true }
-    : state
+/** @param {ReturnType<typeof newHomeContextSnapshot>} state
+ * @param {{generation:number,requestId:number}|null} ticket
+ * @param {Response} [response] @param {AbortSignal} [signal] */
+export function failHomeContextRead(state, ticket, response, signal) {
+  if (!validTicket(state, ticket)) return state
+  const cause = signal?.aborted ? 'timeout' : !response ? 'network' : response.ok ? 'invalid' : response.status
+  const problem = requestFailure('GET', '/api/automation/status', cause).detail
+  return { ...state, pending: false, receivedAt: null, failed: true, problem }
 }
 
 /** @param {ReturnType<typeof newHomeContextSnapshot>} state
@@ -93,8 +98,11 @@ export function homeContextPresentation(state, nowMs) {
     loading: ['Checking…', 'Checking…', 'Reading HomeHub context'],
     unverified: ['Unverified', 'Unverified', 'No confirmed HomeHub status yet'],
     stale: ['Unverified', 'Unverified', 'The last HomeHub report is out of date'],
-    unavailable: ['Unavailable', 'Unavailable', 'HomeHub context request failed'],
+    unavailable: ['Unavailable', 'Unavailable', 'Waiting for house state and activity'],
   }
   const [house, activity, note] = labels[status]
+  if (state.failed && state.problem && (status === 'unavailable' || status === 'stale')) {
+    return { status, house, activity, note: (status === 'stale' ? note + '. ' : '') + state.problem }
+  }
   return { status, house, activity, note }
 }

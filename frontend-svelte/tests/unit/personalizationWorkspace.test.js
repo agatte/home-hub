@@ -1,3 +1,7 @@
+import { errors } from '$lib/stores/errors.js'
+import { get } from 'svelte/store'
+import { automation } from '$lib/stores/automation.js'
+import { requestFailure } from '$lib/requestErrors.js'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import Personalization from '../../src/routes/personality/+page.svelte'
@@ -8,161 +12,305 @@ import { camera } from '$lib/stores/camera.js'
 import { tick } from 'svelte'
 
 vi.mock('$lib/api.js',()=>({apiGet:vi.fn(),apiPost:vi.fn(),apiPut:vi.fn()}))
-const settings={
-  personality_enabled:true, emotion_enabled:true, desktop_emotion_enabled:false,
-  mood_ring_enabled:false, mood_ring_light_id:'1',
-  calibration_bias:{valence:0,arousal:0,focus:0}
+const settings = {
+  personality_enabled: true, emotion_enabled: true, desktop_emotion_enabled: false,
+  desktop_presence_enabled: true, mood_ring_enabled: false, mood_ring_light_id: '1',
+  calibration_bias: { valence: 0, arousal: 0, focus: 0 },
 }
-const vector={valence:0,arousal:0.4,focus:0.6,confidence:0.8}
-const sample={...vector,timestamp:'2026-11-28T12:00:00Z'}
-/** @param {any} [report] @param {boolean} [empty] @param {boolean} [unavailableHistory] @param {Promise<unknown>} [calibrationHistory] */
-function setup(report={enabled:true,vector,preview_hsv:{hue:1000,sat:120,bri:120}},empty=false,unavailableHistory=false,calibrationHistory){
-  vi.mocked(apiGet).mockImplementation(async path=>{
-    if(path==='/api/personality/mood/current')return report
-    if(path==='/api/personality/settings')return settings
-    if(path==='/api/personality/mood/history?hours=24'){
-      if(unavailableHistory)throw Error('unavailable')
-      return {count:empty?0:1,samples:empty?[]:[sample]}
-    }
-    if(path==='/api/personality/calibration/history?limit=20')return calibrationHistory ?? {count:1,samples:[]}
-    throw Error('Unexpected request '+path)
+const vector = {
+  valence: 0, arousal: 0.4, focus: 0.6, confidence: 0.8,
+  age_seconds: 2, factors: { source: 'latitude' },
+}
+const sample = { ...vector, timestamp: '2026-11-28T12:00:00Z' }
+const settingsPath = '/api/personality/settings'
+const moodPath = '/api/personality/mood/current'
+const historyPath = '/api/personality/mood/history?hours=24'
+const feedbackHistoryPath = '/api/personality/calibration/history?limit=20'
+const calibrationPath = '/api/personality/calibration'
+const settingsReads = () => vi.mocked(apiGet).mock.calls.filter(([path]) => path === settingsPath).length
+const reads = () => vi.mocked(apiGet).mock.calls.map(([path]) => path)
+const saveFeedback = () => fireEvent.click(screen.getByRole('button', { name: 'Save my feedback' }))
+const checkEstimate = () => fireEvent.click(screen.getByRole('button', { name: 'Check estimate' }))
+const manual = {
+  self_valence: 0, self_arousal: 0, self_focus: 0.5,
+  detected_valence: null, detected_arousal: null, detected_focus: null, detected_confidence: null,
+}
+
+/** @param {any} [report] @param {any} [preferences] */
+function setup(report = { enabled: true, vector }, preferences = settings) {
+  vi.mocked(apiGet).mockImplementation(async path => {
+    if (path === settingsPath) return preferences
+    if (path === moodPath) return report
+    if (path === historyPath) return { count: 1, samples: [sample] }
+    if (path === feedbackHistoryPath) return { count: 1, samples: [{ timestamp: sample.timestamp, self: vector }] }
+    throw Error('Unexpected request ' + path)
   })
-  vi.mocked(apiPost).mockImplementation(async path=>{
-    if(path==='/api/personality/settings')return {...settings,desktop_emotion_enabled:true}
-    if(path==='/api/personality/calibration')return {status:'ok',bias:{fit:false,samples_used:1}}
-    throw Error('Unexpected write '+path)
+  vi.mocked(apiPost).mockImplementation(async path => {
+    if (path === settingsPath) return { ...settings, desktop_emotion_enabled: true }
+    if (path === calibrationPath) return { status: 'ok', bias: { fit: false, samples_used: 1 } }
+    throw Error('Unexpected write ' + path)
   })
 }
-beforeEach(()=>vi.clearAllMocks())
+beforeEach(() => vi.clearAllMocks())
 afterEach(() => {
   cleanup()
   camera.set(null)
   vi.useRealTimers()
 })
 
-const moodPath = '/api/personality/mood/current'
-const moodRequestCount = () => vi.mocked(apiGet).mock.calls.filter(([path]) => path === moodPath).length
+it.each([
+  ['direct', Personalization],
+  ['Quiet Atlas', QuietAtlasPersonalization],
+])('loads only saved choices on the %s route, even after waiting and returning', async (_, Page) => {
+  vi.useFakeTimers()
+  setup()
+  for (const count of [1, 2]) {
+    const { unmount } = render(Page)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(reads()).toEqual(Array(count).fill(settingsPath))
+    expect(screen.getAllByRole('heading', { level: 2 })[0]).toHaveTextContent('How do you feel?')
+    expect(screen.getByRole('link', { name: 'Automation' })).toHaveAttribute('href', '/quiet-atlas/settings?section=automation')
+    expect(screen.queryByText(/Mood-ring light/)).toBeNull()
+    unmount()
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(reads()).toHaveLength(count)
+  }
+  expect(apiPost).not.toHaveBeenCalled()
+})
 
 it.each([
-  ['direct route', Personalization, false],
-  ['Quiet Atlas route', QuietAtlasPersonalization, true],
-])('does not start polling after leaving the %s during initialization', async (_, Page, fails) => {
+  { ...settings, personality_enabled: false },
+  { ...settings, emotion_enabled: false },
+  null,
+])('keeps manual feedback independent of inactive or unknown sources %j', async preferences => {
+  setup(undefined, preferences)
+  render(Personalization)
+  await tick()
+  await fireEvent.input(screen.getByRole('slider', { name: /Energy/ }), { target: { value: '0.7' } })
+  expect(screen.queryByRole('button', { name: 'Check estimate' })).toBeNull()
+  await saveFeedback()
+  expect(await screen.findByRole('status')).toHaveTextContent('Feedback saved')
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith(calibrationPath, { ...manual, self_arousal: 0.7 })
+  expect(reads().every(path => path === settingsPath)).toBe(true)
+})
+
+it('keeps feedback and estimate history separate and on demand', async () => {
+  setup()
+  render(Personalization)
+  await screen.findByRole('button', { name: 'Check estimate' })
+  await fireEvent.click(screen.getByRole('button', { name: 'Recent feedback' }))
+  await screen.findByText(/Energy 0.40/)
+  expect(reads()).toEqual([settingsPath, feedbackHistoryPath])
+  await fireEvent.click(screen.getByRole('button', { name: 'Past estimates' }))
+  await screen.findByText(/Latest recorded estimate/)
+  expect(reads()).toEqual([settingsPath, feedbackHistoryPath, historyPath])
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('distinguishes unavailable history from an empty result and clears an earlier result', async () => {
+  setup()
+  render(Personalization)
+  const button = await screen.findByRole('button', { name: 'Past estimates' })
+  await fireEvent.click(button)
+  await screen.findByText(/Latest recorded estimate/)
+  await fireEvent.click(button)
+  vi.mocked(apiGet).mockResolvedValueOnce({ count: 0, samples: [] })
+  await fireEvent.click(button)
+  expect(await screen.findByText(/No estimates recorded/)).toBeVisible()
+  await fireEvent.click(button)
+  vi.mocked(apiGet).mockRejectedValueOnce(new Error('unavailable'))
+  await fireEvent.click(button)
+  expect(await screen.findByText(/Could not load/)).toBeVisible()
+  expect(screen.queryByText(/Latest recorded estimate|No estimates recorded/)).toBeNull()
+})
+
+it.each([
+  [{ enabled: false, reason: 'service_unavailable', vector: null }, /service is unavailable/],
+  [{ enabled: false, reason: 'emotion_disabled', vector }, /estimates are off/],
+  [{ enabled: true, reason: 'no_fresh_face', vector: null }, /No recent estimate/],
+  [{ enabled: true, vector: { ...vector, confidence: null } }, /Estimate unavailable/],
+  [{ enabled: true, vector: { ...vector, factors: { source: 'desktop' } } }, /Estimate unavailable/],
+])('distinguishes missing or disabled readings and never pairs an invalid estimate %o', async (report, message) => {
+  setup(report)
+  render(Personalization)
+  await screen.findByRole('button', { name: 'Check estimate' })
+  await checkEstimate()
+  expect(await screen.findByText(message)).toBeVisible()
+  expect(screen.queryByRole('checkbox', { name: /Include this estimate/ })).toBeNull()
+  await saveFeedback()
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith(calibrationPath, manual)
+})
+
+it('pairs only the selected estimate without copying it over the user’s answers', async () => {
+  setup({ enabled: true, vector: { ...vector, factors: { source: 'desktop' } } },
+    { ...settings, emotion_enabled: false, desktop_emotion_enabled: true })
+  render(Personalization)
+  expect(await screen.findByRole('checkbox', { name: /Latitude facial estimates/ })).not.toBeChecked()
+  expect(screen.getByRole('checkbox', { name: /Desktop facial estimates/ })).toBeChecked()
+  await checkEstimate()
+  expect(await screen.findByText(/Latest input.*Desktop/)).toBeVisible()
+  const pair = screen.getByRole('checkbox', { name: /Include this estimate/ })
+  expect(pair).not.toBeChecked()
+  await fireEvent.click(pair)
+  expect(apiPost).not.toHaveBeenCalled()
+  await saveFeedback()
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith(calibrationPath, {
+    ...manual, detected_valence: 0, detected_arousal: 0.4, detected_focus: 0.6, detected_confidence: 0.8,
+  })
+  expect(screen.queryByRole('checkbox', { name: /Include this estimate/ })).toBeNull()
+  expect(reads()).toEqual([settingsPath, moodPath, settingsPath])
+})
+
+it('expires a selected reading on the service clock without polling or using stale evidence', async () => {
   vi.useFakeTimers()
   setup()
-  const initialMood = Promise.withResolvers()
-  vi.mocked(apiGet).mockImplementationOnce(() => initialMood.promise)
-
-  const { unmount } = render(Page)
-  expect(apiGet).toHaveBeenNthCalledWith(1, moodPath)
-  unmount()
-  if (fails) initialMood.reject(new Error('Initial mood request failed'))
-  else initialMood.resolve({ enabled: true, vector })
-
+  render(Personalization)
   await vi.advanceTimersByTimeAsync(0)
-  const counts = [moodRequestCount()]
-  for (const elapsed of [5000, 5000, 5000]) {
-    await vi.advanceTimersByTimeAsync(elapsed)
-    counts.push(moodRequestCount())
+  await checkEstimate()
+  await vi.advanceTimersByTimeAsync(0)
+  await fireEvent.click(screen.getByRole('checkbox', { name: /Include this estimate/ }))
+  await vi.advanceTimersByTimeAsync(27999)
+  expect(screen.getByRole('checkbox', { name: /Include this estimate/ })).toBeChecked()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(screen.queryByRole('checkbox', { name: /Include this estimate/ })).toBeNull()
+  expect(screen.getByText(/estimate expired/i)).toBeVisible()
+  await saveFeedback()
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith(calibrationPath, manual)
+  expect(reads()).toEqual([settingsPath, moodPath, settingsPath])
+})
+
+it.each([
+  ['Check estimate', moodPath, { enabled: true, vector }],
+  ['Past estimates', historyPath, { count: 1, samples: [sample] }],
+])('discards a late %s response across a master opt-out', async (name, path, reply) => {
+  setup()
+  render(Personalization)
+  const master = await screen.findByRole('checkbox', { name: /Desktop presence and facial estimates/ })
+  const pending = Promise.withResolvers()
+  vi.mocked(apiGet).mockReturnValueOnce(pending.promise)
+  await fireEvent.click(screen.getByRole('button', { name }))
+  vi.mocked(apiPost).mockResolvedValueOnce({ ...settings, personality_enabled: false })
+  await fireEvent.click(master)
+  expect(master).not.toBeChecked()
+  pending.resolve(reply)
+  await pending.promise
+  await tick()
+  expect(screen.queryByText(/Latest input|Latest recorded estimate/)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Check estimate' })).toBeNull()
+  await saveFeedback()
+  expect(apiPost).toHaveBeenLastCalledWith(calibrationPath, manual)
+  expect(reads()).toEqual([settingsPath, path, settingsPath])
+})
+
+it('drops an opted-in comparison when one camera is disabled, even if the other stays selected', async () => {
+  setup(undefined, { ...settings, desktop_emotion_enabled: true })
+  render(Personalization)
+  const latitude = await screen.findByRole('checkbox', { name: /Latitude facial estimates/ })
+  await checkEstimate()
+  await fireEvent.click(screen.getByRole('checkbox', { name: /Include this estimate/ }))
+  vi.mocked(apiPost).mockResolvedValueOnce({ ...settings, emotion_enabled: false, desktop_emotion_enabled: true })
+  await fireEvent.click(latitude)
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith(settingsPath, { emotion_enabled: false })
+  expect(screen.queryByText(/Latest input/)).toBeNull()
+  expect(screen.getByRole('button', { name: 'Check estimate' })).toBeEnabled()
+  await saveFeedback()
+  expect(apiPost).toHaveBeenLastCalledWith(calibrationPath, manual)
+  expect(reads()).toEqual([settingsPath, moodPath, settingsPath])
+})
+
+it('never reuses a reading or opt-in while refreshing permissions on tab return', async () => {
+  setup()
+  render(Personalization)
+  await screen.findByRole('button', { name: 'Check estimate' })
+  await checkEstimate()
+  await fireEvent.click(screen.getByRole('checkbox', { name: /Include this estimate/ }))
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  const pending = Promise.withResolvers()
+  try {
+    document.dispatchEvent(new Event('visibilitychange'))
+    await tick()
+    expect(screen.queryByText(/Latest input/)).toBeNull()
+    vi.mocked(apiGet).mockReturnValueOnce(pending.promise)
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await tick()
+    expect(screen.queryByRole('button', { name: 'Check estimate' })).toBeNull()
+    pending.resolve({ ...settings, personality_enabled: false })
+    expect(await screen.findByRole('checkbox', { name: /Desktop presence and facial estimates/ })).not.toBeChecked()
+    expect(screen.queryByRole('button', { name: 'Check estimate' })).toBeNull()
+    expect(reads()).toEqual([settingsPath, moodPath, settingsPath])
+  } finally {
+    hidden.mockRestore()
   }
-  expect(counts).toEqual([1, 1, 1, 1])
-  expect(apiPost).not.toHaveBeenCalled()
 })
 
-it('waits for initialization and polls every five seconds on each active mount', async () => {
-  vi.useFakeTimers()
-  for (const previousMountCount of [0, 3]) {
-    const calibrationHistory = Promise.withResolvers()
-    setup(undefined, false, false, calibrationHistory.promise)
+it('lets the owner clear a legacy light preference without re-enabling sensing', async () => {
+  setup(undefined, { ...settings, mood_ring_enabled: true, personality_enabled: false })
+  render(Personalization)
+  const legacy = await screen.findByRole('checkbox', { name: /Mood-ring light/ })
+  expect(legacy).toBeChecked()
+  expect(screen.getByText(/cannot control a light/)).toBeVisible()
+  vi.mocked(apiPost).mockResolvedValueOnce({ ...settings, personality_enabled: false })
+  await fireEvent.click(legacy)
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith(settingsPath, { mood_ring_enabled: false })
+  expect(screen.queryByRole('checkbox', { name: /Mood-ring light/ })).toBeNull()
+  expect(screen.getByRole('checkbox', { name: /Desktop presence and facial estimates/ })).not.toBeChecked()
+  expect(reads()).toEqual([settingsPath])
+})
 
-    const { unmount } = render(Personalization)
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(moodRequestCount()).toBe(previousMountCount + 1)
-    calibrationHistory.resolve({ count: 0, samples: [] })
-    await vi.advanceTimersByTimeAsync(4999)
-    expect(moodRequestCount()).toBe(previousMountCount + 1)
-    await vi.advanceTimersByTimeAsync(1)
-    expect(moodRequestCount()).toBe(previousMountCount + 2)
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(moodRequestCount()).toBe(previousMountCount + 3)
-
-    unmount()
-    await vi.advanceTimersByTimeAsync(15000)
-    expect(moodRequestCount()).toBe(previousMountCount + 3)
+it.each([
+  [-0.3, -0.5, 0.5, true],
+  [0.3, 0.5, -0.5, true],
+  [-0.31, 0, 0, false],
+  [0.31, 0, 0, false],
+  [0, -0.51, 0, false],
+  [0, 0, 0.51, false],
+  [null, 0, 0, false],
+])('distinguishes signed adjustments from estimate scores (%s, %s, %s)', async (focus, valence, arousal, shown) => {
+  setup(undefined, { ...settings, calibration_bias: { focus, valence, arousal } })
+  render(Personalization)
+  await screen.findByRole('button', { name: 'Check estimate' })
+  const details = screen.queryByText('Stored calibration adjustment')
+  expect(Boolean(details)).toBe(shown)
+  if (shown && typeof focus === 'number') {
+    expect(details?.parentElement).toHaveTextContent('Focus ' + focus.toFixed(2))
   }
-  expect(apiPost).not.toHaveBeenCalled()
 })
 
-it('qualifies estimates, exposes recorded patterns and never writes on mount',async()=>{
+it('keeps specific inline guidance without a second alert for the same failed request', async () => {
   setup()
   render(Personalization)
-  await screen.findByText('Near neutral')
-  expect(screen.getByText(/not proof of how you feel/)).toBeInTheDocument()
-  expect(screen.getByText('Face confidence')).toBeInTheDocument()
-  await screen.findByText('Latest recorded sample')
-  expect(screen.getByText(/Recent feedback records \(up to 20\)/)).toBeInTheDocument()
-  expect(screen.getByText(/Explore recorded sample strip/)).toBeInTheDocument()
-  expect(apiPost).not.toHaveBeenCalled()
-})
-it('distinguishes unavailable service from off and empty history',async()=>{
-  setup({enabled:false,vector:null,reason:'service_unavailable'},true)
-  render(Personalization)
-  await screen.findByText('The mood service is unavailable.')
-  await screen.findByText('No samples recorded in the last 24 hours.')
-  expect(screen.getByRole('button',{name:'Use reported estimate'})).toBeDisabled()
-  expect(apiPost).not.toHaveBeenCalled()
-})
-it('reports the mood service separately from camera capture and desktop presence', async () => {
-  setup({ enabled: false, reason: 'emotion_disabled', vector })
-  render(Personalization)
-  await screen.findByText(/estimates are off.*Camera capture and desktop presence have separate controls/)
-  expect(screen.getByRole('button', { name: 'Use reported estimate' })).toBeDisabled()
-  expect(screen.queryByText(/Emotion detection is off/)).toBeNull()
-})
-
-it('does not infer camera activity from a missing estimate', async () => {
-  setup({ enabled: true, vector: null, reason: 'no_fresh_face' })
-  render(Personalization)
-  await screen.findByText('The mood service has no fresh face estimate.')
-  expect(screen.getByRole('button', { name: 'Use reported estimate' })).toBeDisabled()
-})
-
-it('keeps a desktop-only estimate independent of the Latitude switch', async () => {
-  setup()
-  const read = vi.mocked(apiGet).getMockImplementation()
-  vi.mocked(apiGet).mockImplementation(async path => path === '/api/personality/settings'
-    ? { ...settings, emotion_enabled: false, desktop_emotion_enabled: true }
-    : read?.(path))
-  render(Personalization)
-  await screen.findByText('Near neutral')
-  expect(screen.getByRole('checkbox', { name: /Emotion detection .Latitude./ })).not.toBeChecked()
-  expect(screen.getByRole('checkbox', { name: /Emotion detection .desktop./ })).toBeChecked()
-  expect(apiPost).not.toHaveBeenCalled()
-})
-
-it('retains explicit self-report and preference payloads',async()=>{
-  setup()
-  render(Personalization)
-  await screen.findByText('Near neutral')
-  await fireEvent.click(screen.getByRole('button',{name:'Use reported estimate'}))
-  expect(apiPost).not.toHaveBeenCalled()
-  await fireEvent.click(screen.getByRole('button',{name:'Save my feedback'}))
-  await waitFor(()=>expect(apiPost).toHaveBeenCalledWith('/api/personality/calibration',{
-    self_valence:0,self_arousal:0.4,self_focus:0.6,
-    detected_valence:0,detected_arousal:0.4,detected_focus:0.6,detected_confidence:0.8
-  }))
-  await screen.findByText(/Saved \(1\/10 until bias fit\)/)
-  await fireEvent.click(screen.getByRole('checkbox',{name:/Emotion detection \(desktop\)/}))
-  await waitFor(()=>expect(apiPost).toHaveBeenCalledWith('/api/personality/settings',{desktop_emotion_enabled:true}))
+  const master = await screen.findByRole('checkbox', { name: /Desktop presence and facial estimates/ })
+  for (const path of [settingsPath, calibrationPath]) {
+    const error = requestFailure('POST', path, 500)
+    const dismiss = vi.fn()
+    error.dismissToast = dismiss
+    vi.mocked(apiPost).mockRejectedValueOnce(error)
+    if (path === settingsPath) await fireEvent.click(master)
+    else await saveFeedback()
+    await waitFor(() => expect(dismiss).toHaveBeenCalledOnce())
+  }
+  expect(screen.getByRole('alert')).toHaveTextContent(/could not confirm the change/i)
+  expect(screen.getByText(/Check recent feedback before trying again/)).toBeVisible()
   expect(apiPost).toHaveBeenCalledTimes(2)
 })
 
-const settingsPath = '/api/personality/settings'
-const settingsReads = () => vi.mocked(apiGet).mock.calls.filter(([path]) => path === settingsPath).length
+it('shows an unconfirmed feedback save once without exposing server text or retrying', async () => {
+  setup()
+  render(Personalization)
+  await screen.findByRole('button', { name: 'Check estimate' })
+  vi.mocked(apiPost).mockResolvedValueOnce({ status: 'error', detail: 'sensitive detail' })
+  await saveFeedback()
+  expect(await screen.findByText(/Could not confirm.*feedback/)).toBeVisible()
+  expect(screen.queryByText(/sensitive detail|Feedback saved/)).toBeNull()
+  expect(apiPost).toHaveBeenCalledTimes(1)
+  expect(reads()).toEqual([settingsPath])
+})
 
 it.each([
-  ['personality_enabled', /Personality layer/],
-  ['emotion_enabled', /Emotion detection .Latitude./],
-  ['desktop_emotion_enabled', /Emotion detection .desktop./],
+  ['personality_enabled', /Desktop presence and facial estimates/],
+  ['emotion_enabled', /Latitude facial estimates/],
+  ['desktop_emotion_enabled', /Desktop facial estimates/],
   ['mood_ring_enabled', /Mood-ring light/],
 ])('keeps the confirmed %s value pending and rereads on rejection', async (key, name) => {
   setup()
@@ -180,7 +328,7 @@ it.each([
   await fireEvent.click(checkbox)
   expect(checkbox).toBeChecked()
   for (const control of screen.getAllByRole('checkbox')) expect(control).toBeDisabled()
-  await fireEvent.click(screen.getByRole('checkbox', { name: /Personality layer/ }))
+  await fireEvent.click(screen.getByRole('checkbox', { name: /Desktop presence and facial estimates/ }))
   expect(apiPost).toHaveBeenCalledExactlyOnceWith(settingsPath, { [key]: false })
   pending.reject(new Error('rejected'))
   const alert = await screen.findByRole('alert')
@@ -196,13 +344,13 @@ it.each([
 it('uses the stored result after a lost acknowledgement without retrying the write', async () => {
   setup()
   render(Personalization)
-  const master = await screen.findByRole('checkbox', { name: /Personality layer/ })
+  const master = await screen.findByRole('checkbox', { name: /Desktop presence and facial estimates/ })
   vi.mocked(apiPost).mockRejectedValueOnce(new Error('timeout'))
   vi.mocked(apiGet).mockResolvedValueOnce({ ...settings, personality_enabled: false })
   await fireEvent.click(master)
   expect(await screen.findByRole('alert')).not.toHaveTextContent(/Sensing may/)
   expect(master).not.toBeChecked()
-  const emotion = screen.getByRole('checkbox', { name: /Emotion detection .Latitude./ })
+  const emotion = screen.getByRole('checkbox', { name: /Latitude facial estimates/ })
   expect(emotion).toBeChecked()
   expect(emotion).toBeEnabled()
   expect(apiPost).toHaveBeenCalledExactlyOnceWith(settingsPath, { personality_enabled: false })
@@ -217,7 +365,7 @@ it('uses the stored result after a lost acknowledgement without retrying the wri
 it('shows unavailable if neither the save response nor a fresh read confirms settings', async () => {
   setup()
   render(Personalization)
-  const master = await screen.findByRole('checkbox', { name: /Personality layer/ })
+  const master = await screen.findByRole('checkbox', { name: /Desktop presence and facial estimates/ })
   vi.mocked(apiPost).mockResolvedValueOnce({ status: 'error' })
   vi.mocked(apiGet).mockRejectedValueOnce(new Error('unavailable'))
   await fireEvent.click(master)
@@ -230,7 +378,7 @@ it('shows unavailable if neither the save response nor a fresh read confirms set
 it('does not let a slow calibration refresh undo a newer confirmed save', async () => {
   setup()
   render(Personalization)
-  const master = await screen.findByRole('checkbox', { name: /Personality layer/ })
+  const master = await screen.findByRole('checkbox', { name: /Desktop presence and facial estimates/ })
   const stale = Promise.withResolvers()
   const read = vi.mocked(apiGet).getMockImplementation()
   vi.mocked(apiGet).mockImplementation(async path =>
@@ -253,7 +401,7 @@ it('does not issue a reconciliation request after leaving the page', async () =>
   const pending = Promise.withResolvers()
   vi.mocked(apiPost).mockReturnValueOnce(pending.promise)
   const { unmount } = render(QuietAtlasPersonalization)
-  await fireEvent.click(await screen.findByRole('checkbox', { name: /Personality layer/ }))
+  await fireEvent.click(await screen.findByRole('checkbox', { name: /Desktop presence and facial estimates/ }))
   unmount()
   pending.reject(new Error('unavailable'))
   await pending.promise.catch(() => {})
@@ -286,31 +434,93 @@ function renderAutomation(cameraStatus = cameraOff) {
   return render(AutomationSection)
 }
 
+const cameraCouch = {
+  ...cameraOn, zone: 'couch', last_detection: 'present', paused: false, calibrated: false,
+  presence: { sources: { latitude: { fresh: true, zone: 'couch', face_present: true, age_s: 2 } } },
+}
+
+it('shows individual camera observations without borrowing the desktop room for calibration', async () => {
+  renderAutomation({ ...cameraOn, zone: null, ema_lux: 37.2, brightness_fresh: true, calibrated: false,
+    presence: { zone: 'couch', strongly_present: true, sources: {
+      desktop: { face_present: true, zone: 'bed', fresh: true, age_s: 1 },
+      latitude: { face_present: true, zone: null, fresh: true, age_s: 0.8 },
+    } },
+  })
+  expect(await screen.findByText(/Desktop · Bed/)).toBeVisible()
+  expect(screen.getByText(/Latitude · Person, room unknown/)).toBeVisible()
+  expect(screen.getByText('37 / 255')).toBeVisible()
+  expect(screen.queryByText(/Ambient lux|PresenceFusion|Personality layer/)).toBeNull()
+  expect(screen.getByText(/Manual Sleep stays on/)).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Calibrate' })).toBeDisabled()
+  vi.mocked(apiGet).mockResolvedValueOnce(cameraCouch)
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh detection' }))
+  expect(await screen.findByText(/Latitude · Couch/)).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Calibrate' })).toBeEnabled()
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it.each([undefined, { face_present: null, zone: 'bed', fresh: true, age_s: 0 },
+  { face_present: true, zone: 'bed', fresh: false, age_s: 330 },
+  { face_present: true, zone: 'desk', fresh: true, age_s: 140 },
+  { face_present: true, zone: 'couch', fresh: true, age_s: 3 }])(
+  'does not turn a missing, old or conflicting reading into absence or a desktop room', async desktop => {
+    renderAutomation({ ...cameraOn, presence: { sources: { desktop } } })
+    expect(await screen.findByText(/Desktop · (Unknown|No recent report)/)).toBeVisible()
+    expect(screen.queryByText(/Absent|At desk|On couch/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Calibrate' })).toBeDisabled()
+  })
+
+it('keeps paused camera reports out of detection and calibration', async () => {
+  renderAutomation({ ...cameraCouch, paused: true, ema_lux: 110 })
+  expect(await screen.findByText(/Latitude · Paused/)).toBeVisible()
+  expect(screen.queryByText(/110 \/ 255|Latitude · Couch/)).toBeNull()
+  expect(screen.getByRole('button', { name: 'Calibrate' })).toBeDisabled()
+})
+
+it('keeps the known calibration reason after a refresh and never replays the sweep', async () => {
+  renderAutomation(cameraCouch)
+  vi.mocked(apiPost).mockRejectedValueOnce(requestFailure('POST', '/api/camera/calibrate', 409, '{"code":"couch_required","detail":"private"}'))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Calibrate' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Latitude hasn’t confirmed the couch/)
+  expect(screen.queryByText(/private|\/api\//)).toBeNull()
+  expect(apiPost).toHaveBeenCalledTimes(1)
+})
+
+it.each([null, {}, { status: 'ok' }, { status: 'error', detail: 'private' }])(
+  'requires a real measurement before reporting calibration success %o', async reply => {
+    renderAutomation(cameraCouch)
+    vi.mocked(apiPost).mockResolvedValueOnce(reply)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Calibrate' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn’t confirm calibration/)
+    expect(screen.queryByText(/private|undefined/)).toBeNull()
+    expect(apiPost).toHaveBeenCalledTimes(1)
+  })
+
 it('allows the Latitude sweep to finish and checks the camera again', async () => {
-  renderAutomation(cameraOn)
+  renderAutomation(cameraCouch)
   const button = await screen.findByRole('button', { name: 'Calibrate' })
-  expect(screen.getByText(/Sit on the couch for about 20 seconds/)).toBeInTheDocument()
+  expect(screen.getByText(/Latitude reported Couch/)).toBeInTheDocument()
   vi.mocked(apiPost).mockResolvedValueOnce({ status: 'ok', exposure_value: 120, measured_lux: 99 })
   await fireEvent.click(button)
   await waitFor(() => expect(apiPost).toHaveBeenCalledWith('/api/camera/calibrate', {}, { timeout: 45000 }))
-  expect(await screen.findByText(/Calibrated: exposure 120/)).toBeInTheDocument()
+  expect(await screen.findByText(/Saved camera baseline 99/)).toBeInTheDocument()
   expect(vi.mocked(apiGet).mock.calls.filter(([path]) => path === cameraPath)).toHaveLength(2)
 })
 
 it.each([
   ['Desktop presence', 'desktop_presence_enabled', false],
-  ['Desktop emotion detection', 'desktop_emotion_enabled', true],
-  ['Personality enabled', 'personality_enabled', true],
+  ['Desktop facial estimates', 'desktop_emotion_enabled', true],
+  ['Desktop presence and facial estimates', 'personality_enabled', true],
 ])('Automation changes only the requested preference for %s', async (name, key, value) => {
   const pending = Promise.withResolvers()
   vi.mocked(apiPost).mockReturnValueOnce(pending.promise)
   renderAutomation()
   const control = await screen.findByRole('button', { name })
-  expect(screen.getByText(/can resume Latitude emotion detection/)).toBeVisible()
+  expect(screen.getByText(/can resume desktop presence and facial estimates/)).toBeVisible()
   await fireEvent.click(control)
   expect(control).toBeDisabled()
   expect(control).toHaveAttribute('aria-pressed', String(!value))
-  expect(screen.getByRole('button', { name: 'Personality enabled' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Desktop presence and facial estimates' })).toBeDisabled()
   expect(apiPost).toHaveBeenCalledExactlyOnceWith(settingsPath, { [key]: value })
   pending.resolve({ ...retained, [key]: value })
   await waitFor(() => expect(control).toHaveAttribute('aria-pressed', String(value)))
@@ -332,7 +542,7 @@ it('warns when the stored desktop preference is still on after an opt-out', asyn
 
 it('reconciles a lost Automation reply without repeating the change', async () => {
   renderAutomation()
-  const master = await screen.findByRole('button', { name: 'Personality enabled' })
+  const master = await screen.findByRole('button', { name: 'Desktop presence and facial estimates' })
   vi.mocked(apiPost).mockRejectedValueOnce(new Error('timeout'))
   vi.mocked(apiGet).mockResolvedValueOnce({ ...retained, personality_enabled: true })
   await fireEvent.click(master)
@@ -350,7 +560,7 @@ it('shows unavailable after a rejected desktop change and an incomplete reread',
   await fireEvent.click(presence)
   expect(await screen.findByRole('alert')).toHaveTextContent(/Sensing preferences unavailable.*Sensing may continue/)
   expect(screen.queryByRole('button', { name: 'Desktop presence' })).not.toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Personality enabled' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Desktop presence and facial estimates' })).not.toBeInTheDocument()
   expect(settingsReads()).toBe(2)
   expect(apiPost).toHaveBeenCalledExactlyOnceWith(settingsPath, { desktop_presence_enabled: false })
 })
@@ -364,7 +574,7 @@ it('does not use startup defaults if the engine is absent on load', async () => 
     throw new Error('Unexpected request')
   })
   render(AutomationSection)
-  expect(await screen.findByRole('button', { name: 'Personality enabled' })).toBeEnabled()
+  expect(await screen.findByRole('button', { name: 'Desktop presence and facial estimates' })).toBeEnabled()
   expect(screen.getByRole('alert')).toHaveTextContent(/Engine settings unavailable/)
   expect(screen.queryByRole('button', { name: 'Autonomous mode detection' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Increase manual override timeout' })).toBeNull()
@@ -399,7 +609,7 @@ it('keeps a rejected engine toggle out of the next timeout edit', async () => {
 
 it('restores the prior hours after a rejected timeout and an unchanged live reread', async () => {
   renderAutomation()
-  await screen.findByRole('button', { name: 'Personality enabled' })
+  await screen.findByRole('button', { name: 'Desktop presence and facial estimates' })
   vi.mocked(apiPost).mockRejectedValueOnce(new Error('rejected'))
   const more = screen.getByRole('button', { name: 'Increase manual override timeout' })
   await fireEvent.click(more)
@@ -413,7 +623,7 @@ it('restores the prior hours after a rejected timeout and an unchanged live rere
 
 it('uses a fresh confirmed timeout if the receipt was lost', async () => {
   renderAutomation()
-  await screen.findByRole('button', { name: 'Personality enabled' })
+  await screen.findByRole('button', { name: 'Desktop presence and facial estimates' })
   vi.mocked(apiPost).mockResolvedValueOnce({ status: 'error' }).mockResolvedValueOnce({
     status: 'ok', config: { enabled: false, override_timeout_hours: 3, gaming_effect: null },
   })
@@ -430,7 +640,7 @@ it('uses a fresh confirmed timeout if the receipt was lost', async () => {
 
 it.each(['offline', 'incomplete'])('blocks engine edits after an %s reread', async state => {
   renderAutomation()
-  await screen.findByRole('button', { name: 'Personality enabled' })
+  await screen.findByRole('button', { name: 'Desktop presence and facial estimates' })
   vi.mocked(apiPost).mockRejectedValueOnce(new Error('unavailable'))
   if (state === 'offline') vi.mocked(apiGet).mockRejectedValueOnce(new Error('503'))
   else vi.mocked(apiGet).mockResolvedValueOnce({ enabled: true, override_timeout_hours: 4 })
@@ -439,7 +649,7 @@ it.each(['offline', 'incomplete'])('blocks engine edits after an %s reread', asy
   expect(apiGet).toHaveBeenLastCalledWith(liveConfigPath, { cache: 'no-store' })
   expect(screen.queryByRole('button', { name: 'Autonomous mode detection' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Increase manual override timeout' })).toBeNull()
-  expect(screen.getByRole('button', { name: 'Personality enabled' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Desktop presence and facial estimates' })).toBeEnabled()
   expect(apiPut).not.toHaveBeenCalled()
   expect(apiPost).toHaveBeenCalledTimes(1)
 })
@@ -464,7 +674,7 @@ it.each([
   { ...confirmed, enabled: true },
 ])('reconciles an incomplete or mismatched engine receipt without resubmitting %o', async config => {
   renderAutomation()
-  await screen.findByRole('button', { name: 'Personality enabled' })
+  await screen.findByRole('button', { name: 'Desktop presence and facial estimates' })
   vi.mocked(apiPost).mockResolvedValueOnce({ status: 'ok', config })
   vi.mocked(apiGet).mockResolvedValueOnce({ ...confirmed, override_timeout_hours: 6 })
   const toggle = screen.getByRole('button', { name: 'Autonomous mode detection' })
@@ -485,7 +695,7 @@ it.each([
 ])('does not present an unknown camera state as off or offer to enable it: %o', async report => {
   camera.set(cameraOff)
   renderAutomation(report)
-  await screen.findByRole('button', { name: 'Personality enabled' })
+  await screen.findByRole('button', { name: 'Desktop presence and facial estimates' })
   const control = screen.getByRole('button', { name: 'Latitude camera' })
   expect(control).toBeDisabled()
   expect(control).toHaveTextContent('Unknown')
@@ -557,11 +767,110 @@ it('blocks camera controls after an unconfirmed stop and a failed status read', 
   expect(apiPost).toHaveBeenCalledExactlyOnceWith(cameraWrite, { enabled: false })
 })
 
+it.each(['feedback', 'preferences', 'engine'])('rereads %s when the tab returns before a save finishes', async kind => {
+  const pending = Promise.withResolvers()
+  vi.mocked(apiPost).mockReturnValueOnce(pending.promise)
+  const master = 'Desktop presence and facial estimates'
+  if (kind === 'feedback') {
+    setup()
+    render(Personalization)
+    await fireEvent.click(await screen.findByRole('checkbox', { name: /Desktop presence and facial estimates/ }))
+  } else {
+    renderAutomation()
+    const name = kind === 'engine' ? 'Autonomous mode detection' : master
+    await fireEvent.click(await screen.findByRole('button', { name }))
+  }
+  document.dispatchEvent(new Event('visibilitychange'))
+  await tick()
+  expect(screen.queryByRole('button', { name: 'Check estimate' })).not.toBeInTheDocument()
+  pending.resolve(kind === 'engine'
+    ? { status: 'ok', config: { ...confirmed, enabled: false } }
+    : { ...settings, personality_enabled: kind !== 'feedback' })
+  if (kind === 'engine') {
+    expect(await screen.findByRole('button', { name: 'Autonomous mode detection', pressed: true })).toBeEnabled()
+    expect(reads().filter(path => path === liveConfigPath)).toHaveLength(2)
+  } else {
+    if (kind === 'feedback') expect(await screen.findByRole('button', { name: 'Check estimate' })).toBeEnabled()
+    else expect(await screen.findByRole('button', { name: master, pressed: false })).toBeEnabled()
+    expect(settingsReads()).toBe(2)
+  }
+  expect(apiPost).toHaveBeenCalledOnce()
+})
+
+it('refreshes saved controls on tab return and ignores delayed earlier reads', async () => {
+  renderAutomation()
+  const master = { name: 'Desktop presence and facial estimates' }
+  const enabled = { name: 'Autonomous mode detection' }
+  expect(await screen.findByRole('button', master)).toHaveAttribute('aria-pressed', 'false')
+  expect(screen.getByRole('button', enabled)).toHaveAttribute('aria-pressed', 'true')
+  const oldSettings = Promise.withResolvers()
+  const oldConfig = Promise.withResolvers()
+  vi.mocked(apiGet).mockImplementation(async path => {
+    if (path === settingsPath) return oldSettings.promise
+    if (path === liveConfigPath) return oldConfig.promise
+    return cameraOn
+  })
+  document.dispatchEvent(new Event('visibilitychange'))
+  await tick()
+  expect(screen.queryByRole('button', master)).toBeNull()
+  expect(screen.queryByRole('button', enabled)).toBeNull()
+  vi.mocked(apiGet).mockImplementation(async path => {
+    if (path === settingsPath) return { ...retained, personality_enabled: true }
+    if (path === liveConfigPath) return { ...confirmed, enabled: false }
+    return cameraOff
+  })
+  document.dispatchEvent(new Event('visibilitychange'))
+  expect(await screen.findByRole('button', master)).toHaveAttribute('aria-pressed', 'true')
+  oldSettings.resolve(retained)
+  oldConfig.resolve(confirmed)
+  await Promise.all([oldSettings.promise, oldConfig.promise])
+  await tick()
+  expect(screen.getByRole('button', master)).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('button', enabled)).toHaveAttribute('aria-pressed', 'false')
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it.each(['engine', 'preference'])('shows only one warning for a failed %s change', async kind => {
+  renderAutomation()
+  const key = kind === 'engine' ? 'Autonomous mode detection' : 'Desktop presence'
+  const toggle = await screen.findByRole('button', { name: key })
+  const error = requestFailure('POST', kind === 'engine' ? configPath : settingsPath, 500)
+  const dismiss = vi.fn()
+  error.dismissToast = dismiss
+  vi.mocked(apiPost).mockRejectedValueOnce(error)
+  await fireEvent.click(toggle)
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Could not confirm/)
+  expect(dismiss).toHaveBeenCalledOnce()
+  expect(apiPost).toHaveBeenCalledOnce()
+})
+
+it('verifies shutdown from the latest report if the tab returns during the readback', async () => {
+  renderAutomation(cameraOn)
+  const toggle = await screen.findByRole('button', { name: 'Latitude camera', pressed: true })
+  const old = Promise.withResolvers()
+  vi.mocked(apiPost).mockResolvedValueOnce({ status: 'ok' })
+  vi.mocked(apiGet).mockReturnValueOnce(old.promise)
+  await fireEvent.click(toggle)
+  await waitFor(() => expect(reads().filter(path => path === cameraPath)).toHaveLength(2))
+  vi.mocked(apiGet).mockImplementation(async path => {
+    if (path === settingsPath) return retained
+    if (path === liveConfigPath) return confirmed
+    return cameraOff
+  })
+  document.dispatchEvent(new Event('visibilitychange'))
+  await tick()
+  old.resolve(cameraOff)
+  await waitFor(() => expect(reads().filter(path => path === cameraPath)).toHaveLength(3))
+  expect(await screen.findByRole('button', { name: 'Latitude camera', pressed: false })).toBeEnabled()
+  expect(screen.queryByText(/Sensing may continue/)).toBeNull()
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith(cameraWrite, { enabled: false })
+})
+
 it('ignores an older camera read when returning to the tab starts a fresh check', async () => {
   const stale = Promise.withResolvers()
   vi.mocked(apiGet).mockReturnValueOnce(stale.promise)
   renderAutomation()
-  await screen.findByRole('button', { name: 'Personality enabled' })
+  await screen.findByRole('button', { name: 'Desktop presence and facial estimates' })
   expect(screen.getByRole('button', { name: 'Latitude camera' })).toBeDisabled()
   vi.mocked(apiGet).mockResolvedValueOnce(cameraOn)
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
@@ -574,4 +883,286 @@ it('ignores an older camera read when returning to the tab starts a fresh check'
   expect(vi.mocked(apiGet).mock.calls.filter(([path]) => path === cameraPath)).toHaveLength(2)
   expect(toggle).toHaveAttribute('aria-pressed', 'true')
   expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('recognizes a recent desktop Bed pose without a visible face', async () => {
+  renderAutomation({ ...cameraOn, presence: { sources: {
+    desktop: { detection_source: 'pose', zone: 'bed', face_present: false, fresh: true, age_s: 1 },
+  } } })
+  expect(await screen.findByText(/Desktop · Bed/)).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Calibrate' })).toBeDisabled()
+})
+
+it.each([
+  { zone: null, face_present: false, age_s: 0 },
+  { zone: 'couch', face_present: true, age_s: 10 },
+  { zone: 'couch', face_present: null, age_s: 1 },
+])('never enables a sweep from a retained couch zone alone %o', async observation => {
+  renderAutomation({ ...cameraCouch, ambient_lux: 0, ema_lux: null, presence: { sources: {
+    latitude: { ...observation, fresh: true },
+  } } })
+  const calibrate = await screen.findByRole('button', { name: 'Calibrate' })
+  expect(calibrate).toBeDisabled()
+  camera.set(cameraCouch)
+  await tick()
+  expect(calibrate).toBeDisabled()
+  expect(screen.queryByText('0 / 255')).toBeNull()
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('expires the checked Couch observation and ignores a late startup report', async () => {
+  vi.useFakeTimers()
+  try {
+    renderAutomation(cameraCouch)
+    await vi.advanceTimersByTimeAsync(1)
+    const button = screen.getByRole('button', { name: 'Calibrate' })
+    expect(button).toBeEnabled()
+    await vi.advanceTimersByTimeAsync(6000)
+    camera.set(cameraCouch)
+    await tick()
+    expect(button).toBeDisabled()
+    expect(apiPost).not.toHaveBeenCalled()
+    expect(vi.mocked(apiGet).mock.calls.filter(([path]) => path === cameraPath)).toHaveLength(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('drops calibration readiness on contradictory camera evidence until a new check', async () => {
+  renderAutomation(cameraCouch)
+  const button = await screen.findByRole('button', { name: 'Calibrate' })
+  expect(button).toBeEnabled()
+  camera.set({ ...cameraCouch, last_detection: 'absent' })
+  await tick()
+  camera.set(cameraCouch)
+  await tick()
+  expect(button).toBeDisabled()
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it.each([['camera_dependency_unavailable', /software is unavailable/], ['camera_shutdown_unconfirmed', /camera light/]])(
+  'explains camera startup and shutdown failures without echoing private details', async (code, reason) => {
+    renderAutomation(cameraOn)
+    const toggle = await screen.findByRole('button', { name: 'Latitude camera', pressed: true })
+    vi.mocked(apiPost).mockResolvedValueOnce({ status: 'error', code, detail: 'private' })
+    await fireEvent.click(toggle)
+    expect(await screen.findByRole('alert')).toHaveTextContent(reason)
+    expect(screen.queryByText(/private/)).toBeNull()
+    expect(apiPost).toHaveBeenCalledTimes(1)
+  })
+
+it('cannot overwrite a newer camera veto with an older status response', async () => {
+  const pending = Promise.withResolvers()
+  renderAutomation(cameraCouch)
+  const button = await screen.findByRole('button', { name: 'Calibrate' })
+  expect(button).toBeEnabled()
+  vi.mocked(apiGet).mockReturnValueOnce(pending.promise)
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh detection' }))
+  camera.set({ ...cameraCouch, last_detection: 'absent' })
+  camera.set(cameraCouch)
+  pending.resolve(cameraCouch)
+  await pending.promise
+  await tick()
+  expect(screen.getByRole('button', { name: 'Refresh detection' })).toBeEnabled()
+  expect(button).toBeDisabled()
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('cannot transfer an old camera check across Sleep and wake', async () => {
+  const initial = get(automation)
+  const pending = Promise.withResolvers()
+  try {
+    renderAutomation(cameraCouch)
+    const button = await screen.findByRole('button', { name: 'Calibrate' })
+    vi.mocked(apiGet).mockReturnValueOnce(pending.promise)
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh detection' }))
+    automation.set({ ...initial, house_state: 'sleeping' })
+    await tick()
+    pending.resolve(cameraCouch)
+    await pending.promise
+    await tick()
+    automation.set({ ...initial, house_state: 'home' })
+    await tick()
+    expect(button).toBeDisabled()
+    expect(apiPost).not.toHaveBeenCalled()
+  } finally {
+    automation.set(initial)
+  }
+})
+
+it('names a missing owner session on the first preference read and keeps manual feedback available', async () => {
+  setup()
+  const err = requestFailure('GET',settingsPath,401)
+  const dismiss = vi.fn()
+  err.dismissToast = dismiss
+  vi.mocked(apiGet).mockRejectedValueOnce(err)
+  render(Personalization)
+  expect(await screen.findByText(/Sign in to HomeHub again/)).toBeVisible()
+  expect(dismiss).toHaveBeenCalledTimes(1)
+  expect(screen.queryByRole('button',{name:'Check estimate'})).toBeNull()
+  expect(screen.getByRole('button',{name:'Save my feedback'})).toBeEnabled()
+})
+
+it.each([
+  ['Check estimate',moodPath],
+  ['Past estimates',historyPath],
+  ['Recent feedback',feedbackHistoryPath],
+])('keeps the specific failure for %s inline without echoing private data', async (label,path) => {
+  setup()
+  render(Personalization)
+  await screen.findByRole('button',{name:'Check estimate'})
+  const failure = requestFailure('GET',path,429,'private response')
+  const dismiss = vi.fn()
+  failure.dismissToast = dismiss
+  vi.mocked(apiGet).mockRejectedValueOnce(failure)
+  await fireEvent.click(screen.getByRole('button',{name:label}))
+  expect(await screen.findByText(/Too many requests/)).toHaveTextContent(/429/)
+  expect(dismiss).toHaveBeenCalledTimes(1)
+  expect(document.body).not.toHaveTextContent(/private response|No feedback recorded|No estimates recorded/)
+})
+
+it('does not pair a future camera estimate with manual feedback', async () => {
+  setup({enabled:true,vector:{...vector,age_seconds:-1}})
+  render(Personalization)
+  await screen.findByRole('button',{name:'Check estimate'})
+  await checkEstimate()
+  expect(screen.queryByRole('checkbox',{name:/Include this estimate/})).toBeNull()
+  expect(screen.getByText(/Estimate unavailable/)).toBeVisible()
+  await saveFeedback()
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith(calibrationPath,manual)
+})
+
+it('keeps a refusal reason beside preference and feedback uncertainty', async () => {
+  setup()
+  render(Personalization)
+  const control = await screen.findByRole('checkbox',{name:/Latitude facial estimates/})
+  vi.mocked(apiPost).mockRejectedValueOnce(requestFailure('POST',settingsPath,403))
+  await fireEvent.click(control)
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Access denied/)
+  expect(screen.getByRole('alert')).toHaveTextContent(/Sensing may continue/)
+  vi.mocked(apiPost).mockRejectedValueOnce(requestFailure('POST',calibrationPath,'timeout'))
+  await saveFeedback()
+  expect(screen.getByText(/Check recent feedback/)).toHaveTextContent(/timed out/)
+  expect(apiPost).toHaveBeenCalledTimes(2)
+})
+
+it.each(['Desktop presence','Autonomous mode detection'])('preserves 401 from %s after a successful reread', async name => {
+  renderAutomation()
+  const button = await screen.findByRole('button',{name})
+  vi.mocked(apiPost).mockRejectedValueOnce(requestFailure('POST',name==='Desktop presence'?settingsPath:configPath,401))
+  await fireEvent.click(button)
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Sign in to HomeHub again/)
+  expect(screen.getByRole('alert')).toHaveTextContent(/latest/)
+  expect(apiPost).toHaveBeenCalledTimes(1)
+})
+
+it.each(['Desktop presence','Autonomous mode detection','Latitude camera','Calibrate','Save my feedback','Latitude facial estimates'])(
+  'keeps the global failure when leaving during a pending %s write', async name => {
+    setup()
+    const isSwitch = name==='Latitude facial estimates'
+    const { unmount } = isSwitch || name==='Save my feedback' ? render(Personalization) : renderAutomation(cameraCouch)
+    const control = name === 'Latitude camera'
+      ? await screen.findByRole('button', { name, pressed: true })
+      : await screen.findByRole(isSwitch ? 'checkbox' : 'button', { name: isSwitch ? /Latitude facial estimates/ : name })
+    const request = Promise.withResolvers()
+    const failure = requestFailure('POST',settingsPath,503)
+    const dismiss = vi.fn()
+    failure.dismissToast = dismiss
+    vi.mocked(apiPost).mockReturnValueOnce(request.promise)
+    await fireEvent.click(control)
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    unmount()
+    request.reject(failure)
+    await tick()
+    await tick()
+    expect(dismiss).not.toHaveBeenCalled()
+    expect(apiPost).toHaveBeenCalledTimes(1)
+  })
+
+it.each(['person','presence','engine','camera'])('keeps a failed %s write visible while checking the latest report', async kind => {
+  setup()
+  const { unmount } = kind==='person' ? render(Personalization) : renderAutomation(cameraOn)
+  const control = kind==='person' ? await screen.findByRole('checkbox',{ name:/Latitude facial estimates/ })
+    : await screen.findByRole('button',{name:kind==='camera'?'Latitude camera':kind==='engine'?'Autonomous mode detection':'Desktop presence',pressed:true})
+  const request = Promise.withResolvers()
+  const denied = requestFailure('POST',settingsPath,403)
+  const dismiss = vi.fn()
+  denied.dismissToast = dismiss
+  vi.mocked(apiPost).mockRejectedValueOnce(denied)
+  vi.mocked(apiGet).mockReturnValueOnce(request.promise)
+  await fireEvent.click(control)
+  await tick()
+  await tick()
+  expect(dismiss).not.toHaveBeenCalled()
+  unmount()
+  request.resolve({})
+  await tick()
+  await tick()
+  expect(dismiss).not.toHaveBeenCalled()
+  expect(apiPost).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  { enabled: true, code: 'camera_shutdown_unconfirmed', reason: /camera light/ },
+  { enabled: false, code: 'camera_shutdown_unconfirmed', reason: /camera light/ },
+  { enabled: true, code: 'camera_dependency_unavailable', reason: /software/ },
+  { enabled: false, code: 'camera_dependency_unavailable', reason: /software/ },
+  { enabled: false, code: 'camera_paused', reason: /Sleep/ },
+  { enabled: false, code: 'camera_unavailable', reason: /couldn’t start/ },
+])('keeps one safe camera warning if a service refusal arrives after navigation %#', async ({ enabled, code, reason }) => {
+  errors.set([])
+  const pending = Promise.withResolvers()
+  const { unmount } = renderAutomation(enabled ? cameraOn : cameraOff)
+  const control = await screen.findByRole('button', {name:'Latitude camera',pressed:enabled})
+  vi.mocked(apiPost).mockReturnValueOnce(pending.promise)
+  await fireEvent.click(control)
+  unmount()
+  pending.resolve({status:'error',code,detail:'sensitive detail'})
+  await tick()
+  expect(get(errors)).toHaveLength(1)
+  expect(get(errors)[0]?.message).toMatch(reason)
+  expect(get(errors)[0]?.message).not.toMatch(/sensitive/)
+  errors.set([])
+})
+
+it.each(['person','presence','engine'])('rechecks %s on tab return after a refused write and preserves both reasons', async kind => {
+  for(const offline of [false,true]) {
+    setup()
+    const { unmount } = kind==='person' ? render(Personalization) : renderAutomation()
+    const control = kind==='person' ? await screen.findByRole('checkbox',{name:/Latitude facial estimates/})
+      : await screen.findByRole('button',{name:kind==='engine'?'Autonomous mode detection':'Desktop presence',pressed:true})
+    const path = kind==='engine' ? liveConfigPath : settingsPath
+    const old = Promise.withResolvers()
+    const failure = requestFailure('POST',path,403)
+    const dismiss = vi.fn()
+    failure.dismissToast = dismiss
+    const latest = kind==='person'?{...settings,emotion_enabled:false}
+      :kind==='engine'?{...confirmed,enabled:false}:{...retained,desktop_presence_enabled:false}
+    vi.mocked(apiPost).mockRejectedValueOnce(failure)
+    vi.mocked(apiGet).mockReturnValueOnce(old.promise).mockImplementation(async url=>{
+      if (url===path && offline) throw requestFailure('GET',path,503)
+      if (url===path) return latest
+      if (url===cameraPath) return cameraOff
+      return url===settingsPath?retained:confirmed
+    })
+    await fireEvent.click(control)
+    await tick()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await tick()
+    old.resolve(kind==='person'?settings:kind==='engine'?confirmed:retained)
+    await waitFor(()=>expect(dismiss).toHaveBeenCalledTimes(1))
+    const warning=await screen.findByRole('alert')
+    expect(warning).toHaveTextContent(/403/)
+    if(offline){
+      expect(warning).toHaveTextContent(/503/)
+      if(kind!=='engine')expect(warning).toHaveTextContent(/Sensing may continue/)
+    }else{
+      expect(warning).toHaveTextContent(/latest/)
+      expect(warning).not.toHaveTextContent(/Sensing may continue|Reload this page/)
+    }
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    expect(reads().filter(url=>url===path)).toHaveLength(3)
+    unmount()
+    vi.clearAllMocks()
+  }
 })

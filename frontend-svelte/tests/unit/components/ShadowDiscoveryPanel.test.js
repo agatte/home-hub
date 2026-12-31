@@ -37,7 +37,7 @@ const previewPayload = {
   status: 'shadow_ready',
   shadow: true,
   actuation_allowed: false,
-  policy: 'explore',
+  policy: 'gentle',
   source_cache_hit: false,
   clusters: [{
     artist_name: 'Wardruna',
@@ -73,7 +73,9 @@ beforeEach(() => {
   vi.mocked(apiGet).mockImplementation((url) => Promise.resolve(
     String(url).includes('/live-context/status') ? liveStatusPayload : statusPayload
   ))
-  vi.mocked(apiPost).mockResolvedValue(previewPayload)
+  vi.mocked(apiPost).mockImplementation(async (url, body) => (
+    url === '/api/music/discovery/feedback' ? { status: 'ok', feedback: body } : previewPayload
+  ))
 })
 
 afterEach(() => {
@@ -84,7 +86,8 @@ describe('ShadowDiscoveryPanel', () => {
   it('checks capability but does not run discovery on mount', async () => {
     const { component } = render(ShadowDiscoveryPanel)
     expect(apiPost).not.toHaveBeenCalled()
-    await component.refreshStatus()
+    // In the mounted browser suite onMount already started these reads.
+    if (!vi.mocked(apiGet).mock.calls.length) await component.refreshStatus()
     await screen.findByText(/Last.fm source ready/)
 
     expect(apiGet).toHaveBeenCalledTimes(2)
@@ -95,6 +98,7 @@ describe('ShadowDiscoveryPanel', () => {
   })
 
   it('sends context, policy, and optional intent only after explicit preview', async () => {
+    vi.mocked(apiPost).mockResolvedValueOnce({ ...previewPayload, policy: 'explore' })
     const { component } = render(ShadowDiscoveryPanel)
     expect(apiPost).not.toHaveBeenCalled()
     await component.refreshStatus()
@@ -215,11 +219,11 @@ describe('ShadowDiscoveryPanel', () => {
 
   it('reuses the same event id when retrying an uncertain feedback save', async () => {
     let feedbackCalls = 0
-    vi.mocked(apiPost).mockImplementation(async (url) => {
+    vi.mocked(apiPost).mockImplementation(async (url, body) => {
       if (String(url).includes('/discovery/preview')) return previewPayload
       feedbackCalls += 1
       if (feedbackCalls === 1) throw new Error('response lost')
-      return { status: 'ok' }
+      return { status: 'ok', feedback: body }
     })
 
     const { component } = render(ShadowDiscoveryPanel)
@@ -227,7 +231,7 @@ describe('ShadowDiscoveryPanel', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Find recommendations' }))
     const fits = await screen.findByRole('button', { name: 'Fits me' })
     await fireEvent.click(fits)
-    expect(await screen.findByText(/Couldn’t save feedback/)).toBeInTheDocument()
+    expect(await screen.findByText(/Feedback unconfirmed/)).toBeInTheDocument()
     const firstBody = /** @type {any} */ (vi.mocked(apiPost).mock.calls[1][1])
 
     await fireEvent.click(fits)
@@ -304,6 +308,7 @@ describe('ShadowDiscoveryPanel', () => {
         const action = /** @type {any} */ (body).action
         return Promise.resolve({
           status: 'ok', shadow: true, actuation_allowed: false,
+          approval: body, current_approval_action: action, candidate: familiarPayload.familiar_suggestions[0].candidate,
           trust: action === 'approve'
             ? {
                 state: 'approved', playback_eligible: true, explicit_approval: true,

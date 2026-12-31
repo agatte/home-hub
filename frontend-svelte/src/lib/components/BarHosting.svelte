@@ -1,6 +1,8 @@
 <script>
   import { createEventDispatcher, onMount } from 'svelte'
   import { apiGet, apiPost } from '$lib/api.js'
+  import { dismissRequestToast, requestDetail } from '$lib/requestErrors.js'
+  import { playbackProblem } from '$lib/quietAtlas/musicPlaybackReport.js'
   import { automation } from '$lib/stores/automation.js'
   import { connected } from '$lib/stores/connection.js'
   import { setManualMode } from '$lib/stores/init.js'
@@ -12,9 +14,11 @@
   const dispatch = createEventDispatcher()
   let pending = false
   let feedback = ''
+  let mounted = false
+  let locked = false
+  let barStatus = 'Checking Home Bar…'
   let music = 'Checking Sonos…'
   let chosen = ''
-  let locked = false
   /** @type {{title:string,identity:string,source:string}[]} */
   let favorites = []
   /** @type {{party?:string,session_id?:number,drinks?:number,last_call?:boolean,sessions?:number,closed?:boolean,volume_cap?:number}} */
@@ -25,32 +29,62 @@
     : $automation.house_state !== 'home' ? 'Hosting requires Home and awake.'
     : $automation.dnd.enabled ? 'Do Not Disturb is on.' : ''
 
+  /** @param {unknown} error */
+  function needsUnlock(error, write = false) {
+    // A late read is redundant after lock. An unconfirmed Play still matters.
+    if (!write && (!mounted || locked)) {
+      dismissRequestToast(error)
+      return true
+    }
+    if (!(error instanceof Error && 'status' in error && error.status === 401)) return false
+    dismissRequestToast(error)
+    locked = true
+    live = {}
+    favorites = []
+    chosen = music = ''
+    dispatch('hosting', false)
+    return true
+  }
+
   onMount(() => {
-    let mounted = true
+    mounted = true
     let reading = false
     async function read() {
       if (document.hidden || reading || locked) return
       reading = true
       try {
         const next = await apiGet('/api/music/hosting/live')
-        if (mounted) live = next ?? {}
+        if (!mounted || locked) return
+        const valid = next && next.stale !== true && (next.status === undefined || next.status === 'ok')
+        const open = valid && next.closed !== true && Number.isSafeInteger(next.session_id) && next.session_id > 0
+        const closed = valid && next.closed === true && next.session_id == null
+        live = open || closed ? next : {}
+        barStatus = open || closed ? '' : 'Home Bar didn’t report whether a menu is open. Check the bar before starting Social.'
       } catch (error) {
+        if (needsUnlock(error)) return
         live = {}
-        if (error instanceof Error && 'status' in error && error.status === 401) locked = true
-      }
-      finally {
+        barStatus = 'Home Bar status unavailable. ' + requestDetail(error, 'Check the connection to HomeHub.')
+      } finally {
         reading = false
-        if (mounted) dispatch('hosting', !!live.session_id)
+        if (mounted && !locked) dispatch('hosting', !!live.session_id)
       }
     }
     apiGet('/api/music/hosting').then(data => {
-      favorites = data.favorites ?? []
+      if (!mounted || locked) return
+      if (data?.stale === true || (data?.status !== undefined && data.status !== 'ok') ||
+          typeof data?.automatic !== 'boolean' || !Array.isArray(data.favorites) ||
+          !data.favorites.every(item => typeof item?.title === 'string' && item.title.trim() &&
+            typeof item.identity === 'string' && item.identity.trim())) {
+        music = 'The Sonos favorites report was incomplete. Reload Household to check again.'
+        return
+      }
+      favorites = data.favorites
       if (favorites.some(item => item.identity === data.suggested)) chosen = data.suggested
       music = data.automatic ? 'Social can start mapped music when Sonos is stopped with an empty queue in Normal mode.' : 'No automatic Social playlist.'
       if (!favorites.length) music += ' No favorites available.'
     }).catch(error => {
-      if (error instanceof Error && 'status' in error && error.status === 401) locked = true
-      music = locked ? '' : 'Could not load favorites. Reload Household to retry.'
+      if (needsUnlock(error)) return
+      music = 'Sonos favorites unavailable. ' + requestDetail(error, 'Reload Household to check the connection.')
     })
     void read()
     const timer = setInterval(read, 15000)
@@ -78,45 +112,33 @@
     } finally { pending = false }
   }
 
-  function playbackProblem(result) {
-    switch (result?.reason) {
-      case 'manual_queue_error_800': return 'Sonos returned error 800 while adding music. Check the queue, then try this favorite in Sonos.'
-      case 'manual_queue_capacity': return 'This selection exceeds HomeHub’s queue limit. Your queue is unchanged.'
-      case 'manual_queue_changed': return 'The queue or source changed before playback. Check Sonos.'
-      case 'manual_source_unavailable': return 'HomeHub couldn’t verify the speaker source. Check the active room and source in Sonos.'
-      case 'manual_volume_unavailable': return 'HomeHub couldn’t verify a safe starting volume. Check Sonos.'
-      case 'manual_playlist_unverified': return 'HomeHub couldn’t verify the saved playlist or fit it in the queue. Try a shorter playlist.'
-      case 'manual_append_unverified': return 'Sonos couldn’t confirm the addition. Check the queue before retrying.'
-      case 'manual_play_unverified':
-      case 'playback_start_unverified': return 'Playback couldn’t be verified. Check what’s playing in Sonos before retrying.'
-      case 'sonos_muted': return 'Sonos is muted. Unmute it in Sonos when you’re ready.'
-      case 'manual_selection_unavailable':
-      case 'favorite_changed': return 'This favorite could not be verified. Reload the list and select it again.'
-      case 'room_unavailable': return 'The room is unavailable for playback. Check HomeHub status.'
-      case 'changed': return 'Another audio request or room change interrupted playback setup.'
-      default: return result?.status === 'suppressed'
-        ? 'HomeHub held playback. No specific reason was available.'
-        : 'Playback was not confirmed. Check Sonos before retrying.'
-    }
-  }
-
   async function play() {
     if (!chosen || pending || disabledReason) return
     pending = true
     feedback = 'Requesting music…'
     try {
       const item = favorites.find(f => f.identity === chosen)
-      if (!item) return
+      if (!item) {
+        feedback = 'This favorite is no longer listed. Reload Household and choose again.'
+        return
+      }
       const result = await apiPost('/api/music/hosting/favorite',
         { identity: item.identity, title: item.title }, { timeout: 50000 })
       if (result?.status === 'started') {
         socialMusicNotice.set('')
-        feedback = 'Playback verified · ' + item.title
+        feedback = 'Playback verified.'
+      } else if (result?.reason === 'sonos_muted') {
+        feedback = 'Sonos is muted. Unmute it in Sonos when you’re ready.'
+      } else if (result?.reason === 'favorite_changed') {
+        feedback = 'This favorite changed. Reload the list and select it again.'
+      } else if (result?.status === 'suppressed') {
+        feedback = playbackProblem(result) || 'Playback held. No specific reason was available.'
       } else {
         feedback = playbackProblem(result)
       }
-    } catch {
-      feedback = 'Playback was not confirmed. Check Sonos before retrying.'
+    } catch (error) {
+      if (mounted) feedback = needsUnlock(error, true)
+        ? '' : requestDetail(error, 'Playback was not confirmed. Check Sonos before retrying.')
     } finally { pending = false }
   }
 </script>
@@ -125,9 +147,11 @@
   <strong>{$automation.mode === 'social' && $connected ? 'Social selected' : 'Host a gathering'}</strong>
   {#if locked}
     <p>Unlock HomeHub to see the live party and Sonos favorites.</p>
+  {:else if barStatus}
+    <p role="status">{barStatus}</p>
   {:else if live.session_id}
     <div class="live"><strong>{live.party || 'Bar open'} · {live.last_call ? 'Last call' : 'Open'}</strong>
-      <p>{live.drinks} on the menu{live.sessions != null ? ' · ' + live.sessions + ' guest connections' : ''}</p>
+      <p>{Number.isSafeInteger(live.drinks) ? live.drinks + ' on the menu' : 'Menu count unavailable'}{live.sessions != null ? ' · ' + live.sessions + ' guest connections' : ''}</p>
       <p>Social keeps your current menu and requests the room lighting.</p>
     </div>
   {:else}
@@ -163,7 +187,8 @@
       </div>
     {/if}
   </QuietAtlasNowPlaying>
-  <p role="status">{disabledReason || feedback}</p>
+  {#if disabledReason}<p role="status">{disabledReason}</p>{/if}
+  {#if feedback}<p role="status">{feedback}</p>{/if}
   {#if live.session_id && !live.last_call && !disabledReason && $automation.mode === 'social' && live.volume_cap}
     <RoomLevel session={live.session_id} cap={live.volume_cap} />
   {/if}

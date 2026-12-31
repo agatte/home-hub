@@ -85,6 +85,32 @@ it('clears order details on invitation expiry', async () => {
   expect(screen.queryByRole('textbox')).toBeNull()
 })
 
+it.each(['connection', 'missing', 'refused'])('hides the old suggestion after a failed %s refresh and recovers', async kind => {
+  const snapshot = name => reply({
+    status: 'ok',
+    bar_summary: { total_bottles: 6, makeable_count: 1, suggested: { name } },
+  })
+  api.mockResolvedValueOnce(reply({}, 403)).mockResolvedValueOnce(snapshot('Old selection'))
+  api.mockResolvedValueOnce(reply({}, 403))
+  if (kind === 'connection') api.mockResolvedValueOnce(reply({}, 502))
+  else if (kind === 'refused') api.mockResolvedValueOnce(reply({ status: 'error', bar_summary: { total_bottles: 88 } }))
+  else api.mockResolvedValueOnce(reply({}))
+  api.mockResolvedValueOnce(reply({}, 403)).mockResolvedValueOnce(snapshot('New selection'))
+  render(GuestBar)
+  expect(await screen.findByText('Try Old selection')).toBeVisible()
+  document.dispatchEvent(new Event('visibilitychange'))
+  expect(await screen.findByRole('alert')).toBeVisible()
+  expect(screen.getByText('Last bar report')).toBeVisible()
+  expect(screen.getByText('6')).toBeVisible()
+  expect(screen.queryByText(/Old selection|drinks you can make/)).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText('Try New selection')).toBeVisible()
+  expect(screen.queryByText('Last bar report')).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(api).toHaveBeenCalledTimes(6)
+  expect(api.mock.calls.filter(([, options]) => options.method === 'POST')).toHaveLength(0)
+})
+
 it('rejects a stale order and refreshes the menu without another POST', async () => {
   const send = await choose()
   api.mockResolvedValueOnce(reply({}, 409)).mockResolvedValueOnce(reply({ active: false, recipes: [] }))
@@ -144,5 +170,71 @@ it('keeps a guest ticket visible for last call and reports closure without reord
   expect(await screen.findByText('The bar is closed')).toBeVisible()
   expect(await screen.findByText('Order cancelled')).toBeVisible()
   expect(screen.queryByText('Last call')).toBeNull()
+  expect(api.mock.calls.some(([,o]) => o.method === 'POST')).toBe(false)
+})
+
+it.each([
+  [true, true, 'ticket'], [true, false, 'ticket'],
+  [true, true, 'menu'], [true, false, 'menu'], [false, false, 'menu'], [false, true, 'menu'],
+  [true, true, 'stale'], [false, true, 'refused'], [true, true, 'limited']
+])('withholds outdated directions after a failed refresh (ticket %s, active %s, %s)', async (ticket, active, failed) => {
+  if (ticket) sessionStorage.setItem('homehub.guest.bar.order','7')
+  let failing = false
+  api.mockImplementation(async path => {
+    if (path.endsWith('/menu')) {
+      if (failing && failed === 'menu') return reply({},502)
+      if (failing && failed === 'stale') return reply({ ...menu, stale:true })
+      if (failing && failed === 'refused') return reply({ ...menu, status:'error' })
+      return reply(active ? menu : {active:false,recipes:[]})
+    }
+    if (failing && (failed === 'ticket' || failed === 'limited')) return reply({}, failed === 'limited' ? 429 : 502)
+    return reply({...receipt, status:'ready'})
+  })
+  render(GuestBar)
+  const heading = active ? 'Last call' : 'The bar is closed'
+  expect(await screen.findByText(heading)).toBeVisible()
+  failing = true
+  document.dispatchEvent(new Event('visibilitychange'))
+  expect(await screen.findByRole('alert')).toBeVisible()
+  expect(document.body).not.toHaveTextContent(/Last call|final order|ordering has ended|bar is closed|come pick it up|Choose a drink/i)
+  if (ticket) {
+    expect(sessionStorage.getItem('homehub.guest.bar.order')).toBe('7')
+    expect(screen.getByText(/Last reported order/i)).toBeVisible()
+    expect(screen.getByText('June cup')).toBeVisible()
+  }
+  failing = false
+  await fireEvent.click(screen.getByRole('button',{ name:'Retry' }))
+  expect(await screen.findByText(heading)).toBeVisible()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(api.mock.calls.some(([,o]) => o.method === 'POST')).toBe(false)
+})
+
+it('retains a guest draft through a failed menu refresh without placing an order', async () => {
+  await choose()
+  api.mockResolvedValueOnce(reply({},429))
+  document.dispatchEvent(new Event('visibilitychange'))
+  expect(await screen.findByRole('alert')).toBeVisible()
+  expect(screen.queryByRole('button',{ name:'Place order' })).toBeNull()
+  await fireEvent.click(screen.getByRole('button',{ name:'Retry' }))
+  expect(await screen.findByLabelText('Your name')).toHaveValue(' Lee ')
+  expect(screen.getByLabelText(/Requests/)).toHaveValue('  No ice ')
+  expect(api.mock.calls.some(([,o]) => o.method === 'POST')).toBe(false)
+})
+
+it('waits for a current menu when the previous ticket disappears', async () => {
+  sessionStorage.setItem('homehub.guest.bar.order','7')
+  /** @type {(response: Response) => void} */
+  let finish = () => { throw new Error('Refresh did not start') }
+  api.mockResolvedValueOnce(reply(receipt)).mockResolvedValueOnce(reply(menu))
+    .mockResolvedValueOnce(reply({},404)).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  render(GuestBar)
+  expect(await screen.findByText('Last call')).toBeVisible()
+  document.dispatchEvent(new Event('visibilitychange'))
+  expect(await screen.findByText(/order is no longer available/)).toBeVisible()
+  expect(api).toHaveBeenCalledTimes(4)
+  expect(document.body).not.toHaveTextContent(/Last call|Choose a drink|June cup|Your order|final order/i)
+  expect(screen.queryByRole('button',{name:/June cup/})).toBeNull()
+  finish(reply({ active:false, recipes:[] }))
+  expect(await screen.findByText('The bar is closed')).toBeVisible()
   expect(api.mock.calls.some(([,o]) => o.method === 'POST')).toBe(false)
 })

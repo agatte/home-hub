@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/svelte'
 import { connected } from '$lib/stores/connection.js'
+import * as motion from '$lib/quietAtlas/apartmentMotionPlayer.js'
+import * as assets from '$lib/quietAtlas/apartmentMotionAssets.js'
 import Home from '../../src/routes/quiet-atlas/home/+page.svelte'
 import Insights from '../../src/routes/quiet-atlas/insights/+page.svelte'
 
@@ -33,7 +35,7 @@ beforeEach(() => {
       return read.promise
     }
     if (path === '/api/lights') return Response.json([])
-    if (path === '/api/automation/status') return Response.json({ house_state: 'home', activity: 'general' })
+    if (path === '/api/automation/status?require_live=true') return Response.json({ house_state: 'home', activity: 'general' })
     return new Response(null, { status: 403 })
   }))
   connected.set(true)
@@ -69,7 +71,7 @@ for (const [name, mount] of Object.entries(pages)) {
       await advance(0)
       expect(screen.getByText('No activity recorded in the past 24 hours')).toBeVisible()
       const calls = vi.mocked(fetch).mock.calls
-      expect(calls.filter(([url]) => url === '/api/automation/status')).toHaveLength(3)
+      expect(calls.filter(([url]) => url === '/api/automation/status?require_live=true')).toHaveLength(3)
       expect(calls.filter(([url]) => url === '/api/lights')).toHaveLength(name === 'Home' ? 5 : 0)
     })
 
@@ -145,3 +147,69 @@ for (const [name, mount] of Object.entries(pages)) {
     })
   })
 }
+
+for (const [name, mount] of Object.entries(pages)) {
+  it.each(['denied','unavailable','offline','invalid','incomplete','timeout'])(
+    name + ' explains a %s status read without guessing the house state', async reason => {
+      const request = vi.fn(async (url, init) => {
+        if (url === '/api/automation/status?require_live=true') {
+          if (reason === 'offline') throw new Error('private error')
+          if (reason === 'invalid') return new Response('private broken response')
+          if (reason === 'incomplete') return Response.json({ house_state: 'home', note: 'private data' })
+          if (reason === 'timeout') return new Promise((_, reject) =>
+            init.signal.addEventListener('abort', () => reject(new Error('private timeout'))))
+          return Response.json({ detail: 'private data' }, { status: reason === 'denied' ? 403 : 503 })
+        }
+        if (url === '/api/lights') return Response.json([])
+        return Response.json({})
+      })
+      vi.stubGlobal('fetch', request)
+      mount()
+      await advance(8100)
+      const text = document.body.textContent
+      const expected = {
+        denied: /Access denied.*403/, unavailable: /unavailable.*503/,
+        offline: /connection to HomeHub failed/i, invalid: /reply was unreadable/i,
+        incomplete: /house state or activity was missing or invalid/i, timeout: /request timed out/i,
+      }
+      expect(text).toMatch(expected[reason])
+      expect(text).not.toMatch(/private|\/api\/automation\/status|require_live/)
+      const reads = request.mock.calls.filter(([url]) => url.startsWith('/api/automation/status'))
+      expect(reads).toHaveLength(1)
+      expect(reads[0][0]).toBe('/api/automation/status?require_live=true')
+      expect(reads[0][1].cache).toBe('no-store')
+    },
+  )
+}
+
+it('keeps a failed Home refresh visible with the apartment running, then clears it after recovery', async () => {
+  vi.spyOn(assets, 'validCatalog').mockReturnValue(true)
+  vi.spyOn(motion, 'ApartmentMotionPlayer').mockImplementation(/** @this {motion.ApartmentMotionPlayer} */ function (...args) {
+    const ready = args[7]
+    return Object.assign(this, { close() {}, setReduced() {}, observe() {}, schedule() { ready() } })
+  })
+  let reads = 0
+  vi.stubGlobal('fetch', vi.fn(async path => {
+    if (path === assets.MOTION_URL) return Response.json({ version: 'a'.repeat(64), now: 1 })
+    if (path === '/api/automation/status?require_live=true') {
+      if (++reads === 2) return new Response('private', { status: 503 })
+      return Response.json({ house_state: 'home', activity: 'general' })
+    }
+    if (path === endpoint) return page('gaming')
+    if (path === '/api/lights') return Response.json([])
+    return Response.json({})
+  }))
+  render(Home)
+  await advance(0)
+  const notice = () => screen.queryByRole('status', { name: 'Home status' })
+  expect(screen.getByLabelText('HomeHub Home')).toHaveClass('motion-ready')
+  expect(notice()).toBeNull()
+  await advance(30000)
+  expect(notice()).toBeVisible()
+  expect(notice()).toHaveTextContent(/out of date.*unavailable.*503/)
+  expect(notice()).not.toHaveTextContent(/private|require_live/)
+  expect(notice()?.closest('details')).toBeNull()
+  await advance(30000)
+  expect(reads).toBe(3)
+  expect(notice()).toBeNull()
+})

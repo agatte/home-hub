@@ -362,6 +362,9 @@ async def get_guest_bar(request: Request) -> dict:
     data = await service.get_status()
     if not data:
         raise HTTPException(status_code=502, detail="Bar app data unavailable")
+    if data.get("stale") is True:
+        summary = {k: data.get(k) for k in ("total_bottles", "makeable_count")}
+        return {"status": "ok", "bar_summary": {**summary, "stale": True}}
     summary = {k: data.get(k) for k in ("total_bottles", "makeable_count", "party_mode")}
     pick = data.get("suggested")
     if isinstance(pick, dict) and isinstance(pick.get("name"), str):

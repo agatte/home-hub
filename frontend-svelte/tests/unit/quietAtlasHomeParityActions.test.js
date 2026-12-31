@@ -5,6 +5,7 @@ import { receiveAmbientContext, resetAmbientContext } from '../../src/lib/quietA
 import Off from '../../src/lib/components/QuietAtlasAllOff.svelte'
 import Suggestions from '../../src/lib/components/QuietAtlasHomeSuggestions.svelte'
 import { apiPost } from '../../src/lib/api.js'
+import { requestFailure } from '../../src/lib/requestErrors.js'
 import { connected,deviceStatus } from '../../src/lib/stores/connection.js'
 import { automation,initialAutomationState } from '../../src/lib/stores/automation.js'
 import { modeSuggestion } from '../../src/lib/stores/modeSuggestion.js'
@@ -17,16 +18,16 @@ beforeEach(()=>{vi.resetAllMocks();vi.mocked(apiPost).mockResolvedValue({status:
 afterEach(()=>{cleanup();resetAmbientContext();connected.set(false);deviceStatus.set({hue:false,sonos:false});automation.set(initialAutomationState);modeSuggestion.set(null);brightnessSuggestion.set(null);musicSuggestion.set(null)})
 describe('Home parity actions',()=>{
   it('All Off never sends on mount or first tap, uses only existing bulk endpoint, and reports partial outcomes',async()=>{
-    vi.mocked(apiPost).mockResolvedValueOnce({status:'partial_failure',updated:['1'],blocked:['2'],unavailable:['3'],uncertain:['4']})
+    vi.mocked(apiPost).mockResolvedValueOnce({status:'partial_failure',updated:['1','5','6'],blocked:['2'],unavailable:['3'],uncertain:['4']})
     const v=render(Off)
     await fireEvent.click(v.getByRole('button',{name:'All Off'}))
     expect(apiPost).not.toHaveBeenCalled()
     await fireEvent.click(v.getByRole('button',{name:'Confirm All Off'}))
     expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/lights/all',{on:false},{timeout:20000})
-    expect(v.getByText(/1 protected, 1 unavailable, 1 uncertain/)).toBeTruthy()
+    expect(v.getByText(/3 acknowledged, 1 blocked, 1 unavailable, 1 uncertain/)).toBeTruthy()
   })
   it('keeps a complete All Off acknowledgement quiet without asserting a physical result',async()=>{
-    vi.mocked(apiPost).mockResolvedValueOnce({status:'ok',updated:['1'],blocked:[],unavailable:[],uncertain:[]})
+    vi.mocked(apiPost).mockResolvedValueOnce({status:'ok',updated:['1','2','3','4','5','6'],blocked:[],unavailable:[],uncertain:[]})
     const v=render(Off)
     await fireEvent.click(v.getByRole('button',{name:'All Off'}))
     await fireEvent.click(v.getByRole('button',{name:'Confirm All Off'}))
@@ -38,6 +39,26 @@ describe('Home parity actions',()=>{
     connected.set(false);await tick()
     expect(v.queryByRole('button',{name:'Confirm All Off'})).toBeNull()
     expect(apiPost).not.toHaveBeenCalled()
+  })
+  it('separates saved feedback from an unconfirmed switch',async()=>{
+    modeSuggestion.set({suggestion_id:17,rule_id:3,predicted_mode:'gaming',confidence:80,sample_count:12,message:''})
+    vi.mocked(apiPost).mockResolvedValueOnce({status:'partial_failure',feedback:'accepted',applied_mode:null})
+    const v=render(Suggestions)
+    await fireEvent.click(v.getByRole('button',{name:'Switch'}))
+    expect(v.getByRole('status').textContent).toMatch(/accepted.*mode change unconfirmed/i)
+    expect(apiPost).toHaveBeenCalledOnce()
+  })
+  it('gives one inline explanation for an expired suggestion',async()=>{
+    modeSuggestion.set({suggestion_id:17,rule_id:3,predicted_mode:'gaming',confidence:80,sample_count:12,message:''})
+    const error=requestFailure('POST','/api/rules/suggestion/accept/17',410)
+    const dismiss=vi.fn()
+    error.dismissToast=dismiss
+    vi.mocked(apiPost).mockRejectedValueOnce(error)
+    const v=render(Suggestions)
+    await fireEvent.click(v.getByRole('button',{name:'Switch'}))
+    expect(v.getByRole('status').textContent).toMatch(/expired/i)
+    expect(dismiss).toHaveBeenCalledOnce()
+    expect(apiPost).toHaveBeenCalledOnce()
   })
   it('addresses the exact shown suggestion, does not dispatch mode writes on render',async()=>{
     modeSuggestion.set({suggestion_id:17,rule_id:3,predicted_mode:'gaming',confidence:80,sample_count:12,message:''})

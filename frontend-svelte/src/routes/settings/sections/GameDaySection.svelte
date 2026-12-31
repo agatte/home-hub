@@ -6,7 +6,7 @@
 
 <SettingsSection
   title="Game Day"
-  description="Smoke-test the celebration orchestrator without waiting for a real game. Tune SEQUENCES + TTS lines before preseason kicks off 2026-08-13."
+  description="Each test sends a real event to HomeHub. Check the lights and sound in the room before running another test."
   icon={Trophy}
 >
   <GameDayTestGrid />

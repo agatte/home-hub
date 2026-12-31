@@ -1,6 +1,7 @@
 <script>
   import { onMount, onDestroy } from 'svelte'
   import { apiGet, apiPost } from '$lib/api.js'
+  import { requestDetail } from '$lib/requestErrors.js'
   import { reviewSceneDraft, sceneListPath, hueLifetime } from '$lib/quietAtlas/controlDraft.js'
 
   /** @type {ReturnType<typeof reviewSceneDraft>} */
@@ -37,13 +38,14 @@
       const result = await apiGet('/api/scenes/effects')
       if (!active || !connected || generation !== ticket) return
       if (result?.available !== true || !Array.isArray(result.effects)) {
-        effectError = 'Hue effects are unavailable.'
+        effectError = 'Hue effects are unavailable. Check the bridge connection before retrying.'
         return
       }
       effects = result.effects.filter(e => typeof e?.name === 'string' && /^[a-z][a-z0-9_-]*$/.test(e.name) && e.name !== 'stop' && typeof e.display_name === 'string')
       effectsReady = true
-    } catch {
-      if (active && generation === ticket) effectError = 'Could not load Hue effects.'
+    } catch (error) {
+      const reason = requestDetail(error, 'Check the bridge connection before retrying.')
+      if (active && generation === ticket) effectError = 'Hue effects unavailable. ' + reason
     } finally {
       if (active && generation === ticket) effectsLoading = false
     }
@@ -66,24 +68,28 @@
     const intended = scene
     pending = true
     feedback = 'Checking scene…'
+    let sent = false
     try {
       const started = Date.now()
       const hue = intended.source === 'bridge'
       const result = await apiGet(sceneListPath(hue))
       if (!active || !connected || blocked || document.visibilityState !== 'visible' || scene !== intended) {
-        feedback = 'Scene preview not started.'
+        if (active) feedback = 'Preview not sent. Return to the scene and check the selection again.'
         return
       }
       const current = reviewSceneDraft(intended.id, result?.scenes, { connected, loading: false, error: '' })
-      if (!current || current.activationKey !== intended.activationKey ||
-          (hue && !hueLifetime(result, started, Date.now()))) {
+      const staleHue = hue && !hueLifetime(result, started, Date.now())
+      if (!current || current.activationKey !== intended.activationKey || staleHue) {
         if (hue) onHueLost()
-        feedback = 'Scene changed. Refresh the library before trying it.'
+        feedback = staleHue
+          ? 'Hue scene list expired or unavailable. Refresh Hue scenes before trying it.'
+          : 'Scene changed or is unavailable. Refresh the library before trying it.'
         return
       }
+      sent = true
       const resultTry = await apiPost(`/api/scenes/${encodeURIComponent(intended.id)}/try`, {})
       if (!active) return
-      if (resultTry?.status !== 'ok' || resultTry.revert_after !== 30 || typeof resultTry.snapshot_id !== 'string') {
+      if (resultTry?.status !== 'ok' || resultTry.revert_after !== 30 || typeof resultTry.snapshot_id !== 'string' || !resultTry.snapshot_id.trim()) {
         feedback = 'Couldn’t confirm the preview. Check your lights before trying again.'
         return
       }
@@ -92,9 +98,11 @@
       trialName = intended.name
       feedback = 'HomeHub will try to restore your previous lighting after 30 seconds.'
       onChanged()
-    } catch {
+    } catch (error) {
       if (active && scene === intended && intended.source === 'bridge') onHueLost()
-      if (active) feedback = 'Couldn’t confirm the preview. Check your lights or end the preview if needed.'
+      if (active) feedback = sent
+        ? 'Preview unconfirmed. ' + requestDetail(error, 'Check your lights or select End preview.')
+        : 'Preview not sent. ' + requestDetail(error, 'Refresh the library to check this scene.')
     } finally { pending = false }
   }
 
@@ -107,11 +115,13 @@
       if (!active) return
       if (result?.status === 'reverted' || result?.status === 'discarded' || (result?.status === 'ok' && result.detail === 'No active trial')) {
         trialUntil = 0
-        feedback = result.status === 'reverted' ? '' : result.status === 'discarded' ? 'Preview ended. Newer lighting changes were kept.' : 'No active trial.'
+        feedback = result.status === 'reverted' ? '' : result.status === 'discarded'
+          ? 'Preview ended. HomeHub couldn’t confirm a full restore. Check your lights.'
+          : 'No active preview. Check that your previous lighting returned.'
         onChanged()
       } else feedback = 'Couldn’t confirm the preview ended. Check your lights.'
-    } catch {
-      if (active) feedback = 'Couldn’t confirm the preview ended. Check your lights.'
+    } catch (error) {
+      if (active) feedback = 'Couldn’t confirm the preview ended. ' + requestDetail(error, 'Check your lights before trying again.')
     } finally { pending = false }
   }
 
@@ -123,11 +133,17 @@
     try {
       const result = await apiPost(`/api/scenes/effects/${encodeURIComponent(effect)}`, {})
       if (!active) return
-      const accepted = result?.status === 'ok' && result.effect === (effect === 'stop' ? 'stopped' : effect)
-      feedback = accepted ? '' : 'Effect result incomplete or unconfirmed. Check your lights.'
-      if (accepted) onChanged()
-    } catch {
-      if (active) feedback = 'Couldn’t confirm the effect. Check your lights before trying again.'
+      const matches = result?.effect === (effect === 'stop' ? 'stopped' : effect)
+      if (matches && result.status === 'ok') {
+        feedback = ''
+        onChanged()
+      } else if (matches && result.status === 'partial_failure') {
+        feedback = effect === 'stop'
+          ? 'Effect stop incomplete. Check which lights still have an effect.'
+          : 'Effect result incomplete. Some lights may be unchanged. Check them before trying again.'
+      } else feedback = 'Effect change unconfirmed. Check your lights before trying again.'
+    } catch (error) {
+      if (active) feedback = 'Effect change unconfirmed. ' + requestDetail(error, 'Check your lights before trying again.')
     } finally { pending = false }
   }
 </script>

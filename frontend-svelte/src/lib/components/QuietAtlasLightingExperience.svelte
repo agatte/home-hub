@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { goto } from '$app/navigation'
   import { apiGet } from '$lib/api.js'
+  import { requestDetail } from '$lib/requestErrors.js'
   import { sceneListPath, hueLifetime } from '$lib/quietAtlas/controlDraft.js'
   import { connected } from '$lib/stores/connection.js'
   import { newReadOnlySnapshot, connectionChanged, invalidateLightRead, beginLightRead, acceptLightRead, failLightRead, readStatus } from '$lib/quietAtlas/lightSnapshot.js'
@@ -172,11 +173,12 @@
           dropHue(result.hue_valid_for_ms > 0 ? 'expired' : 'unavailable')
         }
       }
-    } catch {
+    } catch (error) {
+      const reason = requestDetail(error, 'Refresh the scene list before choosing a scene.')
       if (isMounted && generation === sceneGeneration) {
         sceneList = []
         sceneReceivedAt = 0
-        sceneError = 'Could not load the HomeHub scene library.'
+        sceneError = 'Scene library unavailable. ' + reason
       }
     } finally {
       if (isMounted && generation === sceneGeneration) scenesLoading = false
@@ -228,7 +230,7 @@
 
 <div class="qa-experience">
   {#if !functional}<div class="review-banner" role="note"><strong>Quiet Atlas · development review</strong> — This experimental route reads light and scene information but cannot turn on lights, change brightness, apply scenes, or alter automation.</div>{/if}
-  <QuietAtlasLightingOverview {functional} {groups} {snapshotStatus} snapshotFixtures={snapshot.fixtures} onRefreshLights={refreshLights} {sceneList} sceneLoading={scenesLoading} {sceneError}
+  <QuietAtlasLightingOverview {functional} {groups} {snapshotStatus} snapshotFixtures={snapshot.fixtures} onRefreshLights={refreshLights} {sceneList} sceneLoading={scenesLoading} {sceneError} {sceneBrowserOpen}
     onOpenGroup={openGroup} onBrowseScenes={browseScenes} onOpenScene={openSpecificScene} />
 </div>
 {#if sceneBrowserOpen}

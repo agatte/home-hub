@@ -220,13 +220,18 @@ async def get_vitals(request: Request) -> dict[str, Any]:
                         summary = await asyncio.wait_for(
                             pihole.get_summary(), timeout=_PIHOLE_TIMEOUT_SECONDS
                         )
-                        if summary:
+                        needed = ("blocked", "percent_blocked", "active_clients")
+                        if summary and (summary.get("stale") is True or any(
+                            summary.get(key) is None for key in needed
+                        )):
+                            # The detail card can label older totals. The strip has
+                            # no space for provenance, so wait for a complete read.
+                            metrics["pihole"] = {"status": "warn"}
+                        elif summary:
                             metrics["pihole"] = {
-                                "blocked": int(summary.get("blocked", 0)),
-                                "percent_blocked": float(
-                                    summary.get("percent_blocked", 0.0)
-                                ),
-                                "active_clients": int(summary.get("active_clients", 0)),
+                                "blocked": int(summary["blocked"]),
+                                "percent_blocked": float(summary["percent_blocked"]),
+                                "active_clients": int(summary["active_clients"]),
                                 "status": "ok",
                             }
                             _pihole_cache["data"] = metrics["pihole"]

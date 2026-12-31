@@ -5,6 +5,7 @@
   import { brightnessSuggestion, showBrightnessSuggestion, dismissBrightnessSuggestion } from '$lib/stores/brightnessSuggestion.js'
   import { modeColor, modeLabel } from '$lib/theme.js'
   import { addError } from '$lib/stores/errors.js'
+  import { requestFailure } from '$lib/requestErrors.js'
 
   let pending = false
   /** @type {Array<{id:number,message:string,complete:boolean}>} */
@@ -23,11 +24,11 @@
   /** @param {string} path */
   async function postSilently(path) {
     try {
-      const res = await fetch(path, { method: 'POST' })
-      if (res.status === 410) return // expected race; dismiss silently
-      if (!res.ok) addError(`POST ${path}: ${res.status}`)
+      const res = await fetch(path, { method: 'POST', signal: AbortSignal.timeout(8000) })
+      if (res.status === 410) return // expected race, dismiss silently
+      if (!res.ok) addError(requestFailure('POST', path, res.status).message)
     } catch (e) {
-      addError(`POST ${path}: network error`)
+      addError(requestFailure('POST', path, e instanceof Error && e.name === 'TimeoutError' ? 'timeout' : 'network').message)
     }
   }
 
@@ -45,7 +46,7 @@
       recordReceipt(id, outcome.message, true)
       if (outcome.incomplete) addError('Brightness suggestion #' + id + ': ' + outcome.message)
     } catch (error) {
-      recordReceipt(id, /failed: 410\b/.test(error instanceof Error ? error.message : String(error))
+      recordReceipt(id, error && typeof error === 'object' && 'status' in error && error.status === 410
         ? 'Suggestion no longer pending. No retry sent.'
         : 'Brightness acceptance unconfirmed. Check saved preferences and actual lights before another action.', true)
     } finally {

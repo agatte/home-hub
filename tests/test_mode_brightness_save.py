@@ -287,3 +287,21 @@ async def test_disconnect_during_put_cannot_let_a_post_merge_stale_values(dashbo
     assert stalled and pending.cancelled() and len(writes) == 2
     assert following.result().json() == {"status": "ok", "config": expected}
     assert (await dashboard.get(path)).json() == expected
+
+
+async def test_dashboard_gets_no_invented_home_during_startup():
+    app = FastAPI()
+    app.include_router(automation.router)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test/api/automation/") as client:
+        defaults = (await client.get("status")).json()
+        assert defaults["house_state"] == "home" and defaults["activity"] == "general"
+        assert (await client.get("status?require_live=false")).json() == defaults
+        assert (await client.get("status?require_live=true")).status_code == 503
+        engine = AutomationEngine(None, None, None)
+        try:
+            app.state.automation = engine
+            live = await client.get("status?require_live=true")
+            assert live.status_code == 200
+            assert live.json() == (await client.get("status")).json()
+        finally:
+            await engine.close()

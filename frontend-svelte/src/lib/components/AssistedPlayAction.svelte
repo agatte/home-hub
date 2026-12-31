@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte'
   import { apiGet, apiPost } from '$lib/api.js'
+  import { dismissRequestToast, requestMessage } from '$lib/requestErrors.js'
   import { getAttempt, reserveAttempt, completeAttempt, beginAnotherAttempt } from '$lib/assistedPlaybackAttempt.js'
 
   /** @type {any} */
@@ -11,6 +12,8 @@
 
   /** @type {boolean | null} */
   let kiosk = null
+  let accessRead = 0
+  let accessProblem = ''
   let checking = false
   let confirming = false
   let sending = false
@@ -42,17 +45,26 @@
 
   onMount(() => {
     void checkPlaybackAccess()
+    return () => { accessRead += 1 }
   })
 
   async function checkPlaybackAccess() {
+    const read = ++accessRead
+    accessProblem = ''
     restoreSavedAttempt()
     // The strict endpoint accepts direct localhost without an API key.
     // Never weaken LAN authentication or send credentials from the browser.
     try {
       const status = await apiGet('/api/host/status')
-      kiosk = status?.can_control === true
-    } catch {
-      kiosk = false
+      if (read !== accessRead) return
+      if (typeof status?.can_control === 'boolean') kiosk = status.can_control
+      else accessProblem = 'HomeHub didn’t report playback access. Check again.'
+    } catch (error) {
+      if (read !== accessRead || !eligible) {
+        dismissRequestToast(error)
+        return
+      }
+      accessProblem = requestMessage(error, 'Could not verify playback access. Check again.')
     }
   }
 
@@ -71,17 +83,19 @@
     try {
       const [host, activity, sonos, capability] = await Promise.all([
         apiGet('/api/host/status'),
-        apiGet('/api/automation/status'),
+        apiGet('/api/automation/status?require_live=true', { cache: 'no-store' }),
         apiGet('/api/sonos/status'),
         apiGet('/api/music/assisted-playback/status'),
       ])
-      const mode = String(activity?.current_mode || '').toLowerCase()
+      const mode = typeof activity?.current_mode === 'string' ? activity.current_mode.trim().toLowerCase() : ''
       const policy = capability?.manual_policy
       const ceiling = policy?.volume_ceiling
       const volume = Number(sonos?.volume)
       if (host?.mode !== 'HOME' || host?.can_control !== true || activity?.house_state !== 'home') {
         guardMessage = 'Use the Latitude kiosk while HomeHub is Home.'
-      } else if (activity?.dnd_enabled || ['away', 'sleeping'].includes(mode)) {
+      } else if (!mode || typeof activity.dnd_enabled !== 'boolean') {
+        guardMessage = 'HomeHub couldn’t confirm the activity or Do Not Disturb setting. Wait for a fresh report.'
+      } else if (activity.dnd_enabled || ['away', 'sleeping'].includes(mode)) {
         guardMessage = 'Playback is unavailable in the current activity or DND state.'
       } else if (!capability?.enabled || !capability?.explicit_only || !capability?.actuation_allowed) {
         guardMessage = 'Assisted playback is not currently available.'
@@ -99,8 +113,8 @@
           : `Start ${candidate.title} on Sonos at current volume ${volume} (ceiling ${ceiling})? HomeHub will not change volume or clear the queue.`
         confirming = true
       }
-    } catch {
-      guardMessage = 'Could not verify HomeHub and Sonos. No playback request was sent.'
+    } catch (error) {
+      guardMessage = requestMessage(error, 'Could not verify HomeHub and Sonos.') + ' No playback request was sent.'
     } finally {
       checking = false
     }
@@ -150,7 +164,11 @@
 {#if eligible}
   <div class="assisted-play-action">
     {#if kiosk === null}
-      <small>Checking playback control access…</small>
+      {#if accessProblem}
+        <small role="alert">{accessProblem}</small>
+      {:else}
+        <small>Checking playback control access…</small>
+      {/if}
       <button type="button" on:click={checkPlaybackAccess}>Check playback access</button>
     {:else if kiosk === false}
       <small>Explicit playback is available only on the Latitude kiosk. Other browsers need strict authentication.</small>

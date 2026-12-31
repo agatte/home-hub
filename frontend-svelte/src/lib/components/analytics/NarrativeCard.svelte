@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte'
   import { apiGet } from '$lib/api.js'
+  import { requestDetail } from '$lib/requestErrors.js'
   import { parseNarrative, narrativeHeading, formatNarrativeDate } from '$lib/analytics/narrative.js'
 
   /** @type {string} */
@@ -13,11 +14,16 @@
 
   onMount(async () => {
     try {
-      const data = parseNarrative(await apiGet('/api/analytics/digest/daily'))
-      markdown = data.markdown
-      entryDate = data.date
+      const report = await apiGet('/api/analytics/digest/daily')
+      try {
+        const data = parseNarrative(report)
+        markdown = data.markdown
+        entryDate = data.date
+      } catch {
+        loadError = 'Daily summary unavailable. The report was incomplete. Refresh to check again.'
+      }
     } catch (e) {
-      loadError = e instanceof Error && e.message ? e.message : 'Failed to load narrative'
+      loadError = 'Daily summary unavailable. ' + requestDetail(e, 'Refresh to check again.')
     } finally {
       loading = false
     }
@@ -91,7 +97,7 @@
   {#if loading}
     <p class="narrative-placeholder">Loading…</p>
   {:else if loadError}
-    <p class="narrative-error">{loadError}</p>
+    <p class="narrative-error" role="status">{loadError}</p>
   {:else if markdown}
     <div class="narrative-body">
       {@html renderMarkdown(markdown)}

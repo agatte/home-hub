@@ -1,18 +1,15 @@
 <script>
-  import { onMount } from 'svelte'
+  import { onDestroy, onMount } from 'svelte'
   import { Laptop, TriangleAlert } from 'lucide-svelte'
   import { apiGet, apiPost } from '$lib/api.js'
   import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
   import SettingButton from '$lib/components/settings/SettingButton.svelte'
 
+  import { requestMessage } from '$lib/requestErrors.js'
+
   const DNS_WARNING =
-    'Travel Mode does not reconfigure apartment DNS. ' +
-    'On September 4, 2026, normal DNS worked on the desktop and iPhone in tests ' +
-    "with the Latitude's Pi-hole offline. DNS fallback does not provide Pi-hole filtering. " +
-    'Current connectivity and filtering are not checked here.'
-  const LEGACY_DNS_WARNING =
-    'Apartment DNS may still depend on the Latitude while #145 is open. ' +
-    'Travel Mode does not reconfigure Google/Nest Wifi DNS.'
+    'Travel Mode leaves apartment DNS unchanged. Check that devices can still connect without Latitude. ' +
+    'A fallback connection may skip Pi-hole filtering.'
 
   /** @type {any} */
   let status = null
@@ -22,22 +19,27 @@
   let error = null
   /** @type {string | null} */
   let armedMessage = null
-
-  $: dnsWarning = status?.dns_warning === LEGACY_DNS_WARNING
-    ? DNS_WARNING
-    : (status?.dns_warning ?? DNS_WARNING)
+  let disposed = false
+  onDestroy(() => { disposed = true })
 
   onMount(async () => {
     try {
-      status = await apiGet('/api/host/status')
+      const report = await apiGet('/api/host/status')
+      if (!['HOME', 'TRAVEL', 'RETURNING_HOME'].includes(report?.mode) ||
+          (report.mode === 'HOME' && typeof report.can_control !== 'boolean')) {
+        error = 'Latitude returned an incomplete host status. Refresh before changing Travel Mode.'
+        return
+      }
+      status = report
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Could not read host status'
+      error = requestMessage(e, 'Couldn’t check Latitude. Verify your connection and refresh before changing Travel Mode.')
     } finally {
       loading = false
     }
   })
 
   async function enterTravel() {
+    if (arming || status?.mode !== 'HOME' || status.can_control !== true) return
     const confirmed = window.confirm(
       'Take the Latitude out of the apartment?\n\n' +
       'HomeHub, the Latitude streaming detector, tunnel proxy, and kiosk will stop and stay off across reboot/login. ' +
@@ -50,15 +52,20 @@
     error = null
     try {
       const result = await apiPost('/api/host/travel', null, { timeout: 7000 })
-      status = result
-      if (result?.status === 'arming') {
-        armedMessage = result.message ?? 'Travel Mode armed — HomeHub is shutting down.'
-      } else if (!['already_returning_home', 'already_travel'].includes(result?.status)) {
-        throw new Error('Could not confirm Travel Mode')
+      if (result?.status === 'arming' && result.mode === 'TRAVEL') {
+        armedMessage = 'Travel Mode armed. HomeHub is shutting down.'
+        if (result.departure?.ok !== true) {
+          error = 'Away lighting is unconfirmed. Check the lights before leaving.'
+        }
+      } else if (!(result?.status === 'already_returning_home' && result.mode === 'RETURNING_HOME') &&
+                 !(result?.status === 'already_travel' && result.mode === 'TRAVEL')) {
+        throw new Error()
       }
+      status = result
     } catch (e) {
+      if (disposed) return
       status = null
-      error = e instanceof Error ? e.message : 'Could not arm Travel Mode'
+      error = requestMessage(e, 'Travel Mode is unconfirmed.') + ' Check the Latitude kiosk before trying again. Shutdown may already be underway.'
     } finally {
       arming = false
     }
@@ -67,7 +74,7 @@
 
 <SettingsSection
   title="Host / Travel"
-  description="Controls whether this Latitude is physically installed in the apartment or intentionally away."
+  description="Pause apartment services when you take Latitude with you."
   icon={Laptop}
 >
   <div class="host-card">
@@ -84,9 +91,9 @@
         </span>
         <span class="status-sub">
           {status?.mode === 'TRAVEL'
-            ? 'Apartment-specific Latitude services are intentionally suppressed.'
+            ? 'Travel Mode is active. Apartment services are paused or stopping.'
             : status?.mode === 'RETURNING_HOME'
-              ? 'Core HomeHub is reconciling occupancy; tunnel, streaming, and kiosk remain held.'
+              ? 'HomeHub is checking occupancy. The tunnel, streaming and kiosk are still paused.'
               : status?.mode === 'HOME'
                 ? 'HomeHub is running as the apartment host.'
                 : loading ? 'Waiting for the host to respond.' : 'Host status unavailable.'}
@@ -96,19 +103,19 @@
 
     <div class="warning-row">
       <TriangleAlert size={17} strokeWidth={1.7} />
-      <span>{dnsWarning}</span>
+      <span>{DNS_WARNING}</span>
     </div>
 
     {#if armedMessage}
       <div class="armed-message">{armedMessage}</div>
     {:else if status?.mode === 'HOME'}
       <div class="action-row">
-        <SettingButton variant="danger" loading={arming} disabled={status?.can_control === false} on:click={enterTravel}>
+        <SettingButton variant="danger" loading={arming} disabled={status?.can_control !== true} on:click={enterTravel}>
           {arming ? 'Arming Travel…' : 'Enter Travel Mode'}
         </SettingButton>
       </div>
       <p class="hint">
-        {#if status?.can_control === false}
+        {#if status?.can_control !== true}
           Travel can only be armed from the Latitude kiosk itself.
         {:else}
           The button acknowledges first, then stops HomeHub and the kiosk. Return with the Ubuntu app
@@ -117,12 +124,12 @@
       </p>
     {:else if status?.mode === 'RETURNING_HOME'}
       <p class="hint">
-        Return Home has not committed yet. Re-run <strong>HomeHub Return Home</strong> from Ubuntu;
-        apartment services stay held until occupancy reconciliation succeeds.
+        Return Home has not committed yet. Check <strong>HomeHub Return Home</strong> in Ubuntu.
+        Apartment services stay paused until the occupancy check finishes.
       </p>
     {/if}
 
-    {#if error}<p class="error">{error}</p>{/if}
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
   </div>
 </SettingsSection>
 

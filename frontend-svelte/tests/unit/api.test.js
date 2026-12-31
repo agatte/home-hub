@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 
 import { apiGet, apiPost, apiPut, apiDelete } from '$lib/api.js'
+import { requestMessage } from '$lib/requestErrors.js'
 import { errors } from '$lib/stores/errors.js'
 
 function mockResponse({ ok = true, status = 200, body = '{}' } = {}) {
@@ -37,7 +38,7 @@ describe('apiGet', () => {
     await expect(apiGet('/api/bar')).rejects.toThrow(/500/)
     const list = get(errors)
     expect(list).toHaveLength(1)
-    expect(list[0].message).toMatch(/GET \/api\/bar: 500/)
+    expect(list[0].message).toMatch(/Home Bar.*500/)
   })
 
   it('surfaces network error as a toast and throws', async () => {
@@ -45,7 +46,7 @@ describe('apiGet', () => {
     await expect(apiGet('/api/x')).rejects.toThrow()
     const list = get(errors)
     expect(list).toHaveLength(1)
-    expect(list[0].message).toMatch(/network error/)
+    expect(list[0].message).toMatch(/connection to HomeHub/i)
   })
 })
 
@@ -60,7 +61,7 @@ describe('JSON body parsing', () => {
   it('surfaces malformed JSON as an error and throws', async () => {
     fetchOnce(mockResponse({ body: '{not-json' }))
     await expect(apiPost('/api/garbled')).rejects.toThrow()
-    expect(get(errors)[0].message).toMatch(/malformed JSON/)
+    expect(get(errors)[0].message).toMatch(/reply was unreadable/)
   })
 
   it('parses valid JSON body on POST', async () => {
@@ -148,10 +149,115 @@ describe('safeFetch timeout', () => {
       await vi.advanceTimersByTimeAsync(25)
       await failure
       expect(fetcher).toHaveBeenCalledOnce()
-      expect(get(errors).map(error => error.message)).toEqual([method + ' /slow: timed out (25ms)'])
+      expect(get(errors)).toHaveLength(1)
+      expect(get(errors)[0].message).toMatch(method === 'GET' ? /timed out.*Refresh/ : /timed out.*Check.*before/)
     } finally {
       vi.useRealTimers()
       vi.unstubAllGlobals()
     }
   })
+})
+
+describe('dashboard request explanations', () => {
+  it.each([
+    [409, 'couch_required', /Latitude.*couch/i],
+    [409, 'camera_paused', /paused/i],
+    [409, 'calibration_busy', /already/i],
+    [409, 'camera_changed', /changed/i],
+    [409, 'camera_disabled', /off/i],
+    [409, 'exposure_restoring', /restor/i],
+    [422, 'exposure_out_of_range', /range/i],
+    [503, 'camera_unavailable', /camera/i],
+    [503, 'exposure_unavailable', /read.*exposure/i],
+    [503, 'exposure_rejected', /exposure/i],
+    [503, 'measurement_failed', /measur/i],
+    [503, 'restore_failed', /restor/i],
+    [500, 'save_failed', /sav/i],
+    [500, 'calibration_failed', /calibrat/i],
+  ])('explains camera %i %s without echoing the body', async (status, code, expected) => {
+    fetchOnce(mockResponse({ ok: false, status, body: JSON.stringify({ code, detail: 'PRIVATE' }) }))
+    const err = await apiPost('/api/camera/calibrate', {}).catch(e => e)
+    expect(err.status).toBe(status)
+    expect(err.message).toMatch(expected)
+    expect(err.message).not.toMatch(/PRIVATE|POST|\/api\//)
+    expect(get(errors).map(e => e.message)).toEqual([err.message])
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['/api/automation/override', 409, /mode.*confirm/i],
+    ['/api/lights/23', 409, /light.*control/i],
+    ['/api/host/travel', 403, /Latitude/i],
+    ['/api/automation/schedule/weekday', 422, /schedule/i],
+    ['/api/rules/brightness-suggestion/accept/17', 410, /suggestion.*expired/i],
+    ['/api/sonos/favorites/private-name/play', 503, /Sonos/i],
+    ['/api/camera/calibrate', 403, /access/i],
+    ['/api/private-name', 500, /check/i],
+  ])('explains %s without exposing paths or unrelated detail', async (path, status, reason) => {
+    fetchOnce(mockResponse({ ok: false, status, body: '{"code":"couch_required","detail":"private-name"}' }))
+    const err = await apiPost(path + '?name=private-name', {}).catch(e => e)
+    expect(err.message).toMatch(reason)
+    expect(err.message).not.toMatch(/private-name|couch|\/api\//)
+    expect(get(errors)[0].message).toBe(err.message)
+  })
+
+  it('explains a lost write and does not prompt a blind retry', async () => {
+    fetchOnceRejecting(new Error('private-name'))
+    await expect(apiPut('/api/lights/private-name', {})).rejects.toThrow(/check.*before/i)
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(get(errors)[0].message).not.toContain('private-name')
+  })
+
+  it('does not display server HTML or arbitrary names on an unexpected error', async () => {
+    fetchOnce(mockResponse({ok: false, status: 502, body: '<html>private-name</html>'}))
+    await expect(apiGet('/api/camera/calibrate')).rejects.toThrow(/502/)
+    expect(get(errors)[0].message).not.toContain('private-name')
+  })
+})
+
+it.each([
+  ['learning/compare?days=14', 'Strategy comparison'],
+  ['learning/override-rate', 'Manual overrides'],
+  ['learning/lighting/confirmed', 'Learned lighting'],
+  ['journal/entries', 'Journal'],
+  ['events/activity', 'Activity history'],
+  ['plants/status', 'Plant summary'],
+  ['pihole/stats', 'Pi-hole statistics'],
+  ['remediation/status', 'Automatic fixes'],
+  ['vitals', 'System health'],
+  ['guest/wifi', 'Guest Wi-Fi'],
+])('names the unavailable read for %s', async (path, label) => {
+  fetchOnce(mockResponse({ ok: false, status: 503, body: 'private' }))
+  await expect(apiGet('/api/' + path)).rejects.toThrow(label)
+  expect(get(errors)[0].message).not.toContain('private')
+})
+
+it.each([
+  [500, /internal error/i],
+  [502, /invalid reply/i],
+  [503, /temporarily unavailable/i],
+  [504, /timed out/i],
+])('distinguishes server response %s without displaying the reply', async (status, reason) => {
+  fetchOnce(mockResponse({ ok: false, status, body: 'private' }))
+  await expect(apiGet('/api/automation/status')).rejects.toThrow(reason)
+  const msg = get(errors)[0].message
+  expect(msg).toContain('Current mode')
+  expect(msg).toContain(String(status))
+  expect(msg).not.toContain('private')
+})
+
+it('replaces only the matching toast when a control explains its own failure', async () => {
+  fetchOnce(mockResponse({ ok: false, status: 503 }))
+  const first = await apiGet('/api/automation/mode-volume').catch(e => e)
+  fetchOnce(mockResponse({ ok: false, status: 503 }))
+  const second = await apiGet('/api/automation/mode-volume').catch(e => e)
+  const entries = get(errors)
+  expect(entries).toHaveLength(2)
+  expect(requestMessage(second, 'fallback')).toBe(second.message)
+  expect(requestMessage(second, 'fallback')).toBe(second.message)
+  expect(get(errors)).toEqual([entries[0]])
+  expect(requestMessage(new Error('private'), 'fallback')).toBe('fallback')
+  expect(get(errors)).toEqual([entries[0]])
+  expect(requestMessage(first, 'fallback')).toBe(first.message)
+  expect(get(errors)).toEqual([])
 })

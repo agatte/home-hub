@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte'
   import { apiGet, apiPost } from '$lib/api.js'
+  import { requestDetail } from '$lib/requestErrors.js'
   import { routineReport, routineScheduleLabel, routineEnabledLabel, routineNextLabel } from './routinePresentation.js'
 
   /** @type {any[]} */
@@ -9,6 +10,7 @@
   let toggling = false
   let feedback = ''
   let reportPhase = 'loading'
+  let reportIssue = ''
 
   let disposed = false
 
@@ -18,7 +20,8 @@
       if (disposed) return
       routines = data.routines
       reportPhase = data.phase
-    } catch {
+    } catch (error) {
+      reportIssue = requestDetail(error, '')
       if (disposed) return
       routines = []
       reportPhase = 'unavailable'
@@ -38,11 +41,12 @@
     feedback = ''
     try {
       const result = await apiPost('/api/routines/morning/test')
-      feedback = result?.status === 'ok'
-        ? 'Morning routine completed.'
-        : 'The routine did not fully complete. Check the speaker and lights.'
-    } catch {
-      feedback = 'Could not confirm the test. Check the speaker and lights before trying again.'
+      feedback = result?.status === 'ok' ? 'Morning routine completed.'
+        : result?.status === 'partial_failure' ? 'The routine did not fully complete. Check the speaker and lights.'
+          : 'Could not confirm the test. Check the speaker and lights before trying again.'
+    } catch (error) {
+      if (disposed) return
+      feedback = 'Could not confirm the test. ' + requestDetail(error, 'Check the speaker and lights before trying again.')
     } finally {
       testing = false
     }
@@ -59,9 +63,12 @@
           data.routine.enabled !== enabled) throw new Error()
       routines = [data.routine]
       feedback = enabled ? 'Morning routine and sunrise enabled.' : 'Morning routine and sunrise disabled.'
-    } catch {
-      if (!disposed) await load()
-      feedback = 'Change unconfirmed. Check the reported schedule before trying again.'
+    } catch (error) {
+      if (disposed) return
+      feedback = 'Checking the morning routine…'
+      await load()
+      if (disposed) return
+      feedback = 'Change unconfirmed. ' + requestDetail(error, 'Check the reported schedule before trying again.')
     } finally {
       toggling = false
     }
@@ -92,7 +99,6 @@
         </button>
       </div>
     </div>
-    {#if feedback}<p role="status">{feedback}</p>{/if}
     {#if morningRoutine.enabled === true}
       <div class="routine-next">
         Reported next run: {routineNextLabel(morningRoutine.next_run)}
@@ -100,5 +106,6 @@
     {/if}
   </div>
 {:else}
-  <p role="status">{reportPhase === 'loading' ? 'Loading routine report...' : reportPhase === 'missing' ? 'Morning routine not reported.' : 'Routine report unavailable.'}</p>
+  <p role="status">{reportPhase === 'loading' ? 'Loading routine report...' : reportPhase === 'missing' ? 'Morning routine not reported.' : 'Routine report unavailable.'} {reportIssue}</p>
 {/if}
+{#if feedback}<p role="status">{feedback}</p>{/if}

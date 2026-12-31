@@ -1,15 +1,22 @@
 <script>
-  import { onMount, tick } from 'svelte'
+  import { onDestroy, onMount, tick } from 'svelte'
   import QRCode from 'qrcode'
   import { Wifi } from 'lucide-svelte'
   import { apiGet } from '$lib/api.js'
+  import { requestDetail, requestFailure } from '$lib/requestErrors.js'
   import { portal } from '$lib/utils/portal.js'
 
   export let cardClickable = false
   export let quietAtlas = false
   /** @type {{ configured: boolean, ssid?: string, password?: string, security?: string, qr_payload?: string, guest_app_configured?: boolean } | null} */
   let info = null
-  let error = false
+  let error = ''
+  let invitationError = ''
+  let invitationExpires = 0
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let expiryTimer
+  let disposed = false
+  let version = 0
   let modalOpen = false
   let qrDataUrl = ''
   let urlQrDataUrl = ''
@@ -19,31 +26,116 @@
 
   /** @param {KeyboardEvent} e */
   function handleKeydown(e) {
-    if (e.key === 'Escape' && modalOpen) modalOpen = false
+    if (e.key === 'Escape' && modalOpen) closeModal()
   }
 
+  function clearInvitation() {
+    clearTimeout(expiryTimer)
+    invitationExpires = 0
+    urlQrDataUrl = ''
+  }
+
+  function checkExpiry() {
+    if (!invitationExpires || Date.now() < invitationExpires) return
+    clearInvitation()
+    invitationError = 'Guest invitation expired. Request another when you’re ready.'
+  }
+
+  function closeModal() {
+    modalOpen = false
+    clearInvitation()
+    qrDataUrl = ''
+  }
+
+  onDestroy(() => {
+    disposed = true
+    clearInvitation()
+  })
+
   async function fetchInfo() {
+    const read = ++version
     try {
       const resp = await apiGet('/api/guest/wifi')
-      info = resp
-      error = false
-      return resp
+      if (disposed || read !== version) return null
+      if (typeof resp?.configured !== 'boolean' || (resp.status !== undefined && resp.status !== 'ok') ||
+          (resp.configured && (typeof resp.ssid !== 'string' || !resp.ssid.trim() ||
+            typeof resp.qr_payload !== 'string' || !resp.qr_payload.trim()))) {
+        error = 'Guest Wi-Fi details are incomplete. Refresh before showing a code.'
+      } else {
+        info = resp
+        error = ''
+        return resp
+      }
+    } catch (failure) {
+      const detail = requestDetail(failure, 'Check the connection and refresh.')
+      if (disposed || read !== version) return null
+      error = 'Couldn’t load guest Wi-Fi. ' + (window.location.pathname.startsWith('/guest')
+        ? 'Ask your host to show the Wi-Fi code.' : detail)
+    }
+    info = null
+    return null
+  }
+
+  async function drawInvitation(closed) {
+    // Count the request and rendering time too. Never issue another invite
+    // because the old one expired or the response was lost.
+    const started = Date.now()
+    let invite
+    const controller = new AbortController()
+    const deadline = setTimeout(() => controller.abort(), 10000)
+    try {
+      const reply = await fetch('/api/guest/invite', { method: 'POST', signal: controller.signal })
+      if (!reply.ok) {
+        const reason = reply.status === 503
+          ? 'Check guest access in Network settings. (503)'
+          : requestFailure('POST', '/api/guest/invite', reply.status).detail
+        invitationError = 'Guest invitation unavailable. ' + reason
+        return
+      }
+      invite = await reply.json()
+      if (invite?.status !== 'ok' || typeof invite.join_url !== 'string' ||
+          !Number.isSafeInteger(invite.expires_in) || invite.expires_in <= 0 ||
+          invite.expires_in * 1000 > 2_147_483_647) throw new Error()
+      const url = new URL(invite.join_url)
+      if (!['https:', 'http:'].includes(url.protocol) || !/\/join\/[^/]+$/.test(url.pathname)) throw new Error()
     } catch {
-      info = null
-      error = true
-      return null
+      invitationError = 'Couldn’t confirm the guest invitation. ' + (controller.signal.aborted
+        ? 'The request timed out. Check guest access before requesting another.'
+        : 'Check guest access before requesting another.')
+      return
+    } finally {
+      clearTimeout(deadline)
+    }
+    try {
+      if (closed()) return
+      const image = await QRCode.toDataURL(invite.join_url, {
+        width: 200,
+        margin: 1,
+        color: { dark: '#000000', light: '#ffffff' },
+      })
+      if (closed()) return
+      invitationExpires = started + invite.expires_in * 1000
+      if (Date.now() >= invitationExpires) return checkExpiry()
+      urlQrDataUrl = image
+      expiryTimer = setTimeout(checkExpiry, invitationExpires - Date.now())
+    } catch {
+      invitationError = 'The invitation was created, but HomeHub couldn’t display its code.'
     }
   }
 
   export async function openModal() {
-    if (opening) return
+    if (opening || disposed) return
+    const replacing = modalOpen
+    const closed = () => disposed || (replacing && !modalOpen)
     opening = true
-    urlQrDataUrl = ''
+    qrDataUrl = ''
+    clearInvitation()
+    invitationError = ''
     try {
       // Refresh on every open so a long-lived kiosk/browser can never reuse
       // stale SSID credentials or a stale WIFI: QR payload.
       const currentInfo = await fetchInfo()
-      if (!currentInfo?.configured || !currentInfo.qr_payload) return
+      if (!currentInfo?.configured || !currentInfo.qr_payload) return closeModal()
 
       try {
         qrDataUrl = await QRCode.toDataURL(currentInfo.qr_payload, {
@@ -55,21 +147,8 @@
         qrDataUrl = ''
       }
       const isGuestApp = window.location.pathname.startsWith('/guest')
-      if (!isGuestApp && currentInfo.guest_app_configured) {
-        try {
-          const response = await fetch('/api/guest/invite', { method: 'POST' })
-          const invite = response.ok ? await response.json() : null
-          if (invite?.join_url) {
-            urlQrDataUrl = await QRCode.toDataURL(invite.join_url, {
-              width: 200,
-              margin: 1,
-              color: { dark: '#000000', light: '#ffffff' },
-            })
-          }
-        } catch {
-          urlQrDataUrl = ''
-        }
-      }
+      if (!isGuestApp && currentInfo.guest_app_configured === true && !closed()) await drawInvitation(closed)
+      if (closed()) return
       modalOpen = true
       await tick()
       closeBtn?.focus()
@@ -93,7 +172,7 @@
       {#if info?.configured}
         <div class="wifi-ssid">{info.ssid}</div>
       {:else if error}
-        <div class="wifi-empty">Service unavailable</div>
+        <div class="wifi-empty" role="status">{error}</div>
       {:else if info && !info.configured}
         <div class="wifi-empty">Not configured</div>
       {:else}
@@ -111,11 +190,12 @@
       </button>
     {/if}
   {:else if info && !info.configured}
-    <div class="wifi-hint">Set GUEST_WIFI_SSID + GUEST_WIFI_PASSWORD in .env</div>
+    <div class="wifi-hint">A guest Wi-Fi code hasn’t been set up for this home.</div>
   {/if}
 </div>
 
-<svelte:window on:keydown={handleKeydown} />
+<svelte:window on:keydown={handleKeydown} on:focus={checkExpiry} />
+<svelte:document on:visibilitychange={checkExpiry} />
 
 {#if modalOpen && info?.configured}
   <div
@@ -123,25 +203,25 @@
     class:hh-portal-surface={quietAtlas}
     class:qa-wifi={quietAtlas}
     use:portal
-    on:click|self={() => (modalOpen = false)}
+    on:click|self={closeModal}
     role="presentation"
   >
     <button
       type="button"
       class="wifi-modal-close"
       bind:this={closeBtn}
-      on:click={() => (modalOpen = false)}
+      on:click={closeModal}
       aria-label="Close guest WiFi"
     >
       ✕
     </button>
     <div class="wifi-modal-content" role="dialog" aria-label="Guest WiFi">
       <div class="wifi-modal-title">Guest WiFi</div>
-      <div class="wifi-modal-subtitle">Scan to join guest Wi-Fi</div>
       {#if qrDataUrl}
+        <div class="wifi-modal-subtitle">Scan to join guest Wi-Fi</div>
         <img class="wifi-modal-image" src={qrDataUrl} alt="QR code to join guest WiFi" />
       {:else}
-        <div class="wifi-modal-fallback">Could not generate QR code.</div>
+        <div class="wifi-modal-fallback" role="status">{opening ? 'Preparing Wi-Fi code…' : 'HomeHub couldn’t create the Wi-Fi code. Ask your host for connection details.'}</div>
       {/if}
       <dl class="wifi-modal-creds">
         <div class="wifi-modal-cred">
@@ -151,13 +231,13 @@
       </dl>
       {#if urlQrDataUrl}
         <div class="wifi-modal-step2">
-          <div class="wifi-modal-step2-label">Then scan once for drinks, music and lights</div>
+          <div class="wifi-modal-step2-label">{qrDataUrl ? 'Then scan once' : 'Scan once'} for drinks, music and lights</div>
           <img class="wifi-modal-image-small" src={urlQrDataUrl} alt="QR code to open the guest app" />
         </div>
-      {:else if info.guest_app_configured && !window.location.pathname.startsWith('/guest') && !opening}
-        <p role="status">Guest invitation unavailable. Wi-Fi still works.</p>
+      {:else if invitationError && !opening}
+        <p role="status">{invitationError}</p>
       {/if}
-      {#if info.guest_app_configured && !window.location.pathname.startsWith('/guest')}
+      {#if info.guest_app_configured === true && !window.location.pathname.startsWith('/guest')}
         <button type="button" class="wifi-link" disabled={opening} on:click={openModal}>
           {opening ? 'Creating invitation…' : urlQrDataUrl ? 'New code for next guest' : 'Retry invitation'}
         </button>

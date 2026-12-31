@@ -25,10 +25,13 @@ describe('Functional Journal and Personalization (#461)', () => {
     for (const token of ["apiGet('/api/journal/entries')","apiGet(`/api/journal/${date}`)","apiPost(`/api/journal/generate/${date}`)","escapeHtml(s)","{@html renderMarkdown(markdown)}","on:click={regenerateActive}","on:click={generateYesterday}","on:change={(event) => selectDate(event.currentTarget.value)}","disabled={busy}","journalYesterday()"]) expect(journal).toContain(token)
     expect(journal).toContain('The summary archive is unavailable')
   })
-  it('retains explicit calibration and settings actions and distinguishes missing reports from disabled or empty', () => {
-    for (const token of ["apiGet('/api/personality/mood/current')","apiPost('/api/personality/settings', body)","apiPost('/api/personality/calibration', payload)","on:click={submitCalibration}","on:click={snapToDetected}","personality_enabled","emotion_enabled","desktop_emotion_enabled","mood_ring_enabled","No mood report available","No history report available"]) expect(personality).toContain(token)
-    expect(personality).toContain('not proof of how you feel')
-    expect(personality).toContain('not a physical lighting reading')
+  it('keeps camera experiments optional on the shared Personalization page', () => {
+    expect(personality).toContain('on:click={submitCalibration}')
+    expect(personality).toContain('on:click={checkEstimate}')
+    expect(personality).toContain('bind:checked={pairEstimate}')
+    expect(personality).toContain('This old preference cannot control a light')
+    expect(personality).not.toContain('setInterval(')
+    expect(personality).not.toContain('preview_hsv')
   })
   it('compiles all redesigned pages and wrappers without warnings', () => {
     for(const source of [journal,personality,journalRoute,personalizationRoute]) expect(compile(source,{generate:'dom',css:'external'}).warnings).toEqual([])

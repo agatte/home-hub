@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte'
-  import { apiGet, apiPost } from '$lib/api.js'
+  import { requestMessage } from '$lib/requestErrors.js'
+  import { apiGet, apiPatch, apiPost } from '$lib/api.js'
   import { modeColor, modeLabel } from '$lib/theme.js'
 
   const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
@@ -9,45 +10,86 @@
   let rules = null
   let loading = true
 
-  onMount(async () => {
+  let saving = false
+  let issue = ''
+
+  let disposed = false
+  onMount(() => {
+    void loadRules()
+    return () => { disposed = true }
+  })
+
+  async function loadRules() {
+    loading = true
+    issue = ''
     try {
-      rules = /** @type {any} */ (await apiGet('/api/rules/'))
-    } catch {
-      rules = { rules: [] }
+      const data = await apiGet('/api/rules/', { cache: 'no-store' })
+      const ids = new Set()
+      if (!Array.isArray(data?.rules) || data.rules.some(row => {
+        if (!Number.isSafeInteger(row?.id) || row.id < 1 || ids.has(row.id)) return true
+        ids.add(row.id)
+        return !Number.isInteger(row.day_of_week) || row.day_of_week < 0 || row.day_of_week > 6 ||
+          !Number.isInteger(row.hour) || row.hour < 0 || row.hour > 23 ||
+          typeof row.enabled !== 'boolean' || typeof row.predicted_mode !== 'string' ||
+          !Number.isFinite(row.confidence)
+      })) throw new Error()
+      rules = data
+      return data.rules
+    } catch (e) {
+      rules = null
+      issue = requestMessage(e, 'The learned rules list is incomplete. Check again before changing a rule.')
+      return null
     } finally {
       loading = false
     }
-  })
-
-  /** @param {number} id @param {boolean} enabled */
-  async function toggleRule(id, enabled) {
-    try {
-      await fetch(`/api/rules/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: !enabled }),
-      })
-      rules = /** @type {any} */ (await apiGet('/api/rules/'))
-    } catch {
-      // ignore — surfaces in next reload
-    }
   }
 
-  async function forceRegenerate() {
+  /** @param {{id: number, enabled: boolean} | null} change */
+  async function save(change) {
+    if (loading || saving || !rules) return
+    saving = true
+    issue = ''
+    let problem = ''
+    let writeError = null
     try {
-      await apiPost('/api/rules/regenerate')
-      rules = /** @type {any} */ (await apiGet('/api/rules/'))
-    } catch {
-      // ignore
+      if (change) {
+        const result = await apiPatch('/api/rules/' + change.id, { enabled: change.enabled })
+        if (result?.id !== change.id || result.enabled !== change.enabled
+            || (result.status !== undefined && result.status !== 'ok')) {
+          problem = 'Rule change unconfirmed.'
+        }
+      } else {
+        const result = await apiPost('/api/rules/regenerate')
+        if (result?.status !== 'ok') problem = 'Rule regeneration unconfirmed.'
+      }
+    } catch (e) {
+      writeError = e ?? new Error()
     }
+    if (disposed) return
+    // Refresh once even when the write response was lost. Never repeat the write.
+    const latest = await loadRules()
+    if (disposed) return
+    if (writeError) problem = requestMessage(writeError, change ? 'Rule change unconfirmed.' : 'Rule regeneration unconfirmed.')
+    if (latest === null) {
+      issue = (problem || (change ? 'Rule change accepted.' : 'Rules regenerated.')) + ' ' + issue
+    } else if (problem) {
+      issue = problem + ' Showing the latest reported rules.'
+    } else if (change && !latest.some(row => row.id === change.id && row.enabled === change.enabled)) {
+      issue = 'Rule change unconfirmed. The latest list doesn’t match that change.'
+    }
+    saving = false
   }
 </script>
 
 <section class="widget">
   <h2 class="widget-title">
     Learned Rules
-    <button class="rules-regen-btn" on:click={forceRegenerate}>Regenerate</button>
+    <button class="rules-regen-btn" type="button" disabled={loading || saving || !rules} on:click={() => save(null)}>Regenerate</button>
   </h2>
+  {#if issue}
+    <p class="rules-empty" role="alert">{issue}</p>
+    {#if !rules}<button type="button" class="rule-toggle" on:click={() => loadRules()}>Check again</button>{/if}
+  {/if}
   {#if loading}
     <p class="rules-empty">Loading…</p>
   {:else if rules?.rules?.length}
@@ -60,14 +102,18 @@
           <button
             class="rule-toggle"
             class:enabled={rule.enabled}
-            on:click={() => toggleRule(rule.id, rule.enabled)}
+            type="button"
+            disabled={saving}
+            aria-pressed={rule.enabled}
+            aria-label={modeLabel(rule.predicted_mode) + ' on ' + DAY_NAMES[rule.day_of_week] + ' at ' + rule.hour + ':00'}
+            on:click={() => save({ id: rule.id, enabled: !rule.enabled })}
           >{rule.enabled ? 'On' : 'Off'}</button>
         </div>
       {/each}
     </div>
-  {:else}
+  {:else if rules}
     <p class="rules-empty">
-      No rules yet — the engine needs more data (70%+ confidence, 3+ samples per time slot).
+      No rules yet. HomeHub looks for routines that repeat at the same time each week.
     </p>
   {/if}
 </section>
@@ -123,7 +169,8 @@
   }
   .rules-regen-btn {
     float: right;
-    padding: 2px 8px;
+    min-height: 40px;
+    padding: 6px 10px;
     border-radius: 8px;
     border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
     background: transparent;

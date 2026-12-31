@@ -4,6 +4,7 @@ import { tick } from 'svelte'
 import Journal from '../../src/routes/journal/+page.svelte'
 import { deskReading } from '$lib/quietAtlas/journalDesk.js'
 import { JOURNAL_LIMIT, journalInstant, journalLocalDate, journalYesterday } from '$lib/quietAtlas/journalMoments.js'
+import { requestFailure } from '$lib/requestErrors.js'
 import { apiGet, apiPost } from '$lib/api.js'
 import { ownerLockEvent } from '$lib/quietAtlas/ownerLockEvents.js'
 
@@ -27,7 +28,7 @@ function setup({fail=false,empty=false}={}){
     if(path.startsWith('/api/journal/'))return {date:path.split('/').at(-1),markdown:'# Saved summary\n\n## Modes\n- **Worked** — 1h (estimated).\n<script>bad()</script>'}
     throw Error('Unexpected request '+path)
   })
-  vi.mocked(apiPost).mockResolvedValue({status:'ok'})
+  vi.mocked(apiPost).mockImplementation(async path=>({status:'ok', date:path.split('/').at(-1)}))
 }
 beforeEach(()=>{vi.clearAllMocks();vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(now)})
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.useRealTimers()})
@@ -672,5 +673,45 @@ it.each(['seek','lock','close','refresh'])('discards delayed Desk details after 
   await pending
   await tick()
   expect(screen.queryByText(/League of Legends|#992277|#F05632|Off · 0%/)).toBeNull()
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it.each(['different day', 'rejected', 'timeout'])('keeps an unconfirmed generation separate from an existing summary (%s)', async variant => {
+  setup()
+  const delay = requestFailure('POST', '/api/journal/generate/'+yesterday, 'timeout')
+  const dismiss = vi.fn()
+  delay.dismissToast = dismiss
+  if (variant === 'timeout') vi.mocked(apiPost).mockRejectedValueOnce(delay)
+  else vi.mocked(apiPost).mockResolvedValueOnce(variant === 'different day'
+    ? {status:'ok',date:today,path:'private'} : {status:'error',date:yesterday,detail:'private'})
+  render(Journal)
+  await screen.findByText(/No saved summary for this date yet/)
+  await fireEvent.click(screen.getByRole('button',{name:'Generate yesterday'}))
+  expect(await screen.findByText(/Summary generation unconfirmed/)).toHaveTextContent(
+    variant === 'timeout' ? /timed out/ : /requested date/)
+  if (variant === 'timeout') expect(dismiss).toHaveBeenCalledTimes(1)
+  expect(screen.getByLabelText('Choose a date')).toHaveValue(today)
+  expect(screen.queryByRole('heading',{name:'Saved summary'})).toBeNull()
+  expect(apiPost).toHaveBeenCalledTimes(1)
+  expect(document.body.textContent).not.toContain('private')
+})
+
+it('shows archive and event errors beside the affected source without exposing private details',async()=>{
+  setup()
+  const original = vi.mocked(apiGet).getMockImplementation()
+  const dismiss = vi.fn()
+  vi.mocked(apiGet).mockImplementation(async path=>{
+    if(path==='/api/journal/entries' || path.startsWith('/api/events/lights')) {
+      const err = requestFailure('GET',path,path==='/api/journal/entries'?503:403,'private')
+      err.dismissToast=dismiss
+      throw err
+    }
+    return original?.(path)
+  })
+  render(Journal)
+  expect(await screen.findByText(/summary archive is unavailable.*503/)).toBeVisible()
+  expect(screen.getByText(/Lighting.*Access denied.*403/)).toBeVisible()
+  expect(dismiss).toHaveBeenCalledTimes(2)
+  expect(document.body.textContent).not.toMatch(/private|\/api\//)
   expect(apiPost).not.toHaveBeenCalled()
 })

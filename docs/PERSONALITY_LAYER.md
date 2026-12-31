@@ -1,9 +1,51 @@
-# AI Personality Layer
+# Personalization and the legacy Personality layer
 
-> **Status:** Phase A shipped 2026-05-18 (commits e57fdad → a2d0e2a → 9d6e534). Phase B gated on validation — **gate checked 2026-06-09: WAIT, insufficient data** (6/30 paired samples; see "Validation gate" below). Phase C v1 shipped 2026-07-06/07: `/api/personality/vibe` + iOS Shortcut natural-language vibe routing, including staged arrival vibes.
-> **Plan origin:** 2026-05-17 brainstorm — user picked "AI Personality" as one cohesive big build over a menu of smaller ideas. Twitch/streaming explicitly dropped from scope.
->
-> **Canonical policy note — August 14, 2026:** This document remains the subsystem design and historical record for the code named `personality`. The [Product Experience Contract](PROJECT_SPEC.md#product-experience-contract--august-14-2026) owns cross-system policy. In that contract, **Mood Context** is a temporary, user-confirmed context with six states; it is not a claim about enduring personality or a silently inferred emotional truth. The committed detector, calibration UI, and VibeRouter are `SHIPPED/CURRENT` capabilities whose production health still requires live verification. The current calibration form pairs a self-report with the detector reading available at submission time; the decided target instead freezes only the 20–30 minutes of evidence preceding the prompt. The Spearman gate below remains useful for evaluating this detector and the proposed mood-ring experiment, but it does not authorize other actions: autonomy graduates per action and consequence.
+## Current dashboard behavior
+
+`/quiet-atlas/personalization` and the `/personality` bookmark share one
+workspace. Opening it fetches saved preferences only. The page never polls
+for a detector reading or history. The optional camera service can still
+record estimates independently when enabled.
+
+- **Feedback.** Saving your own ratings works without either camera. The
+  form sends null detector fields by default. With a source selected,
+  **Check estimate** requests one reading. Selecting **Include this
+  estimate with my feedback** pairs it with your answers. The page never
+  fills the sliders from the detector. A reading expires within the
+  service's 30-second freshness window. Changing a preference or hiding
+  the page clears the reading, pairing choice and displayed records.
+- **Camera choices.** `personality_enabled` gates desktop presence and both
+  experimental sources. Each keeps its own saved preference when the
+  main switch is off. Turning that switch back on can resume any selected
+  input. Manage desktop presence and the Latitude camera in **Settings →
+  Automation**. The desktop agent checks for changes about every 30 seconds
+  and can keep its previous state if that check fails. A saved choice alone
+  cannot confirm that a webcam is running or stopped.
+- **Estimates.** Recent desktop input takes priority over Latitude. The
+  displayed source identifies the latest input to a smoothed estimate.
+  Detector confidence has different meanings on each camera and cannot
+  establish how someone feels. Facial estimates and feedback do not drive
+  lights or change activity modes. An old `mood_ring_enabled` opt-in can
+  be cleared. There is no working mood-ring light control.
+- **Records.** The two history buttons read separately on request. Recent
+  feedback shows up to 20 self-reports. Past estimates shows the count
+  and latest sample for the last 24 hours. Both work without switching
+  sensing on. Only paired samples count toward the ten required to fit
+  calibration adjustments. The service loads stored adjustments at startup.
+
+The [product contract](PROJECT_SPEC.md#mood-context) defines **Mood Context**
+as a temporary user-confirmed preference. The optional comparison above
+does not implement the proposed 20–30 minute evidence window. The text
+and Siri **VibeRouter** path is independent. No detector validation result
+alone authorizes passive changes to the home.
+
+## Historical design and rollout
+
+Phase A shipped on 2026-05-18 (commits e57fdad → a2d0e2a → 9d6e534).
+The June 9 validation check found six of 30 required pairs. Phase C v1
+shipped July 6–7 with text-based vibe requests and staged arrival vibes.
+The design and early checks below describe that history. They do not
+establish current deployment health or approval of the proposed features.
 
 ---
 
@@ -15,7 +57,7 @@ Home Hub today reacts to *what* you're doing (process detection, camera zone, au
 
 ---
 
-## Architecture overview
+## Original architecture proposal
 
 Three services in `backend/services/personality/`, one parallel detector added to `camera_service.py`, a shipped iOS Shortcut vibe entrypoint, a future Alexa intent, and three DB tables. One-directional pipeline:
 
@@ -81,13 +123,16 @@ What landed (commits `a2d0e2a` + `9d6e534`):
 - `FaceLandmarker` added in parallel to `camera_service.py`, lazy-loaded on first `emotion_enabled=true` flip.
 - 3 new tables: `mood_samples`, `mood_calibration`, `vibe_requests` (created forward-compatibly in Phase A, now used by Phase C v1).
 - `/api/personality/*` routes: `mood/current`, `mood/history`, `calibration` POST + history, `settings` GET + POST.
-- `/personality` SvelteKit page: live V/A/F gauges + HSV color swatch preview, slider self-report form, sub-toggles + master kill switch, 24h history strip. Hidden from FloatingNav (same pattern as `/journal`).
+- The original `/personality` page included live gauges, a color preview and a history strip. See [current dashboard behavior](#current-dashboard-behavior) for their replacement.
 - Three new app_settings: `personality_enabled` (master), `emotion_enabled` (sub-toggle), `mood_ring_enabled` (Phase B preview), plus `mood_ring_light_id` + `mood_calibration_bias`.
-- Auto-fit per-axis bias on POST `/calibration` once ≥10 self-report rows accumulate.
+- Auto-fit per-axis bias on POST `/calibration` once at least ten paired self-reports accumulate.
 
 **Validation gate:** 2-week shadow log + once-daily calibration prompts. Phase B ships only if Spearman ρ > 0.4 on all three axes over 30+ samples.
 
-**Gate status (checked 2026-06-09): WAIT — not evaluable yet.** Paired self-report-vs-detector accrual only began 2026-05-29 when `calibration_nudge.py` came online (the original 5/18 ship had the form but no prompt mechanism), so the effective clock started then, not at Phase A ship. 6/30 pairs accumulated; at the observed ~1 pair per 1.5 days the gate matures **~mid-July 2026**. Pipeline is healthy: ~26k `mood_samples` rows/7d, all toggles on, nudges firing on schedule. Provisional ρ on n=6 (statistically meaningless, recorded for trend): valence +0.06, arousal +0.20, focus −0.12. **Early warning:** detected valence is nearly flat (−0.19..−0.11) at calibration moments while self-report spans −0.15..+0.35 — if that persists at n=30, the valence axis fails the gate; suspect the blendshape→valence coefficients saturate near neutral on a working face.
+**June 9, 2026 validation check.** Pair collection began May 29. Only
+six pairs were available. The detector's valence barely changed across
+different self-reports. The sample was too small for a conclusion and
+did not meet the proposed gate.
 
 ### Phase B — Mood Ring Light (gated on Phase A validation)
 
@@ -95,7 +140,7 @@ What landed (commits `a2d0e2a` + `9d6e534`):
 
 Also requires:
 - Add `"personality"` trigger to the non-`USER_TRIGGERS` exclusion at `backend/services/ml/lighting_learner.py:37` so mood-ring writes don't poison the EMA learner.
-- Promote `/personality` mood updates from 5s polling to a new `personality_update` WS message type so the lamp doesn't poll.
+- The original plan proposed a `personality_update` message. The current dashboard reads estimates on demand.
 
 ### Phase C — Vibe Routing v1 · SHIPPED 2026-07-06/07
 
@@ -214,13 +259,14 @@ Ambiguous requests can call Anthropic if `ANTHROPIC_API_KEY` is configured; resp
 
 ---
 
-## App settings keys (Phase A)
+## Stored settings
 
 | Key | Shape | Default |
 |---|---|---|
-| `personality_enabled` | `{enabled: bool}` | `false` — master kill switch for the whole layer |
+| `personality_enabled` | `{enabled: bool}` | `false` — master for desktop presence and both facial estimate sources |
+| `desktop_presence_enabled` | `{enabled: bool}` | `false` — independent desktop presence preference, also requires the master |
 | `emotion_enabled` | `{enabled: bool}` | `false` — face blendshape extraction toggle (requires personality_enabled + camera_enabled) |
 | `desktop_emotion_enabled` | `{enabled: bool}` | `false` — desktop pc_agent capture toggle (GH#64). Polled every 30s by the desktop supervisor; runtime-toggleable without supervisor restart. Independent of `emotion_enabled` (the Latitude path) — both can run simultaneously, EmotionService prefers desktop when fresh within 30s |
-| `mood_ring_enabled` | `{enabled: bool}` | `false` — Phase B preview toggle; no effect until Phase B ships |
-| `mood_ring_light_id` | `{light_id: str}` | `"1"` — which light the mood-ring drives in Phase B |
-| `mood_calibration_bias` | `{valence: float, arousal: float, focus: float}` | `{0, 0, 0}` — per-axis bias correction fit from self-report calibration; auto-updated on POST `/api/personality/calibration` after ≥10 samples |
+| `mood_ring_enabled` | `{enabled: bool}` | `false` — inactive legacy preference |
+| `mood_ring_light_id` | `{light_id: str}` | `"1"` — unused identifier from the original proposal |
+| `mood_calibration_bias` | `{valence: float, arousal: float, focus: float}` | `{0, 0, 0}` — per-axis correction fit on POST `/api/personality/calibration` after ten paired samples |

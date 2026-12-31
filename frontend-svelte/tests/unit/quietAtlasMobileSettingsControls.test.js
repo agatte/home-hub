@@ -31,7 +31,7 @@ describe('phone-native functional Settings controls (#461)', () => {
     expect(dnd).toContain('aria-checked={selectedMinutes === opt.minutes}')
     expect(dnd).toContain('await enableDND(selectedMinutes)')
     expect(dnd).toContain('await clearDND()')
-    expect(dnd).toContain('catch (e) { error = e instanceof Error ? e.message')
+    expect(dnd).toContain('requestMessage(e, fallback)')
   })
 
   it('makes schedule tabs, time inputs and ramp steppers usable on a phone', () => {

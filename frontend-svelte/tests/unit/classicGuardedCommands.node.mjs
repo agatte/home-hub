@@ -120,7 +120,8 @@ test('only individual fixture cards opt in through the real fanout and WS helper
 test('actual Classic preview sends ordinary REST writes without fixture intent in the URL', async () => {
   const calls = []
   const preview = runInNewContext(`(${fn(scenes, '  async function preview()', '\n  async function save()').trim()})`, {
-    libraryOnly: false, available: true, saving: false,
+    libraryOnly: false, available: true, saving: false, previewing: false,
+    mounted: true, editingId: 7, loadedId: 7, generation: 1,
     lightStates: { '2': { on: true }, '5': { on: true } }, apiPut: (url) => calls.push(url),
   })
   await preview()

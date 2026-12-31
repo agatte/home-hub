@@ -14,9 +14,9 @@ describe('phone-native Automation and Overview settings (#461)', () => {
   })
 
   it('keeps automation read/write contracts and source qualifiers intact', () => {
-    expect(automation).toContain("calibrateResult = await apiPost('/api/camera/calibrate', {}, { timeout: 45000 })")
-    expect(automation).toContain("if (p.zone === 'couch')")
-    expect(automation).toContain("if (p.at_desk_fresh)")
+    expect(automation).toContain("const result = await apiPost('/api/camera/calibrate', {}, { timeout: 45000 })")
+    expect(automation).toContain("latitude && info.zone === 'couch' && report.zone === 'couch'")
+    expect(automation).toContain("!latitude && info.zone === 'desk'")
     expect(automation).toContain('class:stale={!info.fresh}')
     expect(automation).toContain('ariaLabel="Decrease manual override timeout"')
     expect(automation).toContain('ariaLabel="Increase manual override timeout"')
@@ -35,7 +35,7 @@ describe('phone-native Automation and Overview settings (#461)', () => {
   it('wraps diagnostic build hashes and preserves explicit status and test action semantics', () => {
     expect(overview).toContain("await fetch('/health', {")
     expect(overview).toContain("credentials: 'same-origin', cache: 'no-store', signal: request.signal")
-    expect(overview).toContain("if (!response.ok) throw new Error('Health unavailable')")
+    expect(overview).toContain("if (!response.ok) {")
     expect(overview).toContain("await apiPost('/api/sonos/tts'")
     expect(overview).toContain("await apiPost('/api/notification/test', { kind: 'suggestion' })")
     expect(overview).toContain('class:ok={$connected}')

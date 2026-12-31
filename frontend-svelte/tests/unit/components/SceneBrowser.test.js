@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/svelte'
-import { apiGet, apiPost } from '$lib/api.js'
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
+import { apiGet, apiPost, apiPut } from '$lib/api.js'
 import { activateScene } from '$lib/stores/init.js'
 import SceneBrowser from '$lib/components/SceneBrowser.svelte'
+import AtlasSceneBrowser from '$lib/components/QuietAtlasSceneBrowser.svelte'
 
 vi.mock('$lib/api.js', () => ({
   apiGet: vi.fn(), apiPost: vi.fn(), apiPut: vi.fn(), apiDelete: vi.fn(),
@@ -72,5 +73,63 @@ describe('SceneBrowser provenance and fetch states', () => {
     vi.mocked(apiGet).mockResolvedValue({ effects: [] })
     await fireEvent.click(screen.getByRole('button', { name: 'Retry effects' }))
     await screen.findByText('No effects returned')
+  })
+})
+
+describe.each(['Classic', 'Quiet Atlas'])('%s custom scene editor', browser => {
+  it.each(['confirmed', 'failed'])('keeps the draft selected while a %s save settles', async outcome => {
+    const gate = Promise.withResolvers()
+    const scenes = [
+      { id: 7, name: 'Dusk', light_states: { '1': { on: true, bri: 60 } } },
+      { id: 8, name: 'Dawn', light_states: { '2': { on: true, bri: 90 } } },
+    ]
+    const cards = () => scenes.map(({ id, name }) => ({
+      id: 'custom_' + id, source: 'custom', category: 'custom', name, display_name: name,
+    }))
+    let reads = 0
+    vi.mocked(apiGet).mockImplementation(async path => {
+      if (path === '/api/scenes/custom') {
+        reads++
+        return { scenes: structuredClone(scenes) }
+      }
+      return path === '/api/scenes' ? { scenes: cards() } : { available: true, effects: [] }
+    })
+    vi.mocked(apiPut).mockImplementation(async (_, body) => {
+      await gate.promise
+      if (outcome === 'failed') throw new Error('untrusted detail')
+      scenes[0].name = /** @type {{ name: string }} */ (body).name
+      return { status: 'ok', id: 7 }
+    })
+
+    if (browser === 'Classic') render(SceneBrowser)
+    else render(AtlasSceneBrowser, { functional: true, connected: true, sceneList: cards() })
+    const [dusk, dawn] = await screen.findAllByRole('button', { name: 'Edit scene' })
+    const create = screen.getByRole('button', { name: browser === 'Classic' ? 'New' : 'New custom scene' })
+    await fireEvent.click(dusk)
+    await fireEvent.input(await screen.findByDisplayValue('Dusk'), { target: { value: 'Revised Dusk' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const locked = [create, dawn, dusk].map(button => button.hasAttribute('disabled'))
+    await fireEvent.click(dawn)
+    await fireEvent.click(dusk)
+    gate.resolve(null)
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Saving...' })).toBeNull())
+
+    // Previously the second visit could submit the pre-commit draft, undoing the rename.
+    if (outcome === 'confirmed' && screen.queryByDisplayValue('Dusk')) {
+      await fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    }
+    expect.soft(scenes[0].name).toBe(outcome === 'confirmed' ? 'Revised Dusk' : 'Dusk')
+    expect.soft(apiPut).toHaveBeenCalledExactlyOnceWith('/api/scenes/custom/7', expect.objectContaining({ name: 'Revised Dusk' }))
+    expect.soft(reads).toBe(1)
+    expect.soft(locked).toEqual([true, true, true])
+    if (outcome === 'failed') {
+      expect(screen.getByRole('alert')).toHaveTextContent(/save unconfirmed/i)
+      expect(screen.getByRole('textbox', { name: 'Scene name' })).toHaveValue('Revised Dusk')
+      await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    }
+    expect(screen.queryByRole('textbox', { name: 'Scene name' })).toBeNull()
+    expect(create).toBeEnabled()
+    await fireEvent.click(dawn)
+    expect(await screen.findByDisplayValue('Dawn')).toBeEnabled()
   })
 })

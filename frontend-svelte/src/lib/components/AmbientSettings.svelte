@@ -1,8 +1,11 @@
 <script>
+  import { onDestroy } from 'svelte'
   import { ambient } from '$lib/stores/ambient.js'
   import { apiPost } from '$lib/api.js'
+  import { requestMessage } from '$lib/requestErrors.js'
   import Slider from '$lib/components/Slider.svelte'
 
+  /** @type {Record<string, string>} */
   const MODE_LABELS = {
     working: 'Working',
     gaming: 'Gaming',
@@ -12,79 +15,89 @@
     social: 'Social',
   }
 
-  /** @type {string | null} */
-  let saving = null
+  let alive = true
+  onDestroy(() => { alive = false })
+  let saving = 0
+  // The service can publish the new state before the POST finishes.
+  let needsPlaybackReport = false
+  $: if ($ambient) needsPlaybackReport = false
+  /** @type {Record<string, { error?: string }>} */
+  let feedback = {}
 
-  /** @type {string | null} */
-  let saveError = null
-
-  /** @param {Record<string, any>} body */
-  async function patch(body) {
-    saving = 'ambient'
-    saveError = null
+  /**
+   * The POST acknowledges the request. Only the ambient store reports
+   * the current choices and whether Sonos actually started playback.
+   * @param {string} key
+   * @param {string} path
+   * @param {Record<string, unknown>} body
+   * @param {string} fallback
+   */
+  async function send(key, path, body, fallback) {
+    const attempt = {}
+    feedback[key] = attempt
+    saving++
+    if (key === 'playback' || (key === 'sonos' && canStop)) needsPlaybackReport = true
+    let error = ''
     try {
-      await apiPost('/api/ambient/config', body)
+      const reply = await apiPost(path, body)
+      if (reply?.status !== 'ok') error = fallback
     } catch (e) {
-      saveError = e instanceof Error ? e.message : 'Ambient config save failed'
-      console.error('[ambient] config save failed:', e)
+      if (!alive) return
+      error = requestMessage(e, fallback)
+    } finally {
+      saving--
     }
-    saving = null
+    // Sliders can submit a new level before an earlier reply arrives.
+    if (error && feedback[key] === attempt) feedback[key] = { error }
   }
 
-  async function toggleSonos() {
-    await patch({ sonos_enabled: !$ambient.sonos_enabled })
+  /** @param {string} key @param {string} label @param {Record<string, unknown>} body */
+  function patch(key, label, body) {
+    return send(key, '/api/ambient/config', body,
+      label + ' change unconfirmed. Refresh to check the saved setting before trying again.')
   }
 
-  async function togglePlay() {
-    saving = 'ambient'
-    saveError = null
-    try {
-      const path = $ambient.playing ? '/api/ambient/pause' : '/api/ambient/resume'
-      await apiPost(path, {})
-    } catch (e) {
-      saveError = e instanceof Error ? e.message : 'Ambient transport failed'
-      console.error('[ambient] transport failed:', e)
-    }
-    saving = null
+  function toggleSonos() {
+    return patch('sonos', 'Play on Sonos', { sonos_enabled: !$ambient.sonos_enabled })
   }
 
-  async function stopSound() {
-    saving = 'ambient'
-    saveError = null
-    try {
-      await apiPost('/api/ambient/stop', {})
-    } catch (e) {
-      saveError = e instanceof Error ? e.message : 'Ambient stop failed'
-      console.error('[ambient] stop failed:', e)
-    }
-    saving = null
+  function togglePlay() {
+    return $ambient.playing
+      ? send('playback', '/api/ambient/pause', {}, 'Pause unconfirmed. Check Sonos before trying again.')
+      : send('playback', '/api/ambient/resume', {}, 'Resume unconfirmed. Check the selected sound and make sure Sonos is available.')
+  }
+
+  function stopSound() {
+    return send('playback', '/api/ambient/stop', {}, 'Stop unconfirmed. Check Sonos before trying again.')
   }
 
   /** @param {number} v */
-  async function setPresentVolume(v) {
-    await patch({ sonos_present_volume: v })
+  function setPresentVolume(v) {
+    return patch('present', 'Default volume', { sonos_present_volume: v })
   }
 
   /** @param {number} v */
-  async function setAwayVolume(v) {
-    await patch({ sonos_away_volume: v })
+  function setAwayVolume(v) {
+    return patch('away', 'Away volume', { sonos_away_volume: v })
   }
 
   /** @param {string} mode @param {number|null} v */
-  async function setModeVolume(mode, v) {
-    await patch({ sonos_mode_volume_overrides: { [mode]: v } })
+  function setModeVolume(mode, v) {
+    return patch(mode + '.volume', MODE_LABELS[mode] + ' volume', { sonos_mode_volume_overrides: { [mode]: v } })
   }
 
-  /** @param {string} mode @param {string} filename */
-  async function setModeSound(mode, filename) {
-    await patch({
-      mode_sounds: { [mode]: filename || null },
-    })
+  /** @param {string} mode @param {HTMLSelectElement} select */
+  function setModeSound(mode, select) {
+    const filename = select.value || null
+    select.value = $ambient.mode_sounds?.[mode] || ''
+    return patch(mode + '.sound', MODE_LABELS[mode] + ' sound', { mode_sounds: { [mode]: filename } })
   }
 
-  /** @param {string} mode @param {boolean} on */
-  async function setModeAutoPlay(mode, on) {
-    await patch({ mode_auto_play: { [mode]: on } })
+  /** @param {string} mode @param {HTMLInputElement} input */
+  function setModeAutoPlay(mode, input) {
+    const on = input.checked
+    input.checked = $ambient.mode_auto_play?.[mode] || false
+    return patch(mode + '.auto', MODE_LABELS[mode] + ' auto-play', { mode_auto_play: { [mode]: on } })
   }
 
   // Resolve effective Sonos volume for a mode (override or default).
@@ -101,69 +114,111 @@
     return mode in overrides
   }
 
-  $: suppressed = $ambient.suppressed_modes || ['watching', 'gameday', 'sleeping']
-  $: hasSounds = $ambient.available_sounds && $ambient.available_sounds.length > 0
-  $: sonosStatusLabel = (() => {
-    if (!$ambient.sonos_enabled) return 'Sonos disabled'
-    if ($ambient.sonos_ambient_active) return 'Now playing on Sonos'
-    if ($ambient.playing) return 'Sonos enabled · playback unconfirmed'
-    return 'Ready'
-  })()
+  /** @param {unknown} value */
+  function isVolume(value) {
+    return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 60
+  }
+
+  /** @param {unknown} map @param {(value: unknown) => boolean} valid */
+  function isModeMap(map, valid) {
+    return map !== null && typeof map === 'object' && !Array.isArray(map) && Object.values(map).every(valid)
+  }
+
+  $: suppressed = Array.isArray($ambient?.suppressed_modes)
+    ? $ambient.suppressed_modes : ['watching', 'gameday', 'sleeping']
+  $: sounds = $ambient?.available_sounds
+  $: hasSounds = Array.isArray(sounds) && sounds.length > 0
+    && sounds.every(s => typeof s?.filename === 'string' && s.filename && typeof s.label === 'string')
+    && new Set(sounds.map(s => s.filename)).size === sounds.length
+  // Full reports include sound_url even without a selection. The initial
+  // store, also retained when the first read fails, has only an empty list.
+  $: emptyReport = Array.isArray(sounds) && sounds.length === 0 && Object.hasOwn($ambient, 'sound_url')
+  // A list alone cannot tell us whether to turn Sonos on or off, or which
+  // volumes and mode choices to show. Stop only needs evidence of a sound.
+  $: selected = typeof $ambient?.sound === 'string' && !!$ambient.sound
+  $: canStop = selected || $ambient?.playing === true || $ambient?.sonos_ambient_active === true
+    || $ambient?.sonos_ambient_pending === true
+  $: hasControls = hasSounds && (selected || $ambient.sound === null)
+    && typeof $ambient.playing === 'boolean' && typeof $ambient.sonos_enabled === 'boolean'
+    && typeof $ambient.sonos_ambient_active === 'boolean' && typeof $ambient.sonos_ambient_pending === 'boolean'
+    && isVolume($ambient.sonos_present_volume) && isVolume($ambient.sonos_away_volume)
+    && isModeMap($ambient.sonos_mode_volume_overrides, isVolume)
+    && isModeMap($ambient.mode_auto_play, value => typeof value === 'boolean')
+    && isModeMap($ambient.mode_sounds, value => typeof value === 'string')
+
+  // Pause and stop can clear playing before the speaker releases the sound.
+  $: playingOnSonos = hasControls && !needsPlaybackReport && selected && $ambient.sonos_enabled
+    && $ambient.playing && $ambient.sonos_ambient_active && !$ambient.sonos_ambient_pending
+  $: playbackUnconfirmed = !playingOnSonos && (needsPlaybackReport
+    || $ambient?.playing || $ambient?.sonos_ambient_active || $ambient?.sonos_ambient_pending)
 </script>
 
 <section class="widget">
   <h2 class="widget-title">Ambient Sound</h2>
   <p class="widget-hint">
-    Weather-reactive background audio. Playback is Sonos-only when enabled and the mode
-    isn't a suppressed one ({suppressed.join(', ')}). Weather classes (rain, thunderstorm,
-    snow, wind) take priority over mode mappings. Manual pause/stop teaches the matching
-    auto rule to stay quiet.
+    Ambient sound plays only on Sonos. Pausing or stopping a sound that started
+    automatically turns off the matching mode or weather rule.
   </p>
 
-  {#if !hasSounds}
-    <div class="settings-card">
-      <div class="setting-hint">
-        No ambient sound files installed. Add .mp3 / .wav files to
-        <code>backend/static/ambient/</code> (committed defaults) or
-        <code>data/ambient/</code> (long-form user files, gitignored) and restart.
-      </div>
-    </div>
-  {:else}
-    <div class="settings-card">
-      {#if $ambient.sound}
-        <!-- Transport: surface what's playing + manual control -->
-        <div class="setting-row ambient-transport">
-          <div class="setting-info">
+  <div class="settings-card">
+    {#if canStop}
+      <div class="setting-row ambient-transport">
+        <div class="setting-info">
+          {#if hasControls && selected}
             <span class="setting-label">
-              {$ambient.playing ? 'Selected sound' : 'Paused'}
+              {$ambient.playing || playbackUnconfirmed ? 'Selected sound' : 'Paused'}
               {#if $ambient.source && $ambient.source !== 'manual'}
                 <span class="ambient-source-tag">via {$ambient.source}</span>
               {/if}
             </span>
-            <span class="setting-hint">
-              {$ambient.sound_label || $ambient.sound}
-            </span>
-          </div>
-          <div class="ambient-transport-buttons">
+            <span class="setting-hint">{$ambient.sound_label || $ambient.sound}</span>
+          {:else}
+            <span class="setting-label">Ambient playback</span>
+          {/if}
+        </div>
+        <div class="ambient-transport-buttons">
+          {#if hasControls && selected}
             <button
               class="ambient-transport-btn ambient-play-btn"
               on:click={togglePlay}
-              disabled={saving === 'ambient'}
+              disabled={saving > 0}
               aria-label={$ambient.playing ? 'Pause ambient sound' : 'Resume ambient sound'}
             >
               {$ambient.playing ? 'Pause' : 'Resume'}
             </button>
-            <button
-              class="ambient-transport-btn ambient-stop-btn"
-              on:click={stopSound}
-              disabled={saving === 'ambient'}
-              aria-label="Stop ambient sound"
-              title="Clear the current sound. Weather / mode auto-play may pick it back up."
-            >
-              Stop
-            </button>
-          </div>
+          {/if}
+          <button
+            class="ambient-transport-btn ambient-stop-btn"
+            on:click={stopSound}
+            disabled={saving > 0}
+            aria-label="Stop ambient sound"
+            title="Clear the selected sound and turn off the rule that started it automatically."
+          >
+            Stop
+          </button>
         </div>
+      </div>
+    {/if}
+
+    {#if !hasControls}
+      <div class="setting-hint" role="status">
+        {#if canStop}Playback unconfirmed. Check Sonos.{/if}
+        {#if emptyReport}
+          No ambient sounds are listed right now. Refresh to check again.
+        {:else if hasSounds}
+          Ambient settings are incomplete. Refresh to check the current settings.
+        {:else}
+          The ambient sound list isn’t available yet. Refresh the page to check again.
+        {/if}
+      </div>
+      {#each Object.values(feedback) as result}
+        {#if result.error}
+          <p class="ambient-save-error" role="alert">{result.error}</p>
+        {/if}
+      {/each}
+    {:else}
+      {#if feedback.playback?.error}
+        <p class="ambient-save-error" role="alert">{feedback.playback.error}</p>
       {/if}
 
       <!-- Master Sonos toggle -->
@@ -171,32 +226,40 @@
         <div class="setting-info">
           <span class="setting-label">Play on Sonos</span>
           <span class="setting-hint">
-            {#if $ambient.sonos_ambient_active}
-              {sonosStatusLabel} — {$ambient.sound_label || $ambient.sound}
+            {#if playingOnSonos}
+              Now playing on Sonos — {$ambient.sound_label || $ambient.sound}
+            {:else if playbackUnconfirmed}
+              Playback unconfirmed. Check Sonos and refresh the page.
             {:else}
-              {sonosStatusLabel}
+              {$ambient.sonos_enabled ? 'Sonos enabled' : 'Sonos disabled'}
             {/if}
           </span>
         </div>
         <button
           class="toggle-btn"
           class:toggle-on={$ambient.sonos_enabled}
+          aria-label="Play on Sonos"
+          aria-pressed={$ambient.sonos_enabled}
           on:click={toggleSonos}
-          disabled={saving === 'ambient'}
+          disabled={saving > 0}
         >
           {$ambient.sonos_enabled ? 'ON' : 'OFF'}
         </button>
       </div>
 
+      {#if feedback.sonos?.error}
+        <p class="ambient-save-error" role="alert">{feedback.sonos.error}</p>
+      {/if}
+
       <!-- Present volume -->
       <div class="setting-row">
         <div class="setting-info">
           <span class="setting-label">Default Sonos volume</span>
-          <span class="setting-hint">Level when you're in the room. Used as the fallback when a mode has no override.</span>
+          <span class="setting-hint">Used when you’re in the room unless a mode has its own volume.</span>
         </div>
         <div class="setting-slider-wrap">
           <Slider
-            value={$ambient.sonos_present_volume ?? 12}
+            value={$ambient.sonos_present_volume}
             min={0}
             max={60}
             liveUpdate={false}
@@ -205,15 +268,19 @@
         </div>
       </div>
 
+      {#if feedback.present?.error}
+        <p class="ambient-save-error" role="alert">{feedback.present.error}</p>
+      {/if}
+
       <!-- Away volume (follow-me ramp) -->
       <div class="setting-row">
         <div class="setting-info">
           <span class="setting-label">Away Sonos volume</span>
-          <span class="setting-hint">Ramped up after 8s of camera-detected absence so you can hear it from the kitchen / bathroom.</span>
+          <span class="setting-hint">Sonos gradually switches to this level when the camera detects you’ve left the room.</span>
         </div>
         <div class="setting-slider-wrap">
           <Slider
-            value={$ambient.sonos_away_volume ?? 28}
+            value={$ambient.sonos_away_volume}
             min={0}
             max={60}
             liveUpdate={false}
@@ -221,13 +288,17 @@
           />
         </div>
       </div>
-    </div>
+      {#if feedback.away?.error}
+        <p class="ambient-save-error" role="alert">{feedback.away.error}</p>
+      {/if}
+    {/if}
+  </div>
 
-    <h3 class="ambient-subheading">Per-mode</h3>
+  {#if hasControls}
+    <h3 class="ambient-subheading">Sound by mode</h3>
     <p class="widget-hint">
-      Pick a sound + auto-play for each mode and (optionally) override the Sonos volume.
-      Weather always wins when active; the mode sound fills in during clear weather.
-      Ambient sound is off for these modes ({suppressed.join(', ')}), so they aren’t listed here.
+      Choose a sound, automatic playback and volume for each mode.
+      Weather sounds take priority when active. Ambient sound stays off during {suppressed.join(', ')}.
     </p>
 
     <div class="settings-card">
@@ -238,9 +309,10 @@
             <label class="ambient-autoplay">
               <input
                 type="checkbox"
+                aria-label="{label} auto-play"
                 checked={$ambient.mode_auto_play?.[mode] || false}
-                on:change={(e) => setModeAutoPlay(mode, /** @type {HTMLInputElement} */ (e.currentTarget).checked)}
-                disabled={saving === 'ambient'}
+                on:change={(e) => setModeAutoPlay(mode, /** @type {HTMLInputElement} */ (e.currentTarget))}
+                disabled={saving > 0}
               />
               <span>Auto</span>
             </label>
@@ -250,8 +322,8 @@
               class="ambient-mode-select"
               aria-label="{label} sound"
               value={$ambient.mode_sounds?.[mode] || ''}
-              on:change={(e) => setModeSound(mode, /** @type {HTMLSelectElement} */ (e.currentTarget).value)}
-              disabled={saving === 'ambient'}
+              on:change={(e) => setModeSound(mode, /** @type {HTMLSelectElement} */ (e.currentTarget))}
+              disabled={saving > 0}
             >
               <option value="">None</option>
               {#each $ambient.available_sounds as s (s.filename)}
@@ -274,19 +346,21 @@
                 <button
                   class="ambient-clear-btn"
                   on:click={() => setModeVolume(mode, null)}
-                  disabled={saving === 'ambient'}
+                  disabled={saving > 0}
+                  aria-label="Use default Sonos volume for {label}"
                   title="Use default Sonos volume"
                 >reset</button>
               {/if}
             </div>
           </div>
+          {#each ['sound', 'auto', 'volume'] as field}
+            {#if feedback[mode + '.' + field]?.error}
+              <p class="ambient-save-error" role="alert">{feedback[mode + '.' + field].error}</p>
+            {/if}
+          {/each}
         </div>
       {/each}
     </div>
-
-    {#if saveError}
-      <div class="ambient-save-error">{saveError}</div>
-    {/if}
   {/if}
 </section>
 
@@ -302,9 +376,10 @@
 
   .ambient-save-error {
     font-family: var(--font-body);
-    font-size: 11px;
+    font-size: 13px;
+    line-height: 1.45;
     color: var(--color-danger, #d57);
-    margin-top: 8px;
+    margin: 4px 0 8px;
   }
 
   .ambient-subheading {
@@ -464,13 +539,6 @@
 
   .ambient-stop-btn {
     color: var(--text-muted);
-  }
-
-  code {
-    background: rgba(255, 255, 255, 0.06);
-    border-radius: 4px;
-    padding: 1px 4px;
-    font-size: 11px;
   }
 
   @media (max-width: 720px) {

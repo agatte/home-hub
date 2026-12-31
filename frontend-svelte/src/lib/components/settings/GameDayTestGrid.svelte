@@ -1,5 +1,9 @@
 <script>
+  import { onDestroy } from 'svelte'
+  import { requestMessage } from '$lib/requestErrors.js'
+  import { modeLabel } from '$lib/theme.js'
   import { apiPost } from '$lib/api.js'
+  import { connected } from '$lib/stores/connection.js'
   import { automation } from '$lib/stores/automation.js'
   import SettingButton from './SettingButton.svelte'
 
@@ -21,44 +25,51 @@
     { event: 'end_of_game_loss',label: 'Final · LOSS',  icon: '💔', hint: 'Closing sequence (loss)',             accent: 'rgba(248, 113, 113, 0.22)' },
   ]
 
-  /** @type {Record<string, {at: number, status: 'ok' | 'error', detail?: string}>} */
-  let lastFired = {}
+  /** @type {Record<string, {time: string, detail: string}>} */
+  let attempts = {}
   /** @type {string | null} */
   let firing = null
-  /** @type {string | null} */
-  let lastError = null
+  let disposed = false
+  onDestroy(() => { disposed = true })
 
-  $: currentMode = $automation?.mode
-  $: gamedayActive = currentMode === 'gameday' || currentMode === 'pregameday'
+  $: currentMode = $connected && $automation?.house_state ? $automation.mode : ''
+  $: gamedayActive = currentMode === 'gameday'
+  $: currentLabel = currentMode === 'idle' ? 'General' : currentMode === 'pregameday'
+    ? 'Pregame' : modeLabel(currentMode) || 'unknown'
+
+  /** @param {string} event @param {any} response */
+  function describeTest(event, response) {
+    if (event === 'pregame' && response?.status === 'blocked') {
+      return 'HomeHub didn’t allow the switch to Pregame. Check the current mode and any active holds.'
+    }
+    const uncertain = 'Test unconfirmed. Check the room and current mode before trying again.'
+    if (response?.status !== 'ok') return uncertain
+    if (event === 'pregame') {
+      return response.mode === 'pregameday' && response.hold_seconds === 30 ? '' : uncertain
+    }
+    if (response.event !== event) return uncertain
+    if (event === 'end_of_game_win' || event === 'end_of_game_loss') {
+      return response.fired?.outcome === event.slice('end_of_game_'.length) ? '' : uncertain
+    }
+    return response.fired?.play_type === event ? '' : uncertain
+  }
 
   /** @param {string} event */
   async function fire(event) {
+    if (firing) return
     firing = event
-    lastError = null
+    let detail
     try {
-      const path = `/api/gameday/test/${event}`
+      const path = '/api/gameday/test/' + event
       const body = event === 'pregame' ? { opponent: 'Test opponent' } : {}
-      const resp = /** @type {any} */ (await apiPost(path, body))
-      lastFired = {
-        ...lastFired,
-        [event]: { at: Date.now(), status: resp?.status === 'ok' ? 'ok' : 'error' },
-      }
+      detail = describeTest(event, await apiPost(path, body))
     } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Fire failed'
-      lastFired = { ...lastFired, [event]: { at: Date.now(), status: 'error', detail: msg } }
-      lastError = msg
-    } finally {
-      firing = null
+      if (disposed) return
+      detail = requestMessage(e, 'Test unconfirmed. Check the room before trying again.')
     }
-  }
-
-  /** @param {number} ts */
-  function relTime(ts) {
-    const s = Math.floor((Date.now() - ts) / 1000)
-    if (s < 5) return 'just now'
-    if (s < 60) return `${s}s ago`
-    if (s < 3600) return `${Math.floor(s / 60)}m ago`
-    return `${Math.floor(s / 3600)}h ago`
+    const time = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    attempts = { ...attempts, [event]: { time, detail } }
+    firing = null
   }
 </script>
 
@@ -66,11 +77,15 @@
   <div class="mode-warning">
     <span class="mode-warning-icon">⚠</span>
     <div class="mode-warning-text">
-      Pregame can switch the apartment to <strong>pregameday</strong> for 30 seconds,
+      Pregame can switch the apartment to <strong>Pregame</strong> for 30 seconds,
       change the lights and play announcements or music.
       {#if !gamedayActive}
-        Current mode is <strong>{currentMode || 'unknown'}</strong>.
-        Full celebration sequences require <strong>gameday</strong> mode.
+        {#if currentMode}
+          Current mode is <strong>{currentLabel}</strong>.
+        {:else}
+          Current mode is unconfirmed.
+        {/if}
+        Full celebrations require <strong>Game Day</strong> mode.
       {/if}
     </div>
   </div>
@@ -86,29 +101,34 @@
           </div>
         </div>
         <div class="fire-foot">
-          {#if lastFired[ev.event]}
-            <span class="fire-status" class:err={lastFired[ev.event].status === 'error'}>
-              {lastFired[ev.event].status === 'ok' ? 'Fired' : 'Failed'} · {relTime(lastFired[ev.event].at)}
-            </span>
-          {:else}
-            <span class="fire-status muted">Not fired yet</span>
-          {/if}
+          <span class="fire-status" class:muted={!attempts[ev.event] || firing === ev.event || !!attempts[ev.event].detail} role="status">
+            {#if firing === ev.event}
+              Sending…
+            {:else if !attempts[ev.event]}
+              No test yet
+            {:else if attempts[ev.event].detail}
+              Checked at {attempts[ev.event].time}
+            {:else}
+              Accepted · {attempts[ev.event].time}
+            {/if}
+          </span>
           <SettingButton
             variant="accent"
+            ariaLabel={'Test ' + ev.label}
             loading={firing === ev.event}
             disabled={firing !== null && firing !== ev.event}
             on:click={() => fire(ev.event)}
           >
-            {firing === ev.event ? 'Firing…' : 'Fire'}
+            {firing === ev.event ? 'Sending…' : 'Test'}
           </SettingButton>
         </div>
+        {#if attempts[ev.event]?.detail && firing !== ev.event}
+          <p class="fire-error" role="alert">{attempts[ev.event].detail}</p>
+        {/if}
       </div>
     {/each}
   </div>
 
-  {#if lastError}
-    <p class="fire-error">{lastError}</p>
-  {/if}
 </div>
 
 <style>
@@ -214,11 +234,8 @@
     color: var(--text-muted);
   }
 
-  .fire-status.err {
-    color: var(--danger);
-  }
-
   .fire-error {
+    overflow-wrap: anywhere;
     font-family: var(--font-body);
     font-size: 12px;
     color: var(--danger);

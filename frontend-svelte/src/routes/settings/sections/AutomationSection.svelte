@@ -1,8 +1,11 @@
 <script>
   import { onMount, onDestroy } from 'svelte'
-  import { Sliders, Camera, Brain } from 'lucide-svelte'
+  import { Sliders } from 'lucide-svelte'
+  import { automation } from '$lib/stores/automation.js'
+  import { addError } from '$lib/stores/errors.js'
   import { camera as cameraStore } from '$lib/stores/camera.js'
   import { apiGet, apiPost } from '$lib/api.js'
+  import { cameraChangeReason, dismissRequestToast, requestDetail, requestMessage } from '$lib/requestErrors.js'
   import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
   import PresenceLite from '$lib/components/settings/PresenceLite.svelte'
   import SettingGroup from '$lib/components/settings/SettingGroup.svelte'
@@ -17,24 +20,24 @@
   const switches = /** @type {const} */ ([
     {
       key: 'personality_enabled',
-      label: 'Personality enabled',
-      hint: 'Turning this on can resume Latitude emotion detection, desktop presence and desktop emotion detection according to your saved preferences.',
+      label: 'Desktop presence and facial estimates',
+      hint: 'Turning this on can resume desktop presence and facial estimates on either camera, depending on your saved choices.',
     },
     {
       key: 'desktop_presence_enabled',
       label: 'Desktop presence',
-      hint: 'Use the desktop webcam for presence. This leaves emotion detection unchanged.',
+      hint: 'Check for Desk and Bed. This leaves facial estimates unchanged.',
     },
     {
       key: 'desktop_emotion_enabled',
-      label: 'Desktop emotion detection',
+      label: 'Desktop facial estimates',
       hint: 'Use the desktop webcam for experimental facial estimates. This leaves presence detection unchanged.',
     },
   ])
   /** @typedef {typeof switches[number]['key']} Switch */
   /** @type {Record<Switch, boolean> | null} */
   let personality = null
-  /** @type {any} */
+  /** @type {{ok:boolean,message:string}|null} */
   let calibrateResult = null
   /** @type {string | null} */
   let saving = null
@@ -42,7 +45,8 @@
   let savingPreference = ''
   let preferenceError = ''
   let disposed = false
-  onDestroy(() => { disposed = true })
+  let viewRevision = 0
+  onDestroy(() => { disposed = true; clearCouchCheck() })
 
   /** @param {any} report @returns {Record<Switch, boolean>} */
   function checkedPreferences(report) {
@@ -53,18 +57,21 @@
   }
 
   async function loadPreferences() {
+    const revision = viewRevision
     try {
-      personality = checkedPreferences(await apiGet('/api/personality/settings'))
-    } catch {
+      const report = checkedPreferences(await apiGet('/api/personality/settings', { cache: 'no-store' }))
+      if (!disposed && revision === viewRevision) personality = report
+    } catch (error) {
+      if (disposed || revision !== viewRevision) return dismissRequestToast(error)
       personality = null
-      preferenceError = 'Sensing preferences unavailable. Reload to check them.'
+      preferenceError = requestMessage(error, 'Sensing preferences unavailable. Reload to check them.')
     }
   }
 
-  onMount(async () => {
+  onMount(() => {
     void loadCameraStatus()
-    await loadAutoConfig()
-    if (!disposed) await loadPreferences()
+    void loadAutoConfig()
+    void loadPreferences()
   })
 
   /** @param {any} report */
@@ -78,17 +85,21 @@
   }
 
   async function loadAutoConfig() {
+    const revision = viewRevision
     try {
-      autoConfig = checkedAutoConfig(await apiGet('/api/automation/config?require_live=true', { cache: 'no-store' }))
-    } catch {
+      const report = checkedAutoConfig(await apiGet('/api/automation/config?require_live=true', { cache: 'no-store' }))
+      if (!disposed && revision === viewRevision) autoConfig = report
+    } catch (error) {
+      if (disposed || revision !== viewRevision) return dismissRequestToast(error)
       autoConfig = null
-      autoError = 'Engine settings unavailable. Reload to check them.'
+      autoError = requestMessage(error, 'Engine settings unavailable. Reload to check them.')
     }
   }
 
   /** @param {{enabled: boolean} | {override_timeout_hours: number}} updates */
   async function saveAutoConfig(updates) {
     if (!autoConfig || savingAuto) return
+    let revision = viewRevision
     savingAuto = 'enabled' in updates ? 'enabled' : 'timeout'
     autoError = ''
     try {
@@ -99,49 +110,133 @@
         : saved.override_timeout_hours !== updates.override_timeout_hours) {
         throw new Error('Change not confirmed')
       }
-      autoConfig = saved
-    } catch {
+      if (revision === viewRevision) autoConfig = saved
+    } catch (error) {
       if (!disposed) {
-        await loadAutoConfig()
+        do {
+          revision = viewRevision
+          await loadAutoConfig()
+        } while (!disposed && revision !== viewRevision)
+        if (disposed) return
+        const detail = requestDetail(error, '')
         if (autoConfig) autoError = 'Could not confirm the change. Showing the latest engine settings.'
+        if (detail && !autoError.includes(detail)) autoError += ' ' + detail
       }
     } finally {
       savingAuto = ''
+      if (!disposed && revision !== viewRevision) void loadAutoConfig()
     }
   }
 
   // The shared telemetry can include an earlier startup read. Only a fresh
   // status report can confirm the preference and whether the service is running.
-  /** @type {{ configured: boolean | null, enabled: boolean } | null} */
+  /** @type {{ configured: boolean | null, enabled: boolean, checkedAt:string, paused:boolean, calibrating:boolean, brightness:number|null, baseline:number|null, calibrated:boolean, sources:ReturnType<typeof cameraCheck>[] } | null} */
   let cameraReport = null
   let cameraReading = false
   let cameraRevision = 0
   let cameraError = ''
+  let cameraReadError = ''
+
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let couchExpiry
+  let couchUntil = 0
+  let observationRevision = 0
+  let vetoRevision = 0
+  // A newer socket observation must survive an older status reply. Preserve
+  // even a transient veto if the next frame becomes positive again.
+  const unsubscribe = cameraStore.subscribe(value => {
+    observationRevision++
+    if (!value?.enabled || value.paused || value.calibrating || value.zone !== 'couch'
+        || value.last_detection !== 'present') {
+      vetoRevision++
+      clearCouchCheck()
+    }
+  })
+  onDestroy(unsubscribe)
+  onDestroy(automation.subscribe(state => {
+    if (state.house_state === 'sleeping') {
+      vetoRevision++
+      clearCouchCheck()
+    }
+  }))
+  function clearCouchCheck() {
+    clearTimeout(couchExpiry)
+    couchUntil = 0
+  }
 
   async function loadCameraStatus() {
+    clearCouchCheck()
+    const startedAt = Date.now()
+    const beforeObservation = observationRevision
+    const beforeVeto = vetoRevision
     const revision = ++cameraRevision
     cameraReading = true
+    cameraReadError = ''
     try {
       const report = await apiGet('/api/camera/status', { cache: 'no-store' })
       if (disposed || revision !== cameraRevision) return
       if (report?.status !== 'ok' || typeof report.enabled !== 'boolean') {
         throw new Error('Camera status unavailable')
       }
+      const latitude = cameraCheck(report, 'latitude')
       cameraReport = {
         enabled: report.enabled,
+        checkedAt: new Date().toLocaleTimeString(),
+        sources: [latitude, cameraCheck(report, 'desktop')],
+        paused: report.paused === true,
+        calibrating: report.calibrating === true,
+        brightness: report.brightness_fresh === true && validScore(report.ema_lux) ? report.ema_lux : null,
+        baseline: validScore(report.baseline_lux) && report.baseline_lux > 0 ? report.baseline_lux : null,
+        calibrated: report.calibrated === true,
         configured: typeof report.configured === 'boolean' ? report.configured : null,
       }
-      $cameraStore = report
+      // Only this fresh check can enable calibration. A later socket frame
+      // can veto it, but cannot renew the last checked evidence.
+      if (latitude.label === 'Couch' && !document.hidden && beforeVeto === vetoRevision
+          && !cameraReport.paused && !cameraReport.calibrating && $automation.house_state !== 'sleeping') {
+        const until = startedAt + (8 - report.presence.sources.latitude.age_s) * 1000
+        const remaining = until - Date.now()
+        if (remaining > 0) {
+          couchUntil = until
+          couchExpiry = setTimeout(clearCouchCheck, remaining)
+        }
+      }
+      if (beforeObservation === observationRevision) $cameraStore = report
       return cameraReport
-    } catch {
-      if (!disposed && revision === cameraRevision) cameraReport = null
+    } catch (error) {
+      if (!disposed && revision === cameraRevision) {
+        cameraReport = null
+        cameraReadError = requestMessage(error, 'Camera status unavailable. Refresh detection to check it.')
+      } else dismissRequestToast(error)
     } finally {
       if (revision === cameraRevision) cameraReading = false
     }
   }
 
-  function refreshCameraOnReturn() {
-    if (!document.hidden && !saving) void loadCameraStatus()
+  function refreshOnReturn() {
+    clearCouchCheck()
+    if (document.hidden) return
+    // A save response may predate a change from another device. In-flight
+    // saves do their own fresh read after receiving that response.
+    viewRevision++
+    personality = null
+    autoConfig = null
+    preferenceError = ''
+    autoError = ''
+    if (!saving) void loadCameraStatus()
+    if (!savingAuto) void loadAutoConfig()
+    if (!savingPreference) void loadPreferences()
+  }
+
+  async function checkAfterCameraChange() {
+    // Returning to this tab during verification invalidates the old snapshot.
+    // Finish that read first so a superseded reply cannot issue a shutdown warning.
+    let revision, report
+    do {
+      revision = viewRevision
+      report = await loadCameraStatus()
+    } while (!disposed && revision !== viewRevision)
+    return report
   }
 
   /** @param {boolean} enabled */
@@ -150,17 +245,30 @@
     if (enabled && (cameraReport.configured !== false || cameraReport.enabled)) return
     saving = 'camera'
     cameraError = ''
+    calibrateResult = null
     let accepted = false
+    let reason = 'Could not confirm the camera change.'
+    let failure
+    let serviceRefusal = false
     try {
       const result = await apiPost('/api/camera/enable', { enabled })
       accepted = result?.status === 'ok'
-    } catch {
-      // The change may have reached the camera even if the reply was lost.
+      if (!accepted) {
+        reason = cameraChangeReason(result?.code)
+        serviceRefusal = result?.status === 'error'
+        cameraError = reason
+      }
+    } catch (error) {
+      failure = error
     }
-    if (disposed) return
-    const report = await loadCameraStatus()
+    const report = disposed ? null : await checkAfterCameraChange()
+    if (disposed) {
+      // HTTP 200 service refusals have no transport notification of their own.
+      if (serviceRefusal) addError(reason)
+      return
+    }
     if (!accepted || !report || report.configured !== enabled || report.enabled !== enabled) {
-      cameraError = 'Could not confirm the camera change.'
+      cameraError = requestMessage(failure, reason)
       if (!report || report.configured !== false || report.enabled) {
         cameraError += ' Sensing may continue or resume after a restart.'
       }
@@ -171,35 +279,49 @@
   /** @param {Switch} key @param {boolean} value */
   async function savePreference(key, value) {
     if (!personality || savingPreference) return
+    let revision = viewRevision
     savingPreference = key
     preferenceError = ''
     try {
       const result = checkedPreferences(await apiPost('/api/personality/settings', { [key]: value }))
       if (result[key] !== value) throw new Error('Preference not confirmed')
-      personality = result
-    } catch {
+      if (revision === viewRevision) personality = result
+    } catch (error) {
       if (!disposed) {
-        await loadPreferences()
+        do {
+          revision = viewRevision
+          await loadPreferences()
+        } while (!disposed && revision !== viewRevision)
+        if (disposed) return
+        const detail = requestDetail(error, '')
         if (personality) preferenceError = 'Could not confirm the change. Showing the latest stored preferences.'
+        if (detail && !preferenceError.includes(detail)) preferenceError += ' ' + detail
         if (!value && personality?.[key] !== false) {
           preferenceError += ' Sensing may continue or resume after a restart.'
         }
       }
     } finally {
       savingPreference = ''
+      if (!disposed && revision !== viewRevision) void loadPreferences()
     }
   }
 
   async function calibrateLux() {
-    if (saving || cameraReading || !cameraReport?.enabled || $cameraStore?.paused) return
+    if (saving || cameraReading || !cameraReport?.enabled || !couchConfirmed || Date.now() >= couchUntil) return
     saving = 'calibrate'
     calibrateResult = null
     try {
-      calibrateResult = await apiPost('/api/camera/calibrate', {}, { timeout: 45000 })
-    } catch (err) {
-      calibrateResult = { status: 'error', detail: err instanceof Error ? err.message : 'failed' }
+      const result = await apiPost('/api/camera/calibrate', {}, { timeout: 45000 })
+      if (result?.status !== 'ok' || !Number.isFinite(result.exposure_value)
+          || !validScore(result.measured_lux) || result.measured_lux <= 0) {
+        throw new Error('Missing camera receipt')
+      }
+      calibrateResult = { ok: true, message: 'Saved camera baseline ' + Math.round(result.measured_lux) + ' out of 255.' }
+    } catch (error) {
+      if (disposed) return
+      calibrateResult = { ok: false, message: requestMessage(error, 'HomeHub couldn’t confirm calibration. Check the baseline before trying again.') }
     }
-    if (!disposed) await loadCameraStatus()
+    if (!disposed) await checkAfterCameraChange()
     saving = null
   }
 
@@ -210,44 +332,53 @@
     saveAutoConfig({ override_timeout_hours: next })
   }
 
-  // Fused-presence chip — replaces the old Latitude-only `last_detection` read.
-  // Priority: zone-specific labels (At desk / On couch) outrank the generic
-  // "Present" so the chip names *where* the user is, not just that someone is
-  // somewhere. Falls back to the legacy field if the presence block is absent
-  // (e.g. fusion service not initialized).
-  $: detectionChip = (() => {
-    const p = $cameraStore?.presence
-    if (!p) {
-      const ld = $cameraStore?.last_detection
-      if (ld === 'present') return { label: 'Present', tone: 'ok', via: null, conf: $cameraStore?.confidence }
-      if (ld === 'absent') return { label: 'Absent', tone: '', via: null, conf: null }
-      return { label: 'Unknown', tone: '', via: null, conf: null }
+  // Use the explicit status response for the snapshot. Later Latitude socket
+  // frames do not contain new desktop evidence or update a source's age.
+  /** @param {any} report @param {'latitude'|'desktop'} source */
+  function cameraCheck(report, source) {
+    const latitude = source === 'latitude'
+    const name = latitude ? 'Latitude' : 'Desktop'
+    if (latitude && report.paused) return { name, label: 'Paused', fresh: false }
+    if (latitude && !report.enabled) return { name, label: 'Off', fresh: false }
+    const info = report.presence?.sources?.[source]
+    // Long-lived room memory can be useful to automation. This is a check
+    // of the camera itself, with the same eight-second window as live Desk.
+    if (info?.fresh !== true || !Number.isFinite(info.age_s) || info.age_s < 0 || info.age_s > 8) {
+      return { name, label: 'No recent report', fresh: false }
     }
-    if (p.zone === 'couch') {
-      return { label: 'On couch', tone: 'ok', via: 'latitude', conf: p.sources?.latitude?.face_confidence }
+    let label = 'Unknown'
+    if (!latitude && info.detection_source === 'pose' && info.zone === 'bed') label = 'Bed'
+    if (info.face_present === false && !info.zone) label = 'No person detected'
+    if (info.face_present === true) {
+      if (!info.zone) label = 'Person, room unknown'
+      else if (latitude && info.zone === 'couch' && report.zone === 'couch' && report.last_detection === 'present') label = 'Couch'
+      else if (!latitude && info.zone === 'desk') label = 'Desk'
+      else if (!latitude && info.zone === 'bed') label = 'Bed'
     }
-    if (p.at_desk_fresh) {
-      const src = p.at_desk_source ?? 'desktop'
-      return { label: 'At desk', tone: 'ok', via: src, conf: p.sources?.[src]?.face_confidence }
-    }
-    if (p.strongly_present) {
-      return { label: 'Present', tone: 'ok', via: null, conf: null }
-    }
-    return { label: 'Absent', tone: '', via: null, conf: null }
-  })()
+    return { name, label, fresh: label !== 'Unknown' }
+  }
+
+  $: paused = $automation.house_state === 'sleeping' || !!(cameraReport?.paused || $cameraStore?.paused)
+  $: cameraBusy = paused || !!(cameraReport?.calibrating || $cameraStore?.calibrating)
+  $: if (cameraBusy) clearCouchCheck()
+  $: couchConfirmed = couchUntil > 0 && !cameraBusy
+  /** @param {unknown} value */
+  function validScore(value) {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 255
+  }
 </script>
 
-<svelte:document on:visibilitychange={refreshCameraOnReturn} />
+<svelte:document on:visibilitychange={refreshOnReturn} />
 
 <SettingsSection
   title="Automation"
-  description="Master controls for autonomous behavior — what's allowed to drive the apartment without you."
+  description="Choose how HomeHub detects activity and when it can change modes."
   icon={Sliders}
 >
   {#if autoError}<p role="alert">{autoError}</p>{/if}
   {#if autoConfig}
     <SettingGroup title="Engine">
-      <SettingRow label="Autonomous mode detection" hint="Auto-flip between gaming / working / watching / relax based on process + camera + audio signals">
+      <SettingRow label="Autonomous mode detection" hint="Let HomeHub change modes using activity and presence signals.">
         <SettingToggle
           label="Autonomous mode detection"
           checked={autoConfig.enabled}
@@ -256,7 +387,7 @@
           onChange={(v) => saveAutoConfig({ enabled: v })}
         />
       </SettingRow>
-      <SettingRow label="Manual override timeout" hint="How long a manual mode choice sticks before auto-detection resumes">
+      <SettingRow label="Manual override timeout" hint="How long to keep a mode you choose. Manual Sleep stays on until you wake HomeHub or choose another mode.">
         <div class="stepper">
           <SettingButton variant="ghost" ariaLabel="Decrease manual override timeout" disabled={!!savingAuto || autoConfig.override_timeout_hours <= 1} on:click={() => stepHours(-1)}>−</SettingButton>
           <span class="stepper-val" aria-live="polite">{savingAuto === 'timeout' ? '…' : autoConfig.override_timeout_hours + 'h'}</span>
@@ -271,7 +402,7 @@
   <SettingGroup title="Cameras" hint="The desktop camera can tell when you're at the desk or on the bed. Bed location alone never means you're asleep.">
     <SettingRow
       label="Latitude camera"
-      hint="The living room camera checks for people, identifies the couch area and measures ambient light."
+      hint="Checks for people in the living room and estimates brightness from the image."
     >
       {#if cameraReading && !saving}
         <SettingButton disabled ariaLabel="Latitude camera">Checking…</SettingButton>
@@ -293,82 +424,66 @@
     {#if !cameraReading}
       <p class="muted-hint" role="status">
         {#if !cameraReport}
-          Camera status unavailable. Reload to check it.
+          {cameraReadError}
         {:else}
           Saved preference: {cameraReport.configured === null ? 'unknown' : cameraReport.configured ? 'on' : 'off'}.
           Camera service: {cameraReport.enabled ? 'enabled' : 'disabled'}.
           {#if cameraReport.configured && !cameraReport.enabled}The camera may start later.{/if}
+          {#if !cameraReport.enabled}Check the camera light to verify capture stopped.{/if}
         {/if}
       </p>
     {/if}
 
-    {#if cameraReport?.enabled && $cameraStore?.enabled}
-      {#if $cameraStore.presence?.sources}
-        <SettingRow label="Presence sources" hint="PresenceFusion lane freshness">
-          <div class="source-list">
-            {#each Object.entries($cameraStore.presence.sources) as [name, info]}
-              <span class="source-chip" class:stale={!info.fresh}>
-                {name} · {info.age_s?.toFixed(0) ?? '?'}s
-              </span>
-            {/each}
-          </div>
-        </SettingRow>
-      {/if}
+    <SettingRow
+      label="Camera detection"
+      hint={cameraReport ? 'Last checked at ' + cameraReport.checkedAt + '. Only reports from the previous eight seconds are shown.' : 'Get a fresh report from HomeHub.'}
+    >
+      <SettingButton disabled={!!saving || cameraReading} on:click={loadCameraStatus}>Refresh detection</SettingButton>
+    </SettingRow>
+    {#if cameraReport}
+      <div class="source-list" role="status">
+        {#each cameraReport.sources as info}
+          <span class="source-chip" class:stale={!info.fresh} class:located={['Couch', 'Desk', 'Bed'].includes(info.label)}>{info.name} · {info.label}</span>
+        {/each}
+      </div>
+    {/if}
 
-      <SettingRow label="Detection" hint="PresenceFusion verdict across both cameras — On couch from Latitude, At desk from desktop webcam.">
-        <span class="value-chip" class:ok={detectionChip.tone === 'ok'}>
-          {detectionChip.label}
-          {#if detectionChip.via}
-            <span class="value-sub">via {detectionChip.via}</span>
-          {/if}
-          {#if (detectionChip.conf ?? 0) > 0}
-            <span class="value-sub">{((detectionChip.conf ?? 0) * 100).toFixed(0)}%</span>
-          {/if}
-        </span>
-      </SettingRow>
-
+    {#if cameraReport?.enabled}
       <SettingRow
-        label="Ambient lux"
-        hint={(() => {
-          if ($cameraStore.calibrated && $cameraStore.baseline_lux != null) {
-            return `lux ${($cameraStore.ema_lux ?? $cameraStore.ambient_lux ?? 0).toFixed(0)} / baseline ${$cameraStore.baseline_lux.toFixed(0)} → ×${($cameraStore.current_multiplier ?? 1).toFixed(2)}`
-          }
-          if ($cameraStore.calibrated) return 'Calibrated (pre-baseline) — recalibrate to anchor curve'
-          return 'Uncalibrated — ambient light adjustment is inactive'
-        })()}
+        label="Camera brightness at last check"
+        hint={paused ? 'Camera paused during Sleep.'
+          : cameraReport.calibrated && cameraReport.baseline !== null
+            ? 'Camera baseline ' + Math.round(cameraReport.baseline) + ' out of 255. The Lite measures lux separately.'
+            : 'Uncalibrated. This reading doesn’t adjust the lights. The Lite measures lux separately.'}
       >
         <span class="value-chip mono">
-          {$cameraStore.ema_lux?.toFixed(0) ?? $cameraStore.ambient_lux?.toFixed(0) ?? '--'} / 255
+          {!cameraBusy && cameraReport.brightness !== null ? Math.round(cameraReport.brightness) + ' / 255' : 'Unavailable'}
         </span>
       </SettingRow>
 
       <SettingRow
-        label="Calibrate ambient light"
-        hint={(() => {
-          if (calibrateResult?.status === 'ok') {
-            return `Calibrated: exposure ${calibrateResult.exposure_value?.toFixed(2)}, lux ~${calibrateResult.measured_lux?.toFixed(0)}`
-          }
-          if (calibrateResult?.status === 'error') return `Failed: ${calibrateResult.detail}`
-          return 'Sit on the couch for about 20 seconds in comfortable room light. Then tap Calibrate and keep the lighting steady for up to 45 seconds.'
-        })()}
+        label="Calibrate camera brightness"
+        hint={paused ? 'Wait until HomeHub is awake.'
+          : cameraBusy || saving === 'calibrate' ? 'Measuring brightness. Keep the lighting steady.'
+            : couchConfirmed ? 'Latitude reported Couch. Use your usual room light and keep it steady for up to 45 seconds.'
+              : 'Sit on the couch for about 20 seconds, then refresh detection. Latitude must confirm Couch. The Lite cannot confirm it for the camera.'}
       >
         <SettingButton
           variant="accent"
           loading={saving === 'calibrate'}
-          disabled={!!saving || cameraReading || !!$cameraStore.paused}
+          disabled={!!saving || cameraReading || !couchConfirmed}
           on:click={calibrateLux}
         >
           {saving === 'calibrate' ? 'Sampling…' : 'Calibrate'}
         </SettingButton>
       </SettingRow>
-
-      {#if $cameraStore.paused}
-        <p class="muted-hint">Camera paused during sleeping mode.</p>
-      {/if}
+    {/if}
+    {#if calibrateResult}
+      <p class="muted-hint" role={calibrateResult.ok ? 'status' : 'alert'}>{calibrateResult.message}</p>
     {/if}
   </SettingGroup>
 
-  <SettingGroup title="Personality layer" hint="Stored preferences only. Both desktop features require Personality. The desktop agent checks for changes about every 30 seconds.">
+  <SettingGroup title="Desktop camera and optional estimates" hint="These are saved choices. Both desktop features need the first switch on. The desktop checks for changes about every 30 seconds.">
     {#if personality}
       {#each switches as item (item.key)}
         <SettingRow label={item.label} hint={item.hint}>
@@ -381,7 +496,7 @@
           />
         </SettingRow>
       {/each}
-      <p class="muted-hint">Turn off both desktop features to release the webcam. Manage Latitude emotion detection in Personalization.</p>
+      <p class="muted-hint">Turn off both desktop features to release the desktop webcam. Manage Latitude facial estimates in Personalization.</p>
     {/if}
     {#if preferenceError}<p role="alert">{preferenceError}</p>{/if}
   </SettingGroup>
@@ -415,12 +530,18 @@
     display: inline-flex;
     padding: 3px 8px;
     border-radius: 999px;
-    background: rgba(52, 211, 153, 0.14);
-    border: 1px solid rgba(52, 211, 153, 0.32);
-    color: var(--success);
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
     font-family: var(--font-body);
     font-size: 11px;
     font-weight: 500;
+  }
+
+  .source-chip.located {
+    background: rgba(52, 211, 153, 0.14);
+    border-color: rgba(52, 211, 153, 0.32);
+    color: var(--success);
   }
 
   .source-chip.stale {
@@ -443,19 +564,8 @@
     font-weight: 600;
   }
 
-  .value-chip.ok {
-    background: rgba(52, 211, 153, 0.12);
-    border-color: rgba(52, 211, 153, 0.30);
-    color: var(--success);
-  }
-
   .value-chip.mono {
     font-family: ui-monospace, Menlo, Consolas, monospace;
-  }
-
-  .value-sub {
-    color: var(--text-muted);
-    font-weight: 500;
   }
 
   .muted-hint {
@@ -472,7 +582,6 @@
     .source-list { box-sizing: border-box; justify-content: flex-start; width: 100%; min-width: 0; gap: 8px; }
     .source-chip { display: inline-flex; align-items: center; min-height: 32px; max-width: 100%; padding: 6px 10px; font-size: 12px; line-height: 1.3; overflow-wrap: anywhere; }
     .value-chip { box-sizing: border-box; max-width: 100%; flex-wrap: wrap; padding: 8px 11px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
-    .value-sub { overflow-wrap: anywhere; }
     .muted-hint { margin: 2px 0; font-size: 13px; line-height: 1.5; }
   }
 </style>

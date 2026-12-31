@@ -25,6 +25,7 @@
   export let sceneLoading = false
   /** @type {string} */
   export let sceneError = ''
+  export let sceneBrowserOpen = false
   /** @type {(id: string) => void} Parent owns safe navigation/sheet. */
   export let onOpenGroup = () => {}
   /** @type {() => void} Parent owns scene browser navigation. */
@@ -111,7 +112,7 @@
   {#if sceneLoading}
     <p class="empty" role="status">Loading scene names…</p>
   {:else if sceneError}
-    <p class="empty" role="alert">Scene names unavailable. Use All presets to retry.</p>
+    {#if !sceneBrowserOpen}<p class="empty" role="alert">{sceneError} Use All presets to retry.</p>{/if}
   {:else if quickScenes.length}
     <div class="scene-row">
       {#each quickScenes as scene (scene.id)}
