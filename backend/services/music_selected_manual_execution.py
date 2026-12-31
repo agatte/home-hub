@@ -201,7 +201,7 @@ def _manual_saved_expansion(device, candidate, capacity):
     return item, (identity, revision, rows, resources)
 
 
-async def execute_selected_manual(sonos, plan, *, still_current, ceiling, continuation=()):
+async def execute_selected_manual(sonos, plan, *, still_current, ceiling, continuation=(), single_song=False):
     """Return (truthful receipt, optional exact start proof); caller owns audio lock."""
     attempted = False
     appended = 0
@@ -229,10 +229,14 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             reason = "sonos_muted" if isinstance(evidence, dict) and evidence.get("mute") else reason
             return failure()
         direct = plan.reason == "owner_search"
+        # A group button still promises order even if it currently has one row.
+        keep_mode = (direct and single_song and plan.kind == "catalog_selection"
+                     and len(plan.candidates) == 1 and not continuation)
+        play_mode = evidence["play_mode"] if keep_mode else "NORMAL"
         if direct and evidence["volume"] == 0:
             reason = "sonos_volume_zero"
             return failure()
-        if direct and evidence["play_mode"] != "NORMAL":
+        if direct and evidence["play_mode"] != play_mode:
             reason = "sonos_play_mode_owned"
             return failure()
         if selected_play_volume(evidence["volume"], ceiling()) is None:
@@ -465,7 +469,10 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
         # A manual new ordered selection needs NORMAL, even if the prior queue
         # was shuffled. Any observed reordering aborts instead of clearing.
         reason = "manual_play_mode_unverified"
-        if evidence["play_mode"] != "NORMAL":
+        if evidence["play_mode"] != play_mode:
+            if direct:
+                return failure()
+
             def normal_mode():
                 nonlocal attempted
                 if (
@@ -495,6 +502,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             receipt = await sonos.set_selected_play_volume(
                 device, evidence, volume,
                 lambda: current() and ceiling() is not None and volume <= ceiling(),
+                expected_play_mode=play_mode,
             )
             if receipt.get("status") != "ready":
                 reason = receipt.get("reason", "manual_volume_unavailable")
@@ -529,12 +537,12 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
         if not sonos._play_queue_item_if_unchanged_sync(
             offset, len(rows), target, queue_uid=uid, max_volume=volume,
             expected_source=play_source_fingerprint(evidence), still_current=final_current,
-            expected_resources=target_resources,
+            expected_resources=target_resources, expected_play_mode=play_mode,
         ):
             return failure()
         if not await sonos._verify_queue_playback_started(
             offset, len(rows), target, queue_uid=uid, max_volume=volume,
-            still_current=final_current, expected_resources=target_resources,
+            still_current=final_current, expected_resources=target_resources, expected_play_mode=play_mode,
         ) or not final_current():
             reason = "playback_start_unverified"
             return failure()
@@ -546,7 +554,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             or fresh.get("queue_track") != offset + 1 or fresh.get("queue_track_uri") not in target_resources
             or fresh.get("transport_state") != "PLAYING" or fresh.get("coordinator") is not True
             or fresh.get("mute") is not False or fresh.get("volume") != volume
-            or fresh.get("play_mode") != "NORMAL"
+            or fresh.get("play_mode") != play_mode
             or await sonos._safe_call(_rows, device, fresh) != rows or not final_current()
         ):
             reason = "playback_start_unverified"

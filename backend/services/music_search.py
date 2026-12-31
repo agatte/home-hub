@@ -209,7 +209,10 @@ class MusicSearch:
             return None
 
         async def start(sonos, current, ceiling):
-            result, _ = await execute_selected_manual(sonos, plan, still_current=current, ceiling=ceiling)
+            result, _ = await execute_selected_manual(
+                sonos, plan, still_current=current, ceiling=ceiling,
+                single_song=type(index) is int and plan.kind == "catalog_selection",
+            )
             return {"status": result.status, "reason": result.reason}
 
         result = await run_manual_music(self.state, active, start, prepare=prepare)
