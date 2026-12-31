@@ -14,6 +14,39 @@ _Current = Callable[[], bool]
 _Settings = tuple[int, int]
 
 
+_CALIBRATION_DETAILS = {
+    "camera_disabled": "The Latitude camera is disabled.",
+    "camera_paused": "The camera is paused for Sleep. Wait until after wake.",
+    "exposure_restoring": "The camera is restoring exposure. Wait for it to finish.",
+    "calibration_busy": "Calibration is already in progress.",
+    "couch_required": "Wait until the Latitude confirms Couch, then try again.",
+    "camera_changed": "The camera changed during calibration. Check its status before retrying.",
+    "camera_unavailable": "The camera is unavailable. Wait for it to reconnect.",
+    "exposure_unavailable": "The camera's exposure controls could not be verified.",
+    "exposure_rejected": "The camera could not hold the requested manual exposure.",
+    "measurement_failed": "The camera could not complete a valid brightness measurement.",
+    "restore_failed": "The previous camera exposure could not be restored.",
+    "exposure_out_of_range": "No exposure reached the target range. Try normal room lighting.",
+    "save_failed": "The brightness baseline could not be saved.",
+    "calibration_failed": "Camera calibration could not be completed.",
+}
+
+
+def calibration_failure(code: object) -> dict[str, str]:
+    """Share only known reasons with both the API and the remediation service."""
+    if not isinstance(code, str) or code not in _CALIBRATION_DETAILS:
+        code = "calibration_failed"
+    return {"status": "error", "code": code, "detail": _CALIBRATION_DETAILS[code]}
+
+
+class CalibrationSaveError(RuntimeError):
+    """The successful measurement could not be persisted."""
+
+    def __init__(self, *, restore_failed: bool):
+        super().__init__("Camera calibration persistence failed")
+        self.restore_failed = restore_failed
+
+
 def is_v4l2(cap: Any, current: _Current | None = None) -> bool:
     """Identify the capture backend independently of the system running the tests."""
     import cv2
@@ -130,26 +163,26 @@ def calibrate_v4l2(
     """Probe up to six native settings. Caller owns rollback if persistence fails."""
     controls = _Controls(cap, current)
     previous = None
-    detail = "native V4L2 exposure controls unavailable"
+    code = "exposure_unavailable"
     try:
         with lock:
             previous = controls.snapshot()
         exposure = previous[1]
         low, high = 0, None
         for _ in range(6):
-            detail = "camera refused or changed manual exposure"
+            code = "exposure_rejected"
             with lock:
                 controls.apply(exposure)
-            detail = "camera exposure or read failed"
+            code = "measurement_failed"
             if not current():
                 break
             # Settling and frame reads use the service's own cadence and lock.
             measured = measure()
             if type(measured) not in (int, float) or not 0 <= measured <= 255:
                 break
+            code = "exposure_rejected"
             with lock:
                 if controls.snapshot() != (_MANUAL, exposure) or not current():
-                    detail = "camera exposure changed during measurement"
                     break
             if 60 <= measured <= 180:
                 return {
@@ -160,7 +193,7 @@ def calibrate_v4l2(
                     "_previous": previous,
                 }
             # Double/halve until bracketed, then bisect instead of oscillating.
-            detail = "no measured exposure within the calibration range"
+            code = "exposure_out_of_range"
             if measured < 60:
                 low = exposure
             else:
@@ -175,5 +208,5 @@ def calibrate_v4l2(
         cleanup = current if cleanup_current is None else cleanup_current
         with lock:
             if not rollback_v4l2(cap, previous, cleanup) and cleanup():
-                detail += ", previous exposure could not be restored"
-    return {"status": "error", "detail": detail}
+                code = "restore_failed"
+    return calibration_failure(code)
