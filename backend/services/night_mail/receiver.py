@@ -1,5 +1,6 @@
 """Local, one-shot radio sessions. No USB opens on import or health checks."""
 
+from contextlib import contextmanager
 import io
 import math
 import os
@@ -238,6 +239,54 @@ os.execv(sys.argv[2], sys.argv[2:])
 """
 
 
+_HOLD_TIMEOUT = 3.0
+_POWER_ERROR = "Night Mail could not keep the laptop awake. Check Ubuntu sleep permissions."
+
+
+@contextmanager
+def keep_awake(stop_event):
+    """Hold only suspend, never display idle, screen lock or lid handling."""
+    _check_stop(stop_event)
+    # systemd-inhibit starts the helper only after logind grants the lock.
+    # EOF releases it even if HomeHub is killed. Keep the radio's own
+    # parent-death signal and graceful USB shutdown independent.
+    try:
+        guard = subprocess.Popen(
+            [
+                "/usr/bin/systemd-inhibit", "--what=sleep", "--mode=block",
+                "--who=Night Mail", "--why=Recording a radio signal", "--",
+                sys.executable, "-I", "-B", "-S", "-c",
+                "import os; os.write(1, b'1'); os.read(0, 1)",
+            ],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            close_fds=True, bufsize=0, start_new_session=True,
+        )
+    except OSError:
+        raise ReceiverError("power", _POWER_ERROR) from None
+    try:
+        try:
+            os.set_blocking(guard.stdout.fileno(), False)
+            deadline = time.monotonic() + _HOLD_TIMEOUT
+            while True:
+                _check_stop(stop_event)
+                if guard.poll() is not None or time.monotonic() >= deadline:
+                    raise ReceiverError("power", _POWER_ERROR)
+                if guard.stdout.read(1) == b"1":
+                    break
+                stop_event.wait(0.05)
+        except OSError:
+            raise ReceiverError("power", _POWER_ERROR) from None
+        yield guard
+    finally:
+        guard.stdin.close()
+        guard.stdout.close()
+        try:
+            guard.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            guard.kill()
+            guard.wait(timeout=1)
+
+
 def _launch(argv):
     if _LINUX:
         return subprocess.Popen(
@@ -285,7 +334,7 @@ def _finish(process):
 _PERMISSION = "Reconnect the receiver while signed in on this Ubuntu desktop. Check USB access if it stays blocked."
 
 
-def _read(process, session, event, update, usb_node=None):
+def _read(process, session, event, update, usb_node=None, guard=None):
     for pipe in (process.stdout, process.stderr):
         os.set_blocking(pipe.fileno(), False)  # Python 3.12+ supports Windows pipes.
     launched = last_data = time.monotonic()
@@ -296,6 +345,8 @@ def _read(process, session, event, update, usb_node=None):
     while True:
         _check_stop(event)
         now = time.monotonic()
+        if guard is not None and now >= report_at and guard.poll() is not None:
+            raise ReceiverError("power", _POWER_ERROR)
         if usb_node and now >= check_usb_at:
             if not os.path.exists(usb_node):
                 raise ReceiverError(
@@ -414,11 +465,13 @@ def capture(mode, frequency, seconds, stop_event, on_update=None):
         _check_stop(stop_event)
         session = _Listen(mode, frequency, seconds)
         usb_node = _linux_tuner()[2] if _LINUX else None
-        process = _launch(argv)
-        try:
-            _read(process, session, stop_event, on_update, usb_node)
-        finally:
-            _finish(process)
+        with keep_awake(stop_event) as guard:
+            _check_stop(stop_event)
+            process = _launch(argv)
+            try:
+                _read(process, session, stop_event, on_update, usb_node, guard)
+            finally:
+                _finish(process)
         _check_stop(stop_event)
         return session.result()
     except (OSError, subprocess.SubprocessError):
