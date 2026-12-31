@@ -141,6 +141,7 @@
           volume_cap_unverified: 'The volume adjustment could not be confirmed. HomeHub did not proceed to playback.',
           volume_cap_outcome_unknown: 'The volume adjustment could not be confirmed. HomeHub did not proceed to playback.',
           volume_unverified: 'The volume adjustment could not be confirmed. HomeHub did not proceed to playback.',
+          manual_queue_error_800: 'Sonos returned error 800 while adding music. Check the queue before retrying.',
           manual_append_unverified: 'The new queue entries could not be verified.',
           manual_stop_unverified: 'The previous source could not be stopped safely.',
           manual_play_mode_unverified: 'The new playback order could not be verified.',

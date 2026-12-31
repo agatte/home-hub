@@ -46,8 +46,8 @@
     apiGet('/api/music/hosting').then(data => {
       favorites = data.favorites ?? []
       if (favorites.some(item => item.identity === data.suggested)) chosen = data.suggested
-      music = data.automatic ? 'Social can start mapped music when Sonos is idle.' : 'No automatic Social playlist.'
-      if (!favorites.length) music += ' No playable favorites available.'
+      music = data.automatic ? 'Social can start mapped music when Sonos is stopped with an empty queue in Normal mode.' : 'No automatic Social playlist.'
+      if (!favorites.length) music += ' No favorites available.'
     }).catch(error => {
       if (error instanceof Error && 'status' in error && error.status === 401) locked = true
       music = locked ? '' : 'Could not load favorites. Reload Household to retry.'
@@ -78,6 +78,28 @@
     } finally { pending = false }
   }
 
+  function playbackProblem(result) {
+    switch (result?.reason) {
+      case 'manual_queue_error_800': return 'Sonos returned error 800 while adding music. Check the queue, then try this favorite in Sonos.'
+      case 'manual_queue_capacity': return 'This selection exceeds HomeHub’s queue limit. Your queue is unchanged.'
+      case 'manual_queue_changed': return 'The queue or source changed before playback. Check Sonos.'
+      case 'manual_source_unavailable': return 'HomeHub couldn’t verify the speaker source. Check the active room and source in Sonos.'
+      case 'manual_volume_unavailable': return 'HomeHub couldn’t verify a safe starting volume. Check Sonos.'
+      case 'manual_playlist_unverified': return 'HomeHub couldn’t verify the saved playlist or fit it in the queue. Try a shorter playlist.'
+      case 'manual_append_unverified': return 'Sonos couldn’t confirm the addition. Check the queue before retrying.'
+      case 'manual_play_unverified':
+      case 'playback_start_unverified': return 'Playback couldn’t be verified. Check what’s playing in Sonos before retrying.'
+      case 'sonos_muted': return 'Sonos is muted. Unmute it in Sonos when you’re ready.'
+      case 'manual_selection_unavailable':
+      case 'favorite_changed': return 'This favorite could not be verified. Reload the list and select it again.'
+      case 'room_unavailable': return 'The room is unavailable for playback. Check HomeHub status.'
+      case 'changed': return 'Another audio request or room change interrupted playback setup.'
+      default: return result?.status === 'suppressed'
+        ? 'HomeHub held playback. No specific reason was available.'
+        : 'Playback was not confirmed. Check Sonos before retrying.'
+    }
+  }
+
   async function play() {
     if (!chosen || pending || disabledReason) return
     pending = true
@@ -90,15 +112,9 @@
       if (result?.status === 'started') {
         socialMusicNotice.set('')
         feedback = 'Playback verified · ' + item.title
-      } else if (result?.reason === 'sonos_muted') {
-        feedback = 'Sonos is muted. Unmute it in Sonos when you’re ready.'
-      } else if (result?.reason === 'favorite_changed') {
-        feedback = 'This favorite changed. Reload the list and select it again.'
-      } else if (['manual_append_unverified','manual_playlist_unverified'].includes(result?.reason)) {
-        feedback = 'Sonos could not confirm adding this favorite. Check the queue or try it in Sonos.'
-      } else if (result?.status === 'suppressed') {
-        feedback = 'Playback held. Check room mode, speaker source and queue capacity.'
-      } else feedback = 'Check Sonos before retrying. Playback could not be verified.'
+      } else {
+        feedback = playbackProblem(result)
+      }
     } catch {
       feedback = 'Playback was not confirmed. Check Sonos before retrying.'
     } finally { pending = false }

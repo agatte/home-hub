@@ -14,6 +14,14 @@ describe('Functional household migration (#461)', () => {
     expect(shouldShowGlobalErrorToast('/quiet-atlas/household',new URLSearchParams())).toBe(true)
     expect(rootRuntimeTargets('/quiet-atlas/household')).toEqual({general:true,gameday:false})
   })
+  it('gives Plants and Home Bar independent full-width sections', () => {
+    for (const [id, widget] of [['household-care','PlantWidget'], ['household-bar','BarWidget']]) {
+      expect(household).toContain('href="#' + id + '"')
+      const section = household.split('id="' + id + '"')[1].split('</section>')[0]
+      expect(section).toContain('<' + widget)
+      expect(section).not.toContain('class="cards"')
+    }
+  })
   it('preserves existing household widgets and links to Control and scenes', () => {
     for (const component of ['PlantWidget','RoutineCard','AmbientSoundWidget','PiholeCard','ApartmentViz']) expect(household).toContain('<'+component+' />')
     expect(household).toContain('<BarWidget {hosting} />')

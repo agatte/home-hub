@@ -824,7 +824,7 @@ class MusicMapper:
         """Current mode-to-playlist mappings, all modes included."""
         return {mode: list(entries) for mode, entries in self._cache.items()}
 
-    def pick_playlist(self, mode: str, vibe: Optional[str] = None) -> Optional[dict]:
+    def pick_playlist(self, mode: str, vibe: Optional[str] = None, *, automatic_only: bool = False) -> Optional[dict]:
         """
         Select the best playlist entry for a mode.
 
@@ -836,6 +836,8 @@ class MusicMapper:
             Entry dict {id, favorite_title, vibe, auto_play, priority}, or None.
         """
         entries = self._cache.get(mode, [])
+        if automatic_only:
+            entries = [entry for entry in entries if entry.get("auto_play")]
         if not entries:
             return None
 
@@ -1035,7 +1037,9 @@ class MusicMapper:
 
         if mode == "gaming" and self.game_music_enabled:
             return None  # Only the verified foreground soundtrack may start here.
-        entry = self.pick_playlist(mode)
+        # Rank only opted-in Social mappings. A manual choice must neither
+        # start automatically nor prevent a different enabled mapping.
+        entry = self.pick_playlist(mode, automatic_only=True) if mode == "social" else self.pick_playlist(mode)
         if not entry or not entry.get("auto_play"):
             return None
 
@@ -1134,6 +1138,10 @@ class MusicMapper:
                         await self._audio_ownership.release(
                             lease["lease_id"], reason="auto_play_timeout",
                         )
+                    if mode == "social" and request_revision == self._mode_request_revision:
+                        await self._ws_manager.broadcast("music_auto_play_failed", {
+                            "mode": mode, "title": title, "reason": "start_timeout",
+                        })
                     return None
                 if success:
                     learning_session = None

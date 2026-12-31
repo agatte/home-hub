@@ -78,3 +78,20 @@ it.each(['resume','favorite'])('leaves paused music alone until an explicit %s',
     expect(sonosCommand).not.toHaveBeenCalled()
   }
 })
+
+
+it.each([
+  ['indeterminate', 'manual_queue_error_800', /error 800/],
+  ['suppressed', 'manual_queue_capacity', /queue limit/],
+  ['suppressed', 'manual_source_unavailable', /speaker source/],
+  ['suppressed', 'manual_queue_changed', /queue or source changed/],
+  ['suppressed', 'unknown', /No specific reason/],
+])('explains %s playback for %s without retrying', async (status, reason, message) => {
+  vi.mocked(apiPost).mockResolvedValueOnce({status, reason})
+  render(BarHosting)
+  await screen.findByText(/empty queue in Normal mode/)
+  await fireEvent.change(screen.getByLabelText('Sonos favorite'), {target:{value:'1234567890abcdef'}})
+  await fireEvent.click(screen.getByRole('button', {name:'Play now'}))
+  expect(await screen.findByText(message)).toBeVisible()
+  expect(apiPost).toHaveBeenCalledTimes(1)
+})
