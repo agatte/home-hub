@@ -185,6 +185,9 @@ it.each([
   [held('sonos_play_mode_owned'), 200, /shuffle and repeat/], [held('selection_expired'), 200, /expired/],
   [held('sleeping_active'), 200, /Sleep/], [held('changed'), 200, /another audio/],
   [held('sonos_muted'), 200, /muted/], [held('tts_active'), 200, /announcement/],
+  [{status:'indeterminate',reason:'song_queue_rows',detail:'private text'}, 200, /previous entries.*Check Sonos/],
+  [{status:'indeterminate',reason:'song_queue_cursor'}, 200, /track number.*Check Sonos/],
+  [{status:'indeterminate',reason:'song_queue_final_rows'}, 200, /final queue check.*Check Sonos/],
   [{status:'started',reason:'missing'}, 200, /not confirmed/],
   [{}, 401, /Unlock owner/], [{}, 429, /hourly.*429/], [{}, 503, /Check Sonos/],
 ])('explains a Play refusal or uncertain reply %#', async (body, code, reason) => {

@@ -519,6 +519,12 @@ def _insert_on_speaker(device, position, fault=None):
             device.play_mode = "NORMAL"
         elif fault == "cursor":
             device.index += 1
+        elif fault == "timeout":
+            def unavailable(*args, **kwargs):
+                raise TimeoutError("private speaker data")
+            device.Browse = unavailable
+        elif fault == "revision":
+            device.revision -= 1
         return response
 
     device.Browse = browse_page
@@ -540,7 +546,7 @@ async def test_shuffled_insert_targets_only_new_copy(monkeypatch, position):
 
 
 @pytest.mark.parametrize("fault", [
-    "receipt", "prefix", "suffix", "wrong_song", "mode", "cursor", "normal", "group",
+    "receipt", "prefix", "suffix", "wrong_song", "mode", "cursor", "normal", "group", "timeout", "revision",
 ])
 async def test_unverified_or_ordered_insert_never_plays(monkeypatch, fault):
     service, device = await setup(monkeypatch, shuffle=fault not in {"normal", "group"})
@@ -554,6 +560,35 @@ async def test_unverified_or_ordered_insert_never_plays(monkeypatch, fault):
         choice = 0
     result = await service.play("owner", allowed, page["token"], choice)
     assert result["status"] == "indeterminate"
+    assert result["reason"] == {
+        "receipt": "song_queue_first", "prefix": "song_queue_first",
+        "suffix": "song_queue_rows", "wrong_song": "song_queue_identity",
+        "mode": "song_queue_mode", "cursor": "song_queue_cursor",
+        "timeout": "song_queue_snapshot", "revision": "song_queue_revision",
+        "normal": "song_queue_receipt", "group": "manual_append_unverified",
+    }[fault]
     assert device.writes == ["Stop", "Append:11"]
     assert (await service.play("owner", allowed, page["token"], choice))["reason"] == "selection_expired"
+    assert device.writes == ["Stop", "Append:11"]
+
+
+@pytest.mark.parametrize("failed_read,reason", [(2, "song_queue_target"), (3, "song_queue_version")])
+async def test_final_snapshot_timeout_is_not_a_confirmed_change(monkeypatch, failed_read, reason):
+    service, device = await setup(monkeypatch, shuffle=True)
+    speaker = service.state.sonos
+    read = speaker._queue_item_snapshot_sync
+    calls = 0
+
+    def snapshot(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == failed_read:
+            raise TimeoutError("private device information")
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(speaker, "_queue_item_snapshot_sync", snapshot)
+    token = (await browse(service))["token"]
+    assert await service.play("owner", allowed, token, 0) == {
+        "status": "indeterminate", "reason": reason,
+    }
     assert device.writes == ["Stop", "Append:11"]
