@@ -425,6 +425,79 @@ async def _require_listening_owner(request: Request) -> str:
     return scope
 
 
+class HostingFavorite(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    identity: str = Field(pattern=r"^[0-9a-f]{16}$")
+    title: str = Field(min_length=1, max_length=500)
+
+
+class RoomLift(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    volume: int = Field(ge=1, le=29)
+    session_id: int = Field(gt=0)
+
+
+@router.get("/hosting", dependencies=[Depends(_require_listening_owner)])
+async def hosting_music(request: Request, response: Response) -> dict:
+    from backend.services.playlist_catalog import SonosFavoritesCatalog
+
+    response.headers["Cache-Control"] = "no-store"
+    state = request.app.state
+    choices = await SonosFavoritesCatalog(state.sonos).search(object(), limit=10000)
+    mapper = getattr(state, "music_mapper", None)
+    mapped = (mapper.mapping if mapper else {}).get("social", [])
+    return {
+        "favorites": [{"identity": c.provider_id, "title": c.title, "source": c.source} for c in choices],
+        "automatic": any(entry.get("auto_play") for entry in mapped),
+    }
+
+
+@router.get("/hosting/live", dependencies=[Depends(_require_listening_owner)])
+async def hosting_live(request: Request, response: Response) -> dict:
+    from backend.api.routes.guest import _guest_gateway_call
+    from backend.services.music_manual_policy import manual_volume_policy
+
+    response.headers["Cache-Control"] = "no-store"
+    state = request.app.state
+    result = {"volume_cap": manual_volume_policy(state.automation)["volume_ceiling"]}
+    bar = getattr(state, "bar_service", None)
+    if bar:
+        try:
+            menu = await bar.guest_menu()
+            if menu.get("active") is True:
+                result.update(session_id=menu["session_id"], party=menu.get("name"),
+                              last_call=menu.get("last_call"), drinks=len(menu["recipes"]))
+            elif menu.get("active") is False:
+                result["closed"] = True
+        except (HTTPException, TypeError, KeyError):
+            pass
+    try:
+        count = (await _guest_gateway_call("GET", "/internal/status")).get("active_sessions")
+        if type(count) is int and count >= 0:
+            result["sessions"] = count
+    except HTTPException:
+        pass
+    return result
+
+
+@router.post("/hosting/favorite")
+@limiter.limit("20/hour")
+async def hosting_play(body: HostingFavorite, request: Request, scope: str = Depends(_require_listening_owner)) -> dict:
+    from backend.services.hosting_music import play_for_host
+
+    return await play_for_host(request.app.state, body.identity, body.title,
+                               lambda: _listening_owner_scope(request) == scope)
+
+
+@router.post("/hosting/lift")
+@limiter.limit("6/hour")
+async def hosting_lift(body: RoomLift, request: Request, scope: str = Depends(_require_listening_owner)) -> dict:
+    from backend.services.hosting_music import lift_for_host
+
+    return await lift_for_host(request.app.state, body.session_id, body.volume,
+                               lambda: _listening_owner_scope(request) == scope)
+
+
 class ListeningStart(BaseModel):
     model_config = ConfigDict(extra="forbid")
     token: str = Field(min_length=1, max_length=128, strict=True)

@@ -1,6 +1,8 @@
 <script>
   import '$lib/styles/global.css'
   import '$lib/styles/homehub-surface.css'
+  import { page } from '$app/stores'
+  import GuestPartyNotice from '$lib/components/GuestPartyNotice.svelte'
   import GuestOwnerReturn from '$lib/components/GuestOwnerReturn.svelte'
   import GuestBottomNav from '$lib/components/GuestBottomNav.svelte'
 
@@ -19,6 +21,7 @@
       <a href="/guest" aria-label="HomeHub guest welcome">Home<span>Hub</span></a>
       <span class="guest-edition">Guest guide</span>
     </header>
+    {#if !$page.url.pathname.startsWith('/guest/bar')}<GuestPartyNotice />{/if}
     <slot />
   </div>
   <GuestBottomNav />

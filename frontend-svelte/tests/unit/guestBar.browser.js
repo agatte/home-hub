@@ -94,18 +94,18 @@ it('rejects a stale order and refreshes the menu without another POST', async ()
   expect(screen.queryByText('June cup')).toBeNull()
 })
 
-it('polls only the submitted drink until guest access ends', async () => {
+it('polls the submitted drink and party state until guest access ends', async () => {
   const send = await choose()
   vi.useFakeTimers()
   api.mockResolvedValueOnce(reply(receipt)).mockResolvedValueOnce(reply({ ...receipt, status: 'making' }))
-    .mockResolvedValueOnce(reply({}, 401))
+    .mockResolvedValueOnce(reply(menu)).mockResolvedValueOnce(reply({}, 401))
   await fireEvent.click(send)
   await vi.advanceTimersByTimeAsync(5100)
   expect(screen.getByText('Being made')).toBeInTheDocument()
   await vi.advanceTimersByTimeAsync(10000)
   expect(screen.queryByText('June cup')).toBeNull()
   expect(api.mock.calls.map(call => call[0])).toEqual([
-    '/api/guest/bar/menu', '/api/guest/bar/orders', '/api/guest/bar/orders/7', '/api/guest/bar/orders/7'
+    '/api/guest/bar/menu', '/api/guest/bar/orders', '/api/guest/bar/orders/7', '/api/guest/bar/menu', '/api/guest/bar/orders/7'
   ])
 })
 
@@ -128,4 +128,21 @@ it('shows the current stage and lets a served guest return to the menu', async (
   await fireEvent.click(screen.getByRole('button', { name: /Back to menu/ }))
   expect(await screen.findByText('Choose a drink')).toBeInTheDocument()
   expect(sessionStorage.getItem('homehub.guest.bar.order')).toBe('0')
+})
+
+it('keeps a guest ticket visible for last call and reports closure without reordering', async () => {
+  sessionStorage.setItem('homehub.guest.bar.order','7')
+  let closed = false
+  api.mockImplementation(async path => path.endsWith('/menu') ?
+    reply(closed ? {active:false,recipes:[]} : menu) :
+    reply({...receipt,status:closed ? 'cancelled' : 'making'}))
+  render(GuestBar)
+  expect(await screen.findByText('Being made')).toBeVisible()
+  expect(await screen.findByText('Last call')).toBeVisible()
+  closed = true
+  document.dispatchEvent(new Event('visibilitychange'))
+  expect(await screen.findByText('The bar is closed')).toBeVisible()
+  expect(await screen.findByText('Order cancelled')).toBeVisible()
+  expect(screen.queryByText('Last call')).toBeNull()
+  expect(api.mock.calls.some(([,o]) => o.method === 'POST')).toBe(false)
 })

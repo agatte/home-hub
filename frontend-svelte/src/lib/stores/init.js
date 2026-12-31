@@ -9,7 +9,7 @@ import { HubSocket } from '$lib/ws.js'
 import { apiGet, apiPost, apiDelete } from '$lib/api.js'
 import { lights, setLightsFromList, applyLightUpdate } from './lights.js'
 import { lightCommandTracker } from './lightCommandResults.js'
-import { sonos, sonosLiveReport } from './sonos.js'
+import { sonos, sonosLiveReport, socialMusicNotice } from './sonos.js'
 import { automation, initialAutomationState, mergeAutomationUpdate } from './automation.js'
 import { connected, deviceStatus } from './connection.js'
 import { showMusicSuggestion, showMusicAutoPlayed, dismissMusicSuggestion, musicAutoPlayed } from './music.js'
@@ -200,7 +200,11 @@ export function initStores() {
         case 'music_suggestion':
           showMusicSuggestion(data)
           break
+        case 'music_auto_play_failed':
+          if (data?.mode === 'social') socialMusicNotice.set('Social music could not start. Choose another favorite or check Sonos.')
+          break
         case 'music_auto_played':
+          if (data?.mode === 'social') socialMusicNotice.set('')
           showMusicAutoPlayed(data)
           break
         case 'mode_suggestion':
