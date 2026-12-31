@@ -253,7 +253,9 @@ export function initStores() {
           ambient.set(data)
           break
         case 'camera_update':
-          camera.update((prev) => prev ? { ...prev, ...data, last_detection: data.detection } : prev)
+          // A first observation can rule out an older pending status check.
+          // It cannot confirm the preference or enable calibration by itself.
+          camera.update(prev => ({ ...prev, ...data, last_detection: data?.detection }))
           break
         case 'pipeline_state':
           if (socketConnected) receivePipeline(data)

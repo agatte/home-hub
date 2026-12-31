@@ -6,6 +6,8 @@ import { apiDelete, apiGet, apiPost } from '$lib/api.js'
 import { socialMusicNotice } from '$lib/stores/sonos.js'
 import { automation } from '$lib/stores/automation.js'
 import { initStores, setManualMode } from '$lib/stores/init.js'
+import { camera } from '$lib/stores/camera.js'
+import AutomationSection from '../../src/routes/settings/sections/AutomationSection.svelte'
 import HomeModes from '$lib/components/QuietAtlasHomeModeControls.svelte'
 import DndSection from '../../src/routes/settings/sections/DndSection.svelte'
 
@@ -33,11 +35,16 @@ const tile = name => screen.getByRole('button', { name })
 /** @type {Array<PromiseWithResolvers<unknown>>} */
 const reads = []
 let stop = () => {}
+/** @type {PromiseWithResolvers<unknown>} */
+let startupCamera
 
 beforeEach(() => {
   vi.resetAllMocks()
   reads.length = 0
+  camera.set(null)
+  startupCamera = Promise.withResolvers()
   vi.mocked(apiGet).mockImplementation(path => {
+    if (path === '/api/camera/status') return startupCamera.promise
     if (path !== '/api/automation/status?require_live=true') return Promise.resolve({})
     const request = Promise.withResolvers()
     reads.push(request)
@@ -50,6 +57,32 @@ beforeEach(() => {
 afterEach(() => {
   stop()
   cleanup()
+})
+
+it('a camera observation before either startup read settles can veto an older Couch report', async () => {
+  // Both the layout and Settings request status on a direct page load.
+  const stale = {
+    status: 'ok', enabled: true, configured: true, paused: false,
+    zone: 'couch', last_detection: 'present', calibrated: false, calibrating: false,
+    presence: { sources: { latitude: { fresh: true, zone: 'couch', face_present: true, age_s: 2 } } },
+  }
+  const pending = Promise.withResolvers()
+  vi.mocked(apiGet).mockImplementation(path => path === '/api/camera/status' ? pending.promise : Promise.resolve({}))
+  render(AutomationSection)
+  await tick()
+  expect(get(camera)).toBeNull()
+  expect(vi.mocked(apiGet).mock.calls.filter(([path]) => path === '/api/camera/status')).toHaveLength(2)
+  socket.message({ type: 'camera_update', data: { detection: 'unknown', zone: null } })
+  pending.resolve(stale)
+  expect(await screen.findByText(/Latitude · Couch/)).toBeVisible()
+  expect(tile('Calibrate')).toBeDisabled()
+  startupCamera.resolve(stale)
+  await tick()
+  expect(tile('Calibrate')).toBeDisabled()
+  vi.mocked(apiGet).mockResolvedValueOnce(stale)
+  await fireEvent.click(tile('Refresh detection'))
+  await waitFor(() => expect(tile('Calibrate')).toBeEnabled())
+  expect(apiPost).not.toHaveBeenCalled()
 })
 
 it.each(['status first', 'socket first'])('keeps newer individual fields with %s', async order => {

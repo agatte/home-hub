@@ -475,16 +475,28 @@ it.each(['library', 'effects'])('dismisses just the superseded %s read failure a
   expect(writes()).toHaveLength(0)
 })
 
-it('preserves an unconfirmed write from the previous draft after switching scenes', async () => {
+it.each(['replacement first', 'failure first'])('preserves an unconfirmed write after switching scenes (%s)', async order => {
   replies.set('GET /api/scenes/custom', bothScenes)
   const release = delayReply('PUT /api/scenes/custom/7')
   const view = render(Editor, { editingId: 7, libraryOnly: true })
   await screen.findByDisplayValue('Dusk')
   await press('Save')
+  const replacement = delayReply('GET /api/scenes/custom')
   await view.rerender({ editingId: 8 })
+  if (order === 'replacement first') {
+    replacement(Response.json(bothScenes))
+    await screen.findByDisplayValue('Dawn')
+  }
   release(denied(503))
   expect(await screen.findByRole('alert')).toHaveTextContent(/Previous scene save unconfirmed.*503/)
+  if (order === 'failure first') {
+    expect(screen.getByRole('textbox')).toBeDisabled()
+    expect(button('Save')).toBeDisabled()
+    replacement(Response.json(bothScenes))
+  }
+  await waitFor(() => expect(screen.getByRole('textbox')).toBeEnabled())
   expect(screen.getByRole('textbox')).toHaveValue('Dawn')
+  expect(screen.getByRole('alert')).toHaveTextContent(/Previous scene save unconfirmed.*503/)
   expect(writes()).toHaveLength(1)
   safeFeedback()
 })
