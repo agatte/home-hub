@@ -77,7 +77,7 @@ describe('GuestWifiWidget open action', () => {
     vi.stubGlobal('fetch', invite)
     await fireEvent.click(open)
     expect(await screen.findByRole('dialog')).toBeVisible()
-    expect(screen.getByText(/Couldn’t confirm the guest invitation/)).toBeVisible()
+    expect(await screen.findByText(/Couldn’t confirm the guest invitation/)).toBeVisible()
     expect(screen.queryByAltText(/open the guest app/)).toBeNull()
     expect(invite).toHaveBeenCalledTimes(1)
     expect(QRCode.toDataURL).toHaveBeenCalledTimes(1)
@@ -259,4 +259,25 @@ describe('GuestWifiWidget open action', () => {
     expect(apiGet).toHaveBeenCalledTimes(1)
     expect(QRCode.toDataURL).not.toHaveBeenCalled()
   })
+})
+
+
+it('keeps a dismissed dialog closed during a pending replacement', async () => {
+  const open = await mountWithOldData()
+  const wifi = {...freshInfo, guest_app_configured:true}
+  vi.mocked(apiGet).mockResolvedValue(wifi)
+  const invite = vi.fn().mockResolvedValue({ok:true,json:async () => invitation})
+  vi.stubGlobal('fetch', invite)
+  await fireEvent.click(open)
+  await screen.findByAltText(/open the guest app/)
+  let finish = () => {}
+  vi.mocked(apiGet).mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(wifi) }))
+  await fireEvent.click(screen.getByRole('button', {name:/next guest/}))
+  await fireEvent.keyDown(window, {key:'Escape'})
+  expect(open).toHaveFocus()
+  finish()
+  await tick()
+  await tick()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(invite).toHaveBeenCalledTimes(1)
 })

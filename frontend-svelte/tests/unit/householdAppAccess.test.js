@@ -311,3 +311,46 @@ it('keeps the last working Bar link and discards a refused response with plausib
   await fireEvent.click(screen.getByRole('button', { name: /Open Home Bar/ }))
   expect(screen.getByTitle('Home Bar')).toHaveAttribute('src','https://bar.example.test/')
 })
+
+
+it('opens both codes once for a Home Bar handoff, never a plain anchor or unrelated origin', async () => {
+  const original = location.href
+  const bar = new URL(location.origin)
+  bar.port = bar.protocol === 'https:' ? '8444' : '8001'
+  const referrer = vi.spyOn(document, 'referrer', 'get').mockReturnValue(bar.href)
+  const fetcher = vi.fn(async () => ({ok:true, json:async () => ({
+    status:'ok', join_url:'https://guest.test/join/example', expires_in:60
+  })}))
+  vi.stubGlobal('fetch', fetcher)
+  vi.mocked(apiGet).mockResolvedValue({configured:true, ssid:'Fixture', qr_payload:'WIFI:fixture', guest_app_configured:true})
+  try {
+    history.replaceState(null, '', '/quiet-atlas/household#household-guests')
+    const mount = () => render(GuestWifiWidget, {quietAtlas:true})
+    mount()
+    await screen.findByText(/Show QR/)
+    expect(fetcher).not.toHaveBeenCalled()
+    cleanup()
+    history.replaceState(null, '', '/quiet-atlas/household?invite=wifi#household-guests')
+    referrer.mockReturnValue('https://unrelated.test/')
+    mount()
+    await screen.findByText(/Show QR/)
+    expect(fetcher).not.toHaveBeenCalled()
+    cleanup()
+    referrer.mockReturnValue(bar.href)
+    mount()
+    expect(await screen.findByAltText('QR code to open the guest app')).toBeVisible()
+    expect(screen.getByAltText('QR code to join guest WiFi')).toBeVisible()
+    expect(screen.getByLabelText('Close guest WiFi')).toHaveFocus()
+    await fireEvent.keyDown(window, {key:'Tab',shiftKey:true})
+    expect(screen.getByText('New code for next guest')).toHaveFocus()
+    await fireEvent.keyDown(window, {key:'Tab'})
+    expect(screen.getByLabelText('Close guest WiFi')).toHaveFocus()
+    await fireEvent.keyDown(window, {key:'Escape'})
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByText(/Show QR/)).toHaveFocus()
+    cleanup()
+    mount()
+    await screen.findByText(/Show QR/)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  } finally { history.replaceState(null, '', original) }
+})

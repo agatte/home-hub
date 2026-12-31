@@ -1,3 +1,22 @@
+<script context="module">
+  // Only consume a direct Home Bar handoff once per document, never on
+  // reload, history traversal, or a return to Household via the SPA.
+  let consumed = false
+
+  function homeBarInvite() {
+    const url = new URL(window.location.href)
+    if (consumed || url.pathname !== '/quiet-atlas/household' ||
+        url.searchParams.get('invite') !== 'wifi' || url.hash !== '#household-guests') return false
+    const navigation = /** @type {PerformanceNavigationTiming | undefined} */ (performance.getEntriesByType?.('navigation')[0])
+    if (navigation && (navigation.type !== 'navigate' || !new URL(navigation.name).searchParams.has('invite'))) return false
+    const bar = new URL(url.origin)
+    bar.port = url.protocol === 'https:' ? '8444' : '8001'
+    if (document.referrer !== bar.origin + '/') return false
+    consumed = true
+    return true
+  }
+</script>
+
 <script>
   import { onDestroy, onMount, tick } from 'svelte'
   import QRCode from 'qrcode'
@@ -18,6 +37,8 @@
   let disposed = false
   let version = 0
   let modalOpen = false
+  /** @type {HTMLButtonElement | undefined} */
+  let trigger
   let qrDataUrl = ''
   let urlQrDataUrl = ''
   let opening = false
@@ -26,7 +47,17 @@
 
   /** @param {KeyboardEvent} e */
   function handleKeydown(e) {
-    if (e.key === 'Escape' && modalOpen) closeModal()
+    if (!modalOpen) return
+    if (e.key === 'Escape') closeModal()
+    if (e.key === 'Tab' && closeBtn) {
+      const next = closeBtn.parentElement?.querySelector('button.wifi-link:enabled')
+      if (!next || (e.shiftKey && document.activeElement === closeBtn) ||
+          (!e.shiftKey && document.activeElement === next)) {
+        e.preventDefault()
+        if (e.shiftKey && next instanceof HTMLButtonElement) next.focus()
+        else closeBtn.focus()
+      }
+    }
   }
 
   function clearInvitation() {
@@ -43,6 +74,7 @@
 
   function closeModal() {
     modalOpen = false
+    trigger?.focus()
     clearInvitation()
     qrDataUrl = ''
   }
@@ -126,7 +158,7 @@
   export async function openModal() {
     if (opening || disposed) return
     const replacing = modalOpen
-    const closed = () => disposed || (replacing && !modalOpen)
+    const closed = () => disposed || !modalOpen
     opening = true
     qrDataUrl = ''
     clearInvitation()
@@ -135,7 +167,12 @@
       // Refresh on every open so a long-lived kiosk/browser can never reuse
       // stale SSID credentials or a stale WIFI: QR payload.
       const currentInfo = await fetchInfo()
-      if (!currentInfo?.configured || !currentInfo.qr_payload) return closeModal()
+      if (replacing && closed()) return
+      if (!currentInfo?.configured || !currentInfo.qr_payload) {
+        closeModal()
+        if (!disposed && quietAtlas) document.getElementById('wifi-heading')?.scrollIntoView({block:'center'})
+        return
+      }
 
       try {
         qrDataUrl = await QRCode.toDataURL(currentInfo.qr_payload, {
@@ -146,19 +183,24 @@
       } catch {
         qrDataUrl = ''
       }
-      const isGuestApp = window.location.pathname.startsWith('/guest')
-      if (!isGuestApp && currentInfo.guest_app_configured === true && !closed()) await drawInvitation(closed)
-      if (closed()) return
+      if (disposed || (replacing && closed())) {
+        qrDataUrl = ''
+        return
+      }
       modalOpen = true
       await tick()
+      if (closed()) return
       closeBtn?.focus()
+      const isGuestApp = window.location.pathname.startsWith('/guest')
+      if (!isGuestApp && currentInfo.guest_app_configured === true && !closed()) await drawInvitation(closed)
     } finally {
       opening = false
     }
   }
 
   onMount(() => {
-    fetchInfo()
+    if (quietAtlas && homeBarInvite()) void openModal()
+    else void fetchInfo()
   })
 </script>
 
@@ -185,7 +227,7 @@
     {#if cardClickable}
       <span class="wifi-link">Show QR &rarr;</span>
     {:else}
-      <button type="button" class="wifi-link" on:click={openModal}>
+      <button type="button" class="wifi-link" bind:this={trigger} aria-disabled={opening} on:click={openModal}>
         Show QR &rarr;
       </button>
     {/if}
@@ -460,6 +502,26 @@
   /* Portaled owner dialog shares shell tokens without inheriting owner chrome. */
   .qa-wifi {background:rgba(12,18,16,.82);backdrop-filter:blur(12px);overflow:auto;}
   .qa-wifi .wifi-modal-content {background:var(--hh-card-background);color:var(--hh-ink);border:1px solid var(--hh-line);border-radius:var(--hh-radius-panel);font-family:var(--hh-font);max-height:calc(100dvh - 48px);overflow:auto;box-sizing:border-box;}
+  .qa-wifi .wifi-modal-content > * {flex-shrink:0}
+  .qa-wifi .wifi-modal-content {overscroll-behavior:contain}
+  .qa-wifi .wifi-link {
+    min-height:44px;width:100%;align-self:center;border:1px solid var(--hh-line);
+    border-radius:12px;background:var(--hh-control);color:var(--hh-accent);
+    font:600 15px/1.3 var(--hh-font);padding:10px 12px;text-align:center
+  }
+  .qa-wifi .wifi-link:focus-visible {outline:3px solid var(--hh-focus);outline-offset:2px}
+  .qa-wifi .wifi-link:disabled {opacity:.72}
+  .qa-wifi .wifi-modal-content {padding:clamp(16px,3dvh,28px);gap:clamp(8px,1.4dvh,14px)}
+  .qa-wifi .wifi-modal-step2 {margin-top:0;padding-top:10px}
+  .qa-wifi .wifi-modal-step2-label {text-align:center;text-transform:none;letter-spacing:normal;font-size:15px}
+  .qa-wifi .wifi-modal-image {width:clamp(160px,30dvh,300px)}
+  .qa-wifi .wifi-modal-image-small {width:clamp(144px,21dvh,200px)}
+  @media(max-height:650px) {
+    .qa-wifi .wifi-modal-title {font-size:25px}
+    .qa-wifi .wifi-modal-image {margin:0}
+    .qa-wifi .wifi-modal-cred {padding-top:4px}
+    .qa-wifi .wifi-modal-step2 {padding-top:6px;gap:5px}
+  }
   .qa-wifi .wifi-modal-title {font-family:var(--hh-display);color:var(--hh-ink);}
   .qa-wifi .wifi-modal-subtitle,.qa-wifi .wifi-modal-cred dt,.qa-wifi .wifi-modal-step2-label {color:var(--hh-muted);font-family:var(--hh-font);}
   .qa-wifi .wifi-modal-cred dd {color:var(--hh-ink);font-family:var(--hh-font);}
