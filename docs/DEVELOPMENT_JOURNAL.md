@@ -12,10 +12,29 @@
 
 ## Recent meaningful sessions
 
+### 2026-12-31 — Check hosting and the installed release separately
+
+[Household hosting](https://github.com/agatte/home-hub/pull/869) shows live
+party and playback status. Guests with tickets still see Last Call and
+closing notices. An earlier queue failure led to explicit favorite selection
+for playback. Speaker tests used simulated devices and the optional room
+level check used synthetic microphone readings.
+
+The owner confirmed that the HomeHub and Home Bar releases passed their
+deployment checks. The running HomeHub revision matched the intended build.
+Use the latest confirmed result in [#666](https://github.com/agatte/home-hub/issues/666)
+before preparing any further release.
+
+**Next:** Verify playback and guest notices during
+[hosting](https://github.com/agatte/home-hub/issues/140). Keep real provider,
+guest gateway and optional browser microphone checks separate from the
+deployment result. The [room comparison](https://github.com/agatte/home-hub/issues/137)
+remains available on demand.
+
 ### 2026-12-30 — Separate the installed release from the room check
 
-The [last confirmed server release](https://github.com/agatte/home-hub/issues/666)
-includes [the comparison](https://github.com/agatte/home-hub/pull/866).
+The [December 30 server release](https://github.com/agatte/home-hub/issues/666)
+included [the comparison](https://github.com/agatte/home-hub/pull/866).
 The earlier [Windows update](https://github.com/agatte/home-hub/pull/865)
 followed its server check. Manual Sleep and explicit wake worked during
 the owner check. Room recognition and camera brightness remain separate
@@ -489,10 +508,6 @@ Independent review task05 reproduced three additional blockers: retained Desk CT
 The reported sunset recurrences cannot be reconstructed as a specific writer/source/foreground incident from this offline evidence. **Remaining gates:** finish recorded validation, separately authorize integration/deployment, then validate natural multitasking and sunset comfort. Projector calibration remains unchanged: with confirmed Bed/projector context, are its deliberately dim L2/L5 levels comfortable during dark video in evening versus later night? Do not raise unknown/projector caps from software activity alone. GitHub checkpoint and reviewed journal/Vault reconciliation remain pending publication authorization; see [the product decision](PROJECT_SPEC.md#product-experience-contract).
 
 **Next at this dated checkpoint:** Keep the #370 sunset evidence gap explicit through publication review.
-
-### December 31 · Hosting rehearsal follow-up (#140)
-
-Local changes keep guest notices visible through ticket progress and surface live party and playback status in Household. Queue failures prompted a switch to explicit owner-selected favorites. Tested with fake speakers and synthetic microphone levels. Real speaker, browser permission, guest gateway and provider behavior still require owner verification.
 
 ## November handoffs
 
