@@ -159,6 +159,23 @@ def _exact_favorite(plan):
     )
 
 
+def _prior_queue_intact(rows, updated, index):
+    """Only one insertion. Native queue object IDs can follow their row number."""
+    if updated[:index] != rows[:index] or len(updated) != len(rows) + 1:
+        return False
+    for i in range(index, len(rows)):
+        before, after = rows[i], updated[i + 1]
+        if before == after:
+            continue
+        item = ET.fromstring(before)
+        if item.get("id") != f"Q:0/{i + 1}":
+            return False
+        item.set("id", f"Q:0/{i + 2}")
+        if ET.tostring(item, encoding="unicode") != after:
+            return False
+    return True
+
+
 def _resources(row):
     try:
         node = ET.fromstring(row)
@@ -407,8 +424,16 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                     return failure()
                 position, count = position
                 new_size = size + count
-            if type(position) is not int or position != size + 1 or not current():
+            if type(position) is not int or not current():
                 return failure()
+            # Never search by title or fall back to another copy of a song.
+            # Only a single shuffled song can have a non-tail receipt.
+            inserted = position != size + 1
+            if inserted:
+                if not (keep_mode and play_mode.startswith("SHUFFLE") and 1 <= position <= size):
+                    return failure()
+                offset = position - 1
+                reason = "manual_queue_changed_before_play"
             first = await sonos._safe_call(sonos._queue_item_snapshot_sync, 0, 1.0)
             if (
                 not first or first[1] != new_size or not first[0]
@@ -416,10 +441,15 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             ):
                 return failure()
             first_hash = hashlib.sha256(first[2].encode()).hexdigest()
-            if size and first_hash != evidence["queue_first_item_hash"]:
+            if size and position != 1 and first_hash != evidence["queue_first_item_hash"]:
                 return failure()
             updated = await sonos._safe_call(_read_prefix_sync, device, new_size, first[0])
-            if updated is None or updated[:size] != rows:
+            if updated is None:
+                return failure()
+            if inserted:
+                if not _prior_queue_intact(rows, updated, offset):
+                    return failure()
+            elif updated[:size] != rows:
                 return failure()
             if favorite:
                 actual_resources = tuple(_resources(row) for row in updated[size:])
@@ -429,7 +459,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                 ):
                     return failure()
             else:
-                actual_resources = _song_resources(updated[size:])
+                actual_resources = _song_resources(updated[offset:offset + 1] if inserted else updated[size:])
                 if (
                     actual_resources is None or len(actual_resources) != len(ids)
                     or any(any(apple_song_id(uri) != identity for uri in row)
@@ -440,6 +470,16 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             fresh = await sonos.get_prepare_evidence()
             expected = dict(evidence, queue_update_id=first[0], queue_size=new_size,
                             queue_first_item_hash=first_hash)
+            if inserted and evidence["current_uri"] == f"x-rincon-queue:{uid}#0":
+                # A retained current track shifts one slot if the new row precedes it.
+                track = evidence["queue_track"]
+                if track:
+                    if not 1 <= track <= size or evidence["queue_track_uri"] not in (
+                        _resources(rows[track - 1]) or ()
+                    ):
+                        return failure()
+                    if track >= position:
+                        expected["queue_track"] = track + 1
             if not same_manual_source(expected, fresh):
                 # Empty stopped source can expose its first newly enqueued
                 # song automatically. Do not adopt an arbitrary loaded source.
@@ -562,7 +602,8 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
         return (
             MixStartResult("started", "advancing_playback_verified", appended,
                            appended - len(plan.candidates) if plan.kind == "artist_mix" else 0),
-            ManualStartProof(first, uid, volume, device, rows, offset),
+            # Later rows belong to the listener. Never authorize suffix continuation.
+            None if inserted else ManualStartProof(first, uid, volume, device, rows, offset),
         )
     except Exception:
         return failure()
