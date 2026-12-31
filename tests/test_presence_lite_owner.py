@@ -615,11 +615,15 @@ async def test_comparison_coverage_and_light(rooms, monkeypatch):
     client, reader = rooms
     monkeypatch.setattr(lite, "_CHECK", 30)
     await asyncio.sleep(.03)
+    # Cross the ten-second lux boundary exactly. A fractional origin such
+    # as 119.003 can make the time from +3 to +13 just under ten seconds.
+    start = clock = int(time.monotonic())
+    monkeypatch.setattr(lite, "time", SimpleNamespace(monotonic=lambda: clock))
+    reader._times = dict.fromkeys(reader._values, start)
     assert (await control(client, _COMBINED))["status"] == "running"
     trial = app.state.lite_view.shadow
-    start = trial.last
+    assert trial.last == start
     trial.comparison.camera.sample = Mock(return_value=(None, None))
-    monkeypatch.setattr(lite, "time", SimpleNamespace(monotonic=lambda: clock))
     reader._values.update(zone_1_occupancy=True, zone_2_occupancy=False, illuminance=18)
     reader._times = dict.fromkeys(reader._values, start)
     for t, room, light in [(1, "couch", "unknown"), (2, "hold_couch", "unknown"),
