@@ -122,7 +122,10 @@ async def get_schedule(request: Request) -> list[dict[str, Any]]:
 
 @router.get("/viewer-sync")
 async def get_viewer_sync(request: Request) -> dict[str, Any]:
-    return _viewer_sync(request).snapshot()
+    sync = _viewer_sync(request)
+    booth = getattr(sync, "booth", None)
+    return {**sync.snapshot(), "commentary_enabled": booth is not None,
+            "commentary": booth.snapshot() if booth is not None else None}
 
 
 @router.post("/viewer-clock", dependencies=[Depends(require_api_key)])

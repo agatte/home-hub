@@ -616,6 +616,12 @@ async def lifespan(app: FastAPI):
             decision.tier, bool(decision.tts_line),
             decision.sonos_hype_play, opponent,
         )
+        booth = getattr(app.state, "gameday_booth", None)
+        if booth is not None and decision.tts_line:
+            try:
+                decision = await booth.pregame(decision)
+            except Exception:
+                app_logger.warning("Game Day pregame report unavailable")
         asyncio.create_task(music_mapper.dispatch_pregame_audio(decision))
 
     automation.register_on_mode_change(_pregame_audio_dispatch)
@@ -1097,6 +1103,16 @@ async def lifespan(app: FastAPI):
         transition_boundary=automation.lighting_transition_boundary,
         viewer_sync=gameday_viewer_sync,
     )
+    # Off until explicitly enabled. The lighting integration alone cannot
+    # authorize additional provider requests or spoken reports.
+    if viewer_sync_config.get("commentary_enabled") is True:
+        from backend.services.gameday_booth import GameDayBooth
+
+        booth = GameDayBooth(
+            gameday, gameday_viewer_sync, ws_manager, settings.OPENAI_API_KEY,
+            celebration.speak_report,
+        )
+        app.state.gameday_booth = gameday_viewer_sync.booth = celebration.booth = booth
     gameday.register_on_play_event(celebration.on_play_event)
     gameday.register_on_state_transition(celebration.on_state_transition)
     app.state.celebration_orchestrator = celebration
@@ -1653,6 +1669,8 @@ async def lifespan(app: FastAPI):
     # 3. Close long-lived/service-owned work last — poll loops that used them
     #    are already cancelled, so there's no race. Cancel queued viewer-sync
     #    waits before Game Day shuts down so deploys cannot replay them later.
+    if gameday_viewer_sync.booth is not None:
+        await _safe_shutdown("gameday_booth", gameday_viewer_sync.booth.close)
     await _safe_shutdown("celebration_orchestrator", celebration.close)
     await _safe_shutdown("gameday_viewer_sync", gameday_viewer_sync.close)
     await _safe_shutdown("weather_service", weather_service.close)

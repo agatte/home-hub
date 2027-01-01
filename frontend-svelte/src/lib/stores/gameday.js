@@ -12,6 +12,7 @@ import { HubSocket } from '$lib/ws.js'
  * @property {any | null} state          — GameDayState dict, or null when no game today
  * @property {any | null} lastPlay        — most recent PlayEvent dict (from gameday_play WS)
  * @property {any | null} viewerState     - media-clock-aligned GameDayState snapshot
+ * @property {{kind: string, text: string, anchor: string} | null} commentary
  * @property {any | null} viewerSync      - viewer-clock authority/diagnostic status
  * @property {boolean} viewerSyncLoaded    - viewer-sync authority status has been resolved
  * @property {any | null} lastCelebration — {sequence_key, started_at} from gameday_celebration WS
@@ -25,6 +26,7 @@ const initial = {
   state: null,
   lastPlay: null,
   viewerState: null,
+  commentary: null,
   viewerSync: null,
   viewerSyncLoaded: false,
   lastCelebration: null,
@@ -39,6 +41,7 @@ export const gameday = writable(initial)
 // REST priming and WebSocket delivery can race on mount. Revisions ensure a
 // slower REST response never overwrites a newer live frame/status.
 let stateRevision = 0
+let commentaryRevision = 0
 let viewerAuthorityRevision = 0
 let feedGeneration = 0
 
@@ -57,12 +60,14 @@ export function dispatchGamedayMessage(type, data) {
     gameday.update((prev) => ({
       ...prev,
       state: data?.status === 'no-game' ? null : data,
+      commentary: data?.status === 'no-game' ? null : prev.commentary,
     }))
   } else if (type === 'gameday_viewer_state') {
     viewerAuthorityRevision += 1
     gameday.update((prev) => ({
       ...prev,
       viewerState: data?.status === 'no-game' ? null : data,
+      commentary: !data || data.status === 'no-game' ? null : prev.commentary,
     }))
   } else if (type === 'gameday_viewer_sync') {
     viewerAuthorityRevision += 1
@@ -72,7 +77,11 @@ export function dispatchGamedayMessage(type, data) {
       viewerSync: data,
       viewerSyncLoaded: true,
       viewerState: invalidatesFrame ? null : prev.viewerState,
+      commentary: invalidatesFrame || data?.reason === 'forward_seek' ? null : prev.commentary,
     }))
+  } else if (type === 'gameday_commentary') {
+    commentaryRevision += 1
+    gameday.update((prev) => ({ ...prev, commentary: data ?? null }))
   } else if (type === 'gameday_play') {
     gameday.update((prev) => ({ ...prev, lastPlay: data }))
   } else if (type === 'gameday_celebration') {
@@ -100,7 +109,7 @@ export function initGamedayFeed() {
     (msg) => {
       if (generation !== feedGeneration) return
       const { type, data } = /** @type {{ type: string, data: any }} */ (msg)
-      if (['gameday_state', 'gameday_viewer_state', 'gameday_viewer_sync', 'gameday_play', 'gameday_celebration'].includes(type)) {
+      if (['gameday_state', 'gameday_viewer_state', 'gameday_viewer_sync', 'gameday_play', 'gameday_celebration', 'gameday_commentary'].includes(type)) {
         dispatchGamedayMessage(type, data)
       }
     },
@@ -133,6 +142,7 @@ export async function fetchGamedayInitial(generation = feedGeneration) {
   // Resolve viewer authority before canonical score/clock. Pages fail safe
   // while this is unknown, preventing a canonical future-state flash on mount.
   const stateRevisionAtStart = stateRevision
+  const commentaryRevisionAtStart = commentaryRevision
   const viewerAuthorityRevisionAtStart = viewerAuthorityRevision
   try {
     const viewerSync = /** @type {any} */ (await apiGet('/api/gameday/viewer-sync'))
@@ -146,6 +156,10 @@ export async function fetchGamedayInitial(generation = feedGeneration) {
         viewerSync,
         viewerSyncLoaded: true,
         viewerState: viewerSync?.viewer_state ?? null,
+        // A live report or explicit clear wins without discarding the REST clock.
+        commentary: commentaryRevision === commentaryRevisionAtStart
+          ? (viewerSync?.commentary ?? null)
+          : prev.commentary,
       }))
     }
   } catch (_) {

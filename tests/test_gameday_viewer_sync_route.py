@@ -102,7 +102,10 @@ async def test_status_and_toggle_delegate_to_viewer_sync_service():
     viewer_sync.set_enabled = AsyncMock()
     request = _request(viewer_sync)
 
-    assert await get_viewer_sync(request) == {"enabled": True, "authoritative": True}
+    viewer_sync.booth = None
+    assert await get_viewer_sync(request) == {
+        "enabled": True, "authoritative": True, "commentary_enabled": False, "commentary": None,
+    }
     result = await set_viewer_sync_enabled(ViewerSyncToggleRequest(enabled=False), request)
 
     viewer_sync.set_enabled.assert_awaited_once_with(False)

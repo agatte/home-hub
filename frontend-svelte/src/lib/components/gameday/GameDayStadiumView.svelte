@@ -13,6 +13,25 @@
     : buildPrototypePresentation(live, schedule, scheduleLoaded, $gameday.scheduleFailed)
   $: opponent = view.opponent
   $: drive = view.drive
+  $: report = $gameday.commentary
+  $: sync = $gameday.viewerSync
+  $: reportLabel = report && commentaryLabel(live, report.kind)
+  $: canShowReport = $gameday.viewerSyncLoaded && sync && !sync.recovering
+    && (live?.status === 'pregame' || (viewerClockActive && sync.authoritative === true))
+    && live?.kickoff_utc && report?.anchor === live.kickoff_utc
+    && $gameday.state?.kickoff_utc === live.kickoff_utc
+    && reportLabel && typeof report?.text === 'string' && report.text.trim()
+
+  /** @param {any} frame @param {string} kind */
+  function commentaryLabel(frame, kind) {
+    if (frame?.status === 'pregame' && kind === 'pregame') return 'Pregame'
+    if (frame?.status === 'final' && kind === 'postgame') return 'Postgame'
+    if (frame?.status !== 'in-progress') return null
+    if (frame.halftime === true) return kind === 'halftime' ? 'Halftime' : null
+    if (kind === 'drive') return 'Drive analysis'
+    if (kind === 'celebration') return 'Colts'
+    return null
+  }
 </script>
 
 <main class="prototype-page" aria-label="Game Day stadium view">
@@ -51,6 +70,13 @@
       <strong>{view.sideSecondary}</strong>
     {/if}
   </aside>
+
+  <div role="status" aria-atomic="true" class="commentary">
+    {#if canShowReport}
+      <span>{reportLabel}</span>
+      <p>{report?.text}</p>
+    {/if}
+  </div>
 </main>
 
 <style>
@@ -164,6 +190,45 @@
     line-height: 1.08;
     font-weight: 600;
     letter-spacing: .08em;
+  }
+
+  .commentary:not(:empty) {
+    position: absolute;
+    inset: 81% 12% auto;
+    max-height: calc(19% - 58px - env(safe-area-inset-bottom, 0px));
+    overflow: auto;
+    display: flex;
+    align-items: baseline;
+    gap: 1em;
+    color: #f7fbff;
+    background: rgba(4, 16, 34, .95);
+    border-left: 4px solid #73b8ff;
+    font: 500 clamp(14px, 1.2vw, 23px)/1.35 system-ui, sans-serif;
+  }
+  .commentary span {
+    margin: .7em 0 .7em 1em;
+    color: #99ceff;
+    font-size: .78em;
+    font-weight: 750;
+    letter-spacing: .09em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .commentary p { margin: .55em 1em .55em 0; overflow-wrap: anywhere; }
+  @media (max-height: 580px) and (min-aspect-ratio: 5/4) {
+    .commentary:not(:empty) { top: 31%; max-height: 24%; }
+  }
+  @media (max-aspect-ratio: 5/4) {
+    .commentary:not(:empty) {
+      position: relative;
+      inset: auto;
+      grid-column: 1 / -1;
+      display: grid;
+      gap: 0;
+      max-height: none;
+      padding: 12px;
+    }
+    .commentary span, .commentary p { margin: 0; }
   }
 
   @media (max-width: 1100px) {
