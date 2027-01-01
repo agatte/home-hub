@@ -109,7 +109,7 @@ it('shows one live read failure and clears it on a confirmed close', async () =>
 it.each([
   ['indeterminate','manual_queue_error_800',/error 800.*check the queue/i],
   ['indeterminate','song_queue_rows',/Sonos reported adding.*couldn’t verify.*previous entries.*didn’t start playback.*Check the Sonos queue before retrying/i],
-  ['suppressed','manual_queue_capacity',/queue limit.*unchanged/i],
+  ['suppressed','manual_queue_capacity',/2,048.*Nothing was added/i],
   ['suppressed','manual_source_unavailable',/speaker source/i],
   ['suppressed','manual_queue_changed',/queue or source changed/i],
   ['suppressed','unknown',/No specific reason/],
@@ -170,6 +170,15 @@ it('drops the menu and favorites immediately when the owner locks another view',
   expect(screen.getByText(/Open More → Unlock owner controls/)).toBeVisible()
   expect(document.body).not.toHaveTextContent(/Test session|Evening/)
   expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('reports a verified queued copy in Household', async () => {
+  vi.mocked(apiPost).mockResolvedValueOnce({ status:'started', reason:'manual_queue_reused' })
+  render(BarHosting)
+  await fireEvent.change(await screen.findByLabelText('Sonos favorite'),{target:{value:'1234567890abcdef'}})
+  await fireEvent.click(screen.getByRole('button',{name:'Play now'}))
+  expect(await screen.findByText(/playing the queued copy/i)).toBeVisible()
+  expect(apiPost).toHaveBeenCalledOnce()
 })
 
 it.each([undefined,'other'])('uses the same verified Play receipt as Music (%s)', async reason => {

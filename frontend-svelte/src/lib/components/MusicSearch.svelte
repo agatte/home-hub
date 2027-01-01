@@ -5,7 +5,7 @@
   import { addError } from '$lib/stores/errors.js'
   import { dismissRequestToast, requestDetail } from '$lib/requestErrors.js'
   import { observeOwnerLock, ownerLockEvent } from '$lib/quietAtlas/ownerLockEvents.js'
-  import { checkSavedLink, clearHints, hintLifetime, playbackProblem, savedLinkHelp } from '$lib/quietAtlas/musicPlaybackReport.js'
+  import { checkSavedLink, clearHints, hintLifetime, playbackProblem, queueUnconfirmed, savedLinkHelp, verifiedPlay } from '$lib/quietAtlas/musicPlaybackReport.js'
 
   const tabs = [
     { id: 'song', label: 'Songs', hint: 'Song title or artist' },
@@ -50,7 +50,7 @@
     clearTimeout(expiry)
     page = previous = null
     limit = 5
-    if (action !== 'play') action = ''
+    if (action !== 'play' && action !== 'queue') action = ''
   }
   onMount(() => observeOwnerLock(clearPrivate))
   function hide() {
@@ -124,13 +124,14 @@
   }
 
   /** @param {unknown} error @param {boolean} playing */
-  function failure(error, playing) {
+  function failure(error, playing, queueOnly = false) {
     const status = error instanceof Error && 'status' in error ? Number(error.status) : 0
     const detail = requestDetail(error, '')
     if (status === 401 || status === 403) {
       window.dispatchEvent(new Event(ownerLockEvent))
       return unlock
     }
+    if (queueOnly) return status === 429 ? 'The hourly request limit was reached. Nothing was added. (429)' : queueUnconfirmed
     if (status === 429) return playing
       ? 'The hourly Play limit was reached. No new play request was sent to Sonos. (429)'
       : 'Too many searches. Give it a minute before searching again. (429)'
@@ -201,7 +202,7 @@
   }
 
   /** @param {number | 'group'} index */
-  async function play(index) {
+  async function submitSelection(index, queueOnly = false) {
     if (busy || !alive) return
     expire()
     if (!page || page.used.includes(index)) return
@@ -209,32 +210,37 @@
     const token = page.token
     page.used = [...page.used, index]
     const stamp = generation
-    action = 'play'
+    action = queueOnly ? 'queue' : 'play'
     problem = note = ''
     try {
-      const data = await apiPost('/api/music/search/play', { token, index }, { timeout: 65000 })
-      const started = data?.status === 'started' && data?.reason === 'advancing_playback_verified'
+      const data = await apiPost(queueOnly ? '/api/music/search/queue' : '/api/music/search/play', { token, index }, { timeout: 65000 })
+      const started = queueOnly ? '' : verifiedPlay(data, 'Sonos confirmed playback.')
+      const queued = queueOnly && data?.status === 'queued' && data.reason === 'manual_queue_added'
       if (!alive || stamp !== generation) {
-        if (!started) addError(data?.status === 'suppressed' ? 'Sonos did not start that selection.' : uncertain)
+        if (!started && !queued) {
+          if (queueOnly) addError(data?.status === 'suppressed' ? 'HomeHub did not add that selection.' : queueUnconfirmed)
+          else addError(data?.status === 'suppressed' ? 'Sonos did not start that selection.' : uncertain)
+        }
         return
       }
-      if (started && page && saved) page.items = clearHints(page.items)
+      if (started && data.reason === 'advancing_playback_verified' && page && saved) page.items = clearHints(page.items)
       if (selected?.kind === 'favorite' && checkSavedLink(data)) {
         forget()
         problem = playbackProblem(data) + ' Browse again to see any possible replacement. ' + savedLinkHelp(selected.alternative)
-      } else if (started) note = 'Sonos confirmed playback.'
+      } else if (queued) note = 'Added to the Sonos queue. Search or browse again to play this selection now.'
+      else if (started) note = started
       else if (data?.status === 'suppressed') {
         if (['selection_expired', 'selection_used'].includes(data.reason)) forget()
         problem = hold(data)
       } else {
         forget()
-        problem = playbackProblem(data)
+        problem = playbackProblem(data, queueOnly)
       }
     } catch (error) {
       // Keep the normal request toast if a write failed after leaving Music.
       if (!alive || stamp !== generation) return
       forget()
-      problem = failure(error, true)
+      problem = failure(error, true, queueOnly)
     } finally {
       if (alive) action = ''
     }
@@ -286,6 +292,7 @@
     <p class="feedback warning" role="alert">{problem}</p>
   {:else if note || busy}
     <p class="feedback" role="status">{note || (action === 'play' ? 'Checking the queue and starting on Sonos…'
+      : action === 'queue' ? 'Adding to the Sonos queue…'
       : action === 'tracks' ? 'Checking the track list…' : saved ? 'Checking Sonos…' : 'Searching Apple Music…')}</p>
   {/if}
   {#if page}
@@ -304,13 +311,15 @@
         <p>Choose a song below. Album Play needs a complete track list of up to 16 songs.</p>
       {/if}
       {#if page.group}
-        <button class="primary group" disabled={busy || page.used.includes('group')} on:click={() => play('group')}>
+        <button class="primary group" disabled={busy || page.used.includes('group')} on:click={() => submitSelection('group')}>
           <Play fill="currentColor" size={15} aria-hidden="true" />
           {page.parent?.kind === 'artist' ? 'Play first ' + page.group + ' songs' : 'Play album · ' + page.group}
         </button>
       {/if}
       {#if page.parent || saved || kind === 'song'}
-        <p class="policy">Play adds to the Sonos queue and switches to your pick. It can lower the volume. Search again to replay a selection.</p>
+        <p class="policy">Play now keeps your queue and may lower the volume. If HomeHub can’t verify a match in the queue, it may add your pick.
+          {#if saved}A cloud favorite may play the previously queued version.{/if}
+          Add to queue adds a copy without sending Play.</p>
       {/if}
       <ol>
         {#each page.items.slice(0, limit) as item, i}
@@ -340,10 +349,15 @@
               <button class="result" aria-label={'Songs by ' + (item.kind === 'album' ? item.artist + ' on ' : '') + item.title}
                 disabled={busy} on:click={() => browse(i)}>Songs <ChevronRight size={15} aria-hidden="true"/></button>
             {:else}
-              <button class="result" aria-label={'Play ' + item.title + (item.artist ? ' by ' + item.artist : '') + ' on Sonos'}
-                disabled={busy || page.used.includes(i)} on:click={() => play(i)}>
-                <Play size={13} fill="currentColor" aria-hidden="true" /> Play
-              </button>
+              {@const label = item.title + (item.artist ? ' by ' + item.artist : ' · ' + byline(item))}
+              <div class="actions">
+                <button class="result" aria-label={'Play now ' + label + ' on Sonos'}
+                  disabled={busy || page.used.includes(i)} on:click={() => submitSelection(i)}>
+                  <Play size={13} fill="currentColor" aria-hidden="true" /> Play now
+                </button>
+                <button class="result" aria-label={'Add to queue ' + label}
+                  disabled={busy || page.used.includes(i)} on:click={() => submitSelection(i, true)}>Add to queue</button>
+              </div>
             {/if}
           </li>
         {/each}
@@ -395,6 +409,11 @@
   strong { font-size:15px; }
   small { font-size:12px; }
   .result,.more { border-color:var(--hh-line); padding:6px 11px; }
+  .actions { display:flex; flex-wrap:wrap; gap:8px; }
+  @media (max-width:600px) {
+    .actions { grid-column:1/-1; }
+    .actions button { flex:1 1 105px; }
+  }
   @media (max-width:450px) {
     .tabs button { font-size:12px; }
     li { grid-template-columns:minmax(0,1fr) auto; gap:8px; }

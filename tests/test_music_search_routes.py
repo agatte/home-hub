@@ -54,6 +54,7 @@ def test_preview_keeps_non_owner_budget_separate(owner):
     ("", {"kind": "song", "term": "Example"}),
     ("/tracks", {"token": "a"*43, "index": 1}),
     ("/play", {"token": "a"*43, "index": "group"}),
+    ("/queue", {"token": "a"*43, "index": 0}),
 ])
 def test_owner_only_post_cannot_be_used_by_tunnel_or_forwarded_client(owner, path, payload, caplog):
     client, service = owner
@@ -66,9 +67,11 @@ def test_owner_only_post_cannot_be_used_by_tunnel_or_forwarded_client(owner, pat
     response = client.post(url, json=payload)
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "no-store"
-    call = service.play if path == "/play" else service.browse
+    call = service.play if path in ("/play", "/queue") else service.browse
     call.assert_awaited_once()
-    if path != "/play":
+    if call is service.play:
+        assert call.await_args.kwargs == ({"queue_only": True} if path == "/queue" else {})
+    if call is service.browse:
         service.play.assert_not_called()
     assert call.await_args.args[0] != "synthetic-owner"
     assert call.await_args.args[1]() is True
@@ -84,6 +87,8 @@ def test_owner_only_post_cannot_be_used_by_tunnel_or_forwarded_client(owner, pat
     ("", {"kind": "song", "term":" "}),
     ("", {"kind": "album", "term":"x"*121}),
     ("/play", {"token":"a"*43, "index":True}),
+    ("/queue", {"token":"a"*43, "index":"group"}),
+    ("/queue", {"token":"a"*43, "index":1, "uri":"private"}),
     ("/tracks", {"token":"short", "index":1}),
     ("/play", {"token":"a"*43, "index":-1}),
     ("/play", {"token":"a"*43, "index":1, "uri":"https://example.invalid"}),
@@ -106,3 +111,12 @@ def test_direct_non_button_requests_keep_original_allowance(owner, extra):
         assert client.post(url, json={"request":"other"}).status_code == 200
     assert client.post(url, json={"request":"new", "listening":True, **extra}).status_code == 429
     assert client.post(url, json={"request":"focus", "listening":True, "count":6, "tracks_per_artist":3}).status_code == 200
+
+
+def test_play_and_add_share_one_write_budget(owner):
+    client, service = owner
+    for i in range(21):
+        action = "queue" if i % 2 else "play"
+        response = client.post(f"/api/music/search/{action}", json={"token": "a"*43, "index": 0})
+        assert response.status_code == (200 if i < 20 else 429)
+    assert service.play.await_count == 20

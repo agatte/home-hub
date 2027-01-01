@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -22,7 +23,9 @@ from backend.services.music_queue_identity import (
 from backend.services.music_repeat_selection import _song_resources
 from backend.services.music_favorite_execution import _resolve_live_container, to_didl_string
 from backend.services.music_selected_plan import MAX_CATALOG_TRACKS, MAX_SELECTED_TRACKS, _exact_song
-from backend.services.music_sustained_listening import MAX_QUEUE_TRACKS, _read_prefix_sync, _read_rows_sync
+from backend.services.music_sustained_listening import (
+    MANUAL_READ_SECONDS, MAX_MANUAL_QUEUE_TRACKS, MAX_QUEUE_TRACKS, _read_rows_sync,
+)
 
 _NORMALIZABLE_MODES = {
     "NORMAL", "SHUFFLE", "SHUFFLE_NOREPEAT", "REPEAT_ALL",
@@ -54,7 +57,7 @@ def ordinary_source(sonos, evidence):
     volume = evidence.get("volume")
     if (
         not uid or not evidence.get("queue_update_id")
-        or type(size) is not int or not 0 <= size <= MAX_QUEUE_TRACKS
+        or type(size) is not int or not 0 <= size <= MAX_MANUAL_QUEUE_TRACKS
         or evidence.get("coordinator") is not True
         or evidence.get("mute") is not False
         or type(volume) is not int or not 0 <= volume <= 100
@@ -112,9 +115,13 @@ def _verified_manual_stop(before, after):
     return same_manual_source(expected, after)
 
 
+def _manual_rows(device, size, revision):
+    return _read_rows_sync(device, "Q:0", size, revision, manual=True)
+
+
 def _rows(device, evidence):
     size = evidence["queue_size"]
-    return _read_prefix_sync(device, size, evidence["queue_update_id"]) if size else ()
+    return _manual_rows(device, size, evidence["queue_update_id"]) if size else ()
 
 
 def _exact_mix(sonos, plan):
@@ -235,7 +242,46 @@ def _resources(row):
         return None
 
 
-def _manual_saved_expansion(device, candidate, capacity):
+_OVER_CAPACITY = object()
+
+
+@dataclass(frozen=True)
+class _CloudCopy:
+    """One volatile receipt for the queued copy, never a claim about today's cloud tracks."""
+    device: object
+    uid: str
+    revision: str
+    identity: tuple
+    rows_digest: bytes
+    offset: int
+
+
+def _cloud_identity(candidate, item):
+    return (candidate.provider_id, candidate.title, candidate.uri,
+            hashlib.sha256(to_didl_string(item).encode()).digest())
+
+
+def _rows_digest(rows):
+    return hashlib.sha256("\0".join(rows).encode()).digest()
+
+
+def _existing_song(rows, identity):
+    for index, row in enumerate(rows):
+        resources = _resources(row)
+        if resources and all(apple_song_id(uri) == identity for uri in resources):
+            return index
+    return None
+
+
+def _existing_playlist(rows, resources):
+    values = tuple(map(_resources, rows))
+    for index in range(len(rows) - len(resources) + 1):
+        if values[index:index + len(resources)] == resources:
+            return index
+    return None
+
+
+def _manual_saved_expansion(device, candidate):
     """Exact native saved playlist, independent of provider or Apple identity."""
     item = _resolve_live_container(device, candidate)
     identity = getattr(item, "item_id", "")
@@ -243,7 +289,6 @@ def _manual_saved_expansion(device, candidate, capacity):
     if (
         item is None or not match or getattr(item, "parent_id", None) != "SQ:"
         or candidate.uri != "file:///jffs/settings/savedqueues.rsq#" + match.group(1)
-        or capacity < 1
     ):
         return None
     refs = getattr(item, "resources", None) or ()
@@ -256,9 +301,11 @@ def _manual_saved_expansion(device, candidate, capacity):
     ], timeout=3.0)
     revision = str(response.get("UpdateID") or "")
     count = int(response.get("TotalMatches") or 0)
-    if not revision or not 1 <= count <= capacity or int(response.get("NumberReturned") or 0) != 1:
+    if count > MAX_MANUAL_QUEUE_TRACKS:
+        return _OVER_CAPACITY
+    if not revision or count < 1 or int(response.get("NumberReturned") or 0) != 1:
         return None
-    rows = _read_rows_sync(device, identity, count, revision)
+    rows = _read_rows_sync(device, identity, count, revision, manual=True)
     if rows is None:
         return None
     resources = tuple(_resources(row) for row in rows)
@@ -267,20 +314,27 @@ def _manual_saved_expansion(device, candidate, capacity):
     return item, (identity, revision, rows, resources)
 
 
-async def execute_selected_manual(sonos, plan, *, still_current, ceiling, continuation=(), single_song=False):
+async def execute_selected_manual(
+    sonos, plan, *, still_current, ceiling, continuation=(), single_song=False, queue_only=False,
+):
     """Return (truthful receipt, optional exact start proof); caller owns audio lock."""
     attempted = False
     appended = 0
     reason = "manual_source_unavailable"
     device = sonos.device
     favorite = False
+    reuse = None
 
     def current():
         return device is not None and sonos.device is device and still_current()
 
     def failure(check=None):
         diagnostic = reason
-        if check and (single_song or favorite) and attempted and reason != "manual_queue_error_800":
+        if reuse is not None and check:
+            diagnostic = "manual_queue_changed_before_play"
+        elif check and (single_song or favorite) and attempted and reason not in {
+            "manual_queue_error_800", "container_queue_over_capacity",
+        }:
             # Reuse the queue diagnostics unless their wording assumes one song.
             prefix = "container_queue_" if favorite and check in {"receipt", "size", "identity", "position"} else "song_queue_"
             diagnostic = prefix + check
@@ -292,19 +346,27 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
         if not (_exact_mix(sonos, plan) or _exact_favorite(plan)):
             reason = "manual_selection_unavailable"
             return failure()
+        direct = plan.reason == "owner_search"
+        favorite = plan.kind == "favorite"
+        keep_mode = (direct and single_song is True and plan.kind == "catalog_selection"
+                     and len(plan.candidates) == 1 and not continuation)
+        if type(queue_only) is not bool or (queue_only and not (
+            direct and (keep_mode or favorite) and not continuation
+        )):
+            reason = "manual_selection_unavailable"
+            return failure()
+        may_reuse = not queue_only and (keep_mode or (favorite and plan.reason in {
+            "owner_search", "owner_selection",
+        }))
         evidence = await sonos.get_prepare_evidence()
         if (isinstance(evidence, dict) and type(evidence.get("queue_size")) is int
-                and evidence["queue_size"] >= MAX_QUEUE_TRACKS):
+                and (evidence["queue_size"] > MAX_MANUAL_QUEUE_TRACKS
+                     or (evidence["queue_size"] == MAX_MANUAL_QUEUE_TRACKS and not may_reuse))):
             reason = "manual_queue_capacity"
             return failure()
         if not ordinary_source(sonos, evidence):
             reason = "sonos_muted" if isinstance(evidence, dict) and evidence.get("mute") else reason
             return failure()
-        direct = plan.reason == "owner_search"
-        # A group button still promises order even if it currently has one row.
-        keep_mode = (direct and single_song and plan.kind == "catalog_selection"
-                     and len(plan.candidates) == 1 and not continuation)
-        favorite = plan.kind == "favorite"
         play_mode = evidence["play_mode"] if keep_mode or favorite else "NORMAL"
         if (direct or play_mode != "NORMAL") and evidence["volume"] == 0:
             reason = "sonos_volume_zero"
@@ -325,9 +387,11 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             return failure()
 
         batches = []
-        capacity = MAX_QUEUE_TRACKS - offset
+        capacity = MAX_MANUAL_QUEUE_TRACKS - offset
         if plan.kind in {"artist_mix", "catalog_selection"}:
-            if len(plan.candidates) > capacity:
+            if may_reuse:
+                reuse = _existing_song(rows, plan.candidates[0].provider_id)
+            if reuse is None and len(plan.candidates) > capacity:
                 reason = "manual_queue_capacity"
                 return failure()
             members = list(plan.candidates)
@@ -348,7 +412,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                         seen.add(item.provider_id)
                         names.add(name)
                         tail.append(item)
-                    members.extend(tail[:capacity - len(members)])
+                    members.extend(tail[:max(0, MAX_QUEUE_TRACKS - offset - len(members))])
                 except (AttributeError, TypeError, ValueError, KeyError):
                     pass
             for item in members:
@@ -356,31 +420,36 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                                 lambda item=item: sonos._add_apple_music_share_link_sync(item.uri)))
         elif plan.candidates[0].source == "playlist":
             candidate = plan.candidates[0]
-            expansion = await sonos._safe_call(_manual_saved_expansion, device, candidate, capacity)
+            expansion = await sonos._safe_call(_manual_saved_expansion, device, candidate)
+            if expansion is _OVER_CAPACITY:
+                reason = "manual_queue_capacity"
+                return failure()
             if expansion is None or not current():
                 reason = "manual_playlist_unverified"
                 return failure()
-            _, expected = expansion
-            _, resources = expected[2:]
+            _, saved_snapshot = expansion
+            resources = saved_snapshot[3]
+            if may_reuse:
+                reuse = _existing_playlist(rows, resources)
+            if reuse is None and len(resources) > capacity:
+                reason = "manual_queue_capacity"
+                return failure()
             ids = (None,) * len(resources)
 
-            def append_saved():
-                fresh = _manual_saved_expansion(device, candidate, capacity)
-                if fresh is None or fresh[1] != expected:
+            def validated_playlist():
+                fresh = _manual_saved_expansion(device, candidate)
+                if fresh is None or fresh is _OVER_CAPACITY or fresh[1] != saved_snapshot:
                     return None
                 # Refresh container before the final source/prefix proof.
                 return fresh[0]
 
-            batches.append((ids, resources, append_saved))
+            batches.append((ids, resources, validated_playlist))
 
         else:
             # Cloud favorites do not provide an enumerable saved-playlist
             # expansion. Retain the established exact native object + receipt
             # contract, with complete prior-prefix and appended-row evidence.
             candidate = plan.candidates[0]
-            if capacity < 1:
-                reason = "manual_queue_capacity"
-                return failure()
             batches.append((None, None, lambda: _resolve_live_container(device, candidate)))
 
         cloud = favorite and plan.candidates[0].source == "favorite"
@@ -389,20 +458,51 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             # The browse copy can outlive a rename or removal in the Sonos app.
             # Verify the live title and resource before disturbing any queue.
             # append_one repeats this lookup immediately before the write.
-            if not await sonos._safe_call(_resolve_live_container, device, candidate) or not current():
+            live = await sonos._safe_call(_resolve_live_container, device, candidate)
+            if not live or not current():
                 reason = "favorite_changed"
+                return failure()
+            cloud_identity = _cloud_identity(candidate, live)
+            copy = getattr(sonos, "_manual_cloud_copy", None)
+            if (
+                may_reuse and isinstance(copy, _CloudCopy) and copy.device is device
+                and copy.uid == uid and copy.revision == evidence["queue_update_id"]
+            ):
+                if copy.rows_digest != _rows_digest(rows):
+                    # Identical revision with conflicting rows cannot establish a safe append either.
+                    reason = "manual_queue_changed"
+                    return failure()
+                if copy.identity == cloud_identity and 0 <= copy.offset < len(rows):
+                    reuse = copy.offset
+            if reuse is None and capacity < 1:
+                reason = "manual_queue_capacity"
+                return failure()
+
+        if reuse is not None:
+            offset = reuse
+            batches = []
+        if (queue_only or reuse is not None) and evidence["current_uri"] == f"x-rincon-queue:{uid}#0":
+            track = evidence["queue_track"]
+            if (
+                type(track) is not int or not 0 <= track <= len(rows)
+                or (not track and evidence["transport_state"] not in _IDLE)
+                or (track and evidence["queue_track_uri"] not in (_resources(rows[track - 1]) or ()))
+            ):
+                reason = "manual_queue_changed"
                 return failure()
 
         async def stop_previous():
             nonlocal reason, evidence
             reason = "manual_stop_unverified"
 
+            deadline = time.monotonic() + MANUAL_READ_SECONDS
+
             def stop_old():
                 nonlocal attempted
                 if (
                     not current() or _rows(device, evidence) != rows
                     or not same_manual_source(evidence, sonos._prepare_evidence_sync())
-                    or not current()
+                    or not current() or time.monotonic() >= deadline
                 ):
                     return False
                 attempted = True
@@ -423,15 +523,18 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
 
         # A playing queue could roll straight into a partially appended selection.
         # For direct Play and manual favorites, settle it before the first append, even at low volume.
-        if ((direct or favorite) and evidence["transport_state"] == "PLAYING"
+        if (not queue_only and (direct or favorite) and evidence["transport_state"] == "PLAYING"
                 and evidence["current_uri"] == f"x-rincon-queue:{uid}#0"
                 and not await stop_previous()):
             return failure()
 
+        inserted = False
         for ids, resources, operation in batches:
             size = len(rows)
             new_size = size + len(ids) if ids is not None else None
             reason = "manual_append_unverified"
+
+            deadline = time.monotonic() + MANUAL_READ_SECONDS
 
             def append_one():
                 nonlocal attempted, reason
@@ -442,11 +545,14 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                     refs = getattr(container, "resources", None) or ()
                     if not refs or refs[0].uri != candidate.uri:
                         return None
+                    if cloud and _cloud_identity(candidate, container) != cloud_identity:
+                        reason = "favorite_changed"
+                        return None
                     metadata = to_didl_string(container)
                 if (
                     not current() or _rows(device, evidence) != rows
                     or not same_manual_source(evidence, sonos._prepare_evidence_sync())
-                    or not current()
+                    or not current() or time.monotonic() >= deadline
                 ):
                     return None
                 attempted = True
@@ -464,6 +570,9 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                     raise
                 count = int(response["NumTracksAdded"])
                 length = int(response["NewQueueLength"])
+                if count > capacity or length > MAX_MANUAL_QUEUE_TRACKS:
+                    reason = "container_queue_over_capacity"
+                    return None
                 position = int(response["FirstTrackNumberEnqueued"])
                 if cloud:
                     if not 1 <= count <= capacity or length != size + count:
@@ -496,6 +605,9 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             first = await sonos._safe_call(sonos._queue_item_snapshot_sync, 0, 1.0)
             if not first:
                 return failure("snapshot")
+            if favorite and first[1] > MAX_MANUAL_QUEUE_TRACKS:
+                reason = "container_queue_over_capacity"
+                return failure()
             if first[1] != new_size:
                 return failure("size")
             if not first[0] or first[0] == evidence["queue_update_id"]:
@@ -506,7 +618,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                 return failure("first")
             if keep_mode:
                 reason = "song_queue_pages"
-            updated = await sonos._safe_call(_read_prefix_sync, device, new_size, first[0])
+            updated = await sonos._safe_call(_manual_rows, device, new_size, first[0])
             if updated is None:
                 return failure("pages")
             if (keep_mode or favorite) and play_mode.startswith("SHUFFLE"):
@@ -517,7 +629,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                     # to settle only at the reported slot with unchanged resources.
                     if not current():
                         return failure("authority")
-                    confirmed = await sonos._safe_call(_read_prefix_sync, device, new_size, first[0])
+                    confirmed = await sonos._safe_call(_manual_rows, device, new_size, first[0])
                     if not confirmed:
                         return failure("pages")
                     if not current():
@@ -582,7 +694,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                 # Empty stopped source can expose its first newly enqueued
                 # song automatically. Do not adopt an arbitrary loaded source.
                 if not (
-                    size == 0 and not any(play_source_fingerprint(evidence) or ())
+                    not queue_only and size == 0 and not any(play_source_fingerprint(evidence) or ())
                     and ordinary_source(sonos, fresh)
                     and ((
                         fresh["current_uri"] == f"x-rincon-queue:{uid}#0"
@@ -600,6 +712,13 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             rows, evidence = updated, fresh
             appended += 1 if cloud else len(ids)
 
+        if cloud and reuse is None and plan.reason in {"owner_search", "owner_selection"}:
+            sonos._manual_cloud_copy = _CloudCopy(
+                device, uid, evidence["queue_update_id"], cloud_identity, _rows_digest(rows), offset,
+            )
+        if queue_only:
+            return MixStartResult("queued", "manual_queue_added", appended), None
+
         # Other sources and existing listening requests keep their stop timing.
         if evidence["transport_state"] not in _IDLE and not await stop_previous():
             return failure()
@@ -611,12 +730,14 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             if direct or favorite:
                 return failure()
 
+            deadline = time.monotonic() + MANUAL_READ_SECONDS
+
             def normal_mode():
                 nonlocal attempted
                 if (
                     not current() or _rows(device, evidence) != rows
                     or not same_manual_source(evidence, sonos._prepare_evidence_sync())
-                    or not current()
+                    or not current() or time.monotonic() >= deadline
                 ):
                     return False
                 attempted = True
@@ -642,6 +763,8 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                 lambda: current() and ceiling() is not None and volume <= ceiling(),
                 expected_play_mode=play_mode,
             )
+            # Reuse of an idle queue may reach this write without Stop or Add.
+            attempted = attempted or receipt.get("status") != "refused"
             if receipt.get("status") != "ready":
                 reason = receipt.get("reason", "manual_volume_unavailable")
                 return failure()
@@ -656,10 +779,17 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             return current() and type(limit) is int and 0 < volume <= limit
 
         reason = "manual_queue_changed_before_play"
-        if keep_mode:
+        if keep_mode and reuse is None:
             reason = "song_queue_target"
+        if reuse is not None and favorite:
+            # Recheck the exact saved selection before seeking into a prior queue.
+            live = (await sonos._safe_call(_resolve_live_container, device, candidate) if cloud
+                    else await sonos._safe_call(validated_playlist))
+            if live is None or (cloud and _cloud_identity(candidate, live) != cloud_identity):
+                reason = "favorite_changed"
+                return failure()
         target = await sonos._safe_call(sonos._queue_item_snapshot_sync, offset, 1.0)
-        if keep_mode:
+        if keep_mode and reuse is None:
             reason = "song_queue_version"
         first = await sonos._safe_call(sonos._queue_item_snapshot_sync, 0, 1.0)
         target_resources = _resources(rows[offset])
@@ -674,11 +804,11 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             or not first or first[0] != target[0] or first[1] != target[1]
         ):
             return failure("version")
-        if keep_mode:
+        if keep_mode and reuse is None:
             reason = "song_queue_final_rows"
         if await sonos._safe_call(_rows, device, evidence) != rows:
             return failure("final_rows")
-        if keep_mode:
+        if keep_mode and reuse is None:
             reason = "song_queue_final_source"
         if not same_manual_source(evidence, await sonos.get_prepare_evidence()):
             return failure("final_source")
@@ -712,10 +842,12 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             reason = "playback_start_unverified"
             return failure()
         return (
-            MixStartResult("started", "advancing_playback_verified", appended,
+            MixStartResult("started", "manual_queue_reused" if reuse is not None else "advancing_playback_verified",
+                           appended,
                            appended - len(plan.candidates) if plan.kind == "artist_mix" else 0),
             # Later rows belong to the listener. Never authorize suffix continuation.
-            None if inserted or play_mode != "NORMAL" else ManualStartProof(first, uid, volume, device, rows, offset),
+            None if reuse is not None or inserted or play_mode != "NORMAL" or len(rows) > MAX_QUEUE_TRACKS
+            else ManualStartProof(first, uid, volume, device, rows, offset),
         )
     except Exception:
         return failure()
