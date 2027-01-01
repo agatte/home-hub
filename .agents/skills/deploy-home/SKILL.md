@@ -37,6 +37,11 @@ every intervening PR for actual effects and check the complete diff
 against [the eligibility policy](../../../backend/release_policy.py).
 Reviewed dashboard and listed feature modules can include camera, lighting,
 Sonos and Game Day fixes, features and specifically approved activations.
+Night Mail game JavaScript, CSS and index pages can include new chapters.
+Review the exact policy for exceptions. Keep private editions, recordings,
+itineraries, saves, generated runtimes and build tooling out of routine
+updates. Never split changes to qualify. Verify served game assets and
+save compatibility separately from the dashboard health check.
 Check the installed policy and review effects even on listed paths. Confirm
 the activation approval and preserve subsequent opt-outs. This action only
 deploys code. It cannot write preferences or issue device commands. Separate

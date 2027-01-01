@@ -33,6 +33,30 @@ def test_feature_cannot_carry_protected_changes(path):
     assert not eligible(["backend/services/couch_brightness.py", path])
 
 
+MAIL = "frontend-svelte/static/night-mail/"
+MAIL_DOC = "backend/services/night_mail/README.md"
+
+
+def test_mail_chapters():
+    assert eligible([MAIL + name for name in (
+        "travels/index.html", "travels/wheelhouse/main.js", "travels/launch.js",
+        "future-chapter/chapterMap.js", "future-chapter/story.css", "game.js",
+    )] + [MAIL_DOC, "frontend-svelte/tests/unit/nightMailWheelhouse.test.js"])
+    assert not eligible([MAIL_DOC])
+
+
+@pytest.mark.parametrize("path", [
+    MAIL + "post/field-edition.html", MAIL + "travels/save.json", MAIL + "owner-slot.js",
+    MAIL + "service-worker.js", MAIL + "sw.js", MAIL + "vendor/game.js",
+    MAIL + "travels/wheelhouse/three.module.min.js", MAIL + "travels/../app.js",
+    MAIL + "private/game.js", MAIL + "book.mjs", MAIL + "other.html",
+    "frontend-svelte/static/night-mail-old/game.js", "frontend-svelte/static/other/game.js",
+    "frontend-svelte/devtools/night-mail/pack.mjs", "backend/services/night_mail/importer.py",
+])
+def test_mail_scope_stays_local_to_reviewed_game_files(path):
+    assert not eligible([MAIL + "travels/book.js", path])
+
+
 def test_routine():
     assert eligible([UI, "docs/file.md", "frontend-svelte/tests/unit/test.js"])
     assert eligible(["backend/services/weather_class.py"])

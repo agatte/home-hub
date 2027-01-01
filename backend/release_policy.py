@@ -15,6 +15,25 @@ _MODULES = {
 }
 
 
+def _night_mail(path: str) -> bool:
+    # Allow new game chapters without enrolling the packer, private editions,
+    # service workers or generated libraries. Review effects before signing.
+    prefix = "frontend-svelte/static/night-mail/"
+    if not path.startswith(prefix):
+        return False
+    parts = path[len(prefix):].split("/")
+    if not all(re.fullmatch(r"[a-zA-Z0-9_-]+", part) for part in parts[:-1]):
+        return False
+    if any(part.lower() in {"vendor", "private", "generated", "node_modules"} for part in parts):
+        return False
+    name = parts[-1]
+    if name == "index.html":
+        return True
+    if name.lower().startswith(("owner-", "service-worker", "serviceworker", "sw.", "worker.")):
+        return False
+    return bool(re.fullmatch(r"[a-zA-Z0-9_-]+\.(js|css)", name))
+
+
 def eligible(paths: list[str]) -> bool:
     if not paths or len(paths) > 150:
         return False
@@ -23,7 +42,9 @@ def eligible(paths: list[str]) -> bool:
         if (not isinstance(path, str) or not re.fullmatch(r"[A-Za-z0-9_@./+\[\]()-]{1,220}", path)
                 or any(not part or part.startswith(".") for part in path.split("/"))):
             return False
-        if path in _MODULES:
+        if path == "backend/services/night_mail/README.md":
+            continue
+        if path in _MODULES or _night_mail(path):
             runtime = True
         elif path.startswith("frontend-svelte/src/"):
             if (not path.endswith((".js", ".svelte", ".ts", ".css", ".html", ".json"))
