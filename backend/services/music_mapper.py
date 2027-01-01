@@ -1299,6 +1299,7 @@ class MusicMapper:
         decision,
         *,
         synthetic: bool = False,
+        booth=None,
     ) -> dict:
         """Fire the pregameday→gameday audio (GAMEDAY_SPEC §10.3).
 
@@ -1356,10 +1357,24 @@ class MusicMapper:
                 # Preseason room evidence showed the global TTS default was
                 # inaudible. Game Day owns a bounded T-30 speech level while
                 # preserving the spec's 22:00-06:00 apartment cap.
-                await self._tts_service.speak(
-                    decision.tts_line, volume=_pregame_tts_volume(),
-                )
-                result["tts_fired"] = True
+                volume = _pregame_tts_volume()
+                if booth is not None and not synthetic:
+                    report = booth.snapshot()
+
+                    async def admit():
+                        return bool(
+                            report and report["kind"] == "pregame"
+                            and report["text"] == decision.tts_line and booth.snapshot() is report
+                            and self._pregame_audio_lifecycle_reason() is None
+                            and _pregame_tts_volume() >= volume
+                        )
+
+                    result["tts_fired"] = await booth.speak(
+                        self._tts_service, "pregame", decision.tts_line, volume, admit,
+                    )
+                else:
+                    await self._tts_service.speak(decision.tts_line, volume=volume)
+                    result["tts_fired"] = True
                 if decision.sonos_hype_play and pregame_lease is not None:
                     baseline_playback = await self._refresh_pregame_baseline_after_tts(
                         baseline_playback,

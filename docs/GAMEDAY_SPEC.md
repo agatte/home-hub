@@ -733,6 +733,22 @@ invalidates prepared commentary. Repeated scores require an earlier released
 play by the same named scorer. No roster or injury inference is permitted.
 
 The existing OpenAI connection may choose a line ID from verified options.
-Only candidate game lines and the moment type leave the service. The limit
-is 24 attempts per game per backend lifetime, with a three-second deadline
-and local fallback. The model never controls score, clock, lights or triggers.
+Only candidate game lines and the moment type leave the service. The shared limit
+is 24 attempts per game per backend lifetime, including up to eight line
+selections with a three-second deadline. Local copy remains available. The model never controls score, clock, lights or triggers.
+
+With commentary enabled and the existing key configured, Game Day sends
+the approved line to full `gpt-realtime-2.1` for AI-generated speech.
+Coral calls live celebrations and kickoff, with a stronger touchdown delivery
+at unchanged volume. Marin delivers pregame, halftime and final reports.
+No microphone or game audio is sent. The status field `commentary_voice_enabled`
+indicates configuration only. Synthetic triggers and unrelated announcements
+stay on standard TTS.
+
+Prepare speech during the viewer delay when possible. Limit synthesis to
+12 seconds, shortened for imminent viewer release and already-visible plays.
+Reject incomplete, oversized or transcript-mismatched audio. Fall back to
+standard speech when preparation fails or the budget is exhausted. Recheck
+speaker admission and discard stale audio. Duration comes from verified
+24 kHz mono PCM for prepared WAVs. Existing volume, interruption ownership,
+light timing and restoration rules still apply.

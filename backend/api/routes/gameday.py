@@ -125,6 +125,7 @@ async def get_viewer_sync(request: Request) -> dict[str, Any]:
     sync = _viewer_sync(request)
     booth = getattr(sync, "booth", None)
     return {**sync.snapshot(), "commentary_enabled": booth is not None,
+            "commentary_voice_enabled": booth is not None and booth.voice_enabled,
             "commentary": booth.snapshot() if booth is not None else None}
 
 

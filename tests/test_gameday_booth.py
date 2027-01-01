@@ -11,6 +11,7 @@ from backend.services import gameday_booth
 from backend.services.gameday_booth import GameDayBooth
 from backend.services.gameday_service import GameDayService, GameDayState, GameDayStateTransition
 from backend.services.gameday_viewer_sync import GameDayViewerSync
+from backend.services.music_mapper import MusicMapper
 from backend.services.pregame_audio_policy import PregameAudioDecision
 from tests.test_celebration_orchestrator import _make_orchestrator, _provider_td
 from tests.test_gameday_viewer_sync import FakeTime, _dt, _record_hulu, _trust_chrome_hulu
@@ -18,7 +19,9 @@ from tests.test_gameday_viewer_sync_route import _request
 
 
 @pytest.fixture
-async def room():
+async def room(monkeypatch):
+    voice = AsyncMock(return_value=None)
+    monkeypatch.setattr(gameday_booth.gameday_voice, "synthesize", voice)
     time = FakeTime()
     ws = SimpleNamespace(broadcast=AsyncMock())
     sync = GameDayViewerSync(clock=time.clock, monotonic=time.monotonic, ws_manager=ws)
@@ -239,3 +242,136 @@ async def test_repeat_requires_a_distinct_earlier_released_score(room):
     play.yards = None
     r.booth.prepare(play, context, play.timestamp)
     assert play.player not in await r.booth.prepare_line(context)
+
+
+async def test_prepared_coral_never_speaks_across_seek(room, monkeypatch):
+    r = room
+    await show(r)
+    r.booth.api_key = "mock"
+    monkeypatch.setattr(gameday_booth, "compose", AsyncMock(return_value="Touchdown Colts!"))
+    r.voice.return_value = b"pcm"
+    play = _provider_td()
+    play.timestamp = _dt(r.time.wall - 20)
+    await r.orch.on_play_event(play)
+    await settle(r)
+    r.voice.assert_awaited_once_with("touchdown", "Touchdown Colts!", "mock")
+    r.tts.prepare_pcm.assert_called_once_with("Touchdown Colts!", b"pcm")
+    r.tts.speak.assert_not_called()
+    tasks = list(r.orch._viewer_sync_wait_tasks)
+    r.time.advance(1)
+    await _record_hulu(r.sync, r.time, r.time.wall + 2)
+    await asyncio.wait_for(asyncio.gather(*tasks), 2)
+    r.tts.speak.assert_not_called()
+    r.tts.discard_prepared.assert_awaited_once_with(r.tts.prepare_pcm.return_value)
+
+
+@pytest.mark.parametrize("kind", ["halftime", "postgame", "pregame"])
+async def test_report_rechecks_after_synthesis(room, kind):
+    r = room
+    r.booth.api_key = "mock"
+    r.voice.return_value = b"pcm"
+    admit = AsyncMock(side_effect=[True, False])
+    assert not await r.booth.speak(r.tts, kind, "Game report", 16, admit)
+    r.voice.assert_awaited_once_with(kind, "Game report", "mock")
+    r.tts.speak.assert_not_called()
+    r.tts.discard_prepared.assert_awaited_once()
+
+
+async def test_voice_timeout_and_cap_use_standard_speech(room):
+    r = room
+    r.booth.api_key = "mock"
+
+    async def slow(*args):
+        await asyncio.Event().wait()
+
+    r.voice.side_effect = slow
+    r.booth.voice_calls = 23
+    for _ in range(2):
+        await r.booth.speak(r.tts, "halftime", "Colts", 16, AsyncMock(return_value=True), timeout=0.01)
+    r.voice.assert_awaited_once()
+    assert r.tts.speak.await_count == 2
+    assert r.tts.speak.await_args.kwargs["prepared_audio"] is None
+
+
+async def test_immediate_coral_and_marin_routing(room, monkeypatch):
+    r = room
+    await show(r)
+    r.booth.api_key = "mock"
+    r.voice.return_value = b"pcm"
+    monkeypatch.setattr(gameday_booth, "compose", AsyncMock(return_value="Halftime."))
+    play = _provider_td()
+    play.timestamp = _dt(r.time.wall - 31)
+    await r.orch.on_play_event(play)
+    assert r.voice.await_args.args[0] == "touchdown"
+    assert r.tts.speak.await_args.kwargs["prepared_audio"] == r.tts.prepare_pcm.return_value
+    await show(r, halftime=True)
+    assert r.voice.await_args.args[0] == "halftime"
+    assert r.tts.speak.await_count == 2
+    assert (await get_viewer_sync(_request(r.sync)))["commentary_voice_enabled"] is True
+
+
+async def test_marin_pregame_real_dispatch_only(room):
+    r = room
+    r.game._current_state.status = "pregame"
+    decision = PregameAudioDecision("standard", "Home game", False)
+    report = await r.booth.pregame(decision)
+    r.booth.api_key = "mock"
+    r.voice.return_value = b"pcm"
+    mapper = MusicMapper(r.hue, r.ws, tts_service=r.tts)
+    result = await mapper.dispatch_pregame_audio(report, booth=r.booth)
+    assert result["tts_fired"]
+    r.voice.assert_awaited_once_with("pregame", report.tts_line, "mock")
+    guard = r.tts.speak.await_args.kwargs["admission"]
+    assert await guard()
+    r.game._current_state.status = "in-progress"
+    assert not await guard()
+    await mapper.dispatch_pregame_audio(decision, booth=r.booth, synthetic=True)
+    r.voice.assert_awaited_once()
+
+
+async def test_deferred_muted_play_skips_voice(room):
+    r = room
+    await show(r)
+    r.booth.api_key = "mock"
+    r.booth.calls = 8
+    play = _provider_td()
+    play.timestamp = _dt(r.time.wall - 20)
+    r.orch._compute_target_volume = lambda *args: None
+    await r.orch.on_play_event(play)
+    await settle(r)
+    r.voice.assert_not_called()
+    r.tts.speak.assert_not_called()
+
+
+async def test_no_phantom_dispatch_when_late_speech_is_refused(room):
+    r = room
+    await show(r)
+    r.booth.api_key = "mock"
+
+    async def stale(*args):
+        r.time.advance(6)
+        return b"pcm"
+
+    r.voice.side_effect = stale
+    phases = []
+    r.orch._log_timing = lambda phase, *args, **kw: phases.append(phase)
+    play = _provider_td()
+    play.timestamp = _dt(r.time.wall - 31)
+    await r.orch.on_play_event(play)
+    assert "trigger" in phases and "speech_dispatch" not in phases
+    r.voice.assert_awaited_once()
+    r.tts.speak.assert_not_called()
+    r.tts.discard_prepared.assert_awaited_once()
+
+
+async def test_shared_budget_reserved_for_audio(room, monkeypatch):
+    r = room
+    r.booth.api_key = "mock"
+    compose = AsyncMock(return_value="Colts!")
+    monkeypatch.setattr(gameday_booth, "compose", compose)
+    for _ in range(12):
+        await r.booth._line("pregame", {"opponent": "Comets"})
+    for _ in range(25):
+        await r.booth.prepare_voice(r.tts, "touchdown", "Colts!")
+    assert compose.await_count == 8
+    assert r.voice.await_count == 16

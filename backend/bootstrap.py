@@ -617,12 +617,16 @@ async def lifespan(app: FastAPI):
             decision.sonos_hype_play, opponent,
         )
         booth = getattr(app.state, "gameday_booth", None)
+        original_decision = decision
         if booth is not None and decision.tts_line:
             try:
                 decision = await booth.pregame(decision)
             except Exception:
                 app_logger.warning("Game Day pregame report unavailable")
-        asyncio.create_task(music_mapper.dispatch_pregame_audio(decision))
+        if decision is original_decision:
+            asyncio.create_task(music_mapper.dispatch_pregame_audio(decision))
+        else:
+            asyncio.create_task(music_mapper.dispatch_pregame_audio(decision, booth=booth))
 
     automation.register_on_mode_change(_pregame_audio_dispatch)
 

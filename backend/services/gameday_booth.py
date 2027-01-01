@@ -5,6 +5,7 @@ import asyncio
 import logging
 from dataclasses import replace
 
+from backend.services import gameday_voice
 from backend.services.gameday_commentary import compose, local_line
 
 logger = logging.getLogger("home_hub.gameday")
@@ -27,6 +28,7 @@ class GameDayBooth:
         self.deficit = 0
         self.key_play = None
         self.calls = 0
+        self.voice_calls = 0
         self.pending = None
         self.serial = 0
 
@@ -59,6 +61,7 @@ class GameDayBooth:
         if anchor != self.anchor:
             self.sent.clear()
             self.calls = 0
+            self.voice_calls = 0
             self.deficit = 0
             self.key_play = None
             self.scorers.clear()
@@ -68,13 +71,46 @@ class GameDayBooth:
 
     async def _line(self, kind, facts):
         # Bound attempts, including failures. No retries or requests per poll.
-        if self.api_key and self.calls < 24:
+        # Reserve room for live delivery within the existing combined cap.
+        if self.api_key and self.calls < 8 and self.calls + self.voice_calls < 24:
             self.calls += 1
             try:
                 return await compose(kind, facts, api_key=self.api_key)
             except Exception:
                 logger.warning("Game Day commentary unavailable, using local copy")
         return local_line(kind, facts)
+
+    @property
+    def voice_enabled(self):
+        return bool(self.api_key and self.api_key.strip())
+
+    async def prepare_voice(self, tts, kind, text, *, timeout=12):
+        if not self.voice_enabled or self.calls + self.voice_calls >= 24 or timeout <= 0:
+            return None
+        self.voice_calls += 1
+        try:
+            async with asyncio.timeout(timeout):
+                pcm = await gameday_voice.synthesize(kind, text, self.api_key)
+                if pcm:
+                    return tts.prepare_pcm(text, pcm)
+        except Exception:
+            logger.warning("Game Day voice preparation unavailable")
+        return None
+
+    async def speak(self, tts, kind, text, volume, admission, *, timeout=12, on_dispatch=None):
+        """Synthesize outside the Sonos lock and recheck before handing off."""
+        if not await admission():
+            return False
+        audio = await self.prepare_voice(tts, kind, text, timeout=timeout)
+        try:
+            if not await admission():
+                return False
+            if on_dispatch is not None:
+                on_dispatch()
+            return await tts.speak(text, volume=volume, prepared_audio=audio, admission=admission)
+        finally:
+            if audio is not None:
+                await tts.discard_prepared(audio)
 
     async def _publish(self, report):
         try:
@@ -215,7 +251,7 @@ class GameDayBooth:
         # The abbreviated drive format can name a passer instead of a receiver.
         if play.play_type == "touchdown" and play.yards is None:
             facts["player"] = None
-        if not local_line("celebration", facts):
+        if play.play_type != "kickoff" and not local_line("celebration", facts):
             return
         snap = self.sync.snapshot()
         if not snap.get("authoritative"):
@@ -223,6 +259,9 @@ class GameDayBooth:
         self._start(self._current())
         lead = target.timestamp() + snap["program_time_offset_seconds"] - snap["media_timestamp"]
         context["booth_target"] = (self.anchor, snap.get("seek_generation"), target)
+        context["voice_deadline"] = asyncio.get_running_loop().time() + lead
+        if play.play_type == "kickoff":
+            return
         previous = self.scorers.get(facts["player"])
         if (previous and play.event_id and previous[0] != play.event_id
                 and previous[1] < play.timestamp):

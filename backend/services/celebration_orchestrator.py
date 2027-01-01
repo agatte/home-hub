@@ -849,11 +849,19 @@ class CelebrationOrchestrator:
                 key, target_time.isoformat(),
             )
             return True
+        voiced_kickoff = key == "kickoff" and self.booth is not None
         if not decision.defer:
+            if self.booth is not None and (key in self.VIEWER_TTS_PREPARE_KEYS or voiced_kickoff):
+                try:
+                    self.booth.prepare(play, context, target_time)
+                    if self.booth.can_call(context):
+                        context["visible_on_arrival"] = True
+                except Exception:
+                    logger.warning("Game Day immediate call unavailable")
             return False
         prepare_task = None
         if (
-            key in self.VIEWER_TTS_PREPARE_KEYS
+            (key in self.VIEWER_TTS_PREPARE_KEYS or voiced_kickoff)
             and inspect.iscoroutinefunction(getattr(self._tts, "prepare", None))
         ):
             if self.booth is not None:
@@ -862,7 +870,7 @@ class CelebrationOrchestrator:
                 except Exception:
                     logger.warning("Game Day commentary unavailable for preparation")
             prepare_task = asyncio.create_task(
-                self._prepare_viewer_tts(key, context),
+                self._prepare_viewer_tts(key, context, play),
                 name=f"gameday-tts-prepare:{key}",
             )
 
@@ -890,6 +898,7 @@ class CelebrationOrchestrator:
         self,
         key: str,
         context: dict,
+        play: Optional[PlayEvent] = None,
     ) -> tuple[Optional[str], Any]:
         """Generate scoring speech while viewer sync is already waiting."""
         sequence = self.SEQUENCES.get(key)
@@ -904,6 +913,13 @@ class CelebrationOrchestrator:
         text = await self.booth.prepare_line(context) if self.booth is not None else None
         if not text:
             text = await self._render_tts_text(sequence, context, key)
+        if self.booth is not None and "voice_deadline" in context:
+            # Leave time for ordinary preparation if the broadcast voice is slow.
+            budget = context["voice_deadline"] - asyncio.get_running_loop().time() - 1
+            if budget > 0 and self._compute_target_volume(sequence, play) is not None:
+                prepared = await self.booth.prepare_voice(self._tts, key, text, timeout=budget)
+                if prepared is not None:
+                    return text, prepared
         try:
             prepared = await asyncio.wait_for(
                 prepare(text),
@@ -1498,14 +1514,19 @@ class CelebrationOrchestrator:
                     sequence_key,
                 )
 
-        commentary = bool(self.booth and context.get("booth_line"))
+        immediate = self.booth is not None and context.get("visible_on_arrival")
+        if immediate and context.get("booth_facts"):
+            text = await self.booth.prepare_line(context)
+        commentary = bool(self.booth and (
+            context.get("booth_line") or (sequence_key == "kickoff" and context.get("booth_target"))
+        ))
         final_report = None
         if (self.booth is not None and sequence_key == "end_of_game_win"
                 and transition and not transition.synthetic):
             final_report = self.booth.final_line()
             final_frame = self.booth.visible_identity()
             text = final_report or text
-        if commentary and (not viewer_delayed or not self.booth.can_call(context)):
+        if commentary and (not (viewer_delayed or immediate) or not self.booth.can_call(context)):
             return
         if text is None:
             text = await self._render_tts_text(sequence, context, sequence_key)
@@ -1541,10 +1562,19 @@ class CelebrationOrchestrator:
                 return self.booth.visible_identity() == final_frame
             return self.booth.can_call(context)
 
-        self._log_timing("speech_dispatch", sequence_key, play)
+        def mark_dispatch():
+            self._log_timing("speech_dispatch", sequence_key, play)
 
         try:
-            if commentary or final_report:
+            if final_report or (immediate and commentary):
+                await self.booth.speak(
+                    self._tts, "postgame" if final_report else sequence_key, text,
+                    target_volume, still_visible, timeout=12 if final_report else 4,
+                    on_dispatch=mark_dispatch,
+                )
+                return
+            mark_dispatch()
+            if commentary:
                 await self._tts.speak(
                     text, volume=target_volume, prepared_audio=prepared_audio, admission=still_visible,
                 )
@@ -1580,7 +1610,12 @@ class CelebrationOrchestrator:
             limit = allowed_volume()
             return limit is not None and limit >= volume
 
-        await self._tts.speak(text, volume=volume, admission=admit)
+        if self.booth is not None:
+            await self.booth.speak(
+                self._tts, "postgame" if final else "halftime", text, volume, admit,
+            )
+        else:
+            await self._tts.speak(text, volume=volume, admission=admit)
 
     def _compute_target_volume(
         self, sequence: CelebrationSequence, play: Optional[PlayEvent],

@@ -8,6 +8,8 @@ import asyncio
 import hashlib
 import logging
 import time
+import uuid
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
@@ -34,6 +36,7 @@ class PreparedSpeech:
 
     text: str
     path: Path
+    duration: float | None = None
 
 
 class TTSService:
@@ -260,6 +263,28 @@ class TTSService:
         self._cleanup_paths[task] = mp3_path
         task.add_done_callback(self._forget_cleanup_task)
 
+    def prepare_pcm(self, text: str, pcm: bytes) -> Optional[PreparedSpeech]:
+        """Register verified 24 kHz mono speech under the normal preparation lifecycle."""
+        if self._shutdown or not text.strip() or not pcm or len(pcm) % 2:
+            return None
+        path = self._tts_dir / f"tts_{uuid.uuid4().hex}.wav"
+        with path.open("xb") as stream:
+            try:
+                with wave.open(stream, "wb") as audio:
+                    audio.setparams((1, 2, 24000, 0, "NONE", "NONE"))
+                    audio.writeframes(pcm)
+            except Exception:
+                self._schedule_cleanup(path)
+                raise
+        self._prepared_paths.add(path)
+        return PreparedSpeech(text=text, path=path, duration=len(pcm) / 48000)
+
+    @staticmethod
+    def _playback_wait(text, path, prepared):
+        if prepared and prepared.path == path and prepared.duration is not None:
+            return max(2.0, prepared.duration + 1.0)
+        return max(2.0, len(text.split()) * 0.4 + 1.0)
+
     async def prepare(self, text: str) -> Optional[PreparedSpeech]:
         """Generate speech audio without acquiring or mutating Sonos."""
         if not text.strip() or self._shutdown:
@@ -420,7 +445,7 @@ class TTSService:
             success = await self._sonos.play_uri(audio_url, volume=vol)
             if success:
                 logger.info("TTS playing: '%s...' at volume %s", text[:50], vol)
-                await asyncio.sleep(max(2.0, len(text.split()) * 0.4 + 1.0))
+                await asyncio.sleep(self._playback_wait(text, mp3_path, prepared_audio))
             return success
         except Exception as exc:
             logger.error("TTS error: %s", exc, exc_info=True)
@@ -583,7 +608,7 @@ class TTSService:
                 "TTS playing under interruption lease=%s: '%s...' at volume %s",
                 lease_id, text[:50], vol,
             )
-            await asyncio.sleep(max(2.0, len(text.split()) * 0.4 + 1.0))
+            await asyncio.sleep(self._playback_wait(text, mp3_path, prepared_audio))
             return True
         except asyncio.CancelledError as exc:
             cancellation = exc
