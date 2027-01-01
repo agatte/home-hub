@@ -9,6 +9,27 @@ Make the next action easy to find. Preserve decisions and evidence once, close t
 
 The Windows `HomeHub Knowledge Vault` is a **read-oriented Obsidian snapshot** of reviewed GitHub Markdown. Only the source repository and owning GitHub issues should be edited. The existing guarded scheduled refresh has dated operational acceptance under [#399](https://github.com/agatte/home-hub/issues/399)/[#422](https://github.com/agatte/home-hub/issues/422). New manual refreshes or host configuration changes still follow the separately authorized procedure in [OBSIDIAN_PERSISTENT_VAULT.md](OBSIDIAN_PERSISTENT_VAULT.md); do not edit managed `HomeHub Source` directly or treat a local mirror's SHA as evidence of today's GitHub state.
 
+## Choosing tools and keeping agents aligned
+
+For unfamiliar work or recurring failures, one lead checks existing project
+tools, then available integrations and the directory by product and capability.
+Test the smallest uncertain step. Check actual access, setup, privacy, cost
+and evidence before recommending a new service. Reuse the finding across the
+team until something material changes. Skip routine surveys.
+
+Refresh the current project instructions on assignment and before a consequential
+handoff if guidance changed. Name the relevant rules in the brief. Relay any
+material change to affected active work through the authorized lead. Leave idle
+threads alone. One lead collects the result and verifies it at the source.
+
+| Question | First check | Limit |
+| --- | --- | --- |
+| Did a HomeHub music action work? | Compare authorized Sonos observations before and after the HomeHub action. Check source, track, group, volume and playback options. | Direct playback bypasses the app. Use queue evidence and fixtures for duplicates, insertion position and long playlists. Catalog metadata cannot establish speaker state. See [#274](https://github.com/agatte/home-hub/issues/274). |
+| Does the interface or camera motion work? | Reuse local browser tests, matched frames, timing and local Blender exports. | Verify bridge access first. Use only approved media for video tools. Still images cannot establish motion quality. |
+| Are checks done? | One lead listens for PR check-suite changes where supported. Check state at listener startup, on events and after timeout or disconnect. | Verify the exact revision, event, run and attempt at GitHub. Monitor the separate merged push. Preserve required checks and existing holds. |
+| Would a new service help? | Start with official library docs and local benchmarks. Evaluate Context7 for a specific version gap or CodSpeed for recurring performance comparisons. | Recheck account access, external reporting and cost before adoption. |
+| Which AI provider does the app use? | [Lighting intent boundary](PERSONALITY_LAYER.md#lighting-intent-provider) and [synthetic evaluation](AI_SEMANTIC_LAYER.md#lighting-intent-trial). | Development tooling and household runtime configuration are separate decisions. |
+
 ## Entry points by question
 
 | Need | Consult, then verify |

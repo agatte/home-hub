@@ -39,6 +39,23 @@ does not implement the proposed 20–30 minute evidence window. The text
 and Siri **VibeRouter** path is independent. No detector validation result
 alone authorizes passive changes to the home.
 
+## Lighting intent provider
+
+The August 2026 move to ChatGPT and Codex covered the development workflow
+([#94](https://github.com/agatte/home-hub/issues/94), [#95](https://github.com/agatte/home-hub/issues/95)).
+The lighting feature from [#59](https://github.com/agatte/home-hub/issues/59)
+has a separate runtime path. The backend checks its cache and phrase rules,
+then can send unmatched text to Anthropic when configured. Without that key,
+the fallback reports an error. The optional OpenAI setting does not route
+these requests. Source alone cannot establish whether a deployed server
+has credentials, made a request or incurred a charge.
+
+See [the router](../backend/services/personality/vibe_router.py) and
+[the offline evaluation](AI_SEMANTIC_LAYER.md#lighting-intent-trial).
+Changing a model cannot correct a phrase the local rules already accepted.
+Verify negative requests, questions and unrelated actions before expanding
+the fallback. Keep scene application and device authority outside model output.
+
 ## Historical design and rollout
 
 Phase A shipped on 2026-05-18 (commits e57fdad → a2d0e2a → 9d6e534).
