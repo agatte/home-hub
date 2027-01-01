@@ -19,7 +19,7 @@ RULES = {
     "northern_lights": r"aurora|northern lights",
     "sunset_strip": r"sunset|golden hour",
     "relax": r"chill|cozy|calm|relax(?:ing)?",
-    "cooking": r"cook(?:ing)?|dinner|kitchen",
+    "cooking": r"cook(?:ing)?|dinner",
     "working": r"work(?:ing)?|focus",
     "gaming": r"gaming",
     "watching": r"watching|movie",
@@ -39,10 +39,10 @@ UNSUPPORTED = re.compile(
     r"remind(?:er)?|show me|history|check|status|look like|meaning|explanation|"
     r"tomorrow|today|tonight|next|later|morning|evening|midnight|noon|"
     r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
-    r"before|after|until|once|timer|delay|minutes?|hours|o'clock|at (?:dawn|dusk|sunset)|"
+    r"before|after|until|once|timer|delay|seconds?|minutes?|(?<!golden )hours?|days?|weeks?|o'clock|at (?:dawn|dusk|sunset)|"
     r"percent|brightness|level|dimmer|dim|brighter|darker|temperature|kelvin|"
     r"red|green|blue|pink|yellow|purple|orange|white|color|colour|lamp|bulb|"
-    r"bedroom|bathroom|desk|hallway|balcony|living room|only|instead|stop|end|"
+    r"kitchen|dining room|office|bedroom|bathroom|desk|hallway|balcony|living room|only|instead|stop|end|"
     r"from|remove|turn down|turn up|avoid|disable|deactivate|forget|undo|"
     r"document|instructions?|write|search|repeat|say|called|named|suggest|recommend)\b"
 )
@@ -74,9 +74,8 @@ def local_intent(text: str) -> str | None:
         name = matches[0]
         shortcut = re.fullmatch(r"(?:" + RULES[name] + r")(?: (?:mood|mode|scene|lights?|lighting))?(?: please)?", text)
         if SCENES.get(name) == "social":
-            return name if shortcut or SOCIAL_COMMAND.fullmatch(text) else "hold"
-        if re.search(r"\bkitchen lights?\b", text):
-            return "hold"
+            named = re.fullmatch(r"(?:house party|party|arcade)(?: (?:mood|mode|scene|lights?|lighting))?(?: please)?", text)
+            return name if named or SOCIAL_COMMAND.fullmatch(text) else "hold"
         if shortcut or (LIGHTING.search(text) and (COMMAND.search(text) or text.endswith(" please"))):
             return name
         if name == "relax" and re.fullmatch(r"(?:please )?make (?:it|the room) (?:cozy|calm|chill|relaxing)", text):

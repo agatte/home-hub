@@ -53,6 +53,12 @@ async def test_no_action_does_not_change_queued_plan_or_call_provider(away):
     store[PENDING_ARRIVAL_VIBE_KEY] = {"transcript": "sunset"}
     blocked = [text for text, expected in CASES if expected in ("hold", "sleeping")]
     blocked += [
+        "Show me the party scene settings", "Give me a list of party lighting options",
+        "I want a reminder to set the party lights", "Set party mood for next Friday",
+        "Set the lights for a party at 7 pm", "Set kitchen lights to 10%",
+        "Turn on the lights in the kitchen", "Turn on kitchen lighting",
+        "Set cozy lights in an hour", "Friends", "guests", "people over",
+        "Set cozy lights in a minute", "Set lights in the office for work",
         "Don’t start a party", "What is dinner lighting", "Turn off the party lights",
         "Set party or sunset lighting", "I don't want neon", "Set the lights for game day",
         "Set party lights?", "Make it a party without music", "I bought a cookbook",
