@@ -14,11 +14,17 @@ const reply = (data = snapshot, status = 200) => ({ status, ok: status === 200, 
 const tap = () => fireEvent.click(screen.getByRole('button', { name: /^(View sensor|Stop viewing)$/ }))
 const readout = () => screen.queryByRole('region', { name: 'Live sensor readings' })
 const request = vi.fn()
+const brightness = vi.fn()
+const brightnessPath = '/api/owner/presence-lite/brightness'
+const off = { enabled: false, status: 'off', lux: null, age_s: null, band: null, eligible: false }
+const dark = { enabled: true, status: 'ready', lux: 0, age_s: 2, band: 'dark', eligible: true }
 let channel
 
 beforeEach(() => {
   vi.useFakeTimers()
-  vi.stubGlobal('fetch', request.mockReset().mockResolvedValue(reply()))
+  request.mockReset().mockResolvedValue(reply())
+  brightness.mockReset().mockResolvedValue(reply(off))
+  vi.stubGlobal('fetch', (path, options) => (path === brightnessPath ? brightness : request)(path, options))
   vi.stubGlobal('BroadcastChannel', class {
     constructor(name) {
       expect(name).toBe(ownerLockChannelName)
@@ -173,6 +179,251 @@ const layout = {
   outlines: { zone_1: [], zone_2: [], zone_3: [], zone_4: [], entry_1: [], entry_2: [] },
 }
 const button = name => screen.getByRole('button', { name })
+
+const light = () => screen.getByRole('region', { name: 'Lite brightness' })
+const refresh = () => fireEvent.click(button('Refresh brightness'))
+
+it('checks brightness once without opening radar and reports eligibility as a snapshot', async () => {
+  brightness.mockResolvedValue(reply(dark))
+  render(PresenceLite)
+  await vi.advanceTimersByTimeAsync(60000)
+  expect(request).not.toHaveBeenCalled()
+  expect(brightness).toHaveBeenCalledExactlyOnceWith(brightnessPath, expect.objectContaining({
+    cache: 'no-store', mode: 'same-origin', credentials: 'same-origin', redirect: 'error',
+  }))
+  expect(brightness.mock.calls[0][1].method).toBeUndefined()
+  expect(light()).toHaveTextContent(/Last reported 0 lx.*2 s old at check/)
+  expect(light()).toHaveTextContent(/could brighten/i)
+  expect(light()).not.toHaveTextContent(/lights changed/i)
+  brightness.mockResolvedValueOnce(reply({ ...dark, band: 'bright', lux: 280, eligible: false }))
+  await refresh()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(light()).toHaveTextContent(/280 lx/)
+  expect(light()).not.toHaveTextContent(/could brighten|could dim/i)
+  expect(brightness).toHaveBeenCalledTimes(2)
+})
+
+it.each([
+  ['paused', /Paused/], ['waiting', /waiting for a change/i], ['stale', /Stale/],
+  ['connecting', /Connecting/], ['offline', /Offline/], ['settling', /Settling/],
+  ['not_configured', /not set up/i],
+])('shows %s without saying the lights changed', async (status, message) => {
+  brightness.mockResolvedValue(reply({ ...dark, status, eligible: false, band: null, lux: 117, age_s: 42 }))
+  render(PresenceLite)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(light()).toHaveTextContent(/** @type {RegExp} */ (message))
+  expect(light()).not.toHaveTextContent(/could brighten|could dim|lights changed/i)
+  if (status === 'waiting' || status === 'stale') expect(light()).toHaveTextContent(/Last reported 117 lx.*42 s old/)
+})
+
+it.each([true, false])('changes Lite brightness to %s only on confirmation', async enabled => {
+  brightness.mockResolvedValueOnce(reply(enabled ? off : dark)).mockResolvedValueOnce(reply(enabled ? dark : off))
+  render(PresenceLite)
+  await vi.advanceTimersByTimeAsync(0)
+  const action = enabled ? 'on' : 'off'
+  await fireEvent.click(button('Turn ' + action))
+  expect(light()).toHaveTextContent(/10%/)
+  await fireEvent.click(button('Cancel'))
+  expect(brightness).toHaveBeenCalledTimes(1)
+  await fireEvent.click(button('Turn ' + action))
+  const confirm = button('Confirm ' + action)
+  await Promise.all([fireEvent.click(confirm), fireEvent.click(confirm)])
+  await vi.advanceTimersByTimeAsync(0)
+  expect(brightness).toHaveBeenCalledTimes(2)
+  expect(brightness).toHaveBeenLastCalledWith(brightnessPath, expect.objectContaining({
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled, confirmed: true }),
+    cache: 'no-store', credentials: 'same-origin', mode: 'same-origin', redirect: 'error',
+  }))
+  expect(button(enabled ? 'Turn off' : 'Turn on')).toBeEnabled()
+  expect(request).not.toHaveBeenCalled()
+})
+
+it.each([true, false])('rereads one uncertain change to %s and never repeats the write', async enabled => {
+  const previous = enabled ? off : dark
+  brightness.mockResolvedValueOnce(reply(previous))
+    .mockResolvedValueOnce(enabled ? reply({ detail: 'private' }, 503) : reply(previous))
+    .mockResolvedValueOnce(reply(previous))
+  render(PresenceLite)
+  await vi.advanceTimersByTimeAsync(0)
+  const action = enabled ? 'on' : 'off'
+  await fireEvent.click(button('Turn ' + action))
+  await fireEvent.click(button('Confirm ' + action))
+  await vi.advanceTimersByTimeAsync(20000)
+  expect(light()).toHaveTextContent(/change unconfirmed/i)
+  expect(light()).not.toHaveTextContent(/private/i)
+  expect(button('Turn ' + action)).toBeEnabled()
+  expect(brightness.mock.calls.map(([,opts]) => opts.method ?? 'GET')).toEqual(['GET', 'POST', 'GET'])
+})
+
+it('keeps control unknown on a lost write and failed readback, and allows only a new check', async () => {
+  brightness.mockResolvedValueOnce(reply(dark)).mockRejectedValueOnce(new Error('private'))
+    .mockResolvedValueOnce(reply({ ...dark, status: 'private' }))
+  render(PresenceLite)
+  await vi.advanceTimersByTimeAsync(0)
+  await fireEvent.click(button('Turn off'))
+  await fireEvent.click(button('Confirm off'))
+  await vi.advanceTimersByTimeAsync(20000)
+  expect(light()).toHaveTextContent(/change unconfirmed.*unknown/i)
+  expect(light()).not.toHaveTextContent(/private|0 lx|turn off|turn on/i)
+  await refresh()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(button('Turn on')).toBeEnabled()
+  expect(brightness.mock.calls.filter(([,opts]) => opts.method)).toHaveLength(1)
+})
+
+it.each(['hidden', 'lock', 'other tab', 'pagehide', 'offline', 'denied'])(
+  'clears Lite readings and ignores late replies on %s', async event => {
+    brightness.mockResolvedValueOnce(reply(dark))
+    render(PresenceLite)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(light()).toHaveTextContent('0 lx')
+    const late = Promise.withResolvers()
+    brightness.mockReturnValueOnce(late.promise)
+    await refresh()
+    if (event === 'denied') {
+      request.mockResolvedValueOnce(reply({}, 403))
+      await tap()
+    } else if (event === 'hidden') {
+      vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+    } else if (event === 'other tab') channel.onmessage({ data: 'locked' })
+    else window.dispatchEvent(new Event(event === 'lock' ? ownerLockEvent : event))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(brightness.mock.calls[1][1].signal.aborted).toBe(true)
+    late.resolve(reply({ ...dark, lux: 1234 }))
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(document.body).not.toHaveTextContent(/0 lx|1,?234 lx|Turn off/)
+    expect(brightness).toHaveBeenCalledTimes(2)
+  },
+)
+
+it('preserves an uncertain preference across checks and lets the owner confirm Off without enabling first', async () => {
+  brightness.mockResolvedValueOnce(reply({ ...off, preference_confirmed: false }))
+    .mockResolvedValueOnce(reply({ ...off, preference_confirmed: false }))
+    .mockResolvedValueOnce(reply({ ...off, preference_confirmed: true }))
+  render(PresenceLite)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(light()).toHaveTextContent(/change unconfirmed.*restart/i)
+  await refresh()
+  expect(light()).toHaveTextContent(/change unconfirmed.*restart/i)
+  await fireEvent.click(button('Save off'))
+  expect(brightness).toHaveBeenCalledTimes(2)
+  await fireEvent.click(button('Confirm off'))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(JSON.parse(brightness.mock.calls[2][1].body)).toEqual({ enabled: false, confirmed: true })
+  expect(light()).not.toHaveTextContent(/unconfirmed|save off/i)
+})
+
+it('times out an unanswered save, rechecks once and ignores a late success', async () => {
+  const late = Promise.withResolvers()
+  brightness.mockResolvedValueOnce(reply(off)).mockReturnValueOnce(late.promise).mockResolvedValueOnce(reply(off))
+  render(PresenceLite)
+  await vi.advanceTimersByTimeAsync(0)
+  await fireEvent.click(button('Turn on'))
+  await fireEvent.click(button('Confirm on'))
+  await vi.advanceTimersByTimeAsync(9000)
+  expect(brightness.mock.calls[1][1].signal.aborted).toBe(true)
+  late.resolve(reply(dark))
+  await vi.advanceTimersByTimeAsync(10000)
+  expect(button('Turn on')).toBeEnabled()
+  expect(light()).toHaveTextContent(/change unconfirmed/i)
+  expect(brightness.mock.calls.map(([,opts]) => opts.method ?? 'GET')).toEqual(['GET', 'POST', 'GET'])
+})
+
+it('clears a pending confirmation on hide and requires a new check before any write', async () => {
+  brightness.mockResolvedValue(reply(dark))
+  render(PresenceLite)
+  await vi.advanceTimersByTimeAsync(0)
+  await fireEvent.click(button('Turn off'))
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await tick()
+  hidden.mockReturnValue(false)
+  document.dispatchEvent(new Event('visibilitychange'))
+  expect(light()).not.toHaveTextContent(/0 lx|Confirm off|Turn off/)
+  expect(brightness).toHaveBeenCalledOnce()
+})
+
+it('rejects a malformed status and exposes no private reading', async () => {
+  brightness.mockResolvedValueOnce(reply({ ...dark, lux: 567, status: 'constructor', detail: 'private' }))
+  render(PresenceLite)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(light()).toHaveTextContent(/unknown/i)
+  expect(light()).not.toHaveTextContent(/567|private|turn off|turn on/i)
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('does not request owner data on a hidden mount or resume a viewer on return', async () => {
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  render(PresenceLite)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(brightness).not.toHaveBeenCalled()
+  hidden.mockReturnValue(false)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await refresh()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(brightness).toHaveBeenCalledOnce()
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('a denied brightness request clears the active radar and the last reading', async () => {
+  brightness.mockResolvedValueOnce(reply(dark)).mockResolvedValueOnce(reply({ ...dark, detail: 'private' }, 401))
+  render(PresenceLite)
+  await tap()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(readout()).toHaveTextContent('42 lx')
+  await refresh()
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(readout()).toBeNull()
+  expect(document.body).not.toHaveTextContent(/0 lx|42 lx|private|Turn off/)
+  expect(document.body).toHaveTextContent(/unlock owner controls/)
+  expect(brightness).toHaveBeenCalledTimes(2)
+  await refresh()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(button('Turn on')).toBeEnabled()
+  expect(document.body).not.toHaveTextContent(/unlock owner controls/)
+  expect(readout()).toBeNull()
+})
+
+it('shows that a bright reading could dim the room and a balanced one needs no adjustment', async () => {
+  brightness.mockResolvedValueOnce(reply({ ...dark, lux: 80, band: 'bright' }))
+    .mockResolvedValueOnce(reply({ ...dark, lux: 25, band: 'balanced' }))
+  render(PresenceLite)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(light()).toHaveTextContent(/Bright.*could dim/i)
+  await refresh()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(light()).toHaveTextContent(/Balanced.*no adjustment needed/i)
+  expect(light()).not.toHaveTextContent(/could dim|could brighten/i)
+  expect(request).not.toHaveBeenCalled()
+})
+
+it.each([401, 403, 404])('stops on denied change %s without replaying a write or reading private data', async code => {
+  brightness.mockResolvedValueOnce(reply(dark)).mockResolvedValueOnce(reply({ ...dark, detail: 'private' }, code))
+  render(PresenceLite)
+  await vi.advanceTimersByTimeAsync(0)
+  await fireEvent.click(button('Turn off'))
+  await fireEvent.click(button('Confirm off'))
+  await vi.advanceTimersByTimeAsync(10000)
+  expect(light()).not.toHaveTextContent(/0 lx|private|turn off|turn on/i)
+  expect(document.body).toHaveTextContent(/unlock owner controls/)
+  expect(brightness.mock.calls.map(([,opts]) => opts.method ?? 'GET')).toEqual(['GET', 'POST'])
+})
+
+it('labels older radar lux without replacing a new zero or keeping history when fields disappear', async () => {
+  request.mockResolvedValueOnce(reply({ ...snapshot, lux: null, last_lux: 73, lux_age_s: 24 }))
+    .mockResolvedValueOnce(reply({ ...snapshot, lux: 0, last_lux: 73, lux_age_s: 0 }))
+    .mockResolvedValueOnce(reply({ ...snapshot, lux: null }))
+  render(PresenceLite)
+  await tap()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(readout()).toHaveTextContent(/Last reported.*73 lx.*24 s old/)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(readout()).toHaveTextContent('0 lx')
+  expect(readout()).not.toHaveTextContent('73 lx')
+  await vi.advanceTimersByTimeAsync(500)
+  expect(screen.getByText('Illuminance').parentNode).toHaveTextContent('Unknown')
+})
 
 async function openLayout(post, config = /** @type {unknown} */ (layout)) {
   request.mockImplementation(async (path, opts) => {

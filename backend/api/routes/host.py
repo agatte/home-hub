@@ -97,6 +97,9 @@ async def enter_travel(request: Request) -> dict:
     # Block new enrollments and pending lamp adjustments during the gap
     # before the detached helper writes its marker and stops this process.
     request.app.state.travel_armed = True
+    meter = getattr(request.app.state, "lite_brightness", None)
+    if meter is not None:
+        meter.pause()
     departure = {"attempted": False, "ok": False, "detail": "not available"}
     # Drop live Latitude physical authority before the delayed host stop.
     # PresenceFusion is in-memory and starts empty on the later HOME boot;

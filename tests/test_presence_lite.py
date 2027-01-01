@@ -104,6 +104,33 @@ async def test_legacy_firmware_no_phantom_empty_zones_or_old_axis(stream):
     client.disconnect.assert_awaited_once_with(force=True)
 
 
+async def test_quiet_v16_link_labels_last_light_without_renewing_radar_or_editor(stream):
+    reader, client, info, _, now, send = stream
+    info.project_version = "1.6.0"
+    info.mac_address = "12:34:56:78:90:ab"
+    client.api_version = (1, 10)
+    await start(reader)
+    for key, value in enumerate([True, 21.3, True, -400, 200], 1):
+        send(key, value)
+    assert (await reader.snapshot())["lux"] == 21.3
+    assert reader._viewing()
+    now[0] += 90
+    quiet = await reader.snapshot()
+    assert quiet["status"] == "ok" and quiet["targets"] == []
+    assert quiet["lux"] is None and quiet["last_lux"] == 21.3 and quiet["lux_age_s"] == 90
+    assert not reader._viewing()
+    assert await reader.layout() is None
+    now[0] += 510
+    expired = await reader.snapshot()
+    assert expired["lux"] is None and "last_lux" not in expired and "lux_age_s" not in expired
+    send(2, 0.0)
+    assert (await reader.snapshot())["lux"] == 0.0
+    client.api_version = None
+    now[0] += 10
+    assert await reader.snapshot() == {"status": "offline"}
+    client.disconnect.assert_awaited_once_with(force=True)
+
+
 @pytest.mark.parametrize("failure", ["project", "duplicate", "exception", "cancel", "disconnect", "silent"])
 async def test_failed_connections_do_not_publish_or_retry(stream, failure):
     reader, client, info, entities, now, send = stream

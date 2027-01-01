@@ -446,7 +446,20 @@ class ExternalOffLitSnapshot:
     pending_dark: _PendingExternalOffRead | None = None
 
 
-class _ForecastModeField(LightingSemanticField):
+class _HomeContextField(LightingSemanticField):
+    """Retire a light reading at the hold edge even on an immediate wake."""
+
+    def __set__(self, instance, value):
+        super().__set__(instance, value)
+        meter = instance.__dict__.get("_lite_brightness")
+        if meter is not None and (
+            instance._away_hold or instance._host_return_hold
+            or instance._override_mode == "sleeping" or instance.current_mode == "sleeping"
+        ):
+            meter.pause()
+
+
+class _ForecastModeField(_HomeContextField):
     """Remember the latest effective mode edge before asynchronous callbacks."""
 
     def __set__(self, instance, value):
@@ -502,10 +515,10 @@ class AutomationEngine:
     _external_off_detected = LightingSemanticField(
         mode_transition=True, reset_on_change="_external_off_lit_snapshot",
     )
-    _away_hold = LightingSemanticField(
+    _away_hold = _HomeContextField(
         mode_transition=True, reset_on_change="_external_off_lit_snapshot",
     )
-    _host_return_hold = LightingSemanticField(
+    _host_return_hold = _HomeContextField(
         mode_transition=True, reset_on_change="_external_off_lit_snapshot",
     )
     _enabled = LightingSemanticField(mode_transition=True)
@@ -797,6 +810,8 @@ class AutomationEngine:
         # or by main.py boot if camera_enabled setting is true). Used by
         # _apply_lux_multiplier to read the smoothed ambient lux reading.
         self._camera_service = None
+        self._camera_generation = 0
+        self._lite_brightness = None
         # Zone+posture → relax rule state. `_reclined_since` tracks the
         # dwell timer (set on first poll with bed+reclined, cleared when
         # conditions or gates break). `_last_fired_at` is the re-fire
@@ -1803,7 +1818,10 @@ class AutomationEngine:
         Called by main.py at boot (if the camera is already enabled) and by
         the /api/camera/enable route when the camera is toggled on.
         """
-        self._camera_service = camera
+        with self._transition_boundary.authority.publication_gate():
+            if self._camera_service is not camera:
+                self._camera_generation += 1
+                self._camera_service = camera
 
     def _read_fresh_bedroom_lux(self) -> tuple[Optional[float], Optional[float]]:
         """Return calibrated bedroom lux while the desktop channel is fresh."""
@@ -2068,6 +2086,13 @@ class AutomationEngine:
         reading lands deeper in the curve's lift region (Layer 2 of the
         weather-aware brightness work).
         """
+        # Only the ordinary camera-selected Relax pass has authority here.
+        # Never feed physical lx to any camera-gray, navigation or learning curve.
+        if mode == "relax" and self.__dict__.get("_lite_brightness") is not None:
+            from backend.services.couch_brightness import trim_couch_lights
+            adjusted = trim_couch_lights(self, state, mode_light_receipts.get())
+            if adjusted is not None:
+                return adjusted
         ema, baseline = self._read_fresh_camera_lux()
         weather = self._get_current_weather_condition()
         new_state, new_mult, new_class = _calc_apply_lux_multiplier(
@@ -5874,6 +5899,7 @@ class AutomationEngine:
         # Recheck the same in-memory sources after waiting for the bridge.
         # A queued decision is no longer evidence of an ongoing departure.
         camera = self._camera_service
+        camera_generation = self._camera_generation
         presence = self._presence_fusion
         mode = self.current_mode
         original_period = self.get_time_period()
@@ -5882,6 +5908,8 @@ class AutomationEngine:
         def uninterrupted() -> bool:
             # Safe at native acceptance under the shared source lock.
             # No clock sampling, callbacks or hardware access.
+            if self._camera_generation != camera_generation or self._camera_service is not camera:
+                return False
             return desktop_absence is None or (
                 presence is not None and presence is self._presence_fusion
                 and presence.desktop_absence_token() is desktop_absence

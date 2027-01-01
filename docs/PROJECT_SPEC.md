@@ -189,9 +189,11 @@ unauthenticated requests cannot read `GET /api/owner/presence-lite`.
 A visible viewer requests snapshots twice a second. The first request starts a
 shared, read-only subscription. Closing the panel clears the display. The
 server normally disconnects after five idle seconds, on owner expiry or when leaving the
-eligible Home state. No automatic connection at startup, tracking history,
-lighting input or camera substitution. Pausing this connection
-does not power down the sensor.
+eligible Home state. The viewer keeps no tracking history and cannot start
+at boot or affect lighting. Pausing it does not power down the sensor.
+On Lite 1.6.0, a quiet but connected device can go minutes between reports.
+After ten seconds label the last illuminance with its age, then hide it at
+ten minutes. Never renew a coordinate, trial or editor permission this way.
 
 The owner can explicitly start a **Room trial** from a live viewer with two
 distinct configured occupancy zones on Lite 1.6.0. This keeps the same subscription
@@ -214,6 +216,34 @@ ten seconds apart give a diagnostic band (low up to 20 lx, bright from
 180 lx, mid between). It expires ten seconds after the last update.
 No frames, trails or source details are returned by the comparison.
 Neither trial identifies people, proves posture or controls automation.
+
+**Optional Lite brightness.** Under Everything Presence Lite the signed-in
+owner can confirm a separate switch at `/api/owner/presence-lite/brightness`.
+Default off. Save only `lite_brightness.enabled`. A missing or unreadable
+preference never starts a connection. When enabled, a separate read-only
+subscription runs at Home while awake. It retains only the light reading
+and its timing and band in memory. It never starts a viewer or trial.
+Discard other reports. Clear the reading on disconnect, Sleep, Away, Travel,
+return hold or disable. Keep the setting independent of camera consent.
+
+For 1.6.0 use the unique illuminance sensor in lx. The first reading can
+be cached. Wait for a distinct value and a stable band for 30 seconds.
+An unchanged value cannot extend the ten-minute limit since the last change.
+Age measures receipt by HomeHub. Dark begins at 9 lx or less and ends at
+15 lx. Bright begins at 45 lx or more and ends at 32 lx. These are starter
+thresholds. Brighten or dim up to 10% **from the scene level**, respectively.
+The middle band uses the scene level. Existing limits still apply.
+
+Only automatic Relax selected by the physical Couch rule may use this
+input. Require a matching, live Latitude YOLO Couch observation under
+eight seconds old without a competing Desktop report. On the existing
+lighting pass, replace the camera curve for the living room lamp and
+kitchen pendants (L1, L3, L4) when already targeted on. Recheck evidence
+and lamp ownership at acceptance. Never infer presence, wake a lamp,
+alter a scene or manual hold, adjust the bedroom, or start a separate
+lighting pass from Lite. If unavailable, keep the existing calibrated
+camera fallback or normal scene brightness. Navigation, gaming, learning
+and the room trial keep their existing inputs.
 
 The map uses sensor-relative millimeters. Slots can switch people. Both axes
 must be fresh within three seconds. Occupancy describes the most recent report,
@@ -271,6 +301,25 @@ covers both active consumers and the historical bedroom rules.
 | Navigation capture and replay | Use one checkpoint and a bounded remaining life per camera. [Replay compatibility](replay/NAVIGATION_V1.md#camera-timing-and-older-checkpoints) describes which historical checkpoints can be interpreted. |
 | Historical Relax and Watching sleep rules | The periodic loop calls neither rule. Constants, the legacy setting, direct calculation tests and expiry of an already saved sleep stamp remain compatible. Changing the old flag cannot enable a rule. Wind-down and morning decisions stay with #138 and #139. |
 
+**Camera startup and reporting.** A failed or held start keeps a fixed
+reason for this service run. Starting the service later is separate from
+having current observations. A transient missing or pending open gets one
+early watchdog check after 15 seconds, then the usual five-minute cadence.
+Keep one pending open, preserve bounded escalation for a persistent wedge,
+and recheck the same service and reason after waits. Reattach both navigation
+consumers on recovery and discard their earlier arming evidence. Preserve
+accepted leases and their original release deadlines.
+During an opt-out, keep a pending service or an unconfirmed driver
+release visible even after navigating away and back. Before restarting,
+check the saved preference, completed shutdown and Lite preference.
+Leave an uncertain opt-out in place for review.
+
+Settings → Automation → Camera detection checks Desktop and Latitude
+separately. Current means a determinate report up to eight seconds old,
+including delivery time. A negative counts. A heartbeat, a retained room
+or an unavailable detector cannot substitute. These labels neither grant
+lighting authority nor prove the state of a physical camera light.
+
 **Latitude calibration.** A person without a room can count as present
 without qualifying for calibration. A new Couch candidate needs 15 seconds
 of support. With fusion available, calibration also requires a positive
@@ -285,7 +334,10 @@ camera preview uses a calibrated living-room sample up to 30 seconds old
 and a positive baseline. Paused, disabled, unavailable, uncalibrated or
 out-of-window data gives a neutral multiplier. The preview is the camera
 curve alone. Mode, weather, lamp limits and manual control can all affect
-the final result. The Lite comparison has no lighting authority.
+the final result. A missing, unreadable or incompatible brightness setting
+cannot provide calibration. Keep detection available on a usable handle
+and show the specific reason. Never retry a driver write to obtain proof.
+The Lite comparison has no lighting authority.
 
 Scene furniture in Apartment Canvas, sleep records, audio descriptions,
 peripheral names and activity or emotion examples grant no camera authority.

@@ -199,6 +199,7 @@ class TransitLightingService:
     ) -> None:
         self._automation = automation_engine
         self._camera = camera_service
+        self._camera_bound_at: Optional[datetime] = None
         self._clock = clock or SystemDecisionClock(
             utc_now_fn=lambda: datetime.now(tz=TZ).astimezone(timezone.utc),
         )
@@ -254,6 +255,22 @@ class TransitLightingService:
         self._heartbeat: Optional[HeartbeatRegistry] = None
         self._incident_capture: object | None = None
         self._last_capture_event_id: str | None = None
+
+    def set_camera_service(self, service: Any) -> None:
+        """Discard the old camera's evidence, not a confirmed lift or its deadline."""
+        if self._camera is service:
+            return
+        self._camera = service
+        self._camera_bound_at = self._clock.utc_now()
+        self._camera_absent_since = None
+        self._presence_during_absent_since = None
+        self._camera_present_since = None
+        self._strong_absent_streak = 0
+        self._presence_armed = False
+        self._awaiting_desktop_since = None
+        self._desktop_present_at = None
+        self._latest_sighting_at = None
+        self._transit_origin = None
 
     def set_navigation_incident_capture(self, capture: object | None) -> None:
         """Attach/detach the passive recorder without enabling capture by default."""
@@ -403,6 +420,13 @@ class TransitLightingService:
             # can erase a zone, and a segmenter sees people without a zone.
             # Neither one demonstrates that they left the Desktop view.
             seen = self._presence_fusion.freshest_strong_presence()
+            # A still-fresh Desktop observation can outlive Latitude recovery.
+            # It may block a lift, but cannot arm a new trip on its own.
+            if (
+                seen is not None and self._camera_bound_at is not None
+                and seen.captured_at <= self._camera_bound_at
+            ):
+                seen = None
             if seen is not None:
                 strongly_present = True
                 # After a newer Couch observation clears, fusion can again
@@ -736,7 +760,8 @@ class TransitLightingService:
             started = self._automation._navigation_start(started)
             sample = self._navigation_lux()
             owned, _, states = await schedule(
-                "transit", lambda period: self._navigation_states(mode, period, sample=sample),
+                "transit", lambda period: self._navigation_states(mode, period, sample=sample)
+                if self._camera_bound_at is None or started > self._camera_bound_at else {},
                 HARD_TIMEOUT_SECONDS, started=started,
             )
         else:

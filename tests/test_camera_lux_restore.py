@@ -78,6 +78,26 @@ async def test_incompatible_setting_never_programs_v4l2(service, config):
     assert_clear(svc)
 
 
+@pytest.mark.parametrize("config,reason", [
+    ({}, "not_calibrated"),
+    ({"exposure_value": -7, "baseline_lux": 90}, "exposure_incompatible"),
+    ({**SAVED, "baseline_lux": 0}, "baseline_invalid"),
+    (SAVED, "exposure_unverified"),
+])
+async def test_reports_why_brightness_is_off_and_clears_on_success(service, config, reason):
+    svc, load = service
+    svc._cap.set.side_effect = lambda *_: False
+    load.return_value = config
+    await svc._load_calibration()
+    assert svc.get_status()["brightness_reason"] == reason
+    assert_clear(svc)
+    svc._cap = handle()
+    load.return_value = SAVED
+    await svc._load_calibration()
+    assert svc.get_status()["brightness_reason"] is None
+    assert svc._calibrated
+
+
 async def test_legacy_units_remain_specific_to_legacy_driver(service):
     svc, load = service
     svc._cap = handle("DSHOW")
