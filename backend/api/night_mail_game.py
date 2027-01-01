@@ -18,7 +18,7 @@ from backend.services.night_mail.book import Book, atlas
 _ROOT = DATA_DIR / "night-mail"
 _gate = threading.Lock()
 _ACTIONS = frozenset(
-    "open check touch save health listen stop report review keep signals media export import passes".split()
+    "open check touch save health listen stop report review keep signals media export import passes watch outlook skip".split()
 )
 
 

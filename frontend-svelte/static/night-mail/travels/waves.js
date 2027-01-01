@@ -26,7 +26,7 @@ function drawBins(canvas,values,u=1,mode='air',choose=false){
  for(let i=0;i<5;i++){
   const y=Math.round(h*(.06+i*.22));line(g,'#b0ced428',1,[0,y,w,y])
  }
- const counts=mode==='air'||mode==='sea'
+ const counts=mode==='air'||mode==='sea'||mode==='fm'
  for(let i=0;i<values.length;i++){
   const ratio=values[i]/(counts?max:100),v=ratio*h*.82
   const accent=i===selected&&choose

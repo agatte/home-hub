@@ -38,6 +38,85 @@ scheduled task on deployment.
   An unconfirmed clip is in memory until replaced or the server exits.
   A forecast or chart match never proves reception.
 
+## Night Watch
+
+1. Open Night Mail while the laptop has internet access, preferably on
+   the day of departure. Open Receiver and expand First listen to check
+   forecast coverage. The public forecast travels with the laptop.
+2. Plug the receiver into the laptop. Attach the telescoping rod and
+   extend it to about 46 cm upright by a window. Leave the lid open.
+   On the direct owner site or the travel hotspot, choose **Receiver →
+   Night Watch**. Check USB and confirm the town. A single current stay
+   is suggested independently of the story page. Pick Match later when
+   unsure. Without a town, scheduled pictures are unavailable.
+3. Select the attached antenna and 5 minutes, 1 hour, 3 hours or 8 hours.
+   Confirm the channels and approximate local finish time. Press **Start
+   Night Watch** once. Return to Receiver to check progress or stop.
+   Closing the phone or letting its screen sleep does not stop a watch.
+   Keep the host on power for long sessions.
+4. **Review before Return Home or restarting the service.** Check each
+   weather candidate at low volume. Keep clear public forecasts only.
+   Skip warnings, tests, interference and anything private. A picture
+   needs a successful full decode and your approval. Skip is final for
+   that candidate. An interrupted phone connection can resume review on
+   the same server. Only kept results survive a server restart.
+5. Return Home and open the same book on the desktop. Kept media stays on
+   the host. Revisit it in Receiver. Confirm a matching stay for anything
+   unassigned. No qualifying signal means no new discovery. A planned
+   event or a level meter never adds a recording.
+
+### What the tuner does
+
+One bounded worker shares manual listening's owner authorization, station,
+stop event and USB lock. It holds suspend through retunes, then releases
+it even on failure. Neither the browser nor a scheduled task runs the
+watch. Stop drops the incomplete sample. Completed, validated results
+remain available. Time limits include startup and a margin for releasing
+the radio, so a watch can finish slightly early. Review blocks a new
+watch. A failed optional channel can be skipped if USB remains available.
+A power or device failure ends the watch. No captures restart on boot.
+
+| Listen | Antenna and behavior | What reaches the book |
+| --- | --- | --- |
+| NOAA weather | Telescoping. Tries nearby frequencies first, then rotates through seven channels | Up to two candidate channels ranked by varying voice-band energy. Keep a 15-second WAV after review. A frequency alone cannot prove the station. |
+| Aircraft | Short black preferred. The watch also tries 1090 MHz on the other antennas | Busiest retained sample by valid ADS-B message count, with bars and coarse altitude bands. No voices, IDs or routes. |
+| Ships | Telescoping. Opt in near navigable water when AIS-catcher is available | One sample of validated AIS position report counts. One vessel may send many. |
+| Local FM | Samples different US FM channels for 15 seconds. Tune manually for a known local station | Repeated RDS display label and program code when all four pairs agree at least twice. No program audio or RadioText. The label may change. |
+| Picture | Long black whip for 437.550 MHz, telescoping near 51 cm for 145.800 MHz. A reserved pass takes priority over the rotation | Up to three candidates in memory. Only a reviewed 320 × 240 Robot 36 PNG is kept. Sender unconfirmed unless identified separately. |
+
+**Tune manually** remains available for one short sample at a time.
+Choose it to try a different weather channel, a familiar FM frequency or
+a public picture event the planner missed. Trying the practice picture
+exercises the browser decoder only. If no USB is detected, reconnect one
+receiver, close other tuner applications, then choose Check USB. Missing
+AIS-catcher does not block other channels.
+
+### Forecasts and evidence
+
+The host checks public worldwide [NASA orbit data](https://sscweb.gsfc.nasa.gov/WebServices/REST/)
+and the [ARISS picture bulletin](https://www.ariss.org/upcoming-sstv-events.html)
+on a throttled background refresh when the book is used. Location, USB
+data and travel dates are never included. The separate forecast cache
+tries for a week of coverage, then shorter spans. The planner computes
+the next 36 hours locally for the selected town. It requires a complete
+pass, a peak of at least 15 degrees and an unambiguous supported event
+covering the 210-second slot. A missing or unclear bulletin can leave
+a pass without automatic picture tuning. A verified, dated fallback
+expires with its event. Schedules and orbits can change.
+
+Start before the displayed opportunity and allow time after the peak.
+Only one frequency is tuned at once. A different antenna can work poorly.
+No automatic antenna switch, Doppler correction, voice identification,
+transcription or claim of contact is implied. These are historical
+keepsakes for play, never navigation or weather advice.
+
+For maintainers, see `watch.py` for the deadline and queue, `outlook.py`
+and `announcements.py` for offline planning, `quality.py` for screening,
+`rds.py` for FM metadata, and the travel scripts `watch.js` and
+`signals.js` for reconnect, approval and playback. Run the
+`test_night_mail*` suites and the Night Mail Vitest suites with synthetic
+inputs before changes. A live exercise still needs one physical receiver.
+
 ## Portable host
 
 Travel Mode stops the household server. The optional night-mail.service

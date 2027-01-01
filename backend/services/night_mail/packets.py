@@ -13,7 +13,7 @@ from .library import encode, require, Invalid, Conflict
 from . import receiver
 
 MAX_BYTES = 4_000_000
-MODES = {"air", "weather", "picture", "sea"}
+MODES = {"air", "weather", "picture", "sea", "fm"}
 TYPES = {"weather": "audio/wav", "picture": "image/png"}
 
 
@@ -70,7 +70,8 @@ def validate(entry, data):
     require(
         type(entry) is dict
         and set(entry)
-        == {"mode", "start", "frequency", "seconds", "bins", "count", "altitudes", "site"}
+        == ({"mode", "start", "frequency", "seconds", "bins", "count", "altitudes", "site"}
+            | ({"ps", "pi"} if entry.get("mode") == "fm" else set()))
     )
     m = entry["mode"]
     require(type(m) is str and m in MODES)
@@ -89,6 +90,8 @@ def validate(entry, data):
     require(type(alt) is list and len(alt) == (6 if m == "air" else 0))
     require(all(type(b) is int and 0 <= b <= entry["count"] for b in alt))
     require(sum(alt) <= entry["count"])
+    if m == "fm":
+        require(entry["count"] >= 8 and receiver.rds.valid_label(entry["pi"], entry["ps"]))
     if m in TYPES:
         require(entry["count"] == 0 and type(data) is bytes)
         if m == "weather":
@@ -150,6 +153,17 @@ def ingest(shelf, raw):
         raise Invalid("This capture is incomplete or unsupported. Your book is unchanged.") from exc
 
 
+def observation(result, site, started):
+    record = {
+        k: result[k] for k in ("mode", "frequency", "seconds", "count", "bins", "altitudes")
+    }
+    if record["mode"] == "fm":
+        if not result.get("pi") or not result.get("ps"):
+            return None
+        record.update(pi=result["pi"], ps=result["ps"])
+    return dict(record, site=site, start=started)
+
+
 class Station:
     """Single explicit listen. No polling USB or running a command until the owner starts."""
 
@@ -162,6 +176,7 @@ class Station:
         self.generation = time.time_ns() // 1000000
         self.state = {"status": "idle", "generation": 0}
         self.pending = None
+        self.closed = False
 
     def health(self):
         return self.device.health()
@@ -184,7 +199,7 @@ class Station:
             and 0 <= site < 10000000
         )
         with self.lock:
-            if self.thread and self.thread.is_alive():
+            if self.closed or (self.thread and self.thread.is_alive()):
                 raise Conflict("The receiver is still listening. Stop it before changing bands.")
             if self.pending is not None and (
                 type(replace_generation) is not int or replace_generation != self.generation
@@ -217,9 +232,12 @@ class Station:
             return self.read()
 
     def shutdown(self):
-        self.event.set()
-        if self.thread and self.thread.is_alive():
-            self.thread.join(timeout=5)
+        with self.lock:
+            self.closed = True
+            self.event.set()
+            worker = self.thread
+        if worker and worker.is_alive():
+            worker.join()
 
     def _capture(self, mode, frequency, seconds, site):
         first = None
@@ -235,10 +253,7 @@ class Station:
             result = self.device.capture(mode, frequency, seconds, self.event, update)
             payload = result.pop("wav", None)
             started = first or round(1000 * (time.time() - seconds))
-            record = {
-                k: result[k] for k in ("mode", "frequency", "seconds", "count", "bins", "altitudes")
-            }
-            record.update(site=site, start=started)
+            record = observation(result, site, started)
             with self.lock:
                 if self.event.is_set():
                     raise receiver.ReceiverError("cancelled", "Listening stopped.")
@@ -246,7 +261,7 @@ class Station:
                 if mode in TYPES:
                     self.pending = (record, payload)
                     self.state["status"] = "review"
-                elif record["count"] > 0:
+                elif record and record["count"] > 0:
                     self._keep(record, None)
                 else:
                     self.state.update(status="empty")
