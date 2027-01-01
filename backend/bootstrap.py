@@ -1174,14 +1174,13 @@ async def lifespan(app: FastAPI):
 
     # VibeRouter — GH#107 NL layer. iOS Shortcut/Alexa text commands are
     # parsed into a validated lighting plan, staged while away, and consumed
-    # by AwayManager on arrival. Deterministic rules run before Anthropic.
+    # by AwayManager on arrival. Deterministic rules run before OpenAI.
     from backend.services.personality.vibe_router import VibeRouter
     vibe_router = VibeRouter(
         app_state=app.state,
         save_setting=_away_save_setting,
         load_setting=_away_load_setting,
-        anthropic_api_key=settings.ANTHROPIC_API_KEY,
-        anthropic_model=settings.ANTHROPIC_MODEL,
+        openai_api_key=settings.OPENAI_API_KEY,
     )
     app.state.vibe_router = vibe_router
     # Bounded auto-remediation — the only backend path that turns a

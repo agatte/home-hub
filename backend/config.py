@@ -191,13 +191,10 @@ class Settings(BaseSettings):
     REMEDIATION_MAX_AUTO_PER_DAY: int = 6
     REMEDIATION_ACTION_COOLDOWN_SECONDS: int = 1800
 
-    # Game Day
+    # Optional backend-only fallback for explicit lighting requests.
     OPENAI_API_KEY: Optional[str] = None
-    # AI Personality Layer Phase C - backend-side free-form vibe parser.
-    # Deterministic phrase rules run first; Anthropic is only used for
-    # ambiguous requests such as "set something low-key but social".
-    ANTHROPIC_API_KEY: Optional[str] = None
-    ANTHROPIC_MODEL: str = "claude-3-haiku-20240307"
+
+    # Game Day
     ESPN_POLL_INTERVAL: int = 5
     BIG_PLAY_YARD_THRESHOLD: int = 20
     FIELD_GOAL_YARD_THRESHOLD: int = 40

@@ -1954,7 +1954,7 @@ once ≥10 rows with `detected_valence IS NOT NULL` exist; result written to
 | response | JSON | Nullable; VibeRouter structured response such as `{mode, scene_id, acknowledgement, confidence, parser, staged}` |
 | applied | Boolean | Whether the response was actuated |
 | cache_hit | Boolean | Reserved for 24h SHA256 transcript cache; deterministic rule hits may be uncached |
-| cost_usd | Float | Anthropic billing for this request; deterministic rule hits cost 0 |
+| cost_usd | Float | Estimated OpenAI token cost for this plan. Local rules and cache hits cost 0 |
 | latency_ms | Float | Nullable |
 | source | String(50) | Caller attribution (`ios_shortcut:vibe`, `alexa:vibe`, `api`) |
 
@@ -2271,7 +2271,7 @@ WS broadcasts: `gameday_state` (every poll cycle when there's an active game), `
 | GET | `/api/personality/settings` | All five sub-toggles + current `calibration_bias` (read-only snapshot) |
 | POST | `/api/personality/settings` | Partial-update any of `personality_enabled`, `emotion_enabled`, `mood_ring_enabled`, `mood_ring_light_id`. Flipping `emotion_enabled` calls `EmotionService.set_enabled(...)` which lazy-loads FaceLandmarker on first true-flip |
 | POST | `/api/personality/blendshape` | Ingest a desktop-captured FaceLandmarker reading (`{blendshapes: dict[str,float], face_confidence, source, timestamp?}`) → `EmotionService.on_blendshape` (GH#64, shipped 2026-05-18). Validates per-value [0,1] bounds; client `timestamp` clamped to server now when >2s in the future (`clamp_client_timestamp` — see `/api/camera/observation`) |
-| POST | `/api/personality/vibe` | Natural-language vibe request `{transcript, timing}`. `timing="arrival_if_away"` applies immediately when home or stages to `app_settings.pending_arrival_vibe` while away; after a geofence-arrive event, `AwayManager._on_arrive()` applies and clears the staged vibe. Trusted camera observations reconcile occupancy through `AwayManager`; `AutomationEngine.signal_presence(...)` remains the runtime suppression-release mechanism behind accepted lifecycle decisions. Deterministic rules map common phrases to existing modes/curated scenes first; optional Anthropic fallback is validated against known modes/scenes. Tunnel callers require both `X-API-Key` and `X-Skill-Token`; iOS Shortcut source is `X-Source: ios_shortcut:vibe` |
+| POST | `/api/personality/vibe` | Natural-language vibe request `{transcript, timing}`. `timing="arrival_if_away"` applies immediately when home or stages to `app_settings.pending_arrival_vibe` while away; after a geofence-arrive event, `AwayManager._on_arrive()` applies and clears the staged vibe. Trusted camera observations reconcile occupancy through `AwayManager`; `AutomationEngine.signal_presence(...)` remains the runtime suppression-release mechanism behind accepted lifecycle decisions. Deterministic rules map common phrases to existing modes/curated scenes first; optional OpenAI fallback is restricted to [validated lighting intents](PERSONALITY_LAYER.md#lighting-intent-provider). Tunnel callers require both `X-API-Key` and `X-Skill-Token`; iOS Shortcut source is `X-Source: ios_shortcut:vibe` |
 
 Backs the hidden `/personality` SvelteKit page (same hidden-from-FloatingNav pattern as `/journal`) and the Siri/iOS Shortcut `home hub vibe` text workflow. Full spec: `docs/PERSONALITY_LAYER.md`.
 
@@ -2442,7 +2442,7 @@ Phase A emotion sensing is **shadow-log only** — no actuation. Phase B
 samples per axis; the retired external checkback evaluator is historical
 provenance, not a required workflow. Phase C v1 shipped `VibeRouter` +
 `/api/personality/vibe` for Siri/text commands, with deterministic routing
-first and optional backend-side Anthropic fallback; Alexa `VibeIntent` and
+first and optional backend-side OpenAI fallback; Alexa `VibeIntent` and
 passive suggestions remain future. Phase D (cost dashboard + dismiss kill
 switch, GH#60) hardens before mainstream use. Full design:
 `docs/PERSONALITY_LAYER.md`.
