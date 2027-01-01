@@ -27,6 +27,7 @@ from slowapi.errors import RateLimitExceeded
 from backend.api.auth import TUNNEL_ORIGIN_HEADER, TUNNEL_ORIGIN_VALUE
 from backend.api.desk_diagnostics import router as desk_diagnostics_router
 from backend.api.operations_diagnostics import router as operations_diagnostics_router
+from backend.api.routine_release import router as routine_release_router
 from backend.api.night_mail import router as night_mail_router
 from backend.api.night_mail_game import router as night_mail_game_router
 from backend.api.routes.automation import router as automation_router
@@ -373,6 +374,7 @@ app.include_router(sonos_router)
 app.include_router(automation_router)
 app.include_router(desk_diagnostics_router)
 app.include_router(operations_diagnostics_router)
+app.include_router(routine_release_router)
 app.include_router(music_router)
 app.include_router(weather_router)
 app.include_router(pihole_router)

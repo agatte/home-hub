@@ -13,8 +13,10 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from backend import release_state
 from backend.api.desk_diagnostics import _direct_tls
 from backend.api.routes import host
+from backend.api.routine_release import release_enabled
 from backend.operations_status import SERVICES, collect_status
 
 router = APIRouter(include_in_schema=False)
@@ -106,6 +108,8 @@ def operations_status(request: Request) -> JSONResponse:
                     for unit in SERVICES
                 },
                 "schema": "operations.v1",
+                "release": release_state.snapshot(),
+                "release_enabled": release_enabled(),
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }, headers=_HEADERS)
         except Exception:

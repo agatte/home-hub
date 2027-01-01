@@ -191,7 +191,9 @@ tool first. Follow [diagnosis](.agents/skills/homehub-diagnose/SKILL.md) for evi
 Before merging, check [#666](https://github.com/agatte/home-hub/issues/666)
 for an outstanding owner update and coordinate any target change with its lead.
 The [deploy-home skill](.agents/skills/deploy-home/SKILL.md) owns the technical procedure.
-The owner runs the pinned `scripts/deploy.sh` update. Keep the production
+Use the dedicated signed action only for eligible routine changes with
+confirmed activation and authorization. The owner runs other approved
+updates. Both paths use pinned `scripts/deploy.sh`. Keep the production
 checkout pinned between releases and preserve its origin and upstream.
 
 `.claude/` artifacts and dated agent/runbook material are historical only. Do not
