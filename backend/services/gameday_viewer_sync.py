@@ -56,7 +56,8 @@ class GameDayViewerSync:
     """Track a trusted viewer media clock and gate user-facing releases."""
 
     SAMPLE_STALE_SECONDS = 3.0
-    UNTRUSTED_GRACE_SECONDS = 5.0
+    INITIAL_GRACE_SECONDS = 5.0
+    UNTRUSTED_GRACE_SECONDS = 12.0
     MAX_WAIT_SECONDS = 30 * 60.0
     MAX_MEDIA_LAG_SECONDS = 6 * 60 * 60.0
     MAX_MEDIA_FUTURE_SECONDS = 5.0
@@ -282,11 +283,13 @@ class GameDayViewerSync:
                 previous is not None
                 and now_mono - previous.received_monotonic > self.SAMPLE_STALE_SECONDS
             ):
-                previous = None
+                # Do not count time without reports as proof of normal playback.
+                # Keep the last position briefly for seek detection and hold
+                # the last safe frame until consecutive samples confirm play.
                 self._normal_streak = 0
-                self._session_trusted = False
-                self._last_authoritative_monotonic = None
-                self._candidate_started_monotonic = None
+                if (self._last_authoritative_monotonic is None or
+                        now_mono - self._last_authoritative_monotonic > self.UNTRUSTED_GRACE_SECONDS):
+                    previous = None
             self._sample = sample
             self._classify_sample(previous, sample)
             self._refresh_authority_heartbeat(sample, now_mono)
@@ -346,7 +349,9 @@ class GameDayViewerSync:
             self._normal_streak = 0
             self._last_classification = "forward_seek"
             return
-        if status in {"playing", "paused"} and seek_delta < -self.BACKWARD_SEEK_THRESHOLD_SECONDS:
+        # Across a missing-report gap, a stationary player is not a rewind.
+        backward_delta = media_delta if wall_delta > self.SAMPLE_STALE_SECONDS else seek_delta
+        if status in {"playing", "paused"} and backward_delta < -self.BACKWARD_SEEK_THRESHOLD_SECONDS:
             self._seek_generation += 1
             self._last_seek_direction = "backward"
             self._last_seek_from = previous.media_timestamp
@@ -433,23 +438,20 @@ class GameDayViewerSync:
             if self._candidate_started_monotonic is None
             else max(0.0, self._monotonic() - self._candidate_started_monotonic)
         )
+        # A gap can hold presentation, never advance it. Bound recovery by
+        # the last good sample, not the latest failed attempt.
+        recovering = bool(
+            self._enabled and supported and plausible and self._session_trusted
+            and sample.playback_status.lower() in {"playing", "paused"}
+            and not authoritative and last_authority_age is not None
+            and last_authority_age <= self.UNTRUSTED_GRACE_SECONDS
+        )
         presentation_active = bool(
-            authoritative
+            authoritative or recovering
             or (
-                self._enabled and supported and plausible
-                and age <= self.SAMPLE_STALE_SECONDS
-                and (
-                    (
-                        self._session_trusted
-                        and last_authority_age is not None
-                        and last_authority_age <= self.UNTRUSTED_GRACE_SECONDS
-                    )
-                    or (
-                        not self._session_trusted
-                        and candidate_age is not None
-                        and candidate_age <= self.UNTRUSTED_GRACE_SECONDS
-                    )
-                )
+                self._enabled and supported and plausible and not self._session_trusted
+                and age <= self.SAMPLE_STALE_SECONDS and candidate_age is not None
+                and candidate_age <= self.INITIAL_GRACE_SECONDS
             )
         )
         lag = self._clock() - sample.media_timestamp
@@ -459,7 +461,11 @@ class GameDayViewerSync:
             "active": supported and plausible and age <= self.SAMPLE_STALE_SECONDS,
             "authoritative": authoritative,
             "presentation_active": presentation_active,
-            "reason": self._last_classification,
+            "reason": "stale" if age > self.SAMPLE_STALE_SECONDS else self._last_classification,
+            "recovering": recovering,
+            "last_authority_age_seconds": (
+                round(last_authority_age, 3) if last_authority_age is not None else None
+            ),
             "service": sample.service,
             "player": sample.player,
             "playback_status": sample.playback_status,
@@ -602,6 +608,7 @@ class GameDayViewerSync:
             snap.get("authoritative"),
             snap.get("presentation_active"),
             snap.get("reason"),
+            snap.get("recovering"),
             snap.get("service"),
             snap.get("player"),
             snap.get("playback_status"),

@@ -154,7 +154,7 @@ async def test_runtime_disable_releases_pending_wait_as_unavailable():
 
 
 @pytest.mark.asyncio
-async def test_stale_sample_is_not_used_for_new_deferral():
+async def test_report_gap_holds_without_advancing_until_recovery_expires():
     fake = FakeTime()
     sync = GameDayViewerSync(clock=fake.clock, monotonic=fake.monotonic)
     media = fake.wall - 30.0
@@ -163,7 +163,11 @@ async def test_stale_sample_is_not_used_for_new_deferral():
 
     snap = sync.snapshot()
     assert snap["authoritative"] is False
-    assert sync.release_decision(_dt(media + 20)).defer is False
+    assert snap["reason"] == "stale" and snap["recovering"]
+    assert sync.release_decision(_dt(media + 20)).defer
+    fake.advance(sync.UNTRUSTED_GRACE_SECONDS - sync.SAMPLE_STALE_SECONDS)
+    assert not sync.snapshot()["presentation_active"]
+    assert not sync.release_decision(_dt(media + 20)).defer
 
 
 @pytest.mark.asyncio

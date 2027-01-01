@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import logging
 import random
 import time
@@ -749,6 +750,48 @@ class CelebrationOrchestrator:
             key, context, play=evt, bypass_cooldown=conversion_followup,
         )
 
+    def _log_timing(
+        self, phase: str, key: str, play: Optional[PlayEvent], *,
+        target: Optional[datetime] = None, outcome: Optional[str] = None,
+    ) -> None:
+        """Record local dispatch times, never assert physical playback or light output."""
+        if play is None or play.synthetic or not logger.isEnabledFor(logging.INFO):
+            return
+        try:
+            event = play.timestamp
+            if event.tzinfo is None:
+                event = event.replace(tzinfo=timezone.utc)
+            row = {
+                "phase": phase, "sequence": key, "at_ts": time.time(),
+                "event_ts": event.timestamp(),
+            }
+            if target is not None:
+                # Only inspect the clock on receipt and wait completion. Never log
+                # the viewer frame, description, speech, or browser metadata.
+                snap = self._viewer_sync.snapshot() if self._viewer_sync is not None else {}
+                if not isinstance(snap, dict):
+                    snap = {}
+                anchor = target if target.tzinfo else target.replace(tzinfo=timezone.utc)
+                offset = snap.get("program_time_offset_seconds")
+                final = key in {"end_of_game_win", "end_of_game_loss"}
+                row.update(
+                    outcome=outcome, anchor_ts=anchor.timestamp(),
+                    provider_ts=event.timestamp() if play.timestamp_trusted and not final else None,
+                    enabled=snap.get("enabled"), recovering=snap.get("recovering"),
+                    # Final observations can be gated by a later frame floor.
+                    translated_target_ts=(
+                        anchor.timestamp() + offset if not final and offset is not None else None
+                    ),
+                    media_ts=snap.get("media_timestamp"), lag_s=snap.get("lag_seconds"),
+                    sample_age_s=snap.get("sample_age_seconds"), reason=snap.get("reason"),
+                    authoritative=snap.get("authoritative"),
+                    presentation_active=snap.get("presentation_active"),
+                )
+            logger.info("gameday_timing %s", json.dumps(row, separators=(",", ":"), allow_nan=False))
+        except Exception:
+            # Diagnostic failure must not release a deferred play or block dispatch.
+            logger.debug("Game Day timing unavailable for %s", phase)
+
     def _maybe_defer_for_viewer(
         self,
         key: str,
@@ -760,14 +803,13 @@ class CelebrationOrchestrator:
         target: Optional[datetime] = None,
     ) -> bool:
         viewer_sync = self._viewer_sync
-        if (
-            viewer_sync is None
-            or play.synthetic
-            or (transition is not None and transition.synthetic)
-        ):
+        if play.synthetic or (transition is not None and transition.synthetic):
             return False
         event_time = play.timestamp
         target_time = target or play.viewer_anchor or event_time
+        if viewer_sync is None:
+            self._log_timing("received", key, play, target=target_time, outcome="no_sync")
+            return False
         apply_program_time_offset = not (
             transition is not None and transition.to_status == "final"
         )
@@ -780,6 +822,7 @@ class CelebrationOrchestrator:
                 apply_program_time_offset=apply_program_time_offset,
             )
             if event_decision.drop:
+                self._log_timing("received", key, play, target=event_time, outcome="skipped_by_seek")
                 logger.info(
                     "celebration: dropping %s - viewer skipped provider_ts=%s",
                     key, event_time.isoformat(),
@@ -795,7 +838,9 @@ class CelebrationOrchestrator:
             )
         except Exception:
             logger.exception("celebration: viewer sync decision failed")
+            self._log_timing("received", key, play, target=target_time, outcome="decision_error")
             return False
+        self._log_timing("received", key, play, target=target_time, outcome=decision.reason)
         if decision.drop:
             logger.info(
                 "celebration: dropping %s - viewer skipped release_ts=%s",
@@ -927,6 +972,7 @@ class CelebrationOrchestrator:
                 )
                 result = ViewerReleaseResult.UNAVAILABLE
 
+            self._log_timing("wait_finished", key, play, target=target, outcome=result)
             if result in {ViewerReleaseResult.SKIPPED_BY_SEEK, ViewerReleaseResult.TIMEOUT}:
                 logger.info(
                     "celebration: dropping deferred %s — viewer sync result=%s",
@@ -1134,6 +1180,7 @@ class CelebrationOrchestrator:
         release_desk = reserve(self._automation) if reserve is not None else None
         successful_lights: set[str] = set()
         try:
+            self._log_timing("trigger", key, play)
             logger.info("celebration: firing %s sequence", key)
 
             # Volume policy runs before TTS dispatch so we can log a clean
@@ -1278,6 +1325,7 @@ class CelebrationOrchestrator:
         # for log_light_adjustment. Falls back to {} if the hue service has
         # no _last_states attribute (e.g. a future stub or a test mock).
         last_states = getattr(self._hue, "_last_states", None)
+        first_dispatch = True
         for step in steps_sorted:
             target = start + (step.delay_ms / 1000.0)
             wait = target - time.time()
@@ -1314,6 +1362,9 @@ class CelebrationOrchestrator:
             if isinstance(last_states, dict):
                 prev = last_states.get(step.light_id) or {}
 
+            if first_dispatch:
+                self._log_timing("light_dispatch", sequence_key, play)
+                first_dispatch = False
             try:
                 succeeded = await self._hue.set_light(step.light_id, step.state)
             except Exception:
@@ -1446,6 +1497,7 @@ class CelebrationOrchestrator:
         if fresh_volume is None:
             return
         target_volume = fresh_volume
+        self._log_timing("speech_dispatch", sequence_key, play)
 
         try:
             if prepared_audio is not None:
