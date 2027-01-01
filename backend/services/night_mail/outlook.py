@@ -85,7 +85,7 @@ def refresh(root, now_ms):
     return False
 
 
-def _cached(root, now_ms):
+def _cached(root, now_ms, *, extended=False):
     """Prefer fresh coverage of the entire watch, then the longest usable tail."""
     options = []
     try:
@@ -108,12 +108,13 @@ def _cached(root, now_ms):
                     options.append((updated, through, xyz))
     except (OSError, sqlite3.Error):
         return None
-    return max(options, key=lambda row: (min(row[1], now_ms + _LOOKAHEAD), row[0]), default=None)
+    span = max(_SPANS) * _HOUR if extended else _LOOKAHEAD
+    return max(options, key=lambda row: (min(row[1], now_ms + span), row[0]), default=None)
 
 
-def status(root, now_ms):
+def status(root, now_ms, *, extended=False):
     """UTC milliseconds for cache age and horizon, both None when unusable."""
-    data = _cached(root, now_ms)
+    data = _cached(root, now_ms, extended=extended)
     if data is None:
         return {"updated": None, "through": None}
     return {"updated": data[0], "through": data[1]}
@@ -143,7 +144,7 @@ def _elevations(xyz, lat, lon):
         yield math.degrees(math.atan2(up, horizontal))
 
 
-def _passes(xyz, start, now_ms, lat, lon, notice):
+def _passes(xyz, start, now_ms, lat, lon, notice, horizon=_LOOKAHEAD):
     """Mirror travels/planning.js. Never interpolate through a missing minute."""
     known = False
     rise = peak = best = 0
@@ -156,7 +157,7 @@ def _passes(xyz, start, now_ms, lat, lon, notice):
                 and best >= 15
                 and rise <= a
                 and z <= at - _MINUTE
-                and now_ms <= a < now_ms + _LOOKAHEAD
+                and now_ms <= a < now_ms + horizon
             ):
                 hz = notice[2] if notice and notice[0] <= a and z <= notice[1] else 0
                 yield dict(
@@ -175,11 +176,11 @@ def _passes(xyz, start, now_ms, lat, lon, notice):
                 peak, best = at, elevation
 
 
-def windows(root, site, now_ms):
+def windows(root, site, now_ms, *, extended=False):
     """No network or radio calls. Only announced windows carry a frequency."""
     if type(site) is not int or site <= 0:
         return []
-    data = _cached(root, now_ms)
+    data = _cached(root, now_ms, extended=extended)
     if data is None:
         return []
     from .book import geography
@@ -189,9 +190,10 @@ def windows(root, site, now_ms):
         return []
     updated, _, xyz = data
     start = _start(updated)
-    # Only inspect the next 36h plus margins for the rise and set.
+    # Only the trip preview may look farther ahead. No itinerary dates go to the feed.
+    horizon = max(_SPANS) * _HOUR if extended else _LOOKAHEAD
     first = max(0, (now_ms - start) // _MINUTE - 60)
-    stop = first + 38 * 60 + 1
+    stop = first + horizon // _MINUTE + 121
     return list(
         _passes(
             xyz[first * 6 : stop * 6],
@@ -200,5 +202,6 @@ def windows(root, site, now_ms):
             town[2] / 1000,
             town[3] / 1000,
             announcements.current(root, now_ms),
+            horizon,
         )
     )

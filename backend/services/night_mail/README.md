@@ -38,11 +38,87 @@ scheduled task on deployment.
   An unconfirmed clip is in memory until replaced or the server exits.
   A forecast or chart match never proves reception.
 
+## The first crossing
+
+Open Night Mail from Household. A fresh book starts with the earliest
+playable work stay. Use **Board Moth** to sail or **Play silently** to
+use visual clues. A classic letter still opens as a letter. Use **Trips →
+Sail the first crossing** to start the boat story from the beginning
+without resetting the book. The next unsailed stop can already have
+a classic letter. Reopen an unfinished crossing to resume it.
+
+1. Turn the cabin dial with the slider or the two buttons. The dial
+   plays a story or a kept reel. It never retunes the hardware.
+2. Read the clerk’s clue. Tap a landing or steer by holding a side
+   of the river. Release to coast. Arrow keys work too. Reduced motion
+   jumps between landings. Explore with **Look around**, switch on
+   the searchlight, or stop and **Rest**. The boat log keeps finds.
+3. At a landing choose a buoy and ring the bell. Listen for a returning
+   note or compare the two traces. Change buoy and try again. Moor
+   when the gap matches. A wrong turn costs nothing.
+4. Work the mechanism on shore. The pattern and rules change with
+   the landing. The cat offers a single hint at a time. Turn the paper
+   until the real chart shines through. You can stay on the water,
+   then open the letter. Each stop lights a window on the trip’s paper.
+5. See **How this night works** for the chart and its sources. The
+   actual stars and calculated coincidences use the chosen date and
+   town. The moon painting uses that date’s estimated illuminated
+   fraction. The river, direction of the moon, buildings, whistles,
+   bells and characters are illustrations and fiction. No special
+   encounter is required. A regular night has its own crossing.
+
+### What changes with a receiver
+
+Keep something in **Receiver**, then play its town and night. The
+cabin prefers an unfiled reel for a new crossing. **Choose reel**
+also offers the story without hardware. A kept reel changes the
+landing. Its busiest second or strongest audio level chooses the
+berth by thirds, with the first peak breaking ties. The picture of
+lights in the scene shows the same data in time order. Longer samples
+use at most 36 groups with each group showing its strongest second.
+The lights do not locate transmitters, trace routes or count vehicles.
+
+| Evidence aboard | What you can see or hear | Where the mail goes |
+| --- | --- | --- |
+| Public weather | The actual kept clip at the dial, with level bars and time | East Light |
+| ADS-B | Valid message counts, lights in the sky and available altitude bands | Twin Bridges |
+| AIS | Checked reports reflected in buoy lights | Two Lakes |
+| RDS | The repeated FM label and program identifier, without program audio | Boat Shed |
+| Robot 36 | The actual decoded image in the cabin, in the print and with the letter | Star House |
+
+Music and synthesized effects pause during receiver audio. Muting
+keeps every puzzle playable. **Boat log** shows finds and the trip
+windows. A letter keeps its own reel during a replay, even with two
+stations on the same night. Only finishing a new crossing replaces
+the featured stamp. The other kept signals are still in Receiver.
+
+### Save and compatibility notes
+
+Watch for **Saved to HomeHub** before switching devices. The book saves
+automatically. Its three rotating revisions keep a matching boat log
+in a separate SQLite table in the same transaction. An older server
+can still read the original stays, letters and links. On return from
+a rollback the current version can rejoin matching logs by stay ID.
+Use the current version for sailing. A stale client cannot replace a
+saved log with a document missing that progress. The optional JSON
+copy excludes media and local reel IDs. Protect the server directory
+for full recovery. Avoid opening private copies on shared devices.
+
+An optional single name in `data/night-mail/companion.txt` is read by
+the owner’s book only. Use one to twenty letters in UTF-8. No private
+name, trip, narrative or receiver sample belongs in the repository.
+
+The crossing rules are in `travels/passage.js`, controls in `voyage.js`,
+art in `river.js` and `cabin.js`, generated effects in `foley.js` and
+server validation in `crossings.py`. The shared book test exercises the
+shipped script order with an isolated travel book and fake receiver.
+
 ## Night Watch
 
 1. Open Night Mail while the laptop has internet access, preferably on
-   the day of departure. Open Receiver and expand First listen to check
-   forecast coverage. The public forecast travels with the laptop.
+   the day of departure. **Trips → Listening plan** previews the cached week
+   for an upcoming stay without starting a watch or opening a future chapter.
+   The forecast travels with the laptop. Check again in Receiver before listening.
 2. Plug the receiver into the laptop. Attach the telescoping rod and
    extend it to about 46 cm upright by a window. Leave the lid open.
    On the direct owner site or the travel hotspot, choose **Receiver →
@@ -50,6 +126,9 @@ scheduled task on deployment.
    is suggested independently of the story page. Pick Match later when
    unsure. Without a town, scheduled pictures are unavailable.
 3. Select the attached antenna and 5 minutes, 1 hour, 3 hours or 8 hours.
+   **Until…** also accepts a finish time five minutes to eight hours
+   away in the displayed zone. It starts now and ends within about a
+   minute of the chosen time. It cannot start a future unattended job.
    Confirm the channels and approximate local finish time. Press **Start
    Night Watch** once. Return to Receiver to check progress or stop.
    Closing the phone or letting its screen sleep does not stop a watch.

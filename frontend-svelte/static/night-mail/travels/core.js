@@ -1,6 +1,8 @@
 'use strict';
 const $=id=>document.getElementById(id)
 const DAY=86400000, MIN=60000,begin=Date.UTC(2026,6,1),rad=Math.PI/180
+let riverKit,companion="Fig"
+const named=text=>typeof text==="string"?text.replace(/\bFig\b/g,()=>companion):text
 let ink,art,sky,moon,geo,mapKit,match,radioKit,clamp,random,halo,star,oval,wash,line,path
 const view=$('view'),c=view.getContext('2d'),bg=document.createElement('canvas'),b=bg.getContext('2d')
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -32,10 +34,10 @@ async function unpack(encoded){
 }
 async function atlas(){
  let bundle
- ;[ink,art,sky,moon,geo,mapKit,match,radioKit,bundle]=await Promise.all([
+ ;[ink,art,sky,moon,geo,mapKit,match,radioKit,bundle,riverKit]=await Promise.all([
   import('../ink.js'),import('../watch/watch-cat.js'),import('../post/navigators.js'),
   import('../post/almanac.js'),import('../post/orbit.js'),import('../flight/country.js'),
-  import('../globe/stops.js'),import('../post/radio.js'),api('atlas')
+  import('../globe/stops.js'),import('../post/radio.js'),api('atlas'),import('../travels/river.js')
  ])
  ;({clamp,random,halo,star,oval,wash,line,path}=ink)
  const {placeData,trackData}=bundle
@@ -186,7 +188,8 @@ function figLetter(t,n){
  const a=n.pass
  const middle=n.lore?n.lore.letter:a?passLine(a,n,t,letterIndex):'I put a circle around '+n.focus.name+' on our chart of '+n.p.name+'. Look '+compass(n.focus.az)+' and up '+Math.round(n.focus.alt)+'°.'
  const closing=memory?memory[1]:earlier?'I like knowing which places we come back to.':n.day?'Next time, I get the window seat.':a?'I folded the bend in its path into this letter. You can take it home.':'I saved a little of this sky for the road home.'
- return greeting+'\n\n'+middle+'\n\n'+closing+'\n— Fig'
+ const crossing=passageLetter(t,n,voyageAt(t,n))
+ return [greeting,middle,closing,crossing].filter(Boolean).join('\n\n')+'\n— '+companion
 }
 function passLine(a,n,t,i){
  const clock=tm(a.low.time,t),miles=Math.round(a.low.range*.621371),elev=Math.round(a.high.elevation)

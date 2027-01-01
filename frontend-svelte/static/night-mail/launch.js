@@ -155,7 +155,7 @@ export function paintBoat(density) {
   return c.canvas
 }
 
-export function launch(c, boat, x, y, size, t, speed, lean, received = 0) {
+export function launch(c, boat, x, y, size, t, speed, lean, received = 0, atBow = true) {
   c.save()
   c.translate(x, y)
   c.scale(size, size)
@@ -192,7 +192,7 @@ export function launch(c, boat, x, y, size, t, speed, lean, received = 0) {
   line(c, '#ffda80', 1.3, flag.slice(0, 26))
   c.drawImage(boat, -125, -135, 250, 150)
   cargo(c, t, received)
-  cat(c, t, Math.sin(t * .74), received >= 2)
+  if (atBow) cat(c, t, Math.sin(t * .74), received >= 2)
   halo(c, 69, -47, 52, amber, .33)
   c.restore()
 

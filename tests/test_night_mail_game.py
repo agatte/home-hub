@@ -94,6 +94,137 @@ def client(app, owner=True, url=ORIGIN):
     )
 
 
+def voyage_document(x=204):
+    record = document()
+    stay = record["stays"][0]
+    record["resume"] = {"id": stay["id"], "phase": "sail", "u": 0}
+    stay["done"] = True
+    stay["signed"] = [stay["a"]]
+    stay["voyages"] = {
+        stay["a"]: dict(
+            step="river",
+            port=0,
+            berth=1,
+            lane=2,
+            x=x,
+            press=20,
+            dial=32,
+            visits=2,
+            record=0,
+            turn=13,
+            flags=3,
+            sealed=dict(port=1, berth=2, visits=6, flags=1, record=0),
+        )
+    }
+    return record
+
+
+async def test_legacy_edits_do_not_hide_crossings_even_after_all_three_slots_rotate(app):
+    from backend.services.night_mail import crossings, library
+
+    shelf = app.state.night_mail_book.shelf
+    playing = voyage_document()
+    assert shelf.save(0, playing) == {"rev": 1}
+    plain, _ = crossings.pack(playing)
+    # Simulate the old server writing all three slots. Its date approval and cursor
+    # edits must survive, while its unknown fields stay in the separate log.
+    for rev in range(2, 8):
+        plain["stays"][0]["manual"] = bool(rev % 2)
+        if rev == 7:
+            plain["resume"]["phase"] = "letter"
+        payload = library.encode(plain)
+        with shelf.db:
+            shelf.db.execute(
+                "insert or replace into saves values(?,?,?,?)",
+                ((rev - 1) % 3, rev, payload, library.digest(payload)),
+            )
+        playing["stays"][0]["manual"] = bool(rev % 2)
+        if rev == 7:
+            playing["resume"]["phase"] = "letter"
+        assert shelf.load() == {"rev": rev, "recovered": False, "doc": playing}
+    with shelf.db:
+        shelf.db.execute("update saves set sha='damaged' where rev=7")
+    recovery = shelf.load()
+    assert recovery["recovered"] and recovery["rev"] == 7
+    assert recovery["doc"]["stays"][0]["voyages"] == playing["stays"][0]["voyages"]
+    assert recovery["doc"]["resume"]["phase"] == "sail"
+    playing["stays"][0]["voyages"]["2025-04-01"]["x"] = 315
+    assert shelf.save(7, playing) == {"rev": 8}
+    assert shelf.load()["doc"] == playing
+
+
+async def test_outlook_preview_accepts_only_an_explicit_read_only_flag(app):
+    async with client(app) as owner:
+        valid = dict(site=4159000, preview=True)
+        url = BASE + "outlook"
+        result = await owner.post(url, json=valid)
+        assert result.is_success and result.json()["site"] == 4159000
+        for extra in (dict(preview=1), dict(preview="true"), dict(days=15)):
+            assert (await owner.post(url, json=valid | extra)).status_code in (400, 422)
+
+
+async def test_crossing_reopens_on_other_device_and_preserves_legacy_letters(app):
+    book = app.state.night_mail_book
+    async with client(app) as phone, client(app) as pc:
+        assert (await phone.post(BASE + "save", json=dict(doc=document(), rev=0))).is_success
+        playing = voyage_document()
+        assert (await pc.post(BASE + "save", json=dict(doc=playing, rev=1))).is_success
+        assert (await phone.post(BASE + "open", json={})).json()["doc"] == playing
+        (legacy,) = book.shelf.db.execute("select doc from saves where rev=2").fetchone()
+        assert "voyages" not in legacy and '"phase":"cover"' in legacy
+        # A stale client knows only the old fields. Even a current revision must
+        # not allow that client to silently discard a crossing.
+        stale = await phone.post(BASE + "save", json=dict(doc=document(), rev=2))
+        assert stale.status_code == 409
+        assert (await pc.post(BASE + "open", json={})).json()["doc"] == playing
+        for revision in range(2, 8):
+            playing = voyage_document(revision * 80)
+            result = await phone.post(BASE + "save", json=dict(doc=playing, rev=revision))
+            assert result.json() == {"rev": revision + 1}
+        assert (await pc.post(BASE + "open", json={})).json()["doc"] == playing
+        assert book.shelf.db.execute("select count(*) from crossings").fetchone()[0] == 3
+        with book.shelf.db:
+            book.shelf.db.execute("update crossings set sha='bad' where rev=8")
+        recovered = (await phone.post(BASE + "open", json={})).json()
+        assert recovered["recovered"] and recovered["rev"] == 8
+        assert recovered["doc"] == voyage_document(480)
+        assert (await pc.post(BASE + "save", json=dict(doc=playing, rev=8))).is_success
+        assert (await phone.post(BASE + "open", json={})).json()["doc"] == playing
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"x": True},
+        {"turn": 24},
+        {"lane": -1},
+        {"step": "unknown"},
+        {"port": 3},
+        {"record": 2**53},
+        {"visits": 128},
+        {"wav": "audio"},
+        {"sealed": {"port": 1, "berth": 0, "visits": 1, "flags": 88}},
+    ],
+)
+async def test_crossing_validation(app, change):
+    async with client(app) as pc:
+        doc = voyage_document()
+        doc["stays"][0]["voyages"]["2025-04-01"].update(change)
+        assert (await pc.post(BASE + "save", json=dict(doc=doc, rev=0))).status_code == 422
+        assert (await pc.post(BASE + "open", json={})).json()["rev"] == 0
+
+
+def test_local_companion(tmp_path):
+    from backend.services.night_mail.crossings import companion
+
+    assert companion(tmp_path) == "Fig"
+    name = tmp_path / "companion.txt"
+    name.write_text("Pip\n", encoding="utf8")
+    assert companion(tmp_path) == "Pip"
+    name.write_text("<unusable>", encoding="utf8")
+    assert companion(tmp_path) == "Fig"
+
+
 async def test_cross_device_and_retry(app):
     async with client(app, False) as desktop, client(app) as phone, client(app) as pc:
         packet = dict(scan=SCAN, seed=dict(doc=document(), notes={}))
@@ -135,11 +266,15 @@ async def test_boundaries(app):
             assert (await desktop.post(BASE + "sync", json={}, headers=headers)).status_code == 403
         assert (await desktop.post(BASE + "sync", json=dict(scan=SCAN, pdf="x"))).status_code == 422
         assert (await phone.post(BASE + "open", json={"pad": "x" * 4096})).status_code == 413
-        assert (await phone.post(BASE + "outlook", json={"site":4159000})).json()["passes"] == []
+        assert (await phone.post(BASE + "outlook", json={"site": 4159000})).json()["passes"] == []
         for action in ("watch", "skip", "outlook"):
             assert (await desktop.post(BASE + action, json={})).status_code == 403
-            assert (await phone.post(BASE + action, json={}, headers={"origin":"https://other.test"})).status_code == 403
-        assert (await phone.post(BASE + "watch", json={"site":0, "minutes":5000})).status_code == 422
+            assert (
+                await phone.post(BASE + action, json={}, headers={"origin": "https://other.test"})
+            ).status_code == 403
+        assert (
+            await phone.post(BASE + "watch", json={"site": 0, "minutes": 5000})
+        ).status_code == 422
         owner_session._sessions.clear()
         assert (await phone.post(BASE + "watch", json={})).status_code == 403
         assert (await phone.post(BASE + "listen", json={})).status_code == 403
@@ -164,11 +299,14 @@ def test_home_bar_tls_port_is_never_used(monkeypatch):
     assert not isinstance(field.make_server(), field.TravelServer)
 
 
-@pytest.mark.parametrize("status,content,ready", [
-    (302, b"", False),
-    (200, b"Home Bar", False),
-    (200, None, True),
-])
+@pytest.mark.parametrize(
+    "status,content,ready",
+    [
+        (302, b"", False),
+        (200, b"Home Bar", False),
+        (200, None, True),
+    ],
+)
 def test_phone_requires_actual_game(monkeypatch, status, content, ready):
     from unittest.mock import MagicMock
 

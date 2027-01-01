@@ -14,7 +14,7 @@ function firstStop(){
 function switchTo(t){
  $('book').close()
  if(!eligible(t,0))return
- chooseNight(t,!hasLetter(t))
+ chooseNight(t,!hasLetter(t)&&!t.voyages)
  openTrip(t)
 }
 function renderBook(){
@@ -26,6 +26,16 @@ function renderBook(){
  const received=syncedAt?new Date(syncedAt).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}):null
  put('syncStatus',received?'Itineraries synced '+received+'. Add new PDFs to your PC’s Itineraries folder.':'Waiting for the first sync from your PC’s Itineraries folder. You can still add a stay by hand.')
  put('warnings',scanWarnings.join('\n'))
+ const intro=all.find(t=>eligible(t,0))
+ if(intro&&hasLetter(intro)&&!printOf(intro.voyages?.[intro.a])){
+  const start=btn('Sail the first crossing · '+locations.get(intro.site).name,()=>{
+   $('book').close()
+   intro.night=0;openTrip(intro,false)
+   if(!mix.muted)audioReady()
+   board()
+  },'primary')
+  rows.push(start)
+ }
  put('privacy','Only destination hotels are imported. Planned stays open on their first evening. Times follow the town. Gold stars mark a rare chart match.')
  function row(t){
   const p=locations.get(t.site),x=tag('div','','booking')
@@ -46,9 +56,19 @@ function renderBook(){
    if(highlight)notes.push(highlight)
    main.append(tag('i',notes.join('  ·  '),'spark'))
   }
+  if(t.voyages&&avail){
+   const leg=voyageAt(t,{date:dateOf(t.a,t.night)})
+   if(leg)main.append(tag('i',leg.step==='sent'?'Sailed · '+quays[leg.port].label:'Moth is waiting · Resume crossing','spark'))
+  }
   const edit=btn(t.skip?'Review':'Edit dates',()=>editStay(t),'edit')
   edit.setAttribute('aria-label',(t.skip?'Review ':'Edit dates for ')+p.label+', '+dateLabel(t))
-  x.append(main,edit);return x
+  x.append(main,edit)
+  if(!t.skip&&!needsCheck&&Date.now()<local(t.z,nights(t)?18:24,t.tz)){
+   const look=btn('Listening plan',()=>tripOutlook(t),'plan')
+   look.setAttribute('aria-label','Listening plan for '+p.label+', '+dateLabel(t))
+   x.append(look)
+  }
+  return x
  }
  for(const [i,g] of groups.entries()){
   const dayCount=g.reduce((a,s)=>a+nights(s),0)
@@ -130,6 +150,7 @@ function backup(){
  const out=docState()
  // Receiver IDs only have meaning on the computer with those recordings.
  out.marks=[];out.links={}
+ out.stays.forEach(forgetLocalReels)
  download(JSON.stringify(out,null,2),'application/json','Night Mail - private backup.json')
 }
 $('spare').onclick=$('save').onclick=backup
@@ -142,7 +163,7 @@ $('retry').onclick=()=>{if(!blockSave){saveProblem='';saveNow()}else showSave('N
 function resumeAt(cursor,fallback){
  // Earlier versions automatically saved the newest cover before any play.
  // Browsing alone must not move the starting point of an untouched book.
- if(cursor?.phase==='cover'&&!bookMarks.length&&!stays.some(t=>t.signed.length)){
+ if(cursor?.phase==='cover'&&!bookMarks.length&&!stays.some(t=>t.signed.length||Object.keys(t.voyages||{}).length)){
   const start=firstStop()
   if(start&&start.id!==cursor.id){cursor=null;fallback=start}
  }
@@ -151,7 +172,9 @@ function resumeAt(cursor,fallback){
  chooseNight(first,cursor?.id!==first.id&&!hasLetter(first))
  openTrip(first,false)
  if(cursor?.id!==first.id)return
- if(cursor.phase==='tune'){
+ if(cursor.phase==='sail'&&voyageAt(first,night)){
+  board(false)
+ }else if(cursor.phase==='tune'){
   start(false);playhead=clamp(cursor.u);sync()
  }else if(cursor.phase==='reply'){
   const radio=unfiled()||signalsFor(first,first.night)[0]
@@ -185,7 +208,7 @@ function showNights(){
   const avail=eligible(trip,i),n=avail?makeNight({...trip,night:i}):null
   const signals=avail?signalsFor(trip,i):[]
   const label=tag('span',dayName(dateOf(trip.a,i))+(openDay(trip,i)?'  ✓':''))
-  const message=!n?'Upcoming':(n.lore?'✦ '+n.lore.title:whySky(n))+(signals.length?' · Recorded':'')
+  const message=!n?'Upcoming':(n.lore?'✦ '+n.lore.title:named(whySky(n)))+(signals.length?' · Recorded':'')
   const pick=btn('',()=>{
    $('nights').close()
    if(!avail||trip.night===i)return
@@ -199,11 +222,11 @@ function showNights(){
 }
 $('more').onclick=showNights
 function landing(){
- quiet();trip=null;stage='empty';night=null
+ leaveBoat();quiet();trip=null;stage='empty';night=null
  view.getContext('2d').clearRect(0,0,view.width,view.height)
  put('kind','Night Mail  /  The field edition')
  const future=stays.find(t=>!t.skip&&!playable(t))
- put('name',future?locations.get(future.site).name:'A place for Fig')
+ put('name',future?locations.get(future.site).name:'A place for '+companion)
  put('date',future?dateLabel(future):'Your work trips and the night sky')
  put('stage',future?'Upcoming stay':'Travel book')
  put('title',future?'Your first evening is still ahead.':'Start with a work stay.')
@@ -217,6 +240,9 @@ function landing(){
  c.save();c.translate(551,29);cat(c,.3,{watch:-.3});c.restore();radio(c,953,365,.85)
 }
 function applyBook(d){
+  companion=d.companion||'Fig'
+  document.title='Night Mail · Travels with '+companion
+  put('rxHeading','Fig’s receiver');put('rest','Rest with Fig');put('help','Ask Fig')
   skyStatus=d.skyStatus
   syncedAt=d.syncedAt
   memories=d.notes||{}

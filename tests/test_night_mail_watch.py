@@ -273,6 +273,8 @@ def test_overnight_quiet_and_missing_optional_decoder(monkeypatch):
     [
         dict(minutes=0),
         dict(minutes=10000),
+        dict(minutes=4),
+        dict(minutes=481),
         dict(minutes=True),
         dict(site=-1),
         dict(site=True),

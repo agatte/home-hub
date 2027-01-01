@@ -13,7 +13,7 @@ import threading
 import time
 
 from backend.paths import PROJECT_ROOT
-from . import library, outlook, packets, skydata, watch
+from . import crossings, library, outlook, packets, skydata, watch
 from .library import require, Invalid
 
 EMPTY = {"files": 0, "stays": [], "held": [], "warnings": []}
@@ -80,6 +80,9 @@ def validate_scan(scan):
 def validate_seed(seed):
     require(type(seed) is dict and set(seed) == {"doc", "notes"})
     doc = library.validate(seed["doc"])
+    # The desktop supplies the pre-boat seed. Only the direct owner plays.
+    require(all("voyages" not in stay for stay in doc["stays"]))
+    require(not doc["resume"] or doc["resume"]["phase"] != "sail")
     require(not doc["links"] and not doc["marks"] and type(seed["notes"]) is dict)
     require(len(seed["notes"]) <= 1000)
     for key, row in seed["notes"].items():
@@ -232,7 +235,9 @@ class Book:
                 version=version, syncedAt=received, rev=saved["rev"], skyStatus=self.sky_status
             )
             if first:
-                reply.update(saved, travel=False, sample=False)
+                reply.update(
+                    saved, travel=False, sample=False, companion=crossings.companion(self.root)
+                )
             if first or p.get("version") != version or p.get("force"):
                 reply.update(scan=scan, notes=notes, signals=self.shelf.letters(), fileErrors=0)
             if first or p.get("size") != len(sky):
@@ -270,10 +275,12 @@ class Book:
         if action == "health":
             return self.station.health()
         if action in ("outlook", "watch"):
-            guide = watch.plan(self.root, p["site"], round(time.time() * 1000))
+            preview = action == "outlook" and p.get("preview") is True
+            if action == "outlook":
+                require(set(p) == ({"site", "preview"} if preview else {"site"}))
+            guide = watch.plan(self.root, p["site"], round(time.time() * 1000), preview=preview)
             if action == "watch":
                 return self.station.watch(guide, p, self.root, self.lookahead_lock)
-            require(set(p) == {"site"})
             self.look_ahead(retry=True)
             return dict(guide, updating=self.lookahead_lock.locked())
         if action == "skip":
