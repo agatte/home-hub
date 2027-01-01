@@ -365,13 +365,14 @@ function syncBand(){
 }
 async function playWeather(){
  if(clipNode){stopClip();return}
- const r=currentSignal,token=mediaTicket
+ const r=currentSignal,token=mediaTicket,before=clipSerial
  if(!r||r.mode!=='weather')return
  if(mix.muted||!mix.receiver){put('prompt','Unmute or raise Receiver audio in Audio to hear the saved forecast.');return}
  if(!audioReady())return
  try{
   const bytes=await api('media',{id:r.id},{binary:true})
-  if(token!==mediaTicket||stage!=='reply')return
+  // Opening the 3D boat or locking the book stops audio even on this same reply.
+  if(before!==clipSerial||token!==mediaTicket||stage!=='reply')return
   const done=()=>{put('bandPlay','Play forecast');put('hint','Play recording')}
   if(await playClip(bytes,done)){
    put('bandPlay','Stop');put('hint','Stop playback')
@@ -379,7 +380,7 @@ async function playWeather(){
    const follow=()=>{if(!clipNode||token!==mediaTicket||stage!=='reply')return;playhead=clamp((ctx.currentTime-at)/r.seconds);syncBand();requestAnimationFrame(follow)}
    if(!reduce)follow()
   }
- }catch{put('prompt','The recording couldn’t be played. You can still keep the letter.')}
+ }catch{if(before===clipSerial&&token===mediaTicket&&stage==='reply')put('prompt','The recording couldn’t be played. You can still keep the letter.')}
 }
 $('bandPlay').onclick=playWeather
 function hintBand(){

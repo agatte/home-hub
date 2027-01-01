@@ -96,3 +96,10 @@ const linked = source.replace(anchor + ' hidden', anchor)
 await writeFile(new URL('field-edition.html', post), standalone)
 if (source !== linked) await writeFile(new URL('index.html', post), linked)
 console.log('Night Mail field edition built locally, ' + Buffer.byteLength(standalone) + ' bytes')
+
+// Only the built home site offers the optional 3D voyage. Use the same pinned
+// local Three.js runtime as the dashboard. Nothing is loaded from a CDN.
+const runtime = new URL('../../node_modules/three/', import.meta.url)
+const license = await readFile(new URL('LICENSE', runtime), 'utf8')
+const three = await readFile(new URL('build/three.module.min.js', runtime), 'utf8')
+await writeFile(new URL('../travels/wheelhouse/three.module.min.js', post), '/*!\n' + license + '\n*/\n' + three)

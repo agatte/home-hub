@@ -46,7 +46,7 @@ function game(handler, protocol = 'https:', confirm = () => false) {
   vi.stubGlobal('Path2D', class {})
   Object.defineProperties($('view'), { clientWidth: { value: 375 }, clientHeight: { value: 301 } })
   const context = createContext({
-    document, window, crypto, Option, Blob, Response, DecompressionStream, TextDecoder, atob, Path2D, performance,
+    document, window, crypto, Option, Blob, Response, DecompressionStream, TextDecoder, TextEncoder, atob, Path2D, performance,
     location: { protocol, hostname: 'hub.test' }, devicePixelRatio: 2,
     addEventListener() {}, requestAnimationFrame() {}, matchMedia: () => ({ matches: true }),
     setInterval() {}, setTimeout() {}, clearTimeout() {},
@@ -352,6 +352,101 @@ describe('HomeHub travel book', () => {
     expect(run('signalsFor(early).map(r=>r.id)')).toEqual([32])
     expect(run('Object.keys(early.voyages).length')).toBe(2)
     await run('inFlight')
+  })
+
+  it('sails the first signed stay separately, narrows the archive and closes on owner lock', async () => {
+    const {state,send,calls}=stub()
+    state.scan={...scan,stays:[...scan.stays,{...scan.stays[0],a:'2023-02-01',z:'2023-02-02',source:'b'.repeat(24)}]}
+    const row={site:4159000,mode:'weather',start:Date.parse('2023-01-02T04:00:00Z'),frequency:162400000,seconds:15,bins:[1,3]}
+    Object.assign(state,{companion:'Pip',signals:[{...row,id:1},{...row,id:2,start:row.start+86400000},{...row,id:3,site:0},{...row,id:4,mode:'air',count:4,frequency:1090000000}]})
+    const {$,run,ready}=game(send)
+    await ready
+    await run('inFlight')
+    run(`finish();switchTo(stays[1]);renderBook()`)
+    await run('inFlight')
+    const before=run('JSON.stringify(docState())')
+    expect($('play3d').hidden).toBe(false)
+    expect($('first3d').textContent).toContain('Portland')
+    run(`
+      let voyage, disposed=0
+      load=async()=>({mount:(el,renderer,data)=>{voyage=data;return {dispose(){disposed++}}}})
+    `)
+    await $('first3d').onclick()
+    expect($('voyage3d').open).toBe(true)
+    expect(run('voyage.slot')).toMatch(/^[a-f0-9]{64}$/)
+    expect(run('voyage.cat')).toBe('Pip')
+    expect(run('voyage.shortDate')).toContain('Jan')
+    expect(run('voyage.recordings.map(r=>r.id)')).toEqual([1,4])
+    expect(run('voyage.recordings[1].evidence')).toContain('ADS-B')
+    for(const id of [2,3,4,101])await expect(run('voyage.media('+id+')')).rejects.toThrow('Unavailable')
+    expect(calls.filter(c=>c.route==='media')).toHaveLength(0)
+    run('lockBook()')
+    expect($('owner').open).toBe(true)
+    expect($('voyage3d').open).toBe(false)
+    expect(run('disposed')).toBe(1)
+    await expect(run('voyage.media(1)')).rejects.toThrow('Unavailable')
+    expect(run('JSON.stringify(docState())')).toBe(before)
+    expect(run('trip.a')).toBe('2023-02-01')
+  })
+
+  it('discards an out-of-date 3D load and keeps the book usable on renderer failure', async()=>{
+    const {$,run,ready}=game(stub().send)
+    await ready
+    run(`
+      let settle, mounted=false
+      const pending=new Promise(ok=>settle=ok)
+      load=async()=>{await pending;return {mount(){mounted=true}}}
+    `)
+    const loading=$('play3d').onclick()
+    run('held.add(trip.source);wheelhouse.sync();settle()')
+    await loading
+    expect(run('mounted')).toBe(false)
+    expect($('play3d').hidden).toBe(true)
+    expect($('voyage3d').open).toBe(false)
+    run('held.clear();wheelhouse.sync();load=async()=>{throw Error()}')
+    await $('play3d').onclick()
+    expect($('voyage3d').textContent).toContain('WebGL 2')
+    $('voyage3d').querySelector('button')?.click()
+    expect($('voyage3d').open).toBe(false)
+    expect($('trips').disabled).toBe(false)
+  })
+
+  it.each(['3D voyage','owner lock'])('drops a pending illustrated forecast after %s',async boundary=>{
+    const {run,$,ready}=game(stub().send)
+    await ready
+    await run('inFlight')
+    run(`
+      let finishMedia, plays=0
+      const priorApi=api
+      api=(route,...args)=>route==='media'?new Promise(ok=>finishMedia=ok):priorApi(route,...args)
+      stage='reply'
+      currentSignal={id:7,mode:'weather'}
+      audioReady=()=>true
+      playClip=async()=>{plays++;return false}
+      load=async()=>({mount(){return{dispose(){}}}})
+    `)
+    const clip=run('playWeather()')
+    if(boundary==='owner lock')run('lockBook()')
+    else await $('play3d').onclick()
+    run('finishMedia(new ArrayBuffer(32))')
+    await clip
+    expect(run('plays')).toBe(0)
+  })
+
+  it('offers no 3D voyage in travel mode or for a planned first stay',async()=>{
+    const {state,send}=stub()
+    Object.assign(state,{fieldMode:true})
+    const travel=game(send)
+    await travel.ready
+    expect(travel.$('play3d').hidden).toBe(true)
+    expect(travel.$('first3d').hidden).toBe(true)
+    const future=stub()
+    future.state.scan={...scan,stays:[{...scan.stays[0],a:'2098-03-01',z:'2098-03-04'}]}
+    const book=game(future.send)
+    await book.ready
+    expect(book.$('play3d').hidden).toBe(true)
+    await book.$('play3d').onclick()
+    expect(book.$('voyage3d').open).toBe(false)
   })
 
   it('keeps future stays locked and reopens signed pre-boat nights without wiping letters', async () => {
