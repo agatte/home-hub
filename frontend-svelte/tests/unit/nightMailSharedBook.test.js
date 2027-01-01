@@ -121,9 +121,49 @@ describe('HomeHub travel book', () => {
     expect($('play').textContent).toBe('Resume')
     await $('play').onclick()
     expect(run('playhead')).toBe(.415)
-    run('cycle(startTime + 8200)')
+    run('cycle(startTime + 8201)') // Step past the floating-point end boundary.
     await run('inFlight')
     expect(state.doc.resume.u).toBe(1)
+  })
+
+  it('repairs an untouched last cover once but keeps mid-play and earned progress', async () => {
+    const { state, send, calls } = stub()
+    state.scan = { ...scan, stays: Array.from('7fedcba', (key, i) => ({
+      ...scan.stays[0], source: key.repeat(24), a: `2023-0${7-i}-01`, z: `2023-0${7-i}-04`
+    })) }
+    const { $, run, ready } = game(send)
+    await ready
+    await run('inFlight')
+    const reopen = async () => {
+      await run("api('open').then(applyBook)")
+      await run('inFlight')
+    }
+    const last = state.doc.stays[6].id
+    state.doc.resume = { id: last, phase: 'cover', u: 0 }
+    state.doc.stays[6].night = 1
+    await reopen()
+    expect($('kind').textContent).toMatch(/^Trip 1 of 7/i)
+    expect(run('[trip.a,trip.night]')).toEqual(['2023-01-01', 0])
+    expect(state.doc.resume.id).toBe(state.doc.stays[0].id)
+    const writes = calls.length
+    await reopen()
+    expect(calls.slice(writes).map(c => c.route)).toEqual(['open'])
+    state.doc.marks = ['f'.repeat(24)]
+    state.doc.resume = { id: last, phase: 'cover', u: 0 }
+    await reopen()
+    expect(run('trip.id')).toBe(last)
+    state.doc.marks = []
+    state.doc.resume = { id: last, phase: 'tune', u: 0.32 }
+    await reopen()
+    expect(run('[trip.id,trip.night,stage,playhead]')).toEqual([last, 1, 'tune', 0.32])
+    run('finish()')
+    await run('inFlight')
+    await reopen()
+    expect(run('[trip.id,stage]')).toEqual([last, 'letter'])
+    run('switchTo(stays[2])')
+    await run('inFlight')
+    await reopen()
+    expect(run('trip.a')).toBe('2023-03-01')
   })
 
   it('ignores unavailable stops when a saved place is no longer playable', async () => {
