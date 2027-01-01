@@ -490,3 +490,18 @@ async def test_quarter_observation_frame_advances_after_translated_play_frame() 
     second = sync._select_viewer_state(quarter_observed)
     assert second is not None
     assert second.payload["quarter"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("movement,skipped", [(5, False), (15, True)])
+async def test_missing_report_before_pause_allows_elapsed_playback(movement, skipped):
+    fake = FakeTime()
+    sync = GameDayViewerSync(clock=fake.clock, monotonic=fake.monotonic)
+    await _trust_chrome_hulu(sync, fake, fake.wall - 30)
+    start = fake.wall - 30
+    fake.advance(6)
+    await _record_hulu(sync, fake, start + movement, status="Paused")
+    decision = sync.release_decision(_dt(start + 3))
+    assert decision.drop is skipped
+    assert not decision.defer
+    assert sync.release_decision(_dt(start + 20)).defer

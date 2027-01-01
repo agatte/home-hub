@@ -337,7 +337,13 @@ class GameDayViewerSync:
         # while paused. For paused samples the expected media delta is zero, so
         # detect seeks from the direct position change instead of the playing
         # residual (which would misclassify an ordinary held pause as rewind).
-        seek_delta = media_delta if status == "paused" else residual
+        # A missing report can hide normal playback immediately before Pause.
+        # Allow that elapsed time when detecting a forward jump.
+        gap_from_playing = (
+            wall_delta > self.SAMPLE_STALE_SECONDS
+            and previous.playback_status.lower() == "playing"
+        )
+        seek_delta = media_delta if status == "paused" and not gap_from_playing else residual
         if status in {"playing", "paused"} and seek_delta > self.FORWARD_SEEK_THRESHOLD_SECONDS:
             self._seek_generation += 1
             self._last_seek_direction = "forward"
