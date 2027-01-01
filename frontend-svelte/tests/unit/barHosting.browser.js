@@ -350,3 +350,22 @@ it('expires temporary labels without a second request or playback', async () => 
   expect(screen.queryByText(/Check link|Possible replacement/)).toBeNull()
   expect(apiPost).not.toHaveBeenCalled()
 })
+
+it('loads stopped album art through HomeHub and recovers on a new track after an image failure', async () => {
+  const { sonosLiveReport } = await import('$lib/stores/sonos.js')
+  const report = {state:'STOPPED',track:'First',mute:false,artist:'Artist',album:'Album',volume:0,art_url:'http://speaker.test/art'}
+  deviceStatus.set({hue:true,sonos:true})
+  vi.stubGlobal('fetch',vi.fn(async () => ({ok:true,json:async () => report})))
+  render(BarHosting)
+  const art = await screen.findByAltText('Album artwork')
+  expect(art.getAttribute('src')).toMatch(/^\/api\/guest\/art\?v=\d+$/)
+  await fireEvent.error(art)
+  expect(screen.queryByAltText('Album artwork')).toBeNull()
+  expect(screen.getByText('First')).toBeVisible()
+  sonosLiveReport.set({...report,track:'Second'})
+  expect((await screen.findByAltText('Album artwork')).getAttribute('src')).not.toBe(art.getAttribute('src'))
+  sonosLiveReport.set({...report,track:'Third',art_url:''})
+  await screen.findByText('Third')
+  expect(screen.queryByAltText('Album artwork')).toBeNull()
+  sonosLiveReport.set(null)
+})

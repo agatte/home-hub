@@ -187,7 +187,7 @@
   </div>
   <p>{music}</p>
   {#if $socialMusicNotice && $automation.mode === 'social'}<p role="status">{$socialMusicNotice}</p>{/if}
-  <QuietAtlasNowPlaying let:paused let:resume>
+  <QuietAtlasNowPlaying banner let:paused let:resume>
     {#if !locked && (paused || favorites.length)}
       <div class="choices">
         {#if paused}
