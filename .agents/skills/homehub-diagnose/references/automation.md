@@ -1,6 +1,8 @@
 # Automation, Presence, and ML
 
-Start with `/api/automation/status`, `/health`, and camera/presence freshness.
+Use the [approved sample](../SKILL.md) for automation and camera heartbeats,
+source trust and model health. For decisions outside its coverage, use
+authorized evidence or offline fixtures. Never infer presence from health.
 
 For a wrong mode, identify the current house state, activity, source, manual
 or DND override, lifecycle holds, physical evidence, software/process intent,

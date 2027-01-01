@@ -1,20 +1,14 @@
 # Runtime and API
 
-Use the Latitude's local backend as production truth.
+Follow the [diagnosis skill](../SKILL.md) for access. Check sample time,
+readiness, health and coverage independently. Inspect only relevant fields.
 
-Check `/health` first for `build_id`, device connectivity, stale tasks, event
-logger drops, scheduler state, circuit breakers, and ML lane health.
+- Feature checks include heartbeats, Hue and Sonos breakers, model status,
+  Game Day feed ages and failures, camera lux, replica and living room gate.
+  A current heartbeat alone cannot confirm physical behavior.
+- When Operations is sampled, compare service state, invocation and transition
+  with the expected lifecycle. An inactive on-demand job can be normal.
+- For deployment comparisons use [deploy-home](../../deploy-home/SKILL.md).
+  Report what was observed, remaining uncertainty and the next useful step.
 
-Then inspect only touched or symptomatic read endpoints, commonly:
-`/api/automation/status`, `/api/camera/status`, `/api/sonos/status`, lights,
-learning, routines/scenes/effects, or agent-health surfaces.
-
-For deploy regressions, compare production HEAD/build ID with the expected
-commit and inspect service active timestamps. Confirm the deployment marker when
-relevant.
-
-Do not exercise live write endpoints merely to smoke-test them. Use focused
-tests or read-side evidence unless the user explicitly requests a live write.
-
-Report `STATUS: ok|warn|error`, the observed build/state, concrete failing or
-stale surface, and the next diagnostic action.
+Never issue live writes for a diagnostic smoke test.
