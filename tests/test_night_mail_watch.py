@@ -2,9 +2,11 @@
 
 from contextlib import contextmanager
 import io
+import struct
 import threading
 import time
 import wave
+import zlib
 
 import pytest
 
@@ -291,3 +293,60 @@ def test_invalid_requests_never_open_usb(bad):
         book.dispatch("watch", request(**bad))
     assert not tuner.operations
     book.close()
+
+
+def _chunk(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+
+def _canvas(channels, sig, late=False):
+    color = 6 if channels == 4 else 2
+    header = struct.pack(">IIBBBBB", 320, 240, 8, color, 0, 0, 0)
+    pixels = zlib.compress((b"\0" + b"\x80" * (320 * channels)) * 240)
+    payload = _chunk(b"IDAT", pixels)
+    head = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", header)
+    return head + (payload + sig if late else sig + payload) + _chunk(b"IEND", b"")
+
+
+@pytest.mark.parametrize("channels", [3, 4])
+def test_watch_keeps_canvas_pixels_and_strips_significant_bits(monkeypatch, channels):
+    book, tuner = fixture(monkeypatch)
+    guide = book.dispatch("outlook", {"site": 4159000})
+    at = tuner.clock.began * 1000 + 60000
+    guide["passes"] = [dict(announced=True, start=at, end=at + 210000, frequency=437550000)]
+    monkeypatch.setattr(quality, "picture_score", lambda wav: 85)
+    book.station.watch(guide, request(whip="long"))
+    report = complete(book)
+    assert report["mode"] == "picture" and report["status"] == "review"
+    assert not any(s["mode"] == "picture" for s in book.dispatch("signals", {})["signals"])
+    gen = report["generation"]
+    sig = _chunk(b"sBIT", bytes([8] * channels))
+    # A rejected frame must leave this exact review available.
+    with pytest.raises(library.Invalid):
+        book.dispatch(
+            "keep", dict(generation=gen, picture=packets.b64(_canvas(channels, sig + sig)))
+        )
+    page = _canvas(channels, sig + _chunk(b"sRGB", b"\0"))
+    book.dispatch("keep", dict(generation=gen, picture=packets.b64(page)))
+    rec = next(s for s in book.dispatch("signals", {})["signals"] if s["mode"] == "picture")
+    saved = book.dispatch("media", {"id": rec["id"]})
+    assert saved == _canvas(channels, b"")
+    assert packets.parse(packets.wire(rec, saved))[1] == saved
+    book.close()
+
+
+@pytest.mark.parametrize("depths", [b"", b"\x08" * 3, b"\x00" * 4, b"\x09" * 4])
+def test_canvas_significant_bits_requires_one_valid_depth_per_channel(depths):
+    with pytest.raises(library.Invalid):
+        packets.png_check(_canvas(4, _chunk(b"sBIT", depths)))
+
+
+def test_canvas_rejects_late_or_damaged_significant_bits_and_unknown_chunks():
+    sig = _chunk(b"sBIT", b"\x08" * 4)
+    for data in (
+        _canvas(4, sig, late=True),
+        _canvas(4, sig[:-1] + bytes([sig[-1] ^ 1])),
+        _canvas(4, _chunk(b"abcd", b"")),
+    ):
+        with pytest.raises(library.Invalid):
+            packets.png_check(data)
