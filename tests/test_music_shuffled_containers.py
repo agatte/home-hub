@@ -46,14 +46,27 @@ async def _selection(monkeypatch, route, source, mode, volume=38):
 
 
 def _insert_block(device, position, fault=None):
-    """Position is one-based. The block spans a 32-track read boundary."""
+    """Position is one-based. At 32 the block spans a page boundary."""
     device.ids = [str(i) for i in range(1000, 1070)]
+    if fault in ("duplicate", "rotated", "reported_repeat"):
+        # Removing either adjacent copy would restore the original queue.
+        block = device.cloud_tracks if hasattr(device, "cloud_uri") else device.saved_tracks
+        device.ids[position - 1:position + 2] = block
     device.index = 50
     device.track = device.resource(device.ids[device.index - 1])
     read = device.Browse
     enqueue = device.AddURIToQueue
 
+    device.post_add_reads = 0
+
     def page(args, **kwargs):
+        request = dict(args)
+        if (request["ObjectID"] == "Q:0" and len(device.ids) == 73 and len(device.writes) == 2
+                and request["StartingIndex"] == 0 and request["RequestedCount"] == 32):
+            device.post_add_reads += 1
+            if fault == "unstable" and device.post_add_reads == 2:
+                # Same revision, different block. Prior entries still align.
+                device.ids[position] = "990"
         response = read(args, **kwargs)
         if dict(args)["ObjectID"] == "Q:0":
             start = int(dict(args)["StartingIndex"]) + 1
@@ -82,7 +95,12 @@ def _insert_block(device, position, fault=None):
             response["NumTracksAdded"] = "1"
         elif fault == "length":
             response["NewQueueLength"] = "72"
-        elif fault == "receipt":
+        elif fault == "reorder":
+            device.ids[7], device.ids[8] = device.ids[8], device.ids[7]
+            response["FirstTrackNumberEnqueued"] = "33"
+        elif fault in ("append_receipt", "duplicate"):
+            response["FirstTrackNumberEnqueued"] = "71"
+        elif fault in ("receipt", "unstable", "rotated"):
             response["FirstTrackNumberEnqueued"] = "33"
         elif fault == "saved_row":
             device.ids[start + 1] = "990"
@@ -94,18 +112,22 @@ def _insert_block(device, position, fault=None):
 
 @pytest.mark.parametrize("route", ["search", "household"])
 @pytest.mark.parametrize("source", ["playlist", "favorite"])
-@pytest.mark.parametrize("mode,position", [
-    *((mode, 71) for mode in MODES),
-    ("SHUFFLE", 32), ("SHUFFLE_NOREPEAT", 32), ("SHUFFLE_REPEAT_ONE", 32),
+@pytest.mark.parametrize("mode,position,fault", [
+    *((mode, 71, None) for mode in MODES),
+    *((mode, position, fault) for mode in MODES if mode.startswith("SHUFFLE")
+      for position, fault in ((32, None), (32, "receipt"), (32, "append_receipt"),
+                              (1, "receipt"), (71, "receipt"))),
 ])
-async def test_owner_container_preserves_mode_and_queue(monkeypatch, route, source, mode, position):
+async def test_owner_container_preserves_mode_and_queue(monkeypatch, route, source, mode, position, fault):
     state, device, play = await _selection(monkeypatch, route, source, mode)
-    _insert_block(device, position)
+    _insert_block(device, position, fault)
     old = device.ids.copy()
     added = device.saved_tracks if source == "playlist" else device.cloud_tracks
     append = "AppendPlaylist" if source == "playlist" else "AppendCloud"
     result = await play()
     assert result == {"status": "started", "reason": "advancing_playback_verified"}
+    if fault:
+        assert device.post_add_reads >= 2
     assert device.ids == old[:position - 1] + added + old[position - 1:]
     assert device.index == position and device.track == device.resource(added[0])
     assert device.play_mode == mode and device.volume == 18
@@ -116,9 +138,24 @@ async def test_owner_container_preserves_mode_and_queue(monkeypatch, route, sour
 
 
 @pytest.mark.parametrize("route", ["search", "household"])
+async def test_reported_repeat_matches_enumerable_playlist(monkeypatch, route):
+    _, device, play = await _selection(monkeypatch, route, "playlist", "SHUFFLE_NOREPEAT")
+    _insert_block(device, 32, "reported_repeat")
+    old = device.ids.copy()
+    assert old[31:34] == device.saved_tracks
+    assert (await play()) == {"status": "started", "reason": "advancing_playback_verified"}
+    assert device.ids == old[:31] + device.saved_tracks + old[31:]
+    assert device.index == 32 and device.track == device.resource(device.saved_tracks[0])
+    assert device.play_mode == "SHUFFLE_NOREPEAT"
+    assert device.writes == ["Stop", "AppendPlaylist", "Volume:18", "SetQueue", "Seek", "Play"]
+
+
+@pytest.mark.parametrize("route", ["search", "household"])
 @pytest.mark.parametrize("source,fault", [
     ("playlist", "saved_row"), ("playlist", "cursor"), ("playlist", "prior"),
-    ("favorite", "receipt"), ("favorite", "length"), ("favorite", "count"),
+    *((source, fault) for source in ("playlist", "favorite")
+      for fault in ("duplicate", "reorder", "unstable")),
+    ("favorite", "rotated"), ("favorite", "length"), ("favorite", "count"),
     ("favorite", "mode"), ("favorite", "intent"), ("favorite", "prior"),
 ])
 async def test_container_loses_proof_after_enqueue(monkeypatch, route, source, fault):
@@ -130,12 +167,15 @@ async def test_container_loses_proof_after_enqueue(monkeypatch, route, source, f
     assert result["status"] == "indeterminate"
     assert result["reason"] == {
         "saved_row": "container_queue_identity", "cursor": "song_queue_cursor",
-        "prior": "song_queue_rows", "receipt": "song_queue_rows",
+        "prior": "container_queue_position", "duplicate": "container_queue_position",
+        "rotated": "container_queue_position", "reorder": "container_queue_position", "unstable": "song_queue_rows",
         "length": "container_queue_receipt", "count": "container_queue_receipt",
         "mode": "song_queue_mode", "intent": "song_queue_authority",
     }[fault]
     append = "AppendPlaylist" if source == "playlist" else "AppendCloud"
     assert device.writes == ["Stop", append]
+    if fault == "unstable":
+        assert device.post_add_reads == 2
     assert state.listening_session._sustained._active is None
 
 

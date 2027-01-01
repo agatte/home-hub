@@ -66,6 +66,14 @@ const held = new Map(Object.entries({
   queue_context_unavailable: 'The Sonos queue could not be verified.',
   sonos_play_mode_owned: 'Turn off shuffle and repeat in Sonos to play these songs in order.',
 }))
+// These checks follow a reported add and run before the Play command.
+const added = new Map(Object.entries({
+  song_queue_rows: 'HomeHub couldn’t verify that the previous entries were still in order.',
+  song_queue_final_rows: 'The final queue check couldn’t verify the order of the tracks.',
+  container_queue_size: 'The queue length didn’t match the reported track count.',
+  container_queue_position: 'HomeHub couldn’t verify a unique starting position for the new tracks.',
+  container_queue_identity: 'HomeHub couldn’t verify every track in the selection.',
+}))
 const uncertain = new Map(Object.entries({
   manual_volume_unavailable: 'HomeHub couldn’t confirm a safe starting volume. The queue may have changed.',
   volume_source_changed: 'The speaker source changed during the volume check. The queue may have changed.',
@@ -79,15 +87,12 @@ const uncertain = new Map(Object.entries({
   manual_play_mode_unverified: 'The new playback order could not be verified.',
   manual_queue_changed_before_play: 'HomeHub couldn’t verify the queue and playback source.',
   container_queue_receipt: 'Sonos didn’t confirm how many tracks it added and where they start.',
-  container_queue_size: 'The queue length didn’t match the number of tracks Sonos reported adding.',
-  container_queue_identity: 'HomeHub couldn’t verify every track in the added selection.',
   song_queue_receipt: 'HomeHub couldn’t confirm the song’s queue position.',
   song_queue_snapshot: 'HomeHub couldn’t read the first queue entry after the request.',
   song_queue_size: 'The queue length didn’t match the expected one-song addition.',
   song_queue_revision: 'Sonos didn’t confirm a new queue version after the request.',
   song_queue_first: 'The first queue entry didn’t match the expected entry.',
   song_queue_pages: 'HomeHub couldn’t read the full queue at one consistent version.',
-  song_queue_rows: 'HomeHub couldn’t match all previous entries in their original order.',
   song_queue_identity: 'The reported position didn’t confirm the selected Apple Music song.',
   song_queue_prior: 'HomeHub couldn’t match the previously loaded track to its queue entry.',
   song_queue_cursor: 'The speaker’s current track number didn’t match its expected position.',
@@ -100,7 +105,6 @@ const uncertain = new Map(Object.entries({
   song_queue_authority: 'HomeHub could no longer confirm permission to start playback.',
   song_queue_target: 'The final check couldn’t verify the selected track at its queue position.',
   song_queue_version: 'HomeHub couldn’t confirm the final queue size and version.',
-  song_queue_final_rows: 'The final queue check couldn’t confirm the same entries in order.',
   song_queue_final_source: 'The final speaker check couldn’t confirm the same playback source and settings.',
   manual_play_unverified: 'Sonos did not confirm the new playback command.',
   playback_start_unverified: 'Sonos did not confirm advancing playback.',
@@ -110,6 +114,8 @@ const uncertain = new Map(Object.entries({
 export function playbackProblem(receipt) {
   const reason = typeof receipt?.reason === 'string' ? receipt.reason : ''
   if (receipt?.status === 'suppressed') return held.get(reason) ?? ''
+  const issue = added.get(reason)
+  if (receipt?.status === 'indeterminate' && issue) return 'Sonos reported adding music. ' + issue + ' HomeHub didn’t start playback. Check the Sonos queue before retrying.'
   const message = uncertain.get(reason) || 'Playback was not confirmed.'
   if (reason === 'manual_queue_error_800' || reason === 'manual_append_unverified') return message
   return message + ' Check Sonos before retrying.'

@@ -428,14 +428,17 @@ it.each([401, 403, 429, 'network', 'timeout'])('gives safe listening start guida
     { token: 'mock-only', choice_id: track.id }, { timeout: 120000 })
 })
 
-it('reports Sonos 800 once and consumes the listening ticket without retrying', async () => {
+it.each([
+  ['manual_queue_error_800', /error 800.*check the queue/i],
+  ['song_queue_rows', /Sonos reported adding.*couldn’t verify.*previous entries.*didn’t start playback.*Check the Sonos queue before retrying/i],
+])('reports %s once and consumes the listening ticket without retrying', async (reason, expected) => {
   post.mockResolvedValueOnce(listeningPreview).mockResolvedValueOnce({
-    status: 'indeterminate', reason: 'manual_queue_error_800', detail: 'private server response'
+    status: 'indeterminate', reason, detail: 'private server response'
   })
   render(Listening)
   await clicks('Familiar')
   await clicks('Play on Sonos')
-  expect(screen.getByText(/error 800.*check the queue/i)).toBeVisible()
+  expect(screen.getByText(expected)).toBeVisible()
   expect(document.body).not.toHaveTextContent(/private server|started on Sonos|queue is unchanged/i)
   expect(screen.queryByRole('button', { name: 'Play on Sonos' })).toBeNull()
   expect(post).toHaveBeenCalledTimes(2)
