@@ -1,10 +1,17 @@
 """Routine-only release boundary. Apply to all changed paths, with renames disabled."""
 import re
 
-# Explicitly reviewed, computation-only modules. Broader changes need owner review.
+# Only named feature modules. Review actual effects and existing preferences
+# before signing. APIs, startup, shared automation and host code stay excluded.
 _MODULES = {
     "backend/services/weather_class.py", "backend/services/music_queue_identity.py",
     "backend/services/hue_ack_summary.py", "backend/services/music_semantics.py",
+    "backend/services/camera_reporting.py", "backend/services/camera_constants.py",
+    "backend/services/camera_exposure.py", "backend/services/couch_brightness.py",
+    "backend/services/lite_brightness.py", "backend/services/light_state_calculator.py",
+    "backend/services/lighting_transition_boundary.py", "backend/services/sonos_service.py",
+    "backend/services/game_music_sonos.py", "backend/services/game_music_rotation.py",
+    "backend/services/gameday_commentary.py", "backend/services/gameday_viewer_sync.py",
 }
 
 

@@ -108,7 +108,12 @@ def host(monkeypatch):
 
 @pytest.mark.parametrize("running", [False, True])
 @pytest.mark.parametrize("status", ["healthy", "degraded"])
-@pytest.mark.parametrize("paths", [diff(), diff("backend/services/weather_class.py")])
+@pytest.mark.parametrize("paths", [
+    diff(), diff("backend/services/weather_class.py"), diff("backend/services/sonos_service.py"),
+    diff("backend/services/camera_reporting.py") + diff("backend/services/camera_constants.py"),
+    diff("backend/services/couch_brightness.py") + diff("backend/services/lite_brightness.py"),
+    diff("backend/services/gameday_viewer_sync.py") + diff(),
+])
 def test_verified_once(host, running, status, paths):
     host.running, host.status, host.paths = running, status, paths
     assert worker.run(BASE, TARGET)
@@ -123,6 +128,8 @@ def test_verified_once(host, running, status, paths):
     ("orders", 1, "hold"), ("orders", False, "hold"), ("orders", None, "hold"),
     ("invites", 1, "hold"), ("live", True, "health"),
     ("game", "in-progress", "hold"), ("enabled", False, "health"), ("camera", False, "health"),
+    ("paths", diff("backend/services/lite_brightness.py") + diff("backend/config.py"), "scope"),
+    ("paths", diff("backend/services/sonos_service.py") + diff("backend/release_policy.py"), "scope"),
     ("paths", diff(mode="120000"), "scope"), ("paths", diff(mode="100755"), "scope"),
     ("paths", diff()+diff("scripts/deploy.sh"), "scope"), ("paths", diff("docs/note.md"), "scope"),
 ])

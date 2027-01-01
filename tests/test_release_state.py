@@ -22,6 +22,17 @@ def test_mixed_scope(path):
     assert not eligible([UI, path])
 
 
+@pytest.mark.parametrize("path", [
+    "backend/api/owner_session.py", "backend/api/routine_release.py", "backend/api/routes/camera.py",
+    "backend/services/automation_engine.py", "backend/bootstrap.py", "backend/database.py",
+    "backend/api/operations_diagnostics.py", "backend/models.py", "backend/services/camera_migration.py",
+    "backend/services/sonos_service.py.bak", "backend/routine_release_worker.py",
+    "deployment/home-hub.service", "frontend-svelte/package-lock.json",
+])
+def test_feature_cannot_carry_protected_changes(path):
+    assert not eligible(["backend/services/couch_brightness.py", path])
+
+
 def test_routine():
     assert eligible([UI, "docs/file.md", "frontend-svelte/tests/unit/test.js"])
     assert eligible(["backend/services/weather_class.py"])

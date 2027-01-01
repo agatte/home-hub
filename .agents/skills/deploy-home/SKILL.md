@@ -35,9 +35,16 @@ diagnostic tool only reads. A separate signed action binds the verified
 installed base, reviewed master target and successful push run. Review
 every intervening PR for actual effects and check the complete diff
 against [the eligibility policy](../../../backend/release_policy.py).
-Never submit unreviewed changes, migrations, permissions, dependencies,
-credentials, live-device effects, system changes or new service setup.
-Use the owner path for changes outside the grant.
+Reviewed dashboard and listed feature modules can include camera, lighting,
+Sonos and Game Day fixes, features and specifically approved activations.
+Check the installed policy and review effects even on listed paths. Confirm
+the activation approval and preserve subsequent opt-outs. This action only
+deploys code. It cannot write preferences or issue device commands. Separate
+activation steps require an authorized supported control or owner handoff.
+Exclude unreviewed changes, migrations, permissions, dependencies, credentials,
+privacy changes, spending, destructive operations, infrastructure, release
+controls and unapproved live effects. For an exception explain which effect
+or path needs the owner and combine pending updates when possible.
 
 Check the release receipt before submitting. Only one lead sends one
 request. Queued, checking or deploying means wait and observe in the same
