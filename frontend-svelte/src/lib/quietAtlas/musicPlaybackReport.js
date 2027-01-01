@@ -6,7 +6,10 @@ export function musicPlaybackReport(value) {
   const rawArt = typeof value.art_url === 'string' ? value.art_url : ''
   const art = rawArt.startsWith('https://') || rawArt.startsWith('http://') ||
     (rawArt.startsWith('/') && !rawArt.startsWith('//') && !rawArt.includes(String.fromCharCode(92))) ? rawArt : ''
-  return {state:value.state,track:value.track,artist:value.artist,album:value.album,art_url:art,volume:value.volume}
+  const position = seconds(value.position)
+  const duration = seconds(value.duration)
+  const timing = position !== null && duration && position <= duration ? {position,duration} : {}
+  return {...timing,state:value.state,track:value.track,artist:value.artist,album:value.album,art_url:art,volume:value.volume}
 }
 
 /** Receipt age, not a guarantee of physical playback. */
@@ -156,4 +159,12 @@ export function hintLifetime(rows) {
  * @param {T[]} rows */
 export function clearHints(rows) {
   return rows.map(row => Object.assign({}, row, { needs_check:false, possible_match:false, alternative:undefined }))
+}
+
+
+/** @param {unknown} value */
+function seconds(value) {
+  if (typeof value !== 'string' || !/^\d{1,3}:[0-5]\d:[0-5]\d$/.test(value)) return null
+  const [hours, minutes, secs] = value.split(':').map(Number)
+  return hours * 3600 + minutes * 60 + secs
 }
