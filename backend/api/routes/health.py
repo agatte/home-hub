@@ -307,6 +307,7 @@ async def health_check(request: Request) -> dict:
         "build_id": getattr(app.state, "build_id", None),
         # Startup checkout observation; not loaded-code attestation.
         "build_sha": getattr(app.state, "build_sha", None),
+        "operations_diagnostics_v1": True,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "devices": {
             "hue_bridge": hue_connected,
