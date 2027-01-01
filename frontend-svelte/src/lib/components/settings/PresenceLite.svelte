@@ -3,6 +3,7 @@
   import { requestFailure } from '$lib/requestErrors.js'
   import { ownerLoginTransport } from '$lib/quietAtlas/brightnessSuggestionReview.js'
   import { ownerLockChannelName, ownerLockEvent } from '$lib/quietAtlas/ownerLockEvents.js'
+  import LiteBrightness from './LiteBrightness.svelte'
   import LiteRoomTrial from './LiteRoomTrial.svelte'
   import LiteDiagnostics from './LiteDiagnostics.svelte'
   import LiteZoneEditor from './LiteZoneEditor.svelte'
@@ -13,7 +14,7 @@
 
   /** @typedef {{slot:number, x_mm:number, y_mm:number}} Target */
   /** @typedef {{slot:number, state:string, x_mm:number|null, y_mm:number|null, age_ms:number|null, updated_axis:string}} Track */
-  /** @typedef {{tracks:Track[], occupied:boolean|null, assumed:boolean|null, lux:number|null, firmware:string|null, zones:(boolean|null)[], configured:(boolean|null)[], targets:Target[]}} Snapshot */
+  /** @typedef {{tracks:Track[], occupied:boolean|null, assumed:boolean|null, lux:number|null, lastLux:number|null, luxAge:number|null, firmware:string|null, zones:(boolean|null)[], configured:(boolean|null)[], targets:Target[]}} Snapshot */
   /** @type {Snapshot|null} */
   let sample = null
   let diagnostics = false
@@ -30,6 +31,8 @@
       !view.targets.some(point => point.slot === t.slot))
   }
 
+  /** @type {LiteBrightness | null} */
+  let brightness = null
   let trial = false
   let live = false
   let note = ''
@@ -127,7 +130,10 @@
   }
 
   function stop(message = '') {
-    if (message === denied) trial = false
+    if (message === denied) {
+      trial = false
+      brightness?.clear()
+    }
     closeEditor()
     endTrace()
     live = false
@@ -138,15 +144,21 @@
     request = null
   }
 
+  function brightnessAccess(allowed) {
+    if (!allowed) stop(denied)
+    else if (note === denied) note = ''
+  }
+
   function lock() {
+    brightness?.clear()
     trial = false
     locked = true
     stop()
   }
 
   onMount(() => {
-    const hide = () => { trial = false; stop() }
-    const visibility = () => { if (document.hidden) hide() }
+    const hide = () => { trial = false; brightness?.clear(); stop() }
+    const visibility = () => { if (document.hidden || document.visibilityState !== 'visible') hide() }
     let channel
     try {
       channel = new BroadcastChannel(ownerLockChannelName)
@@ -198,7 +210,10 @@
       assumed: flag(data.assumed),
       zones: Array.from({ length: 4 }, (_, i) => flag(data.zones?.[i])),
       configured: Array.from({ length: 4 }, (_, i) => flag(data.zone_configured?.[i])),
-      lux: Number.isFinite(data.lux) && data.lux >= 0 ? data.lux : null,
+      lux: Number.isFinite(data.lux) && data.lux >= 0 && data.lux <= 100000 ? data.lux : null,
+      lastLux: data.lux === null && Number.isFinite(data.last_lux) && data.last_lux >= 0 && data.last_lux <= 100000
+        ? data.last_lux : null,
+      luxAge: Number.isSafeInteger(data.lux_age_s) && data.lux_age_s >= 0 ? data.lux_age_s : null,
       firmware: typeof data.firmware === 'string' ? data.firmware : null,
     }
   }
@@ -262,6 +277,9 @@
 </script>
 
 <SettingGroup title="Everything Presence Lite">
+  {#if !locked}
+    <LiteBrightness bind:this={brightness} access={brightnessAccess} />
+  {/if}
   <SettingRow label="Live radar" hint="Check placement and light levels. Zone changes require confirmation.">
     <SettingButton variant={live ? 'ghost' : 'accent'} on:click={toggle}>
       {live ? 'Stop viewing' : 'View sensor'}
@@ -272,7 +290,16 @@
     <section class="scope" aria-label="Live sensor readings">
       <div class="summary">
         <div><span>Room</span><strong>{sample.assumed ? 'Assumed present' : occupancy(sample.occupied)}</strong></div>
-        <div><span>Illuminance</span><strong>{sample.lux === null ? 'Unknown' : sample.lux.toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' lx'}</strong></div>
+        <div>
+          {#if sample.lux === null && sample.lastLux !== null && sample.luxAge !== null}
+            <span>Last reported</span>
+            <strong>{sample.lastLux.toLocaleString(undefined, { maximumFractionDigits: 1 })} lx</strong>
+            <span>{sample.luxAge} s old at check</span>
+          {:else}
+            <span>Illuminance</span>
+            <strong>{sample.lux === null ? 'Unknown' : sample.lux.toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' lx'}</strong>
+          {/if}
+        </div>
       </div>
       {#if layout}
         <LiteZoneEditor targets={sample.targets} outlines={layout.outlines} canApply={!blocked}

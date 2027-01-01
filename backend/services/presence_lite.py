@@ -368,7 +368,13 @@ class LiteReader:
         # Flags report changes only. They are last-reported states within
         # this connection, never evidence that a new radar scan occurred.
         latest = self._latest()
-        if (latest is None and now - self._started >= 20) or (latest is not None and now - latest >= 10):
+        # v1.6 sends changes, including filtered illuminance. A quiet room can
+        # have no entity updates for minutes on a healthy keepalive connection.
+        # Keep the display only. The trial and editor still require _viewing().
+        quiet_link = (self._device is not None
+                      and getattr(self._client, "api_version", None) is not None)
+        if ((latest is None and now - self._started >= 20)
+                or (latest is not None and now - latest >= 10 and not quiet_link)):
             await self.close()
             return {"status": "offline"}
         if latest is None:
@@ -380,11 +386,16 @@ class LiteReader:
             for track in tracks if track["updated_axis"] == "both"
         ]
         lux = get("illuminance")
-        if lux is not None and (lux < 0 or now - self._times["illuminance"] >= 10):
-            lux = None
+        extra = {}
+        if lux is not None:
+            age = now - self._times["illuminance"]
+            if 0 <= lux <= 100000 and 10 <= age < 600:
+                extra = {"last_lux": lux, "lux_age_s": int(age)}
+            if not (0 <= lux <= 100000 and 0 <= age < 10):
+                lux = None
         configured = [self._configured(n) for n in _ZONES]
         return {
-            "status": "ok", "firmware": self._firmware, "lux": lux,
+            "status": "ok", "firmware": self._firmware, "lux": lux, **extra,
             "occupied": get("occupancy"), "assumed": get("assumed_present"),
             "targets": targets, "tracks": tracks, "zone_configured": configured,
             "zones": [get(f"zone_{n}_occupancy") if configured[n - 1] is True else None for n in _ZONES],

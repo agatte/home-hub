@@ -117,6 +117,22 @@ Identify the specific failed check and a safe next action. Do not change
 Sleep, camera permissions, calibration or user activity to make a check pass.
 An uncalibrated brightness reading alone does not establish a camera outage.
 
+For Latitude camera checks embed the read-only
+[camera check](../../../scripts/deploy_camera_check.py) in the paste. Pass
+`check_camera_start(read, progress=...)` a callback that checks the selected
+startup revision, unchanged service invocation, readiness and awake Home
+state on **every** sample and returns the local health and camera status
+dicts. Keep the preflight camera result in memory for `previous=` after
+restart. Check full health separately. Never print the camera body.
+
+On an enabled but missing service the helper gives the normal watchdog
+one bounded recovery window, including on older builds. It issues no
+commands. Stop on holds, changed settings, an unconfirmed Off or Lite
+preference, a failed second heartbeat check or `CameraCheckFailed`.
+Keep brightness warnings separate from
+capture, and verify advancing per-source reports when testing detection.
+An uncertain observation is not evidence that the service is down.
+
 Use only `scripts/deploy.sh --expected-target` with the full reviewed lowercase
 40-character commit ID. A changed remote target needs a new review of the
 range. Never silently substitute the latest tip.

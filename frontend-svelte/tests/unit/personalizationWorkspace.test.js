@@ -470,6 +470,110 @@ it.each([undefined, { face_present: null, zone: 'bed', fresh: true, age_s: 0 },
     expect(screen.getByRole('button', { name: 'Calibrate' })).toBeDisabled()
   })
 
+const bothCameras = {
+  ...cameraCouch,
+  presence: { sources: {
+    ...cameraCouch.presence.sources,
+    desktop: { face_present: true, zone: 'desk', fresh: true, age_s: 1 },
+  } },
+}
+
+it.each([
+  ['stale', 'Stale report'], ['paused', 'Paused'], ['unavailable', 'Unavailable'], ['private', 'Unavailable'],
+])('uses camera reporting %s over retained rooms and a recovered service', async (state, label) => {
+  renderAutomation({
+    ...bothCameras, reporting: { latitude: state, desktop: state },
+    startup_reason: 'camera_unavailable', startup_recovered: true,
+  })
+  expect(await screen.findByText('Latitude · ' + label)).toBeVisible()
+  expect(screen.getByText('Desktop · ' + label)).toBeVisible()
+  expect(screen.getByText(/unavailable at startup/i)).toHaveTextContent(/service started later/i)
+  expect(screen.queryByText(/Latitude · Couch|Desktop · Desk|camera is ready|private/i)).toBeNull()
+  expect(screen.getByRole('button', { name: 'Calibrate' })).toBeDisabled()
+})
+
+it.each([
+  ['exposure_incompatible', /different exposure units/i],
+  ['exposure_unverified', /couldn’t verify the saved exposure/i],
+  ['setting_unavailable', /couldn’t read the saved calibration/i],
+  ['baseline_invalid', /saved brightness baseline is invalid/i],
+  ['not_calibrated', /no saved camera calibration/i],
+  ['private detail', /Uncalibrated/i],
+])('keeps the camera usable when its brightness is unavailable (%s)', async (reason, description) => {
+  renderAutomation({ ...cameraCouch, brightness_reason: reason,
+    reporting: { latitude: 'current', desktop: 'unavailable' } })
+  expect(await screen.findByText(/Latitude · Couch · Current/)).toBeVisible()
+  expect(screen.getByText(description)).toBeVisible()
+  expect(screen.queryByText(/private detail/)).toBeNull()
+})
+
+it('keeps a pending shutdown visible on a new visit with the preference off', async () => {
+  renderAutomation({ ...cameraOff, shutdown_unconfirmed: true })
+  expect(await screen.findByText(/Latitude · Stop unconfirmed/)).toBeVisible()
+  expect(screen.queryByText(/Latitude · Off/)).toBeNull()
+  vi.mocked(apiGet).mockResolvedValueOnce({ ...cameraOff, shutdown_unconfirmed: false })
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh detection' }))
+  expect(await screen.findByText('Latitude · Off')).toBeVisible()
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it('separates a new report from a confirmed room when Couch has not settled', async () => {
+  renderAutomation({ ...bothCameras, zone: null, reporting: { latitude: 'current', desktop: 'current' } })
+  expect(await screen.findByText('Latitude · Room unconfirmed · Current')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Calibrate' })).toBeDisabled()
+})
+
+it('distinguishes a current camera report from a person and clears the previous startup reason on refresh', async () => {
+  renderAutomation({
+    ...bothCameras, reporting: { latitude: 'current', desktop: 'current' },
+    startup_reason: 'camera_model_unavailable', startup_recovered: true,
+    presence: { sources: {
+      latitude: { ...bothCameras.presence.sources.latitude, fresh: false },
+      desktop: { face_present: false, age_s: 1 },
+    } },
+  })
+  expect(await screen.findByText(/Latitude · Couch · Current/)).toBeVisible()
+  expect(screen.getByText(/Desktop · No person detected · Current/)).toBeVisible()
+  expect(screen.getByText(/detection model.*startup/i)).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Calibrate' })).toBeEnabled()
+  vi.mocked(apiGet).mockResolvedValueOnce({
+    ...bothCameras, reporting: { desktop: 'current' }, startup_reason: null, startup_recovered: false,
+  })
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh detection' }))
+  expect(await screen.findByText('Latitude · Unavailable')).toBeVisible()
+  expect(screen.getByText('Desktop · Desk · Current')).toBeVisible()
+  expect(screen.queryByText(/service started later|detection model.*startup/i)).toBeNull()
+  expect(screen.getByRole('button', { name: 'Calibrate' })).toBeDisabled()
+  expect(apiPost).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['camera_paused', /Sleep/], ['camera_pending', /pending/], ['camera_shutdown_unconfirmed', /camera light/],
+  ['camera_dependency_unavailable', /software/], ['camera_start_failed', /couldn’t start/],
+])('shows the Latitude startup reason %s without claiming recovery', async (reason, message) => {
+  renderAutomation({
+    ...cameraOn, enabled: false, startup_reason: reason, startup_recovered: false,
+    reporting: { desktop: 'paused', latitude: 'paused' },
+  })
+  expect(await screen.findByText('Latitude · Paused')).toBeVisible()
+  expect(screen.getByText(/at startup|when HomeHub opened/i)).toHaveTextContent(/** @type {RegExp} */ (message))
+  expect(screen.queryByText(/service started later/i)).toBeNull()
+})
+
+it('keeps camera scores out of a hidden tab and ignores an unknown boot reason', async () => {
+  renderAutomation({ ...bothCameras, brightness_fresh: true, ema_lux: 129, startup_reason: 'private detail' })
+  expect(await screen.findByText('129 / 255')).toBeVisible()
+  expect(screen.queryByText(/private detail/)).toBeNull()
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  try {
+    document.dispatchEvent(new Event('visibilitychange'))
+    await tick()
+    expect(screen.queryByText(/129 . 255|Latitude · Couch|Desktop · Desk/)).toBeNull()
+  } finally {
+    hidden.mockRestore()
+  }
+})
+
 it('keeps paused camera reports out of detection and calibration', async () => {
   renderAutomation({ ...cameraCouch, paused: true, ema_lux: 110 })
   expect(await screen.findByText(/Latitude · Paused/)).toBeVisible()

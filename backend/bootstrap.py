@@ -1368,41 +1368,19 @@ async def lifespan(app: FastAPI):
     app.state.latitude_camera_configured = bool(
         camera_enabled_setting and camera_enabled_setting.get("enabled", False)
     )
-    if camera_enabled_setting and camera_enabled_setting.get("enabled", False):
+    app.state.latitude_camera_startup_reason = None
+    if app.state.latitude_camera_configured:
         try:
-            from backend.services.camera_service import CameraService
-            camera_service = CameraService(ws_manager, automation, ml_logger)
-            camera_service.set_heartbeat_registry(heartbeats)
-            camera_service.set_source_trust_registry(source_trust)
-            await camera_service.start()
-            if camera_service.enabled:
-                app.state.camera_service = camera_service
-                automation.register_on_mode_change(camera_service.on_mode_change)
-                automation.set_camera_service(camera_service)
-                event_logger.set_camera_service(camera_service)
-                ambient_sound.set_camera_service(camera_service)
-                # Feed PresenceFusion the Latitude lane. Desktop lane is
-                # POST-driven via /api/camera/observation.
-                camera_service.register_observation_callback(presence.on_observation)
-                camera_service.register_observation_invalidation_callback(
-                    presence.invalidate_source
-                )
-                camera_service.register_observation_invalidation_callback(
-                    automation.notify_presence_source_invalidated
-                )
-                camera_service.register_occupancy_observation_callback(
-                    away_manager.handle_presence_observation
-                )
-                # Store the poll task on the service so close()/respawn
-                # can cancel + await it cleanly. Also append to the
-                # lifespan tasks list so shutdown waits on it.
-                camera_service._poll_task = asyncio.create_task(camera_service.poll_loop())
-                tasks.append(camera_service._poll_task)
-                app_logger.info("Camera presence detection started")
-            else:
-                app_logger.warning("Camera service failed to start (webcam unavailable?)")
+            from backend.services.camera_service import start_camera_at_boot
         except ImportError:
-            app_logger.warning("mediapipe/opencv not installed — camera service disabled")
+            app.state.latitude_camera_startup_reason = "camera_dependency_unavailable"
+            app_logger.warning("Camera software unavailable at startup")
+        else:
+            # Use the same guarded capture and subscriber wiring as recovery.
+            await start_camera_at_boot(app)
+            camera_service = getattr(app.state, "camera_service", None)
+            if camera_service is not None:
+                tasks.append(camera_service._poll_task)
     else:
         app_logger.info("Camera service disabled (camera_enabled=false)")
 
@@ -1602,6 +1580,14 @@ async def lifespan(app: FastAPI):
     app.state.living_room_decision_gate = living_room_gate
     app.state.living_room_atmosphere_curator = living_room_atmosphere
     await living_room_gate.start()
+    from backend.api.presence_lite import install_brightness
+    from backend.services.lite_brightness import SETTING as LITE_BRIGHTNESS
+    try:
+        lite_preference = await load_setting(LITE_BRIGHTNESS)
+    except Exception:
+        app_logger.warning("Could not read Lite brightness preference. Leaving it off.")
+        lite_preference = None
+    app.state.lite_brightness = install_brightness(app.state, lite_preference)
     tasks.append(asyncio.create_task(automation.run_loop()))
     app_logger.info(
         "Living-room decision gate initialized (shadow-only); atmosphere=%s",
@@ -1624,6 +1610,7 @@ async def lifespan(app: FastAPI):
         app.state.bootstrap_ready = False
         # Revoke delayed/transient Hue work before the first shutdown await.
         lighting_transition_boundary.authority.close()
+        await _safe_shutdown("lite_brightness", app.state.lite_brightness.close)
         from backend.api.presence_lite import close_view
         await _safe_shutdown("presence_lite", lambda: close_view(app.state))
         await _stop_desk_history(app.state, history_task)

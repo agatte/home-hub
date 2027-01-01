@@ -192,6 +192,7 @@ class DeskExitKitchenService:
     ) -> None:
         self._automation = automation_engine
         self._camera = camera_service
+        self._camera_bound_at: Optional[datetime] = None
         # Optional. ``is_at_desk_fresh`` is consulted via the engine and
         # already routes through PresenceFusion when wired, so we mostly
         # keep this for symmetry with TransitLightingService and any
@@ -247,6 +248,26 @@ class DeskExitKitchenService:
         self._corridor_return_streak_start: Optional[datetime] = None
 
         self._heartbeat: Optional[HeartbeatRegistry] = None
+
+    def set_camera_service(self, service: Any) -> None:
+        """Require a new departure after recovery. Existing leases release normally."""
+        if self._camera is service:
+            return
+        self._camera = service
+        self._camera_bound_at = datetime.now(tz=timezone.utc)
+        self._camera_absent_since = None
+        self._desk_departure_armed = False
+        self._desktop_origin = False
+        self._desktop_departure = None
+        self._desktop_absence = None
+        self._return_streak_start = None
+        self._first_return_capture = None
+        self._corridor_return_streak_start = None
+
+    def _after_camera_bind(self, timestamp: Optional[datetime]) -> bool:
+        return self._camera_bound_at is None or (
+            timestamp is not None and timestamp > self._camera_bound_at
+        )
 
     def set_heartbeat_registry(self, registry: HeartbeatRegistry) -> None:
         self._heartbeat = registry
@@ -517,7 +538,8 @@ class DeskExitKitchenService:
             return
 
         if self._corridor_substate == CORRIDOR_RAMP_L1 and (
-            not presence_authority_ready(cam_status) or self._at_desk_or_recent()
+            not self._after_camera_bind(self._corridor_activated_at)
+            or not presence_authority_ready(cam_status) or self._at_desk_or_recent()
             or not self._departure_clear(now)
         ):
             await self._corridor_start_winddown("departure interrupted before kitchen")
@@ -566,7 +588,8 @@ class DeskExitKitchenService:
         if callable(schedule):
             owned, _, _ = await schedule(
                 "corridor", lambda period: states if (
-                    period in {"night", "late_night"} and self._departure_clear()
+                    self._after_camera_bind(started) and period in {"night", "late_night"}
+                    and self._departure_clear()
                 ) else {},
                 CORRIDOR_HARD_TIMEOUT_SECONDS, started=started,
                 desktop_absence=self._desktop_absence,
@@ -598,6 +621,9 @@ class DeskExitKitchenService:
         # A protected or already-bright L1 still allows the kitchen stage.
         # An interrupted departure does not. Recheck after the awaited write.
         if not owned:
+            if self._camera is None or not self._after_camera_bind(started):
+                self._corridor_reset_state()
+                return
             status = self._camera.get_status()
             if (
                 not status.get("enabled") or status.get("paused")
@@ -632,7 +658,11 @@ class DeskExitKitchenService:
         )
         kitchen = {"on": True, "bri": k_bri, "ct": CORRIDOR_KITCHEN_CT}
         states = {"3": dict(kitchen), "4": dict(kitchen)}
-        owned = await self._corridor_stage(states, self._corridor_activated_at or now)
+        started = self._corridor_activated_at or now
+        owned = await self._corridor_stage(states, started)
+        if not owned and not self._after_camera_bind(started):
+            await self._corridor_start_winddown("camera changed before kitchen")
+            return
         self._corridor_owned.update(owned)
         if not self._corridor_owned:
             self._corridor_reset_state()
@@ -746,7 +776,10 @@ class DeskExitKitchenService:
         if reading is None:
             return None, False
         captured = reading.captured_at
-        if not 0 <= (now - captured).total_seconds() <= STRONG_PRESENCE_FRESHNESS_S:
+        if (
+            not self._after_camera_bind(captured)
+            or not 0 <= (now - captured).total_seconds() <= STRONG_PRESENCE_FRESHNESS_S
+        ):
             return None, False
         first = self._first_return_capture
         if elapsed < 0 or first is None or captured < first:
@@ -804,11 +837,19 @@ class DeskExitKitchenService:
         CORRIDOR_RETURN_DESK_SECONDS) and are intentionally left on the raw
         fresh signal.
         """
+        # The fused Desk high-water mark can survive a Latitude restart.
+        # Only a sighting after this binding may arm its absence timer.
+        age = None
+        if self._camera_bound_at is not None and self._presence_fusion is not None:
+            elapsed = (datetime.now(tz=timezone.utc) - self._camera_bound_at).total_seconds()
+            age = self._presence_fusion.seconds_since_at_desk()
+            if age is None or not 0 <= age < elapsed:
+                return False
         since = None
         if not self._automation.is_at_desk_fresh():
             if self._presence_fusion is None:
                 return False
-            since = self._presence_fusion.seconds_since_at_desk()
+            since = age if age is not None else self._presence_fusion.seconds_since_at_desk()
             if since is None or since > DESK_STICKY_SECONDS:
                 return False
         if self._presence_fusion is not None:
@@ -874,7 +915,8 @@ class DeskExitKitchenService:
             owned, selected, states = await schedule(
                 "desk_exit_kitchen",
                 lambda current: self._kitchen_states(current) if (
-                    current in TRIGGER_PERIODS and self._departure_clear()
+                    self._after_camera_bind(started) and current in TRIGGER_PERIODS
+                    and self._departure_clear()
                 ) else {},
                 HARD_TIMEOUT_SECONDS, started=started, late_limit=CORRIDOR_HARD_TIMEOUT_SECONDS,
                 desktop_absence=self._desktop_absence,

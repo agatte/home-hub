@@ -1,4 +1,4 @@
-"""Short-lived Lite viewer and explicit zone edits for a directly signed-in owner."""
+"""Direct owner access to the Lite viewer, editor and independent brightness input."""
 
 import asyncio
 from ipaddress import IPv4Address, IPv4Network
@@ -70,6 +70,36 @@ def _new_reader(address):
     from backend.services.presence_lite import LiteReader
 
     return LiteReader(address)
+
+
+def _private_address(address):
+    try:
+        return bool(address and any(IPv4Address(address) in network for network in _LAN))
+    except (ValueError, TypeError):
+        return False
+
+
+def install_brightness(state, preference):
+    """Separate subscription. No viewer, zone reader or trial is created here."""
+    from backend.services.lite_brightness import LiteBrightness
+
+    engine = state.automation
+    address = settings.PRESENCE_LITE_HOST
+
+    def allowed():
+        return (settings.PRESENCE_LITE_HOST == address
+                and _allowed(state, engine, getattr(engine, "_mode_transition_revision", None))
+                and getattr(engine, "override_mode", None) != "sleeping")
+
+    meter = LiteBrightness(address if _private_address(address) else None, allowed)
+    engine._lite_brightness = meter
+    if preference is None or not isinstance(preference, dict) or (
+        preference and (preference.keys() != {"enabled"} or type(preference["enabled"]) is not bool)
+    ):
+        meter.preference_confirmed = False
+    elif preference.get("enabled") is True:
+        meter.start()
+    return meter
 
 
 class _Comparison:
@@ -273,8 +303,7 @@ async def presence_lite(request: Request):
         return JSONResponse({"status": "paused"}, headers=_HEADERS)
     try:
         if view is None:
-            ip = IPv4Address(address)
-            if not any(ip in network for network in _LAN):
+            if not _private_address(address):
                 return JSONResponse({"status": "disabled"}, headers=_HEADERS)
             state.lite_view = view = _View(state, engine, revision, address)
     except Exception:
@@ -332,6 +361,64 @@ async def _edit_body(request):
 
 def _reply(status):
     return JSONResponse({"status": status}, headers=_HEADERS)
+
+
+def _brightness_result(state, meter):
+    from backend.services.couch_brightness import couch_input
+
+    data = meter.describe()
+    data["eligible"] = data["status"] == "ready" and couch_input(state.automation) is not None
+    return JSONResponse(data, headers=_HEADERS)
+
+
+@router.get("/presence-lite/brightness")
+async def brightness_status(request: Request):
+    _owner(request)
+    state = request.app.state
+    meter = getattr(state, "lite_brightness", None)
+    if meter is None:
+        raise HTTPException(503, "Light meter unavailable", headers=_HEADERS)
+    return _brightness_result(state, meter)
+
+
+@router.post("/presence-lite/brightness")
+async def brightness_preference(request: Request):
+    from backend.api.routes.routines import save_setting
+    from backend.services.lite_brightness import SETTING
+
+    token = _owner(request)
+    data = await _private_json(request)
+    if (not isinstance(data, dict) or data.keys() != {"enabled", "confirmed"}
+            or data["confirmed"] is not True or type(data["enabled"]) is not bool):
+        raise HTTPException(400, "Confirm the brightness choice", headers=_HEADERS)
+    enabled = data["enabled"]
+    state = request.app.state
+    meter = getattr(state, "lite_brightness", None)
+    if meter is None or (enabled and not meter.address):
+        raise HTTPException(503, "Light meter unavailable", headers=_HEADERS)
+
+    async def change():
+        if meter.preference_lock.locked():
+            raise HTTPException(409, "Brightness change in progress", headers=_HEADERS)
+        async with meter.preference_lock:
+            if (_owner(request) != token or state.lite_brightness is not meter
+                    or state.bootstrap_ready is not True):
+                raise HTTPException(409, "Check the current setting", headers=_HEADERS)
+            meter.preference_confirmed = False
+            if not enabled:
+                await meter.close()
+            try:
+                await save_setting(SETTING, {"enabled": enabled})
+            except Exception:
+                raise HTTPException(503, "Brightness save unconfirmed", headers=_HEADERS) from None
+            meter.preference_confirmed = True
+            if enabled and state.bootstrap_ready is True and state.lite_brightness is meter:
+                meter.start()
+
+    # A closed browser cannot interrupt persistence halfway through an opt-out.
+    await asyncio.shield(change())
+    _owner(request)
+    return _brightness_result(state, meter)
 
 
 async def _editor(request, *, write, rooms=None, combined=False):

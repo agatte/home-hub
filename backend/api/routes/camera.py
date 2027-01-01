@@ -135,27 +135,53 @@ async def get_status(request: Request) -> dict:
     for a public-tunnel attacker. LAN dashboards keep working via the
     RFC1918 bypass in `require_api_key`.
     """
+    from backend.services.camera_reporting import reporting_status
+
     service = getattr(request.app.state, "camera_service", None)
     presence = getattr(request.app.state, "presence", None)
     presence_block = presence.get_status() if presence is not None else None
     configured = getattr(request.app.state, "latitude_camera_configured", None)
 
+    reason = getattr(request.app.state, "latitude_camera_startup_reason", None)
+    if configured is not True or reason not in (
+        "camera_paused", "camera_pending", "camera_unavailable",
+        "camera_dependency_unavailable", "camera_model_unavailable",
+        "camera_start_failed", "camera_shutdown_unconfirmed",
+    ):
+        reason = None
+    automation = getattr(request.app.state, "automation", None)
+    sleeping = configured is True and getattr(automation, "current_mode", None) == "sleeping"
     if service is None:
-        return {
-            "status": "ok",
-            "enabled": False,
-            "configured": configured,
-            "available": False,
-            "presence": presence_block,
+        report = {"enabled": False, "available": False}
+    else:
+        report = service.get_status()
+        report = {
+            **report,
+            "brightness_fresh": _brightness_fresh(service, report.get("ema_lux")),
+            "current_multiplier": _current_multiplier(service),
         }
-    report = service.get_status()
+    paused = sleeping or report.get("paused") is True
+    # A saved Off can precede detachment or a late driver release. The
+    # status route must still work when camera software could not import.
+    work = getattr(automation, "_latitude_capture_work", None)
+    unconfirmed = configured is False and (
+        service is not None or (work is not None and work.confirmed is not True)
+    )
+    meter = getattr(request.app.state, "lite_brightness", None)
     return {
         "status": "ok",
         **report,
-        "brightness_fresh": _brightness_fresh(service, report.get("ema_lux")),
         "configured": configured,
-        "current_multiplier": _current_multiplier(service),
+        "paused": paused,
+        "shutdown_unconfirmed": unconfirmed,
+        "startup_reason": reason,
+        # A service is running again. Detection and calibration remain separate.
+        "startup_recovered": reason is not None and report.get("enabled") is True and not paused,
         "presence": presence_block,
+        "reporting": reporting_status(request.app.state),
+        # Keep connection status off public health. Values and bands belong
+        # exclusively to the signed-in owner route.
+        "lite_brightness": meter.health() if meter is not None else None,
     }
 
 

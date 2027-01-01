@@ -45,6 +45,7 @@
   let savingPreference = ''
   let preferenceError = ''
   let disposed = false
+  let visible = true
   let viewRevision = 0
   onDestroy(() => { disposed = true; clearCouchCheck() })
 
@@ -69,7 +70,8 @@
   }
 
   onMount(() => {
-    void loadCameraStatus()
+    visible = !document.hidden && document.visibilityState === 'visible'
+    if (visible) void loadCameraStatus()
     void loadAutoConfig()
     void loadPreferences()
   })
@@ -130,7 +132,7 @@
 
   // The shared telemetry can include an earlier startup read. Only a fresh
   // status report can confirm the preference and whether the service is running.
-  /** @type {{ configured: boolean | null, enabled: boolean, checkedAt:string, paused:boolean, calibrating:boolean, brightness:number|null, baseline:number|null, calibrated:boolean, sources:ReturnType<typeof cameraCheck>[] } | null} */
+  /** @type {{ configured: boolean | null, enabled: boolean, checkedAt:string, paused:boolean, calibrating:boolean, brightness:number|null, baseline:number|null, calibrated:boolean, startup:string, calibrationNote:string, sources:ReturnType<typeof cameraCheck>[] } | null} */
   let cameraReport = null
   let cameraReading = false
   let cameraRevision = 0
@@ -183,7 +185,9 @@
         enabled: report.enabled,
         checkedAt: new Date().toLocaleTimeString(),
         sources: [latitude, cameraCheck(report, 'desktop')],
-        paused: report.paused === true,
+        startup: startupNote(report),
+        calibrationNote: calibrationNote(report.brightness_reason),
+        paused: report.paused === true || report.reporting?.latitude === 'paused',
         calibrating: report.calibrating === true,
         brightness: report.brightness_fresh === true && validScore(report.ema_lux) ? report.ema_lux : null,
         baseline: validScore(report.baseline_lux) && report.baseline_lux > 0 ? report.baseline_lux : null,
@@ -215,7 +219,11 @@
 
   function refreshOnReturn() {
     clearCouchCheck()
-    if (document.hidden) return
+    visible = !document.hidden && document.visibilityState === 'visible'
+    if (!visible) {
+      calibrateResult = null
+      return
+    }
     // A save response may predate a change from another device. In-flight
     // saves do their own fresh read after receiving that response.
     viewRevision++
@@ -332,19 +340,55 @@
     saveAutoConfig({ override_timeout_hours: next })
   }
 
+  // Startup describes this backend boot only. Starting the service later
+  // doesn't establish current detection. Show that separately for each source.
+  const startupReasons = {
+    camera_paused: 'Sleep held the Latitude camera at startup.',
+    camera_unavailable: 'The Latitude camera was unavailable at startup.',
+    camera_dependency_unavailable: 'Camera software was unavailable at startup.',
+    camera_model_unavailable: 'A camera detection model was unavailable at startup.',
+    camera_start_failed: 'The Latitude camera couldn’t start when HomeHub opened.',
+    camera_pending: 'Camera access was still pending at startup.',
+    camera_shutdown_unconfirmed: 'Camera release was unconfirmed at startup. Check the camera light.',
+  }
+
+  function startupNote(report) {
+    const reason = report.startup_reason
+    if (typeof reason !== 'string' || !Object.hasOwn(startupReasons, reason)) return ''
+    return startupReasons[reason] + (report.startup_recovered === true ? ' The service started later.' : '')
+  }
+
+  function calibrationNote(reason) {
+    const reasons = {
+      not_calibrated: 'No saved camera calibration.',
+      baseline_invalid: 'The saved brightness baseline is invalid.',
+      exposure_incompatible: 'The saved calibration uses different exposure units than this camera.',
+      exposure_unverified: 'The camera couldn’t verify the saved exposure.',
+      setting_unavailable: 'HomeHub couldn’t read the saved calibration.',
+    }
+    return typeof reason === 'string' && Object.hasOwn(reasons, reason) ? reasons[reason] : 'Uncalibrated.'
+  }
+
   // Use the explicit status response for the snapshot. Later Latitude socket
   // frames do not contain new desktop evidence or update a source's age.
   /** @param {any} report @param {'latitude'|'desktop'} source */
   function cameraCheck(report, source) {
     const latitude = source === 'latitude'
     const name = latitude ? 'Latitude' : 'Desktop'
-    if (latitude && report.paused) return { name, label: 'Paused', fresh: false }
-    if (latitude && !report.enabled) return { name, label: 'Off', fresh: false }
+    const state = report.reporting?.[source]
+    if (latitude && report.shutdown_unconfirmed === true) return { name, label: 'Stop unconfirmed', fresh: false }
+    if (state === 'paused' || (latitude && report.paused)) return { name, label: 'Paused', fresh: false }
+    if (latitude && !report.enabled && report.configured === false) return { name, label: 'Off', fresh: false }
+    if (state === 'stale') return { name, label: 'Stale report', fresh: false }
+    const current = state === 'current'
+    if ((latitude && !report.enabled) || (report.reporting !== undefined && !current)) {
+      return { name, label: 'Unavailable', fresh: false }
+    }
     const info = report.presence?.sources?.[source]
-    // Long-lived room memory can be useful to automation. This is a check
-    // of the camera itself, with the same eight-second window as live Desk.
-    if (info?.fresh !== true || !Number.isFinite(info.age_s) || info.age_s < 0 || info.age_s > 8) {
-      return { name, label: 'No recent report', fresh: false }
+    // Older servers expose only the longer-lived room flag. Always require
+    // a bounded age before displaying a room or enabling calibration.
+    if ((!current && info?.fresh !== true) || !Number.isFinite(info?.age_s) || info.age_s < 0 || info.age_s > 8) {
+      return { name, label: current ? 'Current report' : 'No recent report', fresh: current }
     }
     let label = 'Unknown'
     if (!latitude && info.detection_source === 'pose' && info.zone === 'bed') label = 'Bed'
@@ -355,7 +399,8 @@
       else if (!latitude && info.zone === 'desk') label = 'Desk'
       else if (!latitude && info.zone === 'bed') label = 'Bed'
     }
-    return { name, label, fresh: label !== 'Unknown' }
+    if (current && label === 'Unknown') return { name, label: 'Room unconfirmed', fresh: false, current }
+    return { name, label, fresh: label !== 'Unknown', current }
   }
 
   $: paused = $automation.house_state === 'sleeping' || !!(cameraReport?.paused || $cameraStore?.paused)
@@ -421,7 +466,7 @@
       {/if}
     </SettingRow>
     {#if cameraError}<p role="alert">{cameraError}</p>{/if}
-    {#if !cameraReading}
+    {#if visible && !cameraReading}
       <p class="muted-hint" role="status">
         {#if !cameraReport}
           {cameraReadError}
@@ -432,32 +477,34 @@
           {#if !cameraReport.enabled}Check the camera light to verify capture stopped.{/if}
         {/if}
       </p>
+      {#if cameraReport?.startup}<p class="muted-hint">{cameraReport.startup}</p>{/if}
     {/if}
 
     <SettingRow
       label="Camera detection"
-      hint={cameraReport ? 'Last checked at ' + cameraReport.checkedAt + '. Only reports from the previous eight seconds are shown.' : 'Get a fresh report from HomeHub.'}
+      hint={visible && cameraReport && !cameraReading ? 'Last checked at ' + cameraReport.checkedAt + '. Current means a report in the previous eight seconds.' : 'Get a fresh report from HomeHub.'}
     >
       <SettingButton disabled={!!saving || cameraReading} on:click={loadCameraStatus}>Refresh detection</SettingButton>
     </SettingRow>
-    {#if cameraReport}
+    {#if visible && cameraReport && !cameraReading}
       <div class="source-list" role="status">
         {#each cameraReport.sources as info}
-          <span class="source-chip" class:stale={!info.fresh} class:located={['Couch', 'Desk', 'Bed'].includes(info.label)}>{info.name} · {info.label}</span>
+          <span class="source-chip" class:stale={!info.fresh} class:located={['Couch', 'Desk', 'Bed'].includes(info.label)}>{info.name} · {info.label}{info.current ? ' · Current' : ''}</span>
         {/each}
       </div>
     {/if}
 
-    {#if cameraReport?.enabled}
+    {#if visible && cameraReport?.enabled}
       <SettingRow
         label="Camera brightness at last check"
-        hint={paused ? 'Camera paused during Sleep.'
+        hint={cameraReading ? 'Checking the camera…'
+          : paused ? 'Camera paused during Sleep.'
           : cameraReport.calibrated && cameraReport.baseline !== null
             ? 'Camera baseline ' + Math.round(cameraReport.baseline) + ' out of 255. The Lite measures lux separately.'
-            : 'Uncalibrated. This reading doesn’t adjust the lights. The Lite measures lux separately.'}
+            : cameraReport.calibrationNote + ' Camera brightness won’t adjust the lights. Detection and Lite brightness work without calibration.'}
       >
         <span class="value-chip mono">
-          {!cameraBusy && cameraReport.brightness !== null ? Math.round(cameraReport.brightness) + ' / 255' : 'Unavailable'}
+          {!cameraReading && !cameraBusy && cameraReport.brightness !== null ? Math.round(cameraReport.brightness) + ' / 255' : 'Unavailable'}
         </span>
       </SettingRow>
 
@@ -478,7 +525,7 @@
         </SettingButton>
       </SettingRow>
     {/if}
-    {#if calibrateResult}
+    {#if visible && calibrateResult && (!calibrateResult.ok || (cameraReport && !cameraReading))}
       <p class="muted-hint" role={calibrateResult.ok ? 'status' : 'alert'}>{calibrateResult.message}</p>
     {/if}
   </SettingGroup>
