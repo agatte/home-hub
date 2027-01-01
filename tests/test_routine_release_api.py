@@ -22,9 +22,9 @@ TARGET = "b" * 40
 RUN = "23456789"
 
 
-def signed(key, *, base=BASE, target=TARGET, stamp=None, run=RUN):
+def signed(key, *, base=BASE, target=TARGET, stamp=None, run=RUN, domain="homehub-release-v1"):
     stamp = stamp or str(int(time.time()))
-    message = f"homehub-release-v1\n{base}\n{target}\n{stamp}\n{run}".encode("ascii")
+    message = f"{domain}\n{base}\n{target}\n{stamp}\n{run}".encode("ascii")
     return {"X-Release-Base": base, "X-Release-Target": target, "X-Release-Time": stamp,
             "X-Release-Run": run, "X-Release-Signature": key.sign(message).hex()}
 
@@ -88,6 +88,35 @@ def test_narrow_scope(rig, url, headers, status):
     response = rig.client.post(url, headers={**rig.headers, **headers})
     assert response.status_code == status
     assert rig.headers["X-Release-Signature"] not in response.text
+    rig.reserve.assert_not_called()
+    rig.run.assert_not_called()
+
+
+def test_signed_reviewed_app(rig):
+    headers = signed(rig.key, domain="homehub-release-reviewed-v2")
+    assert set(headers) == set(rig.headers)
+    response = rig.client.post(URL, headers=headers)
+    assert response.status_code == 202
+    rig.reserve.assert_called_once_with(BASE, TARGET, RUN, headers["X-Release-Time"])
+    rig.run.assert_called_once()
+    assert rig.run.call_args.args[0][-4:] == [
+        "backend.routine_release_worker", "--reviewed-app", BASE, TARGET,
+    ]
+
+
+def test_unsigned_header_cannot_promote_v1(rig):
+    response = rig.client.post(URL, headers={**rig.headers, "X-Reviewed-App": "true"})
+    assert response.status_code == 202
+    assert "--reviewed-app" not in rig.run.call_args.args[0]
+
+
+def test_reviewed_proof_must_cover_exact_request(rig):
+    headers = signed(rig.key, domain="homehub-release-reviewed-v2")
+    for field, changed in [("Base", "e"*40), ("Target", "f"*40), ("Run", "12345"),
+                           ("Time", str(int(headers["X-Release-Time"]) - 1))]:
+        bad = {**headers, f"X-Release-{field}": changed}
+        assert rig.client.post(URL, headers=bad).status_code == 401
+    assert rig.client.post(URL, headers=signed(rig.key, domain="homehub-release-v2")).status_code == 401
     rig.reserve.assert_not_called()
     rig.run.assert_not_called()
 

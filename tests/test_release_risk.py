@@ -1,7 +1,7 @@
 """Offline release decisions. Candidate source is data, never imported."""
 import pytest
 
-from backend.release_risk import computation_change, feature_fix, routine
+from backend.release_risk import computation_change, feature_fix, reviewed_application, routine
 from backend import routine_release_worker as worker
 
 HELPER = "backend/services/future_score.py"
@@ -93,3 +93,70 @@ def test_worker_reads_literal_diff_and_exact_blobs(monkeypatch):
         return "--- /dev/null\n+++ b/path\n@@ -0,0 +1,2 @@\n+" + NEW
     monkeypatch.setattr(worker, "git", git)
     assert worker.changes("1"*40, "2"*40) is False  # backend only, no dashboard rebuild
+
+
+@pytest.mark.parametrize("path", [
+    "backend/services/new_feature/summary.py", "backend/api/routes/future.py",
+    "backend/services/night_mail/packets.py", "backend/services/music_search.py",
+])
+def test_reviewed_future_features_only_with_distinct_scope(path):
+    entries = [(path, None, "2"), ("tests/test_feature.py", None, "3")]
+    source = "def summary(row): return row.title()"
+    assert reviewed_application(entries, lambda _: [source], lambda _: source)
+    assert not routine(entries, lambda _: source, lambda _: [source])
+
+
+@pytest.mark.parametrize("protected", [
+    "backend/services/pc_agent/game.py", "backend/api/auth.py", "backend/bootstrap.py",
+    "backend/api/routes/guest.py", "backend/services/remediation_service.py",
+    "backend/services/hue_bridge_roots.py", "backend/services/source_trust.py",
+    "backend/release_risk.py", "backend/services/new/.hidden.py", "requirements.txt",
+    "backend/api/routine_release.py", "deployment/game.service", "backend/services/new/db.py",
+])
+def test_review_does_not_override_owner_paths(protected):
+    assert not reviewed_application([(UI, "1", "2"), (protected, None, "3")], lambda _: ["pass"], None)
+
+
+@pytest.mark.parametrize("line", [
+    "import subprocess", "DROP TABLE x", "create table if not exists x", "password = value",
+    "return getattr(service, action)", "os.getenv('NAME')", "set_cookie()", "exec(code)",
+    "router.add_api_route(path, func)", "os.remove(path)", "os.chmod(path, mask)",
+])
+def test_review_sensitive_lines(line):
+    assert not reviewed_application([(HELPER, "1", "2")], lambda _: [line], None)
+
+
+def test_controller_guards():
+    path = "backend/api/routes/new_game.py"
+    guarded = '@router.post("/start", dependencies=[Depends(require_direct_owner)])\n'
+    public = '@router.post("/start")\n'
+    body = "async def start(): return 1\n"
+
+    def allowed(before, after):
+        return reviewed_application([(path, "1", "2")], lambda _: after.splitlines(),
+                                    {"1": before, "2": after}.__getitem__)
+
+    assert allowed("", guarded + body)
+    assert not allowed("", public + body)
+    assert not allowed(guarded + body, public + body)
+    assert not allowed(guarded + body, guarded.replace("direct_owner", "api_key") + body)
+    assert not allowed(guarded + body, "pass")
+    assert not allowed("", guarded + body + public + body)
+    assert not allowed("", public + "def start(): return _owner(request)\n")
+    assert not allowed("", "not valid python!")
+
+
+def test_backend_only_reviewed_worker(monkeypatch):
+    path = "backend/services/future/summary.py"
+
+    def git(*args):
+        if args[0] == "merge-base":
+            return ""
+        if "--raw" in args:
+            return f":000000 100644 {'0'*40} {'a'*40} A\0{path}\0"
+        return "@@ -0,0 +1 @@\n+def summary(): return 1"
+
+    monkeypatch.setattr(worker, "git", git)
+    with pytest.raises(worker.StageError):
+        worker.changes("1"*40, "2"*40)
+    assert worker.changes("1"*40, "2"*40, reviewed_app=True) is False
