@@ -6,7 +6,7 @@ function tag(name,msg='',cls=''){const el=document.createElement(name);el.textCo
 const hasLetter=t=>t.signed?.some(d=>d>=t.a&&(nights(t)?d<t.z:d===t.a))
 const openDay=(t,i)=>t.signed.includes(dateOf(t.a,i))
 function eligible(t,i=t.night){return isAvailable(t,i)&&!held.has(t.source)}
-// The book is sorted by local trip dates. A valid saved cursor always wins.
+// The book is sorted by local trip dates. Prefer the earliest playable stay without a letter.
 function firstStop(){
  const available=stays.filter(t=>eligible(t,0))
  return available.find(t=>!hasLetter(t))||available[0]
@@ -140,6 +140,12 @@ $('fresh').onclick=()=>{
 $('retry').onclick=()=>{if(!blockSave){saveProblem='';saveNow()}else showSave('Newer progress available',true)}
 
 function resumeAt(cursor,fallback){
+ // Earlier versions automatically saved the newest cover before any play.
+ // Browsing alone must not move the starting point of an untouched book.
+ if(cursor?.phase==='cover'&&!bookMarks.length&&!stays.some(t=>t.signed.length)){
+  const start=firstStop()
+  if(start&&start.id!==cursor.id){cursor=null;fallback=start}
+ }
  const first=stays.find(s=>s.id===cursor?.id&&eligible(s,0))||fallback
  if(!first){landing();return}
  chooseNight(first,cursor?.id!==first.id&&!hasLetter(first))
