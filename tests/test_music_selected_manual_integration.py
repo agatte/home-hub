@@ -224,9 +224,9 @@ async def test_saved_playlist_changed_after_native_append_never_plays():
 
 @pytest.mark.asyncio
 async def test_queue_capacity_refuses_without_deleting():
-    from backend.services.music_sustained_listening import MAX_QUEUE_TRACKS
+    from backend.services.music_sustained_listening import MAX_MANUAL_QUEUE_TRACKS
     _, device, _, play = await session("artist_mix", transport="STOPPED")
-    device.ids = ["foreign"] * (MAX_QUEUE_TRACKS - 1)
+    device.ids = ["foreign"] * (MAX_MANUAL_QUEUE_TRACKS - 1)
     result = await play()
     assert result.status == "suppressed" and result.reason == "manual_queue_capacity"
     assert not device.writes
@@ -425,7 +425,7 @@ async def test_playlist_queue_fault_is_identified_without_retry_or_clear():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("size", [512, 513])
+@pytest.mark.parametrize("size", [2048, 2049])
 async def test_full_queue_explains_capacity_before_any_write(size):
     _, device, _, play = await session("favorite", transport="STOPPED")
     device.ids = ["foreign"] * size

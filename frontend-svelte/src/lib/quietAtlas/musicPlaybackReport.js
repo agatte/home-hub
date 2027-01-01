@@ -14,6 +14,15 @@ export function recentPlaybackReport(report, receivedAt, now, available) {
   return available && report && receivedAt !== null && now >= receivedAt && now - receivedAt <= 30000 ? report : null
 }
 
+export const queueUnconfirmed = 'The addition was not confirmed. Check the Sonos queue before trying again.'
+
+/** @param {{status?:unknown, reason?:unknown} | null | undefined} receipt */
+export function verifiedPlay(receipt, confirmation = 'Playback verified.') {
+  if (receipt?.status !== 'started') return ''
+  if (receipt.reason === 'manual_queue_reused') return 'Sonos is playing the queued copy.'
+  return receipt.reason === 'advancing_playback_verified' ? confirmation : ''
+}
+
 // The same player serves Listening and Household. A hold happens before
 // playback. An uncertain reply can follow an actual queue or volume change.
 const held = new Map(Object.entries({
@@ -39,7 +48,7 @@ const held = new Map(Object.entries({
   manual_source_unavailable: 'HomeHub couldn’t verify a supported speaker source. Check the active room and source in Sonos.',
   manual_selection_unavailable: 'This music selection could not be verified.',
   manual_queue_changed: 'The queue or source changed before playback.',
-  manual_queue_capacity: 'This selection exceeds HomeHub’s queue limit. Your queue is unchanged.',
+  manual_queue_capacity: 'This selection exceeds HomeHub’s manual queue limit of 2,048 tracks. Nothing was added.',
   manual_playlist_unverified: 'HomeHub couldn’t verify the playlist contents or fit them in the queue. Try a shorter playlist.',
   manual_volume_unavailable: 'HomeHub couldn’t verify a safe starting volume. Check Sonos.',
   volume_source_changed: 'The speaker changed before volume could be adjusted.',
@@ -111,11 +120,15 @@ const uncertain = new Map(Object.entries({
 }))
 
 /** @param {{status?:unknown, reason?:unknown} | null | undefined} receipt */
-export function playbackProblem(receipt) {
+export function playbackProblem(receipt, queueOnly = false) {
   const reason = typeof receipt?.reason === 'string' ? receipt.reason : ''
   if (receipt?.status === 'suppressed') return held.get(reason) ?? ''
+  if (receipt?.status === 'indeterminate' && reason === 'container_queue_over_capacity') {
+    return 'Sonos reported adding music beyond HomeHub’s manual queue limit of 2,048 tracks. Check the Sonos queue and do not retry.'
+  }
   const issue = added.get(reason)
   if (receipt?.status === 'indeterminate' && issue) return 'Sonos reported adding music. ' + issue + ' HomeHub didn’t start playback. Check the Sonos queue before retrying.'
+  if (queueOnly && (receipt?.status !== 'indeterminate' || !uncertain.has(reason))) return queueUnconfirmed
   const message = uncertain.get(reason) || 'Playback was not confirmed.'
   if (reason === 'manual_queue_error_800' || reason === 'manual_append_unverified') return message
   return message + ' Check Sonos before retrying.'

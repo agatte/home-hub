@@ -499,7 +499,7 @@ def _insert_on_speaker(device, position, fault=None):
             device.index += 1
         response["FirstTrackNumberEnqueued"] = str(position)
         if fault == "receipt":
-            response["FirstTrackNumberEnqueued"] = "7"  # old copy, same Apple ID
+            response["FirstTrackNumberEnqueued"] = "7"  # receipt disagrees with the front insertion
         elif fault == "prefix":
             device.ids[0] = "999"
         elif fault == "suffix":
@@ -523,9 +523,10 @@ def _insert_on_speaker(device, position, fault=None):
 
 
 @pytest.mark.parametrize("position", [1, 65, 151])
-async def test_shuffled_insert_targets_only_new_copy(monkeypatch, position):
+async def test_shuffled_insert_targets_new_song(monkeypatch, position):
     service, device = await setup(monkeypatch, shuffle=True)
     _insert_on_speaker(device, position)
+    device.ids[5] = "1005"  # Play now reuses an existing match instead.
     original = list(device.ids)
     token = (await browse(service))["token"]
     result = await service.play("owner", allowed, token, 0)
@@ -542,6 +543,7 @@ async def test_shuffled_insert_targets_only_new_copy(monkeypatch, position):
 async def test_unverified_or_ordered_insert_never_plays(monkeypatch, fault):
     service, device = await setup(monkeypatch, shuffle=fault not in {"normal", "group"})
     _insert_on_speaker(device, 1 if fault != "prefix" else 65, fault)
+    device.ids[5] = "1005"
     if fault == "group":
         album = await browse(service, "album")
         page = await service.browse("owner", allowed, token=album["token"], index=0)
@@ -635,7 +637,7 @@ async def test_shuffled_reconcile_once_without_readding(monkeypatch, case):
     device.AddURIToQueue = insert
     device.Browse = page
     token = (await browse(service))["token"]
-    result = await service.play("owner", allowed, token, 0)
+    result = await service.play("owner", allowed, token, 0, queue_only=case == "duplicate")
     if case in {"end", "first", "other", "temporary"}:
         assert result["status"] == "started"
         assert device.ids == original[:150] + ["11"] + original[150:]
@@ -644,6 +646,7 @@ async def test_shuffled_reconcile_once_without_readding(monkeypatch, case):
     else:
         assert result["status"] == "indeterminate"
         assert reads == (1 if case == "ordinary" else 2)
-        assert device.writes == ["Stop", "Append:11"]
+        expected = ["Append:11"] if case == "duplicate" else ["Stop", "Append:11"]
+        assert device.writes == expected
         assert (await service.play("owner", allowed, token, 0))["reason"] == "selection_expired"
-        assert device.writes == ["Stop", "Append:11"]
+        assert device.writes == expected

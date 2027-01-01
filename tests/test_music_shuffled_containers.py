@@ -13,7 +13,7 @@ from tests.test_music_search import MODES, allowed, browse, setup
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("fast_simulated_sonos_poll")]
 
 
-async def _selection(monkeypatch, route, source, mode, volume=38):
+async def _selection(monkeypatch, route, source, mode, volume=38, *, queue_only=False):
     search, device = await setup(monkeypatch, volume=volume)
     state = search.state
     device.play_mode = mode
@@ -40,6 +40,8 @@ async def _selection(monkeypatch, route, source, mode, volume=38):
         assert page["items"][0]["kind"] == source
 
         async def play():
+            if queue_only:
+                return await search.play("owner", allowed, page["token"], 0, queue_only=True)
             return await search.play("owner", allowed, page["token"], 0)
 
     return state, device, play
@@ -138,23 +140,41 @@ async def test_owner_container_preserves_mode_and_queue(monkeypatch, route, sour
 
 
 @pytest.mark.parametrize("route", ["search", "household"])
-async def test_reported_repeat_matches_enumerable_playlist(monkeypatch, route):
+async def test_play_reuses_exact_enumerable_playlist(monkeypatch, route):
     _, device, play = await _selection(monkeypatch, route, "playlist", "SHUFFLE_NOREPEAT")
     _insert_block(device, 32, "reported_repeat")
     old = device.ids.copy()
     assert old[31:34] == device.saved_tracks
-    assert (await play()) == {"status": "started", "reason": "advancing_playback_verified"}
-    assert device.ids == old[:31] + device.saved_tracks + old[31:]
+    assert (await play()) == {"status": "started", "reason": "manual_queue_reused"}
+    assert device.ids == old
     assert device.index == 32 and device.track == device.resource(device.saved_tracks[0])
     assert device.play_mode == "SHUFFLE_NOREPEAT"
-    assert device.writes == ["Stop", "AppendPlaylist", "Volume:18", "SetQueue", "Seek", "Play"]
+    assert device.writes == ["Stop", "Volume:18", "SetQueue", "Seek", "Play"]
+
+
+@pytest.mark.parametrize("fault", ["reported_repeat", "duplicate"])
+async def test_explicit_add_of_existing_playlist_needs_exact_receipt(monkeypatch, fault):
+    _, device, add = await _selection(monkeypatch, "search", "playlist", "SHUFFLE_NOREPEAT", queue_only=True)
+    _insert_block(device, 32, fault)
+    old = device.ids.copy()
+    assert old[31:34] == device.saved_tracks
+    result = await add()
+    if fault == "duplicate":
+        assert result == {"status": "indeterminate", "reason": "container_queue_position"}
+    else:
+        assert result == {"status": "queued", "reason": "manual_queue_added"}
+    assert device.ids == old[:31] + device.saved_tracks + old[31:]
+    assert device.writes == ["AppendPlaylist"]
+    assert device.index == 53 and device.track == device.resource(old[49])
+    assert device.play_mode == "SHUFFLE_NOREPEAT" and device.volume == 38
 
 
 @pytest.mark.parametrize("route", ["search", "household"])
 @pytest.mark.parametrize("source,fault", [
     ("playlist", "saved_row"), ("playlist", "cursor"), ("playlist", "prior"),
     *((source, fault) for source in ("playlist", "favorite")
-      for fault in ("duplicate", "reorder", "unstable")),
+      for fault in ("reorder", "unstable")),
+    ("favorite", "duplicate"),
     ("favorite", "rotated"), ("favorite", "length"), ("favorite", "count"),
     ("favorite", "mode"), ("favorite", "intent"), ("favorite", "prior"),
 ])
@@ -280,3 +300,94 @@ async def test_ambiguity_beyond_visible_limit_and_playlist_recovery(monkeypatch)
     assert page["items"][index]["needs_check"]
     assert (await service.play("owner", allowed, page["token"], index))["status"] == "started"
     assert not service._suspect
+
+
+@pytest.mark.parametrize("route", ["search", "household"])
+@pytest.mark.parametrize("mode", ["NORMAL", "SHUFFLE_NOREPEAT"])
+@pytest.mark.parametrize("existing,added", [(1, 600), (2047, 1)])
+async def test_large_cloud_favorite_starts_once_with_prior_queue(monkeypatch, route, mode, existing, added):
+    state, device, play = await _selection(monkeypatch, route, "favorite", mode, volume=15)
+    device.ids = ["foreign"] + [str(i) for i in range(1000, 1000 + existing - 1)]
+    old = device.ids.copy()
+    device.cloud_tracks = [str(i) for i in range(4000, 4000 + added)]
+    result = await play()
+    assert device.ids == old + device.cloud_tracks
+    assert result == {"status": "started", "reason": "advancing_playback_verified"}
+    assert device.writes == ["Stop", "AppendCloud", "SetQueue", "Seek", "Play"]
+    assert device.index == existing + 1 and device.track == device.resource("4000")
+    assert device.play_mode == mode and device.volume == 15
+    assert state.listening_session._sustained._active is None
+
+
+@pytest.mark.parametrize("existing", [2048, 2049])
+async def test_manual_full_queue_refused_before_stop(monkeypatch, existing):
+    _, device, play = await _selection(monkeypatch, "search", "favorite", "SHUFFLE_NOREPEAT")
+    device.ids = ["foreign"] * existing
+    result = await play()
+    assert result == {"status": "suppressed", "reason": "manual_queue_capacity"}
+    assert not device.writes and device.ids == ["foreign"] * existing
+
+
+async def test_cloud_receipt_over_capacity_does_not_retry_or_play(monkeypatch):
+    _, device, play = await _selection(monkeypatch, "search", "favorite", "SHUFFLE_NOREPEAT")
+    device.ids = ["foreign"] * 2046
+    result = await play()
+    assert device.ids == ["foreign"] * 2046 + device.cloud_tracks
+    assert result == {"status": "indeterminate", "reason": "container_queue_over_capacity"}
+    assert device.writes == ["Stop", "AppendCloud"]
+    assert device.volume == 38 and device.play_mode == "SHUFFLE_NOREPEAT"
+
+
+@pytest.mark.parametrize("source", ["favorite", "playlist"])
+@pytest.mark.parametrize("mode", ["NORMAL", "SHUFFLE_NOREPEAT", "SHUFFLE"])
+async def test_search_add_preserves_active_playback(monkeypatch, source, mode):
+    state, device, play = await _selection(monkeypatch, "search", source, mode, queue_only=True)
+    position = 71 if mode == "NORMAL" else 32
+    _insert_block(device, position)
+    old = device.ids.copy()
+    track = device.track
+    added = device.saved_tracks if source == "playlist" else device.cloud_tracks
+    result = await play()
+    assert result["status"] == "queued" and result["reason"] == "manual_queue_added"
+    assert device.writes == ["AppendPlaylist" if source == "playlist" else "AppendCloud"]
+    assert device.ids == old[:position - 1] + added + old[position - 1:]
+    assert device.state == "PLAYING" and device.track == track
+    assert device.index == (50 if position == 71 else 53)
+    assert device.play_mode == mode and device.volume == 38
+    assert state.listening_session._sustained._active is None
+
+
+@pytest.mark.parametrize("size,valid,refill", [(511, True, True), (512, True, False), (513, False, False)])
+async def test_larger_manual_queue_does_not_expand_automatic_refill(size, valid, refill):
+    from backend.services.music_continuation import QueuedSong
+    from backend.services.music_sustained_listening import PlaybackCursor, QueueProof, should_refill
+
+    proof = QueueProof("speaker", "1", "first", 15, (QueuedSong("11", "Song", "Artist"),), offset=size - 1)
+    assert proof.valid() is valid
+    assert should_refill(proof, PlaybackCursor(10, size, 30, 180), started_at=0) is refill
+
+
+@pytest.mark.parametrize("source", ["playlist", "favorite"])
+async def test_queue_only_large_add_is_single_use_and_keeps_playing(monkeypatch, source):
+    _, device, add = await _selection(monkeypatch, "search", source, "SHUFFLE_NOREPEAT", queue_only=True)
+    old = device.ids.copy()
+    tracks = [str(i) for i in range(4000, 4600)]
+    if source == "playlist":
+        device.saved_tracks = tracks
+    else:
+        device.cloud_tracks = tracks
+    before = (device.track, device.index, device.volume, device.play_mode, device.state)
+    assert await add() == {"status": "queued", "reason": "manual_queue_added"}
+    assert (await add())["reason"] == "selection_used"
+    assert device.ids == old + tracks
+    assert device.writes == ["AppendPlaylist" if source == "playlist" else "AppendCloud"]
+    assert (device.track, device.index, device.volume, device.play_mode, device.state) == before
+
+
+@pytest.mark.parametrize("existing,added", [(2046, 3), (1, 2049)])
+async def test_enumerable_playlist_exceeding_manual_limit_refuses_before_writes(monkeypatch, existing, added):
+    _, device, play = await _selection(monkeypatch, "search", "playlist", "NORMAL")
+    device.ids = ["foreign"] * existing
+    device.saved_tracks = [str(i) for i in range(4000, 4000 + added)]
+    assert await play() == {"status": "suppressed", "reason": "manual_queue_capacity"}
+    assert not device.writes and device.ids == ["foreign"] * existing

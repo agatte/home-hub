@@ -498,8 +498,21 @@ async def browse_songs(
     )
 
 
+@router.post("/search/queue")
+@limiter.shared_limit("20/hour", scope="music-search-write")
+async def queue_search_selection(
+    body: CatalogSelection, request: Request, response: Response, scope: str = Depends(_require_listening_owner),
+) -> dict:
+    # A distinct route keeps an older backend from treating Add as Play.
+    if body.index == "group":
+        raise HTTPException(status_code=400, detail="Choose one song, favorite or playlist to add")
+    return await _search_service(request, response).play(
+        scope, lambda: _listening_owner_scope(request) == scope, body.token, body.index, queue_only=True,
+    )
+
+
 @router.post("/search/play")
-@limiter.limit("20/hour")
+@limiter.shared_limit("20/hour", scope="music-search-write")
 async def play_search_selection(
     body: CatalogSelection, request: Request, response: Response, scope: str = Depends(_require_listening_owner),
 ) -> dict:

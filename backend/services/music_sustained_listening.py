@@ -21,6 +21,10 @@ MAX_SESSION_SECONDS = 4 * 3600
 MAX_SESSION_TRACKS = 96
 # Bound device evidence independently of the selected continuation budget.
 MAX_QUEUE_TRACKS = 512
+MAX_MANUAL_QUEUE_TRACKS = 2048
+# Keep the original aggregate page budget and the native speaker call deadline.
+MANUAL_READ_SECONDS = 5.0
+_MAX_MANUAL_XML_BYTES = 16 * 512000
 MAX_SAMPLE_GAP = 12.0
 MAX_VALIDATION_AGE = 3.0
 NEAR_END_SECONDS = 6.0
@@ -147,12 +151,16 @@ def _read_prefix_sync(device, size, revision):
     return _read_rows_sync(device, "Q:0", size, revision)
 
 
-def _read_rows_sync(device, object_id, size, revision):
+def _read_rows_sync(device, object_id, size, revision, *, manual=False):
     """Bounded queue or saved-container evidence; never accept partial pages."""
-    if not 1 <= size <= MAX_QUEUE_TRACKS:
+    if not 1 <= size <= (MAX_MANUAL_QUEUE_TRACKS if manual else MAX_QUEUE_TRACKS):
         return None
     rows = []
+    deadline = time.monotonic() + MANUAL_READ_SECONDS if manual else None
+    remaining_bytes = _MAX_MANUAL_XML_BYTES
     for offset in range(0, size, 32):
+        if manual and time.monotonic() >= deadline:
+            return None
         count = min(32, size - offset)
         result = device.contentDirectory.Browse([
             ("ObjectID", object_id), ("BrowseFlag", "BrowseDirectChildren"),
@@ -167,6 +175,10 @@ def _read_rows_sync(device, object_id, size, revision):
             or not isinstance(xml, str) or len(xml) > 512000
         ):
             return None
+        if manual:
+            remaining_bytes -= len(xml.encode())
+            if remaining_bytes < 0 or time.monotonic() >= deadline:
+                return None
         root = ET.fromstring(xml)
         if root.tag.rsplit("}", 1)[-1] != "DIDL-Lite":
             return None

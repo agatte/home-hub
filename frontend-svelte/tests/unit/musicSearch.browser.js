@@ -11,7 +11,7 @@ const detail = 'B'.repeat(43)
 const root = '/api/music/search'
 const song = { kind: 'song', title: 'Windowsill', artist: 'Linden', album: 'Westbound' }
 const track = { ...song, title: 'Far Shore' }
-/** @param {{kind:string, title:string, artist?:string, album?:string, alternative?:string, possible_match?:boolean}[]} [items] */
+/** @param {{kind:string, title:string, artist?:string, album?:string, alternative?:string, possible_match?:boolean, needs_check?:boolean, hint_seconds?:number}[]} [items] */
 const reply = (items = [song], group_size = 0, key = token) =>
   ({ status: 'ready', items, group_size, token: key, expires_in: 120 })
 const started = { status: 'started', reason: 'advancing_playback_verified' }
@@ -96,7 +96,7 @@ it('plays one selection exactly once and waits for a verified receipt', async ()
   post.mockImplementationOnce(() => pending.promise)
   render(MusicSearch)
   await submit()
-  const button = await screen.findByRole('button', { name: /Play Windowsill by Linden/ })
+  const button = await screen.findByRole('button', { name: /Play now Windowsill by Linden/ })
   await fireEvent.click(button)
   await fireEvent.click(button)
   expect(button).toBeDisabled()
@@ -106,6 +106,62 @@ it('plays one selection exactly once and waits for a verified receipt', async ()
   expect(button).toBeDisabled()
   expect(requests()).toEqual([[root, 'POST', { kind: 'song', term: 'Home' }],
     [root + '/play', 'POST', { token, index: 0 }]])
+})
+
+const queued = {status:'queued', reason:'manual_queue_added'}
+
+it.each(['song', 'favorite', 'playlist'])('queues a %s once without sending Play', async kind => {
+  const pending = Promise.withResolvers()
+  send(reply(kind === 'song' ? [song] : [{kind, title:song.title}]))
+  post.mockImplementationOnce(() => pending.promise)
+  render(MusicSearch)
+  if (kind === 'song') await submit()
+  else {
+    await tap('Playlists')
+    await tap('Browse')
+  }
+  const add = await screen.findByRole('button', {name:/Add to queue Windowsill/})
+  const play = screen.getByRole('button', {name:/Play now Windowsill/})
+  await fireEvent.click(add)
+  expect(play).toBeDisabled()
+  await fireEvent.click(play)
+  await fireEvent.click(add)
+  expect(add).toBeDisabled()
+  pending.resolve(Response.json(queued))
+  expect(await screen.findByText(/Added to the Sonos queue/)).toHaveTextContent(/Search or browse again/)
+  expect(document.body).not.toHaveTextContent(/confirmed playback/)
+  expect(add).toBeDisabled()
+  expect(play).toBeDisabled()
+  expect(requests().slice(1)).toEqual([[root + '/queue', 'POST', {token, index:0}]])
+})
+
+it.each([
+  [started, 200, /addition was not confirmed/i],
+  [{status:'queued'}, 200, /addition was not confirmed/i],
+  [{}, 404, /Check the Sonos queue/],
+  [held('manual_queue_capacity'), 200, /2,048.*Nothing was added/],
+  [{status:'indeterminate',reason:'container_queue_over_capacity'}, 200, /reported adding.*2,048.*Check the Sonos queue.*do not retry/i],
+])('does not replay a refused or uncertain Add %#', async (body, code, message) => {
+  send(reply())
+  send(body, code)
+  render(MusicSearch)
+  await submit()
+  await fireEvent.click(await screen.findByRole('button', {name:/Add to queue Windowsill/}))
+  expect(await screen.findByRole('alert')).toHaveTextContent(message)
+  expect(document.body).not.toHaveTextContent(/confirmed playback|Added to the Sonos queue|private text/)
+  expect(requests().slice(1)).toEqual([[root + '/queue', 'POST', {token, index:0}]])
+})
+
+it('identifies playback from a previously queued favorite', async () => {
+  send(reply([{kind:'favorite',title:'Evening',needs_check:true,hint_seconds:60}]))
+  send({status:'started',reason:'manual_queue_reused'})
+  render(MusicSearch)
+  await tap('Playlists')
+  await tap('Browse')
+  await fireEvent.click(await screen.findByRole('button', {name:/Play now Evening/}))
+  expect(await screen.findByRole('status')).toHaveTextContent(/playing.*queued copy/i)
+  expect(screen.getByText(/Recent failure.*Check saved link/i)).toBeVisible()
+  expect(requests().slice(1)).toEqual([[root + '/play', 'POST', {token, index:0}]])
 })
 
 it.each(['album', 'artist'])('opens %s details without playing and spends the group only on Play', async kind => {
@@ -137,7 +193,7 @@ it('offers songs only for an incomplete album and keeps menu order on Play', asy
   await fireEvent.click(await screen.findByRole('button', {name: /Songs by Linden/}))
   expect(await screen.findByText(/complete track list/)).toBeVisible()
   expect(screen.queryByRole('button', {name: /Play album/})).toBeNull()
-  await tap(/Play Far Shore/)
+  await tap(/Play now Far Shore/)
   await screen.findByText(/confirmed playback/)
   expect(requests()[2]).toEqual([root + '/play', 'POST', { token: detail, index: 1 }])
 })
@@ -150,7 +206,7 @@ it('browses named Sonos playlists and favorites locally and reports an uncertain
   await tap('Browse')
   await screen.findByText('Sonos favorite')
   expect(screen.getByText('Sonos playlist')).toBeVisible()
-  await tap(/Play Kitchen/)
+  await tap(/Play now Kitchen/)
   expect(await screen.findByRole('alert')).toHaveTextContent(/800.*queue/)
   expect(document.body).not.toHaveTextContent(/private text|confirmed playback|Kitchen/)
   expect(requests()).toEqual([[root, 'POST', {kind:'playlist',term:''}], [root + '/play', 'POST', {token, index:0}]])
@@ -180,6 +236,7 @@ it.each([
 })
 
 it.each([
+  [queued, 200, /not confirmed/],
   [held('dnd_active'), 200, /Do Not Disturb/], [held('favorite_changed'), 200, /renamed/],
   [held('sonos_volume_zero'), 200, /volume is zero/], [held('catalog_changed'), 200, /current listing/],
   [held('sonos_play_mode_owned'), 200, /shuffle and repeat/], [held('selection_expired'), 200, /expired/],
@@ -200,7 +257,7 @@ it.each([
   send(body,code)
   render(MusicSearch)
   await submit()
-  await fireEvent.click(await screen.findByRole('button', {name: /Play Windowsill/}))
+  await fireEvent.click(await screen.findByRole('button', {name: /Play now Windowsill/}))
   expect(await screen.findByRole('alert')).toHaveTextContent(reason)
   expect(document.body).not.toHaveTextContent(/private text|confirmed playback/)
   if (code === 401) {
@@ -244,7 +301,7 @@ it('keeps the failure toast when a Play write returns after leaving the page', a
   post.mockImplementationOnce(() => pending.promise)
   const view = render(MusicSearch)
   await submit()
-  await fireEvent.click(await screen.findByRole('button', {name: /Play Windowsill/}))
+  await fireEvent.click(await screen.findByRole('button', {name: /Play now Windowsill/}))
   view.unmount()
   pending.resolve(Response.json({detail:'private text'}, {status:503}))
   await tick()
@@ -282,7 +339,7 @@ async function openPlayer(view) {
     send(reply())
     const ui = render(MusicSearch)
     await submit()
-    return {ui, play: await screen.findByRole('button', {name:/Play Windowsill/})}
+    return {ui, play: await screen.findByRole('button', {name:/Play now Windowsill/})}
   }
   send(mood)
   const ui = render(Listening)
@@ -441,7 +498,7 @@ it('compares local saved versions without playing and preserves the uncertain qu
   expect(screen.getByText(/Another saved Sonos playlist/)).toBeVisible()
   expect(screen.getByText(/Possible replacement/)).toBeVisible()
   expect(requests()).toHaveLength(1)
-  await fireEvent.click(screen.getAllByRole('button',{name:/Play Example/})[0])
+  await fireEvent.click(screen.getAllByRole('button',{name:/Play now Example/})[0])
   expect(await screen.findByRole('alert')).toHaveTextContent(/800.*queue.*Another saved Sonos playlist/)
   expect(screen.queryByText('Example')).toBeNull()
   expect(requests()).toHaveLength(2)
