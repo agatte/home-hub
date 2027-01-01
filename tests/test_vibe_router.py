@@ -64,7 +64,7 @@ class FakeAutomation:
         return LightApplyResult(successful=successful)
 
 
-def _router(app_state, settings, db_engine, *, anthropic_api_key=None):
+def _router(app_state, settings, db_engine, *, openai_api_key=""):
     return VibeRouter(
         app_state=app_state,
         save_setting=settings.save,
@@ -72,7 +72,7 @@ def _router(app_state, settings, db_engine, *, anthropic_api_key=None):
         session_factory=async_sessionmaker(
             db_engine, class_=AsyncSession, expire_on_commit=False,
         ),
-        anthropic_api_key=anthropic_api_key,
+        openai_api_key=openai_api_key,
     )
 
 
@@ -91,11 +91,11 @@ async def test_rules_parse_coming_home_with_friends(db_engine):
     assert cost == 0.0
 
 
-async def test_ambiguous_parse_without_anthropic_key_fails_cleanly(db_engine):
+async def test_ambiguous_parse_without_openai_key_fails_cleanly(db_engine):
     settings = FakeSettings()
-    router = _router(SimpleNamespace(), settings, db_engine, anthropic_api_key="")
+    router = _router(SimpleNamespace(), settings, db_engine, openai_api_key="")
 
-    with pytest.raises(VibeRouterError, match="ANTHROPIC_API_KEY"):
+    with pytest.raises(VibeRouterError, match="OPENAI_API_KEY"):
         await router.parse("make it feel like a private gallery opening")
 
 
@@ -126,7 +126,7 @@ async def test_superseded_override_never_sends_a_scene_or_reports_success(db_eng
     settings = FakeSettings()
     automation = FakeAutomation()
     automation.set_manual_override = AsyncMock(return_value=False)
-    router = _router(SimpleNamespace(automation=automation, hue=mock_hue), settings, db_engine, anthropic_api_key="")
+    router = _router(SimpleNamespace(automation=automation, hue=mock_hue), settings, db_engine, openai_api_key="")
     router._log_request = AsyncMock()
     with patch("backend.services.personality.vibe_router._activate_scene_safely") as scene:
         if staged:
@@ -147,7 +147,7 @@ async def test_superseded_override_never_sends_a_scene_or_reports_success(db_eng
 
 async def test_staged_replacement_survives_a_slow_arrival(db_engine):
     settings = FakeSettings()
-    router = _router(SimpleNamespace(), settings, db_engine, anthropic_api_key="")
+    router = _router(SimpleNamespace(), settings, db_engine, openai_api_key="")
     first, *_ = await router.parse("party mood")
     second, *_ = await router.parse("sunset")
     await router.stage_for_arrival(first, transcript="party mood", source="app")

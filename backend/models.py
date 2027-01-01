@@ -611,7 +611,7 @@ class LivingRoomDecisionRecord(Base):
 # mood_calibration: explicit self-report rows from the calibration UI. Used
 #   to fit a per-user linear bias term added to live readings at output
 #   time. Persistent (not retained on a window).
-# vibe_requests: log of /api/personality/vibe calls — transcript, Claude
+# vibe_requests: log of /api/personality/vibe calls — transcript, lighting plan and
 #   response, applied flag, cost ledger. Persistent for cost auditing.
 # ---------------------------------------------------------------------------
 class MoodSample(Base):

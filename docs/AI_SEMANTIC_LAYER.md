@@ -25,28 +25,25 @@ codebase.
 
 ## Lighting intent trial
 
-Run `python -B -m scripts.eval_vibe_intents` in a test checkout. The
-[fixture evaluator](../scripts/eval_vibe_intents.py) runs the lighting
-keyword matcher only. It builds structured OpenAI Responses request bodies
-on demand for synthetic cases and scores supplied offline replies. It has
-no network transport or connection to the running service. Do not use
-fixture answers as evidence of model performance.
+Run `python -B -m scripts.eval_vibe_intents` in a test checkout.
+The [offline evaluator](../scripts/eval_vibe_intents.py) shares the
+[production policy](PERSONALITY_LAYER.md#lighting-intent-provider) and
+accepts supplied replies. It makes no network or device calls.
 
-At the December 31 baseline, 12 of 30 authored requests matched the intended
-action. Eight produced an unwanted action proposal and ten needed a fallback.
-For example, “Do not start a party” matched the party keyword. No actions
-ran. The cases deliberately stress ambiguity and cannot estimate household
-error rates. The first improvement to evaluate is abstention on negation,
-questions and unrelated commands before matching keywords.
+The [original set](https://github.com/agatte/home-hub/pull/893) had 12
+intended matches, eight unwanted proposals and ten misses. The migrated
+rules matched 27 original expectations locally, blocking all eight
+unwanted proposals. Two explicit requests required interpretation.
+The remaining case is a deliberate safety hold. The original fixture
+expects Sleep for bedtime lighting, which can trigger unrelated audio
+and lifecycle changes. Retain that baseline visibly for comparison.
 
-For a separately authorized evaluation, use identical synthetic inputs,
-record false actions, abstentions, accuracy, latency and total cost, and
-validate refusals, errors and invalid output locally. Require a supported
-API project with enforceable cost controls before spending. Linked credits
-alone do not configure the app. Keep private transcripts and device access
-out of the trial. No provider comparison or production switch has occurred.
-The separately scoped [#262 benchmark](https://github.com/agatte/home-hub/issues/262#issuecomment-7537462072)
-retains its existing access and budget conditions.
+An isolated synthetic run of the OpenAI fallback classified meal preparation
+as cooking and winding down as relax. Both repeats used the cache. This is
+a small functional check, not a representative accuracy estimate or evidence
+of live household deployment. The separate
+[#262 benchmark](https://github.com/agatte/home-hub/issues/262#issuecomment-7537462072)
+retains its original access and budget conditions.
 
 ## Authority classes
 

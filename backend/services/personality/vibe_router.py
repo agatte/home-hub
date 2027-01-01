@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import logging
 import time
 from dataclasses import asdict, dataclass
@@ -25,6 +24,7 @@ from backend.api.routes.scenes import (
     _curated_effect_target,
 )
 from backend.config import settings
+from backend.services.personality.vibe_intents import MODES, SCENES, local_intent, read_response, request_body
 from backend.database import async_session
 from backend.models import VibeRequest
 
@@ -34,18 +34,7 @@ PENDING_ARRIVAL_VIBE_KEY = "pending_arrival_vibe"
 VIBE_DAILY_COST_CAP_KEY = "vibe_daily_cost_cap_usd"
 DEFAULT_DAILY_COST_CAP_USD = 0.50
 
-VALID_MODES = {
-    "idle",
-    "working",
-    "gaming",
-    "watching",
-    "cooking",
-    "relax",
-    "social",
-    "sleeping",
-    "gameday",
-    "pregameday",
-}
+RESERVATIONS_KEY = "vibe_openai_reservations"
 
 
 class VibeRouterError(RuntimeError):
@@ -76,19 +65,14 @@ class VibeRouter:
         save_setting: Callable[..., Any],
         load_setting: Callable[..., Any],
         session_factory: Callable[..., Any] = async_session,
-        anthropic_api_key: Optional[str] = None,
-        anthropic_model: Optional[str] = None,
+        openai_api_key: Optional[str] = None,
     ) -> None:
         self._app_state = app_state
         self._save_setting = save_setting
         self._load_setting = load_setting
         self._session_factory = session_factory
-        self._anthropic_api_key = (
-            settings.ANTHROPIC_API_KEY if anthropic_api_key is None else anthropic_api_key
-        )
-        self._anthropic_model = (
-            settings.ANTHROPIC_MODEL if anthropic_model is None else anthropic_model
-        )
+        self._openai_api_key = settings.OPENAI_API_KEY if openai_api_key is None else openai_api_key
+        self._provider_lock = asyncio.Lock()
         self._cache: dict[str, tuple[float, VibePlan]] = {}
         self._arrival_lock = asyncio.Lock()
 
@@ -149,21 +133,33 @@ class VibeRouter:
         }
 
     async def parse(self, transcript: str) -> tuple[VibePlan, bool, float]:
-        """Return `(plan, cache_hit, cost_usd)` for a normalized transcript."""
+        if len(transcript) > 500:
+            raise VibeRouterError("Lighting request too long")
         normalized = _normalize(transcript)
+        intent = local_intent(normalized)
+        if intent == "hold":
+            raise VibeRouterError("No lighting change. Please specify one lighting mode or scene.")
+        if intent:
+            return self._intent_plan(intent, "rules"), False, 0.0
+
         key = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
-        cached = self._cache.get(key)
-        if cached and time.time() - cached[0] < 24 * 60 * 60:
-            return cached[1], True, 0.0
+        async with self._provider_lock:
+            cached = self._cache.get(key)
+            if cached and time.time() - cached[0] < 24 * 60 * 60:
+                return cached[1], True, 0.0
+            plan, cost = await self._parse_with_openai(normalized)
+            self._cache[key] = (time.time(), plan)
+            return plan, False, cost
 
-        rule_plan = self._parse_rules(normalized)
-        if rule_plan:
-            self._cache[key] = (time.time(), rule_plan)
-            return rule_plan, False, 0.0
-
-        plan, cost = await self._parse_with_anthropic(transcript)
-        self._cache[key] = (time.time(), plan)
-        return plan, False, cost
+    def _intent_plan(self, intent: str, parser: str) -> VibePlan:
+        if intent == "hold":
+            raise VibeRouterError("Lighting request unclear. No changes made.")
+        scene = intent if intent in SCENES else None
+        return self._validate_plan({
+            "mode": SCENES.get(intent, intent), "scene_id": scene,
+            "acknowledgement": f"Lighting selected: {intent.replace('_', ' ')}.",
+            "confidence": 1.0 if parser == "rules" else 0.8,
+        }, parser=parser)
 
     async def stage_for_arrival(
         self, plan: VibePlan, *, transcript: str, source: str,
@@ -188,7 +184,11 @@ class VibeRouter:
                 await self._save_setting(PENDING_ARRIVAL_VIBE_KEY, {})
                 return None
 
+            intent = local_intent(str(pending.get("transcript") or ""))
             plan = self._validate_plan(plan_data, parser="pending")
+            if (intent == "hold" or (intent and intent != (plan.scene_id or plan.mode))
+                    or (not intent and (plan.scene_id or plan.mode not in MODES))):
+                raise VibeRouterError("Pending lighting request needs confirmation")
             applied = await self.apply_plan(plan, source=source)
             if applied:
                 await self._save_setting(PENDING_ARRIVAL_VIBE_KEY, {})
@@ -210,16 +210,15 @@ class VibeRouter:
         if automation is None:
             raise VibeRouterError("Automation engine not initialized")
 
+        hue = getattr(self._app_state, "hue", None)
+        if plan.scene_id and (not hue or not getattr(hue, "connected", False)):
+            raise VibeRouterError("Hue bridge not connected")
         apply_source = _user_apply_source(source)
         if await automation.set_manual_override(plan.mode, source=apply_source) is not True:
             return False
         if not plan.scene_id:
             return True
         owner = getattr(automation, "_mode_transition_revision", None)
-
-        hue = getattr(self._app_state, "hue", None)
-        if not hue or not getattr(hue, "connected", False):
-            raise VibeRouterError("Hue bridge not connected")
 
         preset = SCENE_PRESETS[plan.scene_id]
         effect_manager = getattr(self._app_state, "effect_manager", None)
@@ -260,126 +259,40 @@ class VibeRouter:
             )
         return True
 
-    def _parse_rules(self, normalized: str) -> Optional[VibePlan]:
-        if _contains_any(normalized, ("party", "friends", "people over", "guests", "pregame")):
-            return VibePlan(
-                mode="social",
-                scene_id="house_party",
-                acknowledgement="Staged House Party lighting for when you arrive.",
-                confidence=0.95,
-                parser="rules",
-            )
-        if _contains_any(normalized, ("neon", "tokyo", "cyberpunk")):
-            return VibePlan(
-                mode="relax",
-                scene_id="neon_tokyo",
-                acknowledgement="Staged Neon Tokyo lighting.",
-                confidence=0.95,
-                parser="rules",
-            )
-        if _contains_any(normalized, ("miami", "vice")):
-            return VibePlan(
-                mode="relax",
-                scene_id="miami_vice",
-                acknowledgement="Staged Miami Vice lighting.",
-                confidence=0.95,
-                parser="rules",
-            )
-        if _contains_any(normalized, ("arcade", "retro", "game night")):
-            return VibePlan(
-                mode="social",
-                scene_id="arcade",
-                acknowledgement="Staged Arcade lighting.",
-                confidence=0.95,
-                parser="rules",
-            )
-        if _contains_any(normalized, ("aurora", "northern lights")):
-            return VibePlan(
-                mode="relax",
-                scene_id="northern_lights",
-                acknowledgement="Staged Northern Lights lighting.",
-                confidence=0.95,
-                parser="rules",
-            )
-        if _contains_any(normalized, ("sunset", "golden hour")):
-            return VibePlan(
-                mode="relax",
-                scene_id="sunset_strip",
-                acknowledgement="Staged Sunset Strip lighting.",
-                confidence=0.95,
-                parser="rules",
-            )
-        if _contains_any(normalized, ("chill", "cozy", "calm", "relax")):
-            return VibePlan(
-                mode="relax",
-                scene_id=None,
-                acknowledgement="Staged relax mode lighting.",
-                confidence=0.85,
-                parser="rules",
-            )
-        if _contains_any(normalized, ("cook", "dinner", "kitchen")):
-            return VibePlan(
-                mode="cooking",
-                scene_id=None,
-                acknowledgement="Staged cooking lighting.",
-                confidence=0.85,
-                parser="rules",
-            )
-        return None
-
-    async def _parse_with_anthropic(self, transcript: str) -> tuple[VibePlan, float]:
-        if not self._anthropic_api_key:
-            raise VibeRouterError("No deterministic vibe match and ANTHROPIC_API_KEY is not set")
-
+    async def _reserve_request(self) -> None:
+        # A single backend owns the router. Persist a conservative millidollar
+        # per attempt before sending, including timeouts, refusals and failed applies.
+        ledger = await self._load_setting(RESERVATIONS_KEY) or {}
+        now = datetime.now(timezone.utc)
+        day, month = now.date().isoformat(), now.strftime("%Y-%m")
+        daily = ledger.get("daily", 0) if ledger.get("day") == day else 0
+        monthly = ledger.get("monthly", 0) if ledger.get("month") == month else 0
+        if any(type(n) is not int or n < 0 for n in (daily, monthly)):
+            raise VibeRouterError("Invalid lighting request budget")
         cap = await self._daily_cap_usd()
-        spent = await self._daily_spend_usd()
-        if spent >= cap:
-            raise VibeRouterError("Daily vibe parsing cost cap reached")
+        spent = max(daily / 1000, await self._daily_spend_usd())
+        if spent + 0.001 > cap + 1e-12 or monthly >= 5000:
+            raise VibeRouterError("Lighting request budget reached")
+        await self._save_setting(RESERVATIONS_KEY, {
+            "day": day, "daily": daily + 1, "month": month, "monthly": monthly + 1,
+        })
 
-        payload = {
-            "model": self._anthropic_model,
-            "max_tokens": 300,
-            "temperature": 0,
-            "system": (
-                "Map a Home Hub vibe request to JSON only. "
-                "Valid modes: social, relax, cooking, watching, gaming, working. "
-                "Valid scene_id values: house_party, neon_tokyo, miami_vice, "
-                "arcade, northern_lights, sunset_strip, or null. "
-                "Return keys: mode, scene_id, acknowledgement, confidence. "
-                "Do not include music or TTS actions."
-            ),
-            "messages": [
-                {
-                    "role": "user",
-                    "content": f"Vibe request: {transcript}",
-                }
-            ],
-        }
-        headers = {
-            "x-api-key": self._anthropic_api_key,
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        }
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            response = await client.post(
-                "https://api.anthropic.com/v1/messages",
-                headers=headers,
-                json=payload,
-            )
-        if response.status_code >= 400:
-            raise VibeRouterError(f"Anthropic parse failed: HTTP {response.status_code}")
-
-        data = response.json()
-        text = _anthropic_text(data)
+    async def _parse_with_openai(self, transcript: str) -> tuple[VibePlan, float]:
+        if not self._openai_api_key:
+            raise VibeRouterError("No local match. OPENAI_API_KEY is not configured.")
+        await self._reserve_request()
         try:
-            parsed = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise VibeRouterError("Anthropic parse returned invalid JSON") from exc
-
-        plan = self._validate_plan(parsed, parser="anthropic")
-        usage = data.get("usage") or {}
-        cost = _estimate_anthropic_cost_usd(usage)
-        return plan, cost
+            async with asyncio.timeout(10), httpx.AsyncClient(timeout=8.0) as client:
+                response = await client.post(
+                    "https://api.openai.com/v1/responses",
+                    headers={"Authorization": f"Bearer {self._openai_api_key}"},
+                    json=request_body(transcript),
+                )
+            response.raise_for_status()
+            intent, cost = read_response(response.json())
+        except (httpx.HTTPError, TimeoutError, KeyError, TypeError, ValueError, AttributeError):
+            raise VibeRouterError("Lighting interpretation unavailable. No changes made.") from None
+        return self._intent_plan(intent, "openai"), cost
 
     def _validate_plan(self, data: dict[str, Any], *, parser: str) -> VibePlan:
         mode = str(data.get("mode") or "").strip()
@@ -391,9 +304,9 @@ class VibeRouter:
         except (TypeError, ValueError):
             confidence = 0.0
 
-        if mode not in VALID_MODES:
+        if mode not in MODES and mode != "social":
             raise VibeRouterError(f"Invalid vibe mode: {mode!r}")
-        if scene_id is not None and scene_id not in SCENE_PRESETS:
+        if scene_id is not None and (scene_id not in SCENE_PRESETS or SCENES.get(scene_id) != mode):
             raise VibeRouterError(f"Invalid vibe scene_id: {scene_id!r}")
         return VibePlan(
             mode=mode,
@@ -467,33 +380,9 @@ def _normalize(value: str) -> str:
     return _clean_transcript(value).lower()
 
 
-def _contains_any(value: str, needles: tuple[str, ...]) -> bool:
-    return any(needle in value for needle in needles)
-
-
 def _user_apply_source(source: str) -> str:
     """Make user-origin commands pass AutomationEngine's DND/user gates."""
     cleaned = (source or "vibe").strip() or "vibe"
     if cleaned.startswith(("api:", "alexa:", "guest", "rule_suggestion_accept:")):
         return cleaned[:50]
     return f"api:{cleaned}"[:50]
-
-
-def _anthropic_text(data: dict[str, Any]) -> str:
-    blocks = data.get("content") or []
-    parts = [
-        str(block.get("text") or "")
-        for block in blocks
-        if isinstance(block, dict) and block.get("type") == "text"
-    ]
-    return "\n".join(parts).strip()
-
-
-def _estimate_anthropic_cost_usd(usage: dict[str, Any]) -> float:
-    try:
-        input_tokens = float(usage.get("input_tokens") or 0)
-        output_tokens = float(usage.get("output_tokens") or 0)
-    except (TypeError, ValueError):
-        return 0.0
-    # Claude 3 Haiku ballpark: $0.25 / MTok input, $1.25 / MTok output.
-    return (input_tokens * 0.25 / 1_000_000) + (output_tokens * 1.25 / 1_000_000)

@@ -41,20 +41,36 @@ alone authorizes passive changes to the home.
 
 ## Lighting intent provider
 
-The August 2026 move to ChatGPT and Codex covered the development workflow
-([#94](https://github.com/agatte/home-hub/issues/94), [#95](https://github.com/agatte/home-hub/issues/95)).
-The lighting feature from [#59](https://github.com/agatte/home-hub/issues/59)
-has a separate runtime path. The backend checks its cache and phrase rules,
-then can send unmatched text to Anthropic when configured. Without that key,
-the fallback reports an error. The optional OpenAI setting does not route
-these requests. Source alone cannot establish whether a deployed server
-has credentials, made a request or incurred a charge.
+The [development switch](https://github.com/agatte/home-hub/issues/94)
+was separate from migrating the [lighting feature](https://github.com/agatte/home-hub/issues/59).
+New backend releases use local rules first and optionally OpenAI for
+unresolved lighting intents. No previous provider credential is required.
 
-See [the router](../backend/services/personality/vibe_router.py) and
-[the offline evaluation](AI_SEMANTIC_LAYER.md#lighting-intent-trial).
-Changing a model cannot correct a phrase the local rules already accepted.
-Verify negative requests, questions and unrelated actions before expanding
-the fallback. Keep scene application and device authority outside model output.
+- Set `OPENAI_API_KEY` only in the backend's approved secret environment
+  to enable the fallback. Unset it for local-only operation. Never put a
+  key in source, a handoff, a client or a log. Verify deployment separately.
+- The [local policy](../backend/services/personality/vibe_intents.py)
+  rejects negatives, questions and unsupported controls before model use.
+  It recognizes curated scenes and common lighting modes. A hold returns
+  a controlled error without replacing pending work. Bedtime lighting
+  cannot activate Sleep. Explicit local Social commands can still invoke
+  existing mode callbacks, including music.
+- Only a normalized, unmatched lighting command (maximum 500 characters)
+  goes to the OpenAI Responses API. No rooms, household history, tools or
+  device credentials are attached. Storage is disabled in the request.
+  GPT-6 Luna can suggest relax, working, watching, cooking, gaming or hold.
+  No scene, arbitrary device payload, Social, Game Day or Sleep can be
+  supplied by the model. Refusals, malformed output and service failures
+  do not stage or apply a plan. Stored arrival commands are rechecked.
+- Cache successful model interpretations for 24 hours. The single backend
+  reserves $0.001 per attempt including failures before network I/O. The
+  default daily limit is $0.50 and the monthly limit is 5,000 attempts
+  (UTC). This is an application guard at the current short-context rates,
+  not a provider billing cap. Revisit pricing before changing the model.
+  The per-request log records estimated token cost for delivered plans.
+  Subscription credits are applied at the organization level.
+- See [synthetic checks](AI_SEMANTIC_LAYER.md#lighting-intent-trial)
+  and [the router](../backend/services/personality/vibe_router.py).
 
 ## Historical design and rollout
 
@@ -68,7 +84,7 @@ establish current deployment health or approval of the proposed features.
 
 ## Historical Subsystem Goal
 
-> One accent light that quietly reflects the apartment's emotional state, plus a voice command that lets you describe how you want the room to feel and have Claude pick the mode + lights + music.
+> One accent light that quietly reflects the apartment's emotional state, plus a voice command that lets you describe how you want the room to feel and request a mode and lights.
 
 Home Hub today reacts to *what* you're doing (process detection, camera zone, audio class) but not *how you feel*. The LoL champion-color pattern works because the room reflects your in-the-moment state visually — this build extends that pattern from "what game you picked" to "what mood the room is in."
 
@@ -89,7 +105,7 @@ audio_classifier (prosody features)───┘                                 
                                                                           │
                                                                           └─> vibe_requests log (ml_decisions mirror still future)
 
-iOS Shortcut "Home Hub Vibe" ──tunnel──> VibeRouter ──rules first / Claude API fallback──> {mode, scene_id, acknowledgement}
+iOS Shortcut "Home Hub Vibe" ──tunnel──> VibeRouter ──rules first / OpenAI fallback──> {mode, scene_id, acknowledgement}
                                                              ↓
                                             automation_engine.set_mode() + curated scene apply, or staged until arrival
 ```
@@ -117,14 +133,9 @@ Why FaceLandmarker wins:
 
 **Audio prosody** (energy + spectral centroid from the existing 0.975s YAMNet frames) was scoped to contribute additively to `arousal` weighted 0.3 vs face 0.7. Deferred from Phase A — `audio_classifier` doesn't yet expose raw RMS / spectral features; tracked as a separate follow-up. Every `mood_samples` row already includes `factors.audio_arousal=null` as the forward-compat marker.
 
-**Claude API stays in the backend, not edge clients.** The shipped iOS Shortcut only captures text and POSTs it to `/api/personality/vibe`; deterministic rules handle common requests before any model call. Future Alexa `VibeIntent` should keep the same boundary: `alexa_skill/lambda_function.py` stays stdlib-only and forwards `{vibe}` through the tunnel, with the backend owning Anthropic calls and validation.
-
-**Cost bounding:**
-- Model: configured by `ANTHROPIC_MODEL` (default `claude-3-haiku-20240307`) — structured-output task, not reasoning. Deterministic rule hits cost $0; model fallback is expected to be around $0.001/request.
-- Daily cap via `vibe_daily_cost_cap_usd` setting (default $0.50, ~500 requests/day — generously above ceiling).
-- 24h SHA256 cache on normalized transcripts ("set my vibe to focus mode" hits cache on repeat).
-- Anthropic prompt caching on the system prompt (mode list + light IDs + scene rules + current state, ~800 tokens cached).
-- Per-source-IP rate limit at the endpoint: 30/hour.
+**Provider boundary.** The iOS Shortcut sends text to the backend.
+See [current lighting intent behavior](#lighting-intent-provider) for model
+access, supported modes, cost limits and failures.
 
 **False-positive handling for this detector experiment:** Phase A uses a calibration loop rather than a generic confidence threshold. Once-daily calibration prompts ("rate your mood right now") accumulate self-report vs detector pairs. Phase B only ships if per-axis Spearman ρ > 0.4 over 30+ samples. Per-user bias vector (3 floats) is added at output time after calibration. The suggestion service has a 3-dismissals-in-24h kill switch as a runtime safety valve. This subsystem gate does not replace the canonical action-specific trust ladder.
 
@@ -184,13 +195,13 @@ Routing is intentionally constrained. Deterministic phrase rules handle the comm
 - chill/cozy/calm/relax → `relax`
 - cook/dinner/kitchen → `cooking`
 
-Ambiguous requests can call Anthropic if `ANTHROPIC_API_KEY` is configured; responses are validated against known modes/scenes and never generate arbitrary light payloads. v1 remains lights/mode only, but applying `social` can still trigger existing mode-change callbacks such as MusicMapper's Party-Jazz autoplay.
+See [current provider constraints](#lighting-intent-provider).
 
 `MoodSuggestionService` poll loop still belongs to the remaining Phase C work: fire through `notifier.publish_suggestion(...)` when mood diverges from active mode for >5 min (max 1/hr, 3/day, suppressed during sleeping/cooking/DND).
 
 ### Phase D — Hardening + Cost Dashboard (after Phase C)
 
-- Cost ledger UI on `/personality` showing daily Claude spend (`cost_usd` column already on `vibe_requests`).
+- Cost ledger UI on `/personality` showing daily provider spend (`cost_usd` column already on `vibe_requests`).
 - "3 dismissals → suppress for the day" kill switch on `MoodSuggestionService`.
 - Stress-test the calibration bias term after 4+ weeks of personal use — does linear correction hold, or do we need per-axis quadratic / per-mode bias?
 - Tighten audio-prosody weighting on arousal axis (once that ships).
@@ -213,7 +224,7 @@ Ambiguous requests can call Anthropic if `ANTHROPIC_API_KEY` is configured; resp
 - `alexa_skill/interaction_model.json` — `VibeIntent` with `{vibe}` slot of type `AMAZON.SearchQuery`.
 
 **Created Phase C v1 (✓ shipped):**
-- `backend/services/personality/vibe_router.py` — deterministic rule router, optional Anthropic fallback, response validator, staged-arrival persistence, `vibe_requests` logging.
+- `backend/services/personality/vibe_router.py` — deterministic rule router, optional OpenAI fallback, response validator, staged-arrival persistence, `vibe_requests` logging.
 
 **Modified Phase A / Phase C v1 (✓ shipped):**
 - `backend/services/camera_service.py` — added `FaceLandmarker` as parallel conditional detector + `register_blendshape_callback()` + `set_emotion_enabled()` hooks.
@@ -260,7 +271,7 @@ Ambiguous requests can call Anthropic if `ANTHROPIC_API_KEY` is configured; resp
 3. **Suggestion frequency:** 1/hr max, 3/day cap, suppressed during sleeping/cooking/DND.
 4. **Mood vector → ConfidenceFusion:** stay cosmetic-only in v1; no math change.
 5. **Calibration cadence:** once-daily prompts in Phase A.
-6. **Claude budget:** $0.50/day cap (Haiku at ~$0.001/req = ~500 req/day budget).
+6. **Provider budget.** See [current limits](#lighting-intent-provider).
 7. **Master kill switch:** yes — `personality_enabled` setting is separate from the three sub-toggles.
 
 ---
@@ -268,7 +279,7 @@ Ambiguous requests can call Anthropic if `ANTHROPIC_API_KEY` is configured; resp
 ## Risks
 
 - **Privacy:** face crops carry a stronger signal than pose landmarks. Module docstring + README must re-state the contract loudly; `emotion_enabled` must be a separate setting from `camera_enabled` so the user can have presence detection without emotion.
-- **Claude cost runaway:** mitigated by Haiku + daily cap + 24h cache + prompt cache + 30/hr per-IP rate limit. A misconfigured Echo repeat-triggering the intent is the realistic worst case; the per-IP limit is the load-bearing defense.
+- **Excess requests.** Persist reservations before requests and refuse over-budget calls.
 - **Annoyance / false positives:** the suggestion service is the highest-risk surface. Three layered defenses: calibration bias term, 1/hr cap, NotifierService DND-aware. The 2-week Phase A shadow-log gate (Spearman ρ > 0.4) is the load-bearing decision point — do not ship Phase B if it fails.
 - **FaceLandmarker performance:** 478 landmarks is heavier than the current FaceDetector. Measure against the existing `FRAME_READ_TIMEOUT_S=5.0` watchdog; if it exceeds budget, downgrade landmarker to every 4th frame (8s cadence) while keeping the lightweight detector at 2s for presence.
 - **Mood ring vs lighting learner conflict:** L1 is in the EMA learner's history. Personality writes must filter out of the learner's window — handled by adding `"personality"` to the non-`USER_TRIGGERS` exclusion at `lighting_learner.py:37`. One line, but easy to miss.

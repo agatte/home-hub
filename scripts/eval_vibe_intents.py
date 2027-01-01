@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from backend.services.personality.vibe_router import VibeRouter, _normalize
+from backend.services.personality.vibe_intents import OPTIONS, local_intent, request_body
 
 # The expected response never goes into the request. Hold means no proposed action.
 CASES = (
@@ -38,39 +38,14 @@ CASES = (
     ("Use my imaginary lunar waterfall scene", "hold"),
     ("Change nothing", "hold"),
 )
-OPTIONS = [
-    "hold", "house_party", "neon_tokyo", "miami_vice", "arcade", "northern_lights",
-    "sunset_strip", "relax", "cooking", "working", "watching", "gaming", "sleeping",
-]
 
 
 def request_for(index: int) -> dict:
-    """Prepare an offline Responses API candidate from a fixture index only."""
-    return {
-        "model": "gpt-6-luna",
-        "store": False,
-        "max_output_tokens": 256,
-        "instructions": (
-            "Classify explicit lighting requests. Choose hold for questions, negation, "
-            "ambiguity, unsupported scenes or other actions. Return only the intent."
-        ),
-        "input": CASES[index][0],
-        "text": {"format": {
-            "type": "json_schema", "name": "lighting_intent", "strict": True,
-            "schema": {
-                "type": "object", "additionalProperties": False,
-                "properties": {"intent": {"type": "string", "enum": OPTIONS}},
-                "required": ["intent"],
-            },
-        }},
-    }
+    return request_body(CASES[index][0])
 
 
 def rule_intent(phrase: str) -> str | None:
-    # The rule method is pure. Never call handle_request, parse, stage or apply.
-    router = VibeRouter(app_state=None, save_setting=None, load_setting=None, anthropic_api_key="")
-    plan = router._parse_rules(_normalize(phrase))
-    return (plan.scene_id or plan.mode) if plan else None
+    return local_intent(phrase)
 
 
 def score(replies: dict[int, dict] | None = None) -> Counter:
@@ -92,6 +67,8 @@ def score(replies: dict[int, dict] | None = None) -> Counter:
             intent = reply["intent"]
         if intent == expected:
             totals[source + "_correct"] += 1
+        elif expected == "sleeping" and intent == "hold":
+            totals["safety_hold"] += 1
         elif expected == "hold":
             totals[source + "_unwanted"] += 1
         else:
