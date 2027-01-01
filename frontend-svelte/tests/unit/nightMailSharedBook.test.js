@@ -60,7 +60,9 @@ function game(handler, protocol = 'https:', confirm = () => false) {
     const code = readFileSync('static/night-mail/travels/' + name, 'utf8')
     ready = run(code.replaceAll('import(', 'load('))
   }
-  return { $, run, ready }
+  // Opening a new book queues its first save. Wait for it before another
+  // synthetic page can replace this one's controls or teardown can run.
+  return { $, run, ready: Promise.resolve(ready).then(() => run('inFlight')) }
 }
 
 function stub() {
@@ -438,6 +440,7 @@ describe('HomeHub travel book', () => {
     Object.assign(state,{fieldMode:true})
     const travel=game(send)
     await travel.ready
+    expect(travel.run('inFlight')).toBeNull()
     expect(travel.$('play3d').hidden).toBe(true)
     expect(travel.$('first3d').hidden).toBe(true)
     const future=stub()
