@@ -33,6 +33,7 @@ def png_check(data):
     compressed = bytearray()
     off = 8
     channels = None
+    saw_pixels = saw_depths = False
     while off < len(data):
         n = struct.unpack_from(">I", data, off)[0]
         tag = data[off + 4 : off + 8]
@@ -47,8 +48,17 @@ def png_check(data):
             w, h, depth, mode, c, f, i = struct.unpack(">IIBBBBB", block)
             require((w, h, depth, c, f, i) == (320, 240, 8, 0, 0, 0) and mode in (2, 6))
             channels = 3 if mode == 2 else 4
+        elif tag == b"sBIT":
+            # Canvas encoders may declare significant bits per channel. Validate
+            # this optional metadata once, then keep only the original pixels.
+            require(channels and not saw_depths and not saw_pixels and n == channels)
+            require(all(1 <= depth <= 8 for depth in block))
+            saw_depths = True
+            off = end
+            continue
         elif tag == b"IDAT":
             require(channels)
+            saw_pixels = True
             compressed.extend(block)
         elif tag == b"IEND":
             require(n == 0 and end == len(data))
