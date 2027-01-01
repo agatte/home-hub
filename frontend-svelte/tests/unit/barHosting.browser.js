@@ -108,6 +108,7 @@ it('shows one live read failure and clears it on a confirmed close', async () =>
 
 it.each([
   ['indeterminate','manual_queue_error_800',/error 800.*check the queue/i],
+  ['indeterminate','song_queue_rows',/Sonos reported adding.*couldn’t verify.*previous entries.*didn’t start playback.*Check the Sonos queue before retrying/i],
   ['suppressed','manual_queue_capacity',/queue limit.*unchanged/i],
   ['suppressed','manual_source_unavailable',/speaker source/i],
   ['suppressed','manual_queue_changed',/queue or source changed/i],

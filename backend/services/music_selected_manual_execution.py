@@ -193,6 +193,23 @@ def _prior_queue_intact(rows, updated, index, count=1):
     return True
 
 
+def _unique_container_index(rows, updated, count):
+    """Find the only possible gap in resource order, then verify complete prior rows."""
+    if count <= 0 or len(updated) != len(rows) + count:
+        return None
+    old = tuple(map(_resources, rows))
+    new = tuple(map(_resources, updated))
+    if not all(old) or not all(new):
+        return None
+    # A gap can start anywhere between the first required shift and
+    # the end of the matching prefix. Overlap means ambiguous duplicates.
+    right = next((i for i, value in enumerate(old) if new[i] != value), len(old))
+    left = next((i + 1 for i in reversed(range(len(old))) if new[i + count] != old[i]), 0)
+    if left != right or not _prior_queue_intact(rows, updated, left, count):
+        return None
+    return left
+
+
 def _unique_insert_index(rows, updated, identity):
     """A conflicting receipt cannot select an old copy or a reordered suffix."""
     matches = []
@@ -265,7 +282,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
         diagnostic = reason
         if check and (single_song or favorite) and attempted and reason != "manual_queue_error_800":
             # Reuse the queue diagnostics unless their wording assumes one song.
-            prefix = "container_queue_" if favorite and check in {"receipt", "size", "identity"} else "song_queue_"
+            prefix = "container_queue_" if favorite and check in {"receipt", "size", "identity", "position"} else "song_queue_"
             diagnostic = prefix + check
         return MixStartResult("indeterminate" if attempted else "suppressed", diagnostic, appended), None
 
@@ -467,7 +484,7 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             if not current():
                 return failure("authority")
             # Never search by title or fall back to another copy of a song.
-            # A shuffled favorite must account for one complete block at the reported slot.
+            # Validate the receipt before considering a position correction.
             inserted = position != size + 1
             if inserted:
                 if not ((keep_mode or favorite) and play_mode.startswith("SHUFFLE") and 1 <= position <= size):
@@ -484,15 +501,18 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
             if not first[0] or first[0] == evidence["queue_update_id"]:
                 return failure("revision")
             first_hash = hashlib.sha256(first[2].encode()).hexdigest()
-            if size and position != 1 and first_hash != evidence["queue_first_item_hash"]:
+            first_changed = size and position != 1 and first_hash != evidence["queue_first_item_hash"]
+            if first_changed and not (favorite and play_mode.startswith("SHUFFLE")):
                 return failure("first")
             if keep_mode:
                 reason = "song_queue_pages"
             updated = await sonos._safe_call(_read_prefix_sync, device, new_size, first[0])
             if updated is None:
                 return failure("pages")
-            if keep_mode and play_mode.startswith("SHUFFLE"):
-                if not _prior_queue_intact(rows, updated, offset):
+            if (keep_mode or favorite) and play_mode.startswith("SHUFFLE"):
+                block_size = new_size - size
+                corrected = False
+                if not _prior_queue_intact(rows, updated, offset, block_size):
                     # One more read, never another add. Allow transient metadata
                     # to settle only at the reported slot with unchanged resources.
                     if not current():
@@ -505,21 +525,26 @@ async def execute_selected_manual(sonos, plan, *, still_current, ceiling, contin
                     if confirmed != updated:
                         confirmed_resources = tuple(map(_resources, confirmed))
                         if (not all(confirmed_resources)
-                                or not _prior_queue_intact(rows, confirmed, offset)
+                                or not _prior_queue_intact(rows, confirmed, offset, block_size)
                                 or confirmed_resources != tuple(map(_resources, updated))):
                             return failure("rows")
                     else:
                         # Overrule the position only on two identical snapshots.
-                        index = _unique_insert_index(rows, confirmed, ids[0])
+                        index = (_unique_container_index(rows, confirmed, block_size) if favorite
+                                 else _unique_insert_index(rows, confirmed, ids[0]))
                         if index is None:
-                            return failure("rows")
+                            return failure("position" if favorite else "rows")
+                        corrected = True
                         offset = index
                         position = index + 1
                         inserted = index != size
                     updated = confirmed
-            elif favorite and inserted:
-                if not _prior_queue_intact(rows, updated, offset, new_size - size):
-                    return failure("rows")
+                if cloud and not corrected and _unique_container_index(rows, updated, block_size) != offset:
+                    # Even an apparently valid receipt can point into a rotated
+                    # duplicate. Cloud favorites have no track list to disprove it.
+                    return failure("position")
+                if first_changed and offset != 0:
+                    return failure("first")
             elif updated[:size] != rows:
                 return failure("rows")
             if favorite:
