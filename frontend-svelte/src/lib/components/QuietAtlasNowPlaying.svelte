@@ -12,6 +12,9 @@
   let receivedAt = null
   let now = 0
   let message = ''
+  export let banner = false
+  let identity = ''
+  let revision = 0
   let artFailed = false
   let artSource = ''
   /** @type {AbortController | null} */
@@ -21,7 +24,13 @@
   let nextReadAt = 0
   $: available = $connected && $deviceStatus.sonos && visible
   $: current = recentPlaybackReport(report, receivedAt, now, available)
-  $: if ((current?.art_url ?? '') !== artSource) { artSource = current?.art_url ?? ''; artFailed = false }
+  // Sonos often reports an HTTP speaker URL. Keep it and track metadata out of image requests.
+  $: nextIdentity = current?.art_url ? JSON.stringify([current.track,current.artist,current.album,current.art_url]) : ''
+  $: if (nextIdentity !== identity) {
+    identity = nextIdentity
+    artFailed = false
+    artSource = banner && identity ? '/api/guest/art?v=' + (++revision) : current?.art_url ?? ''
+  }
 
   function invalidate() {
     pending?.abort(); pending = null
@@ -100,16 +109,27 @@
   }
 </script>
 
-<section class="now-playing" aria-labelledby="now-playing-title">
-  {#if current && artSource && !artFailed}
+<section class="now-playing" class:banner aria-labelledby="now-playing-title">
+  {#if banner}
+    {#if current && artSource && !artFailed}
+      {#key artSource}
+        <div class="cover">
+          <img class="backdrop" src={artSource} alt="" />
+          <img class="album" src={artSource} alt="Album artwork" on:error={() => artFailed = true} />
+        </div>
+      {/key}
+    {/if}
+  {:else if current && artSource && !artFailed}
     <img class="art-wash" src={artSource} alt="" on:error={() => artFailed = true} />
   {/if}
   <div class="now-content">
+    {#if !banner}
     <div class="art-tile">
       {#if current && artSource && !artFailed}
         <img src={artSource} alt="" on:error={() => artFailed = true} />
       {:else}<Music size={42} strokeWidth={1.3} aria-hidden="true" />{/if}
     </div>
+    {/if}
     <div class="now-copy">
       <p class="eyebrow" id="now-playing-title">NOW PLAYING &middot; SONOS</p>
       {#if current}
@@ -176,4 +196,9 @@
     .transport{gap:8px;}
     button.play{width:56px;height:56px;}
   }
+  .banner .now-content {grid-template-columns:minmax(0,1fr)}
+  .cover {position:relative;isolation:isolate;overflow:hidden;width:100%;height:min(100cqi,clamp(250px,32cqi,400px))}
+  .cover img {position:absolute;inset:0;width:100%;height:100%}
+  .backdrop {object-fit:cover;filter:blur(22px) brightness(.72);transform:scale(1.18)}
+  .album {object-fit:contain}
 </style>
