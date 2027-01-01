@@ -90,6 +90,288 @@ function stub() {
 }
 
 describe('HomeHub travel book', () => {
+  it('sails by sight alone, finds an optional ticket and resumes the same puzzle', async () => {
+    const { state, send } = stub()
+    Object.assign(state, { companion: 'Pip' })
+    const { $, run, ready } = game(send)
+    await ready
+    await run('inFlight')
+    expect($('next').textContent).toBe('Board Moth')
+    $('hint').onclick()
+    expect(run('[stage,sound,deck.v.step]')).toEqual(['sail',false,'dial'])
+    expect($('help').textContent).toBe('Ask Pip')
+    $('next').onclick()
+    expect($('tip').textContent).toContain('right')
+    run('deck.v.dial=passageDial(deck.v,deck.seed)')
+    $('next').onclick()
+    expect($('prompt').textContent).toContain('train calls twice')
+    $('next').onclick()
+    expect(run('deck.quay.kind')).toBe('post')
+    run('steer(1)')
+    expect($('prompt').textContent).toContain('one high')
+    $('next').onclick()
+    expect($('tip').textContent).toContain('Train ticket')
+    run('turnBoat(-1)')
+    expect($('next').textContent).toBe('Look around')
+    $('bell').onclick()
+    expect($('prompt').textContent).toContain('Compare the gaps')
+    expect($('echo').getAttribute('aria-label')).toContain('0.27 seconds')
+    $('next').onclick()
+    expect(run('deck.v.step')).toBe('river')
+    run('lane(2);ringBell()')
+    expect($('echo').getAttribute('aria-label')).toContain('no echo')
+    run('lane(1)')
+    expect($('echo').hidden).toBe(true)
+    $('bell').onclick()
+    await run('inFlight')
+    await run("api('open').then(applyBook)")
+    expect(run('[deck.v.x,deck.v.lane,deck.lamps]')).toEqual([56,1,1])
+    $('next').onclick()
+    expect(run('deck.v.step')).toBe('works')
+    run('workLever(0)')
+    const press=run('deck.v.press')
+    await run('inFlight')
+    await run("api('open').then(applyBook)")
+    expect(run('deck.v.press')).toBe(press)
+    run('nudgeMachine(deck.v.port,deck.v.press,deck.goal).forEach(workLever)')
+    $('next').onclick()
+    expect(run('[deck.v.step,deck.stars.length]')).toEqual(['sky',3])
+    $('next').onclick()
+    expect(run('deck.v.step')).toBe('sky')
+    run('turnWheel(1-paperGap(deck.v,deck.seed))')
+    expect($('reading').textContent).not.toContain('aligned')
+    run('turnWheel(-1)')
+    expect($('reading').textContent).toContain('aligned')
+    $('next').onclick()
+    expect(run('deck.v.step')).toBe('paper')
+    $('hint').onclick()
+    run('steer(2);switchLight();arrive(true);boatFrame(performance.now(),true)')
+    expect(run('deck.v.flags&25')).toBe(25)
+    await run('inFlight')
+    await run("api('open').then(applyBook)")
+    expect($('mail').hidden).toBe(false)
+    $('mail').onclick()
+    expect(run('deck.v.step')).toBe('paper')
+    $('next').onclick()
+    await run('inFlight')
+    const letter=$('letter').textContent
+    expect(letter).toContain('when you cut the motor')
+    expect(run('souvenirs(printOf(voyageAt(trip,night))).map(v=>v.find)')).toContain('Train ticket')
+    expect(letter).toContain('Keep the envelope')
+    expect(letter).toContain('— Pip')
+    expect(run('trip.signed')).toEqual(['2023-01-01'])
+    expect(run('paperTrail(trip)[0].stamped')).toBe(true)
+    run('board();finish(false)')
+    expect($('letter').textContent).toBe(letter)
+    expect(run('paperTrail(trip)[0].stamped')).toBe(true)
+    await run('inFlight')
+    expect(run("restoreBackup({edition:'window-2',stays:stays.map(({voyages,...row})=>row)},true);!!stays[0].voyages")).toBe(true)
+  })
+
+  it('keeps every landing solvable and varies the sky notch', async () => {
+    const { run, ready }=game(stub().send)
+    await ready
+    await run('inFlight')
+    const result=run(`(()=>{
+      const bearings=new Set()
+      for(let seed=0;seed<90;seed++){
+        const n=(seed*1597334677)>>>0
+        bearings.add(northNotch(n))
+        for(const port of [0,1,2,4,5,6]){
+          const k=startMachine(port,n),goal=machineGoal(port,n)
+          const hint=nudgeMachine(port,k,goal)
+          if(!hint?.length||hint.reduce((s,b)=>wind(port,s,b),k)!==goal)return {port,n,k,goal,hint}
+        }
+      }
+      return bearings.size
+    })()`)
+    expect(result).toBeGreaterThan(12)
+  })
+
+  it('previews the travel week locally and never starts a watch or opens the future chapter', async () => {
+    const {state,send,calls}=stub()
+    state.scan={...scan,stays:[...scan.stays,{...scan.stays[0],a:'2098-01-02',z:'2098-01-03',source:'b'.repeat(24)}]}
+    const now=Date.parse('2098-01-01T12:00Z')
+    const sample=(stamp,h)=>{
+      const peak=Date.parse(stamp)
+      return {start:peak-105000,peak,end:peak+105000,frequency:437550000,elevation:h,announced:true}
+    }
+    const plan={site:4159000,now,weather:[162400000],forecast:{through:now+7*86400000},passes:[
+      sample('2098-01-02T05:00Z',80),sample('2098-01-02T23:00Z',88),
+      sample('2098-01-03T05:00Z',52),sample('2098-01-04T09:00Z',89)]}
+    const preview=vi.fn(async (url,options)=>url.endsWith('/outlook')?Response.json(plan):send(url,options))
+    const {run,$,ready}=game(preview)
+    await ready
+    await run('inFlight')
+    run("renderBook();$('book').showModal()")
+    const see=$('itins').querySelector('button.plan')
+    expect(see).toBeTruthy()
+    await run('tripOutlook(stays[1])')
+    const note=$('logBody').textContent
+    expect(note).toContain('52° high')
+    expect(note).toContain('Other announced passes (1)')
+    expect(note).toContain('long black whip')
+    expect(note).not.toContain('80°')
+    expect(note).not.toContain('89°')
+    expect(preview.mock.calls.filter(([url])=>url.endsWith('/outlook')).map(([,options])=>JSON.parse(options.body))).toEqual([{site:4159000,preview:true}])
+    expect(run('[trip.a,stage,eligible(stays[1],0)]')).toEqual(['2023-01-01','cover',false])
+    expect(calls.some(x=>x.route==='watch'||x.route==='listen')).toBe(false)
+  })
+
+  it('reopens the exact second recording and retains its print when another voyage begins',async()=>{
+    const {state,send}=stub()
+    const reel={site:4159000,mode:'air',start:Date.parse('2023-01-02T04:00:00Z'),frequency:1090000000,seconds:3,bins:[1,1,1],count:3,altitudes:[0,0,0,3,0,0]}
+    Object.assign(state,{signals:[{...reel,id:50},{...reel,id:51,start:reel.start+50000,bins:[1,9,2],count:12}]})
+    const {run,$,ready}=game(send)
+    await ready
+    run('bookMarks.push(50);board(true,signalsFor(trip,0).find(s=>s.id===51));deck.v.step="paper";nextAboard()')
+    await run('inFlight')
+    await run("api('open').then(applyBook)")
+    expect(run('letterSignal().id')).toBe(51)
+    expect($('signalStamp').textContent).toContain('12 aircraft broadcasts')
+    run('board(true,signalsFor(trip,0).find(s=>s.id===50));finish(false)')
+    expect(run('letterSignal().id')).toBe(51)
+    expect($('signalStamp').textContent).toContain('12 aircraft broadcasts')
+    const merged=run(`(()=>{
+      const a=voyageAt(trip,night)
+      a.visits=2
+      const backup={...a,visits:64,sealed:{...a.sealed,record:0}}
+      return mergeLog({day:a},{day:backup},true).day
+    })()`)
+    expect(merged.visits).toBe(66)
+    expect(merged.sealed.record).toBe(51)
+    await run('inFlight')
+  })
+
+  it('calculates a same-night or next-morning stop in town time within the eight-hour cap',async()=>{
+    const {send}=stub()
+    const {run,$,ready}=game(send)
+    await ready
+    $('duration').value='until'
+    const minutes=(date,time)=>{
+      $('untilClock').value=time
+      return run("watchLength(Date.parse('"+date+"'),'America/New_York')")
+    }
+    expect(minutes('2026-12-03T04:25Z','06:45')).toBe(440)
+    expect(minutes('2026-12-03T04:25Z','07:26')).toBe(0)
+    expect(minutes('2026-12-03T04:25Z','23:29')).toBe(0)
+    expect(minutes('2026-03-08T06:25Z','02:25')).toBe(0)
+    expect(minutes('2026-11-01T04:40Z','01:15')).toBe(35)
+    await run('inFlight')
+  })
+
+  it('sails into an already-read stop, carrying its ticket, without skipping or overwriting the classic letter',async()=>{
+    const {state,send}=stub()
+    state.scan={...scan,stays:[...scan.stays,{...scan.stays[0],a:'2023-01-04',z:'2023-01-05'},
+      {...scan.stays[0],a:'2023-01-05',z:'2023-01-06'}]}
+    const {run,ready,$}=game(send)
+    await ready
+    run(`stays[1].signed=[stays[1].a];board();deck.v.visits=2;deck.v.step='paper';nextAboard()`)
+    expect(run('nextTrip().a')).toBe('2023-01-04')
+    $('next').onclick()
+    expect(run('[stage,trip.a,deck.ticket,deck.v.step]')).toEqual(['sail','2023-01-04','Portland','dial'])
+    expect(run('trip.signed')).toEqual(['2023-01-04'])
+    await run('inFlight')
+    await run("api('open').then(applyBook)")
+    expect(run('deck.v.port')).toBe(1)
+    expect(run('trip.signed')).toEqual(['2023-01-04'])
+    expect(run('paperTrail(trip).map(r=>r.stamped)')).toEqual([true,false,false])
+    await run('inFlight')
+  })
+
+  it('never replaces a missing reel or loses the selection during a partial catch-up',async()=>{
+    const {state,send}=stub()
+    const reel={site:4159000,mode:'air',start:Date.parse('2023-01-02T04:00:00Z'),frequency:1090000000,seconds:3,bins:[1,1,1],count:3,altitudes:[0,0,0,3,0,0]}
+    const first={...reel,id:18},second={...reel,start:reel.start+50000,id:19}
+    Object.assign(state,{signals:[first,second]})
+    const {run,$,ready}=game(send)
+    await ready
+    run("board(true,signalsFor(trip,0).find(a=>a.id===19));deck.v.flags|=2;stageBoat('river')")
+    await run('inFlight')
+    Object.assign(state,{signals:[first]})
+    await run("api('open').then(applyBook)")
+    expect(run('deck.v.record')).toBe(19)
+    expect(run('deck.record')).toBeFalsy()
+    expect($('source').textContent).toContain('unavailable')
+    await run('inFlight')
+    Object.assign(state,{signals:[first,second]})
+    await run("api('open').then(applyBook)")
+    expect(run('deck.record.id')).toBe(19)
+    expect(run('deck.v.step')).toBe('river')
+    await run('inFlight')
+  })
+
+  it('boards an explicitly attached reel even when another recording is first on the same unsigned night',async()=>{
+    const {state,send}=stub()
+    const reel={site:4159000,mode:'air',start:Date.parse('2023-01-02T04:00:00Z'),frequency:1090000000,seconds:3,bins:[1,1,1],count:3,altitudes:[0,0,0,3,0,0]}
+    Object.assign(state,{signals:[{...reel,start:reel.start+50000,id:19},{...reel,site:0,id:18}]})
+    const {run,ready}=game(send)
+    await ready
+    run("attachTo(channels.find(r=>r.id===18),trip)")
+    expect(run('[stage,deck.record.id]')).toEqual(['sail',18])
+    await run('inFlight')
+    await run("api('open').then(applyBook)")
+    expect(run('deck.record.id')).toBe(18)
+    await run('inFlight')
+  })
+
+  it('maps recorded peaks faithfully into the art across short and long reels',async()=>{
+    const {send}=stub()
+    const {run,ready}=game(send)
+    await ready
+    expect(run("lightPrint({mode:'air',bins:[2,0,4,4]})")).toEqual({mode:'air',peak:2,bars:[.5,0,1,1]})
+    expect(run("lightPrint({mode:'fm',bins:Array(149).fill(1).concat(10)}).peak")).toBe(35)
+    expect(run("lightPrint({mode:'sea',bins:[]})")).toBeNull()
+    await run('inFlight')
+  })
+
+  it('uses the selected local receiver item, keeps the same town and isolates other nights', async () => {
+    const {state,send}=stub()
+    const r={id:32,site:4159000,mode:'air',start:Date.parse('2023-01-02T04:00:00Z'),frequency:1090000000,
+      seconds:6,bins:[0,1,1,2,4,0],count:8,altitudes:[0,2,5,1,0,0]}
+    Object.assign(state,{signals:[r,{...r,id:33,start:r.start+86400000}]})
+    const {run,$,ready}=game(send)
+    await ready
+    expect(run('signalsFor(trip,0).map(r=>r.id)')).toEqual([32])
+    $('hint').onclick()
+    expect(run('[deck.record.id,deck.v.port,deck.v.berth]')).toEqual([32,1,2])
+    expect(run("['picture','weather','air','sea','fm'].map(mode=>signalRoute({...deck.record,mode}).port)")).toEqual([6,5,1,4,2])
+    run('deck.v.dial=passageDial(deck.v,deck.seed);nextAboard()')
+    expect($('title').textContent).toBe('8 aircraft broadcasts')
+    expect($('prompt').textContent).toContain('second 5 of 6')
+    run('nextAboard();steer(1);lane(2);ringBell();dock()')
+    expect(run('deck.v.step')).toBe('works')
+    run('nudgeMachine(deck.v.port,deck.v.press,deck.goal).forEach(workLever);nextAboard();turnWheel(-paperGap(deck.v,deck.seed));nextAboard();nextAboard()')
+    await run('inFlight')
+    expect(run('bookMarks')).toEqual([32])
+    expect($('signalStamp').textContent).toContain('8 aircraft broadcasts')
+    expect(run("const snapshot=docState();snapshot.stays[0].voyages[trip.a].record=0;trip.voyages[trip.a].record")).toBe(32)
+    run('trip.night=1;openTrip(trip);board()')
+    expect(run('deck.record.id')).toBe(33)
+    run("const early=edited(trip,trip.a,'2023-01-02',trip.tz);stays=[early];openTrip(early)")
+    expect(run('signalsFor(early).map(r=>r.id)')).toEqual([32])
+    expect(run('Object.keys(early.voyages).length')).toBe(2)
+    await run('inFlight')
+  })
+
+  it('keeps future stays locked and reopens signed pre-boat nights without wiping letters', async () => {
+    const {state,send}=stub()
+    state.scan={...scan,stays:[...scan.stays,{...scan.stays[0],a:'2098-01-01',z:'2098-01-03',source:'b'.repeat(24)}]}
+    const {run,$,ready}=game(send)
+    await ready
+    run('finish();renderBook()')
+    await run('inFlight')
+    expect($('itins').textContent).toContain('Sail the first crossing')
+    expect(run('eligible(stays[1],0)')).toBe(false)
+    run('switchTo(stays[1])')
+    expect(run("trip.a")).toBe("2023-01-01")
+    run('board();steer(2);saveNow()')
+    await run('inFlight')
+    expect(state.doc.stays[0].signed).toEqual(['2023-01-01'])
+    expect(state.doc.resume.phase).toBe('sail')
+    expect(run("(()=>{try{checkedLog({'2023-01-02':{...deck.v,port:3}});return false}catch{return true}})()")).toBe(true)
+  })
+
   it('starts on the first night, lists trips oldest first and resumes a later stop after sync', async () => {
     const { state, send } = stub()
     const stay = (month, letter) => ({

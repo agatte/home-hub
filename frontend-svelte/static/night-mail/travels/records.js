@@ -83,6 +83,7 @@ function safeStay(t){
  if(!Array.isArray(set)||set.length>400||set.some(d=>!validDate(d)))throw Error('Invalid postmark date.')
  const signed=[...new Set(set)].sort()
  return {id,site:t.site,a:t.a,z:t.z,tz:t.tz,bookedA:a,bookedZ:z,source,night:t.night,signed,done:signed.includes(dateOf(t.a,t.night)),flight:!!t.flight,manual:!!t.manual,skip:!!t.skip,
+  ...(t.voyages?{voyages:checkedLog(t.voyages)}:{}),
   ...(validDate(t.returnDate)&&t.returnDate<t.a?{returnDate:t.returnDate}:{}),
   ...(typeof t.approved==='string'&&/^[\d./-]{1,60}$/.test(t.approved)?{approved:t.approved}:{})}
 }
@@ -176,7 +177,7 @@ function edited(t,arrive,leave,zone,skip=false,booking=null){
 }
 function docState(){
  const preserve=trip&&!trip.sample&&!trip.skip&&stays.some(t=>t.id===trip.id)
- const resume=preserve?{id:trip.id,phase:['cover','letter','tune','reply'].includes(stage)?stage:'cover',u:Math.round(clamp(playhead)*1000)/1000}:null
+ const resume=preserve?{id:trip.id,phase:['cover','letter','tune','reply','sail'].includes(stage)?stage:'cover',u:Math.round(clamp(playhead)*1000)/1000}:null
  return {edition:'window-2',stays:stays.map(safeStay),resume,mix:{...mix},marks:[...bookMarks],links:{...attachments},holds:[...held].sort()}
 }
 function showSave(label,problem=false){
@@ -221,6 +222,7 @@ function importedRows(data){
  const legacy=data.edition==='window-1'
  return validateStays(data.stays.map(item=>{
   const t=safeStay(item)
+  forgetLocalReels(t)
   if(!legacy)return t
   const original=Object.entries(memories).find(([id,h])=>h.at===key(t))
   if(!original)return {...t,source:''}
@@ -256,13 +258,14 @@ function restoreBackup(data,useBackup=false){
   }
   const merged=safeStay({...chosen,id:old.id,source:old.source||item.source,flight:old.flight||item.flight,
    bookedA:old.bookedA,bookedZ:old.bookedZ,manual:chosen.manual||chosen.a!==old.bookedA||chosen.z!==old.bookedZ,
+   ...(old.voyages||item.voyages?{voyages:mergeLog(old.voyages,item.voyages,useBackup)}:{}),
    signed,night,returnDate:old.returnDate||item.returnDate})
   remap.set(item.id,merged.id)
   if(JSON.stringify(merged)!==JSON.stringify(old)){result[idx]=merged;changes++}
  }
  const checked=validateStays(result)
  let cursor=null
- if(useBackup&&!legacy&&data.resume&&['cover','tune','letter','reply'].includes(data.resume.phase)&&Number.isFinite(data.resume.u)){
+ if(useBackup&&!legacy&&data.resume&&['cover','tune','letter','reply','sail'].includes(data.resume.phase)&&Number.isFinite(data.resume.u)){
   cursor={id:remap.get(data.resume.id),phase:data.resume.phase,u:clamp(data.resume.u)}
  }
  stays=checked
@@ -277,7 +280,7 @@ function busyBook(){
  return dirty||inFlight||blockSave||$('owner').open||$('edit').open||$('restore').open||$('soundPanel').open
 }
 function canFollow(){
- return !busyBook()&&active&&!playing&&!rxBusy&&!rxLocked&&!clipNode&&!$('receiver').open&&
+ return !busyBook()&&stage!=='sail'&&active&&!playing&&!rxBusy&&!rxLocked&&!clipNode&&!$('receiver').open&&
   !$('nights').open&&!$('details').open&&!$('manual').open&&!$('scrub').matches(':active')
 }
 async function refresh(force=false){
@@ -313,13 +316,14 @@ async function refresh(force=false){
    const entered=firstStop()
    if(entered){chooseNight(entered,!hasLetter(entered));openTrip(entered)}
    else if(trip||timeChanged||extras.length)landing()
-  }else if((skyChanged||timeChanged)&&night&&stage!=='tune'&&stage!=='reply')openTrip(trip,false)
+  }else if((skyChanged||timeChanged)&&night&&stage!=='tune'&&stage!=='reply'&&stage!=='sail')openTrip(trip,false)
   if(extras.length||holdChanged)saveNow()
   if($('book').open&&!$('edit').open&&(force||syncChanged||data.scan||skyChanged||timeChanged))renderBook()
   if(data.scan||skyChanged||timeChanged){
    showNotice()
    if($('receiver').open&&!rxBusy)renderCaptures()
    if(data.scan&&stage==='cover'&&trip&&eligible(trip))openTrip(trip,false)
+   if(data.scan&&stage==='letter'&&trip){stamp();paintReceipt()}
   }
   if(force)put('error',scanWarnings.length?'HomeHub checked. Review the notes above.':extras.length?extras.length+' stays added or updated.':'HomeHub checked. No trip changes.')
  }catch{

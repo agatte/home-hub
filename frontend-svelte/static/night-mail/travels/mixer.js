@@ -1,11 +1,11 @@
 'use strict';
-const put=(id,text)=>$(id).textContent=text
+const put=(id,text)=>$(id).textContent=['name','letter','stage','source','date','rxStatus','bandTitle'].includes(id)?text:named(text)
 let music=null,musicGain=null,effects=null,rustle=null,clipNode=null,clipLevel=null,scoreSeq=0,masterOut=null
 let previewing=false,lastPreview=0,unlocked=false
 const scores=new Map()
 const canHear=()=>sound&&active&&!mix.muted&&ctx&&ctx.state!=='closed'
 function initMix(){
- const pairs=[['music','Letter music'],['effects','Paper and taps'],['guide','Sky guide tone'],['receiver','Receiver audio']]
+ const pairs=[['music','Letter music'],['effects','Boat and paper'],['guide','Sky guide tone'],['receiver','Receiver audio']]
  $('levels').replaceChildren()
  for(const [name,title] of pairs){
   const label=tag('label',title),slider=document.createElement('input'),count=tag('output',mix[name]+'%')
@@ -19,13 +19,14 @@ function initMix(){
 }
 function soundButton(){
  put('sound',mix.muted?'Muted':'Audio')
- put('switchMute',mix.muted?'Unmute':'Mute')
- $('switchMute').hidden=!unlocked&&!mix.muted
+ put('switchMute',mix.muted?'Unmute':!sound?'Enable sound':'Mute')
+ $('switchMute').hidden=stage!=='sail'&&!unlocked&&!mix.muted
  put('muteAll',mix.muted?'Turn on audio':'Mute all')
  $('muteAll').setAttribute('aria-pressed',String(mix.muted))
  put('testAudio',previewing?'Stop music':'Preview letter music')
 }
 function audioFailed(){
+ stopRiverSound(true)
  sound=false;unlocked=false
  pauseMusic();stopClip();soundButton()
  put('soundNote','Audio is unavailable. Retry from a button. All of Fig’s clues work silently.')
@@ -168,6 +169,7 @@ async function playClip(data,callback){
  try{
   const buffer=await ctx.decodeAudioData(data.slice(0))
   if(!canHear()||serial!==clipSerial)return false
+  stopRiverSound(true)
   const src=ctx.createBufferSource(),level=ctx.createGain(),at=ctx.currentTime
   src.buffer=buffer;src.connect(level);level.connect(masterOut)
   level.gain.value=0;level.gain.setTargetAtTime(.66*mix.receiver/100,at,.05)
@@ -177,26 +179,34 @@ async function playClip(data,callback){
  }catch{stopClip();put('rxStatus','The recording couldn’t be played.');return false}
 }
 function quiet(){
+ stopRiverSound()
  stopClip()
  playing=false;grace=0;hushTone();put('play',playhead>0&&playhead<1?'Resume':'Replay')
 }
 function setMute(next){
  mix.muted=next
- if(next){sound=false;pauseMusic(.045);stopClip();hushTone()}
+ if(next){stopRiverSound(true);sound=false;pauseMusic(.045);stopClip();hushTone()}
  else audioReady()
  adjust();soundButton()
- if(stage==='cover')put('next',next?'Follow Fig':'Listen with Fig')
+ if(stage==='cover'&&night)boatCover()
  saveNow()
 }
-$('muteAll').onclick=$('switchMute').onclick=()=>setMute(!mix.muted)
+$('muteAll').onclick=()=>setMute(!mix.muted)
+$('switchMute').onclick=()=>setMute(sound&&!mix.muted)
 $('sound').onclick=()=>{quiet();pauseMusic();$('soundPanel').showModal()}
 $('testAudio').onclick=()=>{if(previewing)pauseMusic();else if(audioReady(true))score(!!night?.lore,true)}
 $('soundPanel').onclose=()=>{if(previewing)pauseMusic();saveNow()}
+function resumeMixer(){
+ if(active&&sound&&!mix.muted&&ctx&&ctx.state!=='running')audioReady()
+}
+document.addEventListener('pointerdown',resumeMixer,true)
+document.addEventListener('keydown',resumeMixer,true)
+document.addEventListener('click',resumeMixer,true)
 function suspendSound(){
  active=!document.hidden
- if(!active){const moving=playing;quiet();pauseMusic(.03);adjust();if(ctx?.state==='running')ctx.suspend().catch(()=>{});if(moving)saveNow()}
+ if(!active){const moving=playing;quiet();pauseMusic(.03);adjust();if(ctx?.state==='running')ctx.suspend().catch(()=>{});if(moving||stage==='sail')saveNow()}
  else{adjust();refresh()}
 }
 document.addEventListener('visibilitychange',suspendSound)
-addEventListener('pagehide',()=>{active=false;quiet();pauseMusic(.02);adjust()})
+addEventListener('pagehide',()=>{if(stage==='sail')saveNow();active=false;quiet();pauseMusic(.02);adjust()})
 addEventListener('pageshow',()=>{active=!document.hidden;if(active)refresh()})

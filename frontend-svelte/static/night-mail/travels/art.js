@@ -9,6 +9,7 @@ function chartXY(az,el){
  return [ax-Math.sin(az*rad)*r*(1-el/90),ay-Math.cos(az*rad)*r*(1-el/90)]
 }
 function prepare(){
+ if(stage==='sail'||stage==='cover'&&coverPlate){boatResize();return}
  const W=view.clientWidth,H=view.clientHeight,d=Math.min(2,devicePixelRatio||1)
  if(!W||!H||!night)return
  view.width=bg.width=Math.round(W*d);view.height=bg.height=Math.round(H*d)
@@ -137,7 +138,7 @@ function prepare(){
   round(b,-183,-100,366,200,5,'#f7e3bd')
   line(b,'#ab754f',2,[-181,-98,0,20,182,-98])
   oval(b,'#ae4932',0,15,25);star(b,0,15,17,'#ffe0a3')
-  textAt(b,'From Fig, for the road home',0,70,'#683e32',21,'Georgia')
+  textAt(b,'From '+companion+', for the road home',0,70,'#683e32',21,'Georgia')
   b.restore()
  }
  // Static paper grain.
@@ -217,7 +218,7 @@ function stamp(){
    if(s){const d=70*(1-s.alt/90);star(g,-Math.sin(s.az*rad)*d,-Math.cos(s.az*rad)*d,10,rust)}
   }
  }
- const heard=signalsFor(trip,trip.night).find(r=>bookMarks.includes(r.id))
+ const heard=letterSignal()
  if(heard){
   const vals=heard.bins,peak=Math.max(1,...vals)
   for(let i=0;i<vals.length;i++){
@@ -225,5 +226,5 @@ function stamp(){
    line(g,rust,2,[Math.sin(z)*r0,-Math.cos(z)*r0,Math.sin(z)*r1,-Math.cos(z)*r1])
   }
  }
- textAt(g,heard?frequencyLabel(heard.frequency).replace(' MHz',''):'FIG  /  MAIL',0,63,rust,heard?.mode==='sea'?12:17);g.restore()
+ textAt(g,heard?frequencyLabel(heard.frequency).replace(' MHz',''):companion.slice(0,9).toUpperCase()+' / MAIL',0,63,rust,heard?.mode==='sea'?12:17);g.restore()
 }

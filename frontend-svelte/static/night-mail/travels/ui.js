@@ -15,7 +15,9 @@ function sync(){
  if(reduce||!active)draw(0)
 }
 function cycle(now){
- if(active&&night&&scene){
+ if(active&&night&&scene&&(stage==='sail'||stage==='cover'&&coverPlate)){
+  if(now-frame>39){frame=now;boatFrame(now)}
+ }else if(active&&night&&scene){
   if(playing){
    playhead=Math.min(1,(now-startTime)/8200)
    if(playhead>=1){
@@ -45,7 +47,7 @@ function revealControls(){
  })
 }
 function start(auto=true){
- quiet();pauseMusic(.07);currentSignal=null;++mediaTicket
+ leaveBoat();quiet();pauseMusic(.07);currentSignal=null;++mediaTicket
  stage='tune';playhead=0
  $('post').hidden=$('signalSheet').hidden=true;$('tune').hidden=false;$('hint').hidden=false;$('play').hidden=false
  put('hint','Ask Fig');put('next','Mark this moment')
@@ -60,7 +62,7 @@ function start(auto=true){
 }
 function openTrip(t,write=true){
  if(!eligible(t,0)){landing();return}
- quiet();pauseMusic();++mediaTicket;currentSignal=null
+ leaveBoat();quiet();pauseMusic();++mediaTicket;currentSignal=null
  if(!eligible(t,t.night))chooseNight(t,true)
  trip=t;t.done=openDay(t,t.night);night=makeNight(t);stage='cover';playhead=0
  const n=night,a=n.pass
@@ -72,45 +74,30 @@ function openTrip(t,write=true){
  put('source',a?'NASA orbit · Guide tone from data':'Calculated stars · Guide tone from data')
  $('post').hidden=$('tune').hidden=$('signalSheet').hidden=true
  $('hint').hidden=false;put('hint',mix.muted?'Play with sound':'Play silently')
- const waiting=unfiled()
- const nudge=!n.lore&&summaries(t).find(x=>x.lore)
-
- put('stage',(n.lore?'✦  ':'')+clockLabel(n,t))
- if(waiting){
-  put('title','Fig’s got your recording.')
-  put('prompt',signalTitle(waiting)+' · '+receiverTime(waiting,t)+'. '+(n.lore?'This night also has a sky connection. Follow both to seal the letter.':'Follow its shape to add a real postmark to this window.'))
- }else if(n.lore){
-  put('title',n.lore.title)
-  put('prompt',n.lore.companion?'Trace the International Space Station’s path with Fig to open his letter. It passed two stars in the same constellation that night.':n.matchStar?'Fig circled a star on your chart. Follow the International Space Station past it to find out why he chose it for your letter.':'There was something special about the star above this window. Find it on the chart with Fig.')
- }else{
-  put('title',whySky(n)+(n.full?' in '+n.p.name:''))
-  const where=previous(t)?'Fig knows this window. ':''
-  const after=nudge?' Fig marked '+dayName(nudge.date)+' in Change night.':''
-  put('prompt',where+(n.full?'No rare alignment on this chart. ':n.hi>Date.now()?'The night is still underway. ':'The orbit archive doesn’t cover this entire window. ')+(a?'Follow a pass of the International Space Station to put its path on Fig’s letter.':'Turn the dial toward '+n.focus.name+' to put a star on Fig’s letter.')+after)
- }
- put('next',mix.muted?'Follow Fig':'Listen with Fig')
+ boatCover()
  $('next').disabled=false
  if(t.done){finish(false);if(write)saveNow();return}
  prepare();if(write){saveNow();if(typeof window!=='undefined'&&window.scrollY>24)window.scrollTo({top:0,behavior:'instant'})}
 }
 function finish(fresh=true){
  if(!trip||!eligible(trip)){landing();return}
- quiet();stage='letter';playhead=bull(night)
+ leaveBoat();quiet();stage='letter';playhead=bull(night)
  $('signalSheet').hidden=true
  if(fresh&&!trip.done)trip.returnDate=previous(trip)?.a??null
  if(fresh&&!trip.signed.includes(night.date))trip.signed.push(night.date)
  trip.done=openDay(trip,trip.night)
+ put('sceneTag',night.dark?'Illustrated skyline':'Illustrated daylight sky')
  put('letter',figLetter(trip,night))
  put('postmark',night.p.label+'  /  '+stampTime(night.instant,trip))
- stamp();paintReceipt()
+ soundButton();stamp();paintReceipt();showPrint();$('drawer').hidden=false
  $('post').hidden=false;$('tune').hidden=true;$('hint').hidden=false
- put('hint','Trace this sky again')
+ const crossing=voyageAt(trip,night)
+ put('hint',crossing?.step==='sent'?'Sail again':crossing?'Resume crossing':'Board Moth with Fig')
  put('stage',travelOrder(trip)+'  ·  '+nightLabel(trip))
  put('title',night.lore?'✦  '+night.lore.title:night.pass?'A postmark from orbit.':'A star for the journey home.')
  const caption=night.lore?discoveryDescription(night,trip):night.a.phase+' · about '+Math.round(100*night.a.fraction)+'% lit.'
  put('prompt',caption)
- const next=nextTrip(),another=letterFollowUp(trip)
- put('next',unfiled()?'Follow your signal':another?another.label:next?'On to '+locations.get(next.site).name+'  →':'See your journeys')
+
  put('source',night.lore?'Calculated at the town center · Estimated time':'Calculated sky · Illustrated letter')
  prepare();showNotice()
  if(fresh){
@@ -128,27 +115,38 @@ function discoveryDescription(n,t){
  const events=[m,m.companion].filter(Boolean).sort((l,r)=>l.when-r.when)
  return m.fact+' '+events.map(near).join(', then ')+'.'
 }
+function letterNext(){
+ const next=nextTrip(),another=letterFollowUp(trip)
+ put('next',unfiled()?'Follow your signal':another?another.label:next?'On to '+locations.get(next.site).name+'  →':'See your journeys')
+}
 function nextTrip(){
  const index=stays.findIndex(t=>t.id===trip.id)
- const pending=t=>eligible(t,0)&&!hasLetter(t)
+ // A trip can already have a classic letter without a single boat crossing.
+ const onBoat=!!printOf(voyageAt(trip,night))
+ const pending=t=>eligible(t,0)&&!(onBoat?sailed(t):hasLetter(t))
  return stays.slice(index+1).find(pending)||stays.slice(0,index).find(pending)
 }
 function beginPlay(loud){
  if(loud)audioReady(true)
  else{sound=false;adjust();soundButton()}
- const r=unfiled()
- if(r&&!night.lore){startSignal(r);return}
- start()
+ board()
 }
 $('next').onclick=()=>{
+ if(stage==='sail'){nextAboard();return}
  if(stage==='empty'){openReceiver();return}
  if(stage==='cover'){beginPlay(!mix.muted);return}
  if(stage==='reply'){fileBand();return}
  if(stage==='letter'){
   const extra=letterFollowUp(trip)
-  if(unfiled())startSignal(unfiled())
+  if(unfiled())board(true,unfiled())
   else if(extra){trip.night=extra.index;openTrip(trip)}
-  else if(nextTrip()){const dest=nextTrip();chooseNight(dest,true);openTrip(dest)}
+  else if(nextTrip()){
+   const dest=nextTrip(),continuing=!!printOf(voyageAt(trip,night))
+   chooseNight(dest,!dest.voyages)
+   const sailing=continuing&&(hasLetter(dest)||dest.voyages)
+   openTrip(dest,!sailing)
+   if(sailing)board()
+  }
   else openBook()
   return
  }
@@ -163,9 +161,10 @@ $('next').onclick=()=>{
  sync()
 }
 $('hint').onclick=()=>{
+ if(stage==='sail'){otherAboard();return}
  if(stage==='cover'){beginPlay(mix.muted);return}
  if(stage==='reply'){hintBand();return}
- if(stage==='letter'){if(!mix.muted)audioReady();start();return}
+ if(stage==='letter'){if(!mix.muted)audioReady();board();return}
  quiet();playhead=bull(night);grace=performance.now()+340
  put('prompt',night.matchStar?'Fig has lined up the station with '+night.near.name+'. Mark the moment.':night.pass?'Fig found the closest sample. Mark this moment.':'Fig has lined up the star. Mark this moment.')
  cue('reply');sync();saveNow()
@@ -181,14 +180,17 @@ $('info').onclick=()=>{
  quiet();pauseMusic()
  const n=night,t=trip,a=n.pass,m=n.lore
  const items=[]
- const note=(title,text)=>{const p=tag('p');p.append(tag('strong',title+'  ·  '),text);items.push(p)}
+ const note=(title,text)=>{const p=tag('p');p.append(tag('strong',named(title)+'  ·  '),named(text));items.push(p)}
+ note('Sailing Moth','The boat, river and puzzles are imagined. The painted moon uses that date’s illuminated fraction. Fig is your guide. The town, local dates and calculated sky come from your book. Use left or right to travel, up or down to choose a berth and B to ring. Tap the controls on a phone.')
+ note('Cabin radio','A story reel is fictional. A receiver reel shows a real capture time and frequency. Its type chooses a landing and the time of the strongest level or busiest second sets the berth. The dial only replays a memory. It never retunes Night Watch.')
+ note('Boat sounds','The motor, water, tuning hiss and echoes are made for the game. The hiss falls as you tune in. Real recordings play separately. All the clues also have visual versions.')
  if(m){
   note(m.title,discoveryDescription(n,t))
   note('Why it caught Fig’s eye',m.companion?'The station came within 5° of both Regulus and Denebola in one pass after dark. The chart estimates both angles between NASA’s one-minute fixes.':m.kind==='zenith'?'This star was within a degree of directly overhead near a new moon.':'A close approach to a named star met the game’s after-dark rule. The names and folklore come from sky guides. Fig’s letter is imagined.')
  }
  note('This window',locationFirst(t)+' · '+nightLabel(t)+'. '+(n.day?'Day visits use 9 am to 5 pm.':'Nights run from 6 pm to 6 am in the town’s time zone. A 4 am event belongs to the preceding night.')+' The dates come from the travel book. Attendance at an exact minute is unknown.')
  note('Sky coverage',n.full?'The orbit archive covers this window. Only a few named patterns are checked, so a quiet result has a limited meaning.':n.hi>Date.now()?'The night is still unfolding. Open the game again for later events.':'The ISS data for this window are incomplete. Try again after the public orbit archive updates.')
- note('Your guide tone',n.matchStar?'The pitch climbs as the angle between the station and '+n.near.name+' gets smaller. It is generated from the chart.':a?'About '+(a.samples.length-1)+' minutes of motion play in eight seconds. Approach raises the pitch and retreat lowers it. It is a sonification of distance changing over time.':'The pitch rises as the dial turns toward '+n.focus.name+'. The game creates it from the angle on the compass.')
+ if(stage==='tune')note('Your guide tone',n.matchStar?'The pitch climbs as the angle between the station and '+n.near.name+' gets smaller. It is generated from the chart.':a?'About '+(a.samples.length-1)+' minutes of motion play in eight seconds. Approach raises the pitch and retreat lowers it. It is a sonification of distance changing over time.':'The pitch rises as the dial turns toward '+n.focus.name+'. The game creates it from the angle on the compass.')
  if(a)note('International Space Station','The closest one-minute position in this pass was about '+Math.round(a.low.range*.621371)+' miles away. Close encounters are estimated between archived samples. A calculated path cannot show whether you could see or hear the station.')
  note('Actual reception','A recording has a frequency and a capture time in Receiver. The sky guide never counts as radio reception. You can play through an ordinary night without receiving anything.')
  note('Public data','US Census towns · USNO navigation stars · NASA SSCWeb. HomeHub checks for new worldwide ISS positions when you play. The request contains no destinations, itinerary files or dates from your book. The NASA service can see the connecting IP address.')

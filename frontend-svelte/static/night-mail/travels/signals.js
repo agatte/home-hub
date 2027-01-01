@@ -41,8 +41,10 @@ function showNotice(){
 }
 function attachTo(r,s){
  attachments[r.id]=s?s.id:'skip'
+ if(deck?.record?.id===r.id&&trip?.id!==s?.id)openTrip(trip,false)
  saveNow();renderCaptures();showNotice()
- if(s)followSignal(r,s,false)
+ if(s)followSignal(r,s)
+ else if(trip&&stage==='letter')finish(false)
 }
 function signalEvidence(r){
  if(r.mode==='weather')return 'Public forecast confirmed by ear. Historical audio. The channel alone cannot identify the tower.'
@@ -54,16 +56,17 @@ function signalTitle(r){
  if(r.mode==='fm')return 'FM · '+r.ps+' · PI '+r.pi
  return r.mode==='air'?r.count+' aircraft broadcasts':r.mode==='sea'?r.count+' ship position reports':r.mode==='weather'?'A saved weather broadcast':'A decoded radio picture'
 }
-function followSignal(r,t,play=true){
+function followSignal(r,t){
  const i=signalNight(r,t)
  if(i<0){put('importStatus','This time is outside the stay.');return}
  if(!eligible(t,i)){put('importStatus','Saved for '+dayName(dateOf(t.a,i))+'. The sky opens at '+(nights(t)?'6 pm':'9 am')+' local time.');return}
  $('receiver').close()
  t.night=i;t.done=openDay(t,i);openTrip(t)
- if(t.done||play&&!night.lore)startSignal(r)
+ board(true,r)
 }
 function renderCaptures(){
  showNotice()
+ if(stage==='letter'&&trip)letterNext()
  const rows=[]
  const fresh=r=>!bookMarks.includes(r.id)&&attachments[r.id]!=='skip'
  const all=channels.filter(fresh).concat(channels.filter(r=>!fresh(r)))
@@ -301,7 +304,7 @@ $('practice').onclick=async()=>{
   const g=ink.paper(320,240)
   g.fillStyle=wash(g,0,240,'#0f1e38','#446583','#ee9f78');g.fillRect(0,0,320,240)
   oval(g,'#ffdfa6',246,63,39);g.save();g.translate(6,19);g.scale(.56,.56);cat(g,.4,{watch:.6});g.restore()
-  textAt(g,'FIG   /   PRACTICE',225,216,'#182338',14,'monospace')
+  textAt(g,companion.toUpperCase().slice(0,9)+'  /  PRACTICE',214,216,'#182338',12,'monospace')
   const wav=radioKit.encode36(g.getImageData(0,0,320,240).data)
   put('rxStatus','Decoding practice tones…')
   const {pixels}=await readPicture(wav.buffer)
@@ -317,7 +320,7 @@ const peakBin=r=>r.bins.indexOf(Math.max(...r.bins))
 const bandIndex=(r,u)=>Math.max(0,Math.min(r.bins.length-1,Math.floor(u*r.bins.length)))
 async function startSignal(r,write=true){
  if(!trip||!eligible(trip)||linkedStay(r)?.id!==trip.id||signalNight(r,trip)!==trip.night)return
- quiet();pauseMusic();currentSignal=r;livePicture=null
+ leaveBoat();quiet();pauseMusic();currentSignal=r;livePicture=null
  const ticket=++mediaTicket
  stage='reply';playhead=0
  $('post').hidden=true;$('signalSheet').hidden=false;$('tune').hidden=false;$('next').disabled=false
@@ -419,16 +422,23 @@ async function showKeepsake(node,r){
  try{
   const file=await api('media',{id:r.id},{binary:true})
   const bitmap=await createImageBitmap(new Blob([file],{type:'image/png'}))
-  if(ticket!==mediaTicket||stage!=='letter'||!bookMarks.includes(r.id)){bitmap.close();return}
+  if(ticket!==mediaTicket||stage!=='letter'||letterSignal()?.id!==r.id){bitmap.close();return}
   const result=tag('canvas','','framePrint');result.width=320;result.height=240
   result.setAttribute('aria-label','The Robot 36 picture received on this trip')
   result.getContext('2d').drawImage(bitmap,0,0);bitmap.close()
   node.prepend(result)
- }catch{if(ticket===mediaTicket)node.append(tag('div','The picture couldn’t be reopened. Your letter is safe.'))}
+ }catch{if(ticket===mediaTicket&&stage==='letter'&&letterSignal()?.id===r.id)node.append(tag('div','The picture couldn’t be reopened. Your letter is safe.'))}
+}
+function letterSignal(){
+ const filed=signalsFor(trip,trip.night).filter(r=>bookMarks.includes(r.id))
+ const print=printOf(voyageAt(trip,night))
+ if(print)return filed.find(r=>r.id===print.record)
+ return filed.find(r=>r.id===currentSignal?.id)||filed[0]
 }
 function paintReceipt(){
  if(!trip)return
- const files=signalsFor(trip,trip.night),selected=files.find(x=>x.id===currentSignal?.id&&bookMarks.includes(x.id))||files.find(r=>bookMarks.includes(r.id))
+ if(stage==='letter')letterNext()
+ const files=signalsFor(trip,trip.night),selected=letterSignal()
  const node=$('signalStamp');node.replaceChildren();node.hidden=!files.length
  if(!files.length)return
  if(selected){
@@ -447,6 +457,6 @@ function paintReceipt(){
   if(selected.mode==='picture')showKeepsake(node,selected)
   node.append(tag('div',link?'“While your radio was listening, a little window was passing over ours.”':signalLetter(selected),'signalWords'))
  }
- const available=files.find(r=>!bookMarks.includes(r.id))||selected
- if(available)node.append(btn(available===selected?'Revisit recording':'Follow another signal',()=>startSignal(available)))
+ const available=files.find(r=>!bookMarks.includes(r.id))||selected||files[0]
+ if(available)node.append(btn(available===selected?'Revisit recording':'Follow another signal',()=>board(true,available)))
 }

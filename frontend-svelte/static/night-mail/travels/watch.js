@@ -2,6 +2,64 @@
 // Only the owner starts a watch. The host makes all timing and retention decisions.
 let startingWatchToken='',stopWatchToken=''
 let automatic=true,guide=null,guideTicket=0,watchState=null,watchTimer=null
+let outlookTicket=0
+function inStay(t,plan){
+ // A booking supplies dates, not the hours spent at a window.
+ const first=Math.max(plan.now,local(t.a,0,t.tz)),last=local(t.z,nights(t)?18:24,t.tz)
+ return plan.passes.filter(p=>p.start>=first&&p.end<=last)
+}
+function forecastNotes(t,plan,body){
+ const add=(s,style='')=>body.append(tag('p',s,style))
+ const when=ms=>fmt(ms,{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'},t.tz)
+ const times=inStay(t,plan)
+ const evening=p=>+fmt(p.peak,{hourCycle:'h23',hour:'2-digit'},t.tz)>=18
+ const byHeight=(a,b)=>b.elevation-a.elevation
+ const ordered=times.filter(p=>p.announced).sort((a,b)=>Number(evening(b))-Number(evening(a))||byHeight(a,b))
+ body.replaceChildren()
+ add(dateLabel(t)+' · Town time · Nothing scheduled','spark')
+ add('Use the hours you’ll actually be there. The plan uses your trip dates. Opening it leaves the story and receiver alone.')
+ if(ordered.length){
+  const p=ordered[0]
+  body.append(tag('h4','A chance of a picture from the ISS'))
+  add(when(p.peak)+' · '+p.elevation+'° high','spark')
+  add('Start by '+tm(p.start-60000,t)+' for '+frequencyLabel(p.frequency)+'. '+(p.frequency===437550000?'Fit the long black whip.':'Extend the telescoping rod to about 51 cm.')+' Choose a watch long enough to cover '+tm(Math.ceil((p.end+12000)/MIN)*MIN,t)+'.')
+  add('ARISS has announced Robot 36 pictures. The pass time is an estimate. Transmission and reception can both change. Recheck before listening.')
+  if(ordered.length>1){
+   const rest=tag('details')
+   rest.append(tag('summary','Other announced passes ('+(ordered.length-1)+')'))
+   for(const p of ordered.slice(1).sort((a,b)=>a.peak-b.peak))rest.append(tag('p',when(p.peak)+' · '+p.elevation+'° · '+frequencyLabel(p.frequency)+' · Start by '+tm(p.start-60000,t)))
+   body.append(rest)
+  }
+ }else if(times.length){
+  const p=times.slice().sort(byHeight)[0]
+  add('High ISS pass · '+when(p.peak)+'. No matching picture announcement. A pass alone doesn’t mean the radio will hear anything.')
+ }else add(plan.updating?'Checking the worldwide forecast…':'No high pass in the dates covered so far.')
+ body.append(tag('h4','First listen in town'))
+ add('Stand the telescoping rod by a window and extend it to about 46 cm. Try a five-minute watch for weather'+(plan.weather.length?' starting at '+frequencyLabel(plan.weather[0]):'')+', aircraft and FM station names. The weather channel is a starting guess.')
+ const through=plan.forecast.through
+ add((through?'Orbit forecast through '+when(through)+'. ':'')+(!through||through<local(t.z,nights(t)?18:24,t.tz)?'Some dates are beyond the forecast. Look again closer to departure. ':'')+'Open Night Mail online before leaving. Your town stays on HomeHub.','note')
+}
+async function tripOutlook(t){
+ const ticket=++outlookTicket
+ const modal=$('cabinet'),body=$('logBody')
+ put('cabinetTitle','Listening in '+locations.get(t.site).name)
+ body.replaceChildren(tag('p','Checking the local forecast…'))
+ modal.showModal()
+ const current=()=>ticket===outlookTicket&&modal.open&&$('book').open&&!$('owner').open
+ const load=async attempt=>{
+  if(!current())return
+  try{
+   const plan=await api('outlook',{site:t.site,preview:true})
+   if(!current()||plan.site!==t.site)return
+   forecastNotes(t,plan,body)
+   if(plan.updating&&attempt<12)setTimeout(()=>load(attempt+1),3000)
+  }catch{
+   if(current())body.replaceChildren(tag('p','No forecast available. Reopen the plan when HomeHub is connected. You can still try a five-minute watch in town.'))
+  }
+ }
+ await load(0)
+}
+$('cabinet').addEventListener('close',()=>{outlookTicket++})
 function watchZone(){
  const site=+$('where').value
  return stays.find(t=>t.site===site&&signalNight({start:Date.now(),seconds:1},t)>=0)?.tz||
@@ -9,6 +67,18 @@ function watchZone(){
 }
 function watchTime(ms){
  return fmt(ms,{weekday:'short',hour:'numeric',minute:'2-digit',timeZoneName:'short'},watchZone())
+}
+function watchLength(now=Date.now(),zone=watchZone()){
+ if($('duration').value!=='until')return Number($('duration').value)
+ const requested=$('untilClock').value
+ if(!requested)return 0
+ // Work in real elapsed minutes. A nonexistent spring hour has no match.
+ // Choose the first future occurrence of a repeated hour, never silently add an hour.
+ const clock=new Intl.DateTimeFormat('en-GB',{timeZone:zone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
+ for(let i=1;i<=480;i++){
+  if(clock.format(now+i*MIN)===requested)return i>=5?i:0
+ }
+ return 0
 }
 function watchButtons(){
  const reviewing=lastStatus==='review',busy=rxBusy||rxLocked
@@ -29,7 +99,9 @@ function watchButtons(){
  const health=rxHealth,available=health?.available||{}
  const valid=health&&health.usb!=='absent'&&!['permission','multiple','other'].includes(health.driver)
  const enough=available.air||available.fm||($('whip').value==='scope'&&available.weather)
- $('startWatch').disabled=busy||!valid||!enough
+ $('untilField').hidden=$('duration').value!=='until'
+ if(!$('untilField').hidden)put('untilZone','· '+watchZone().split('/').at(-1).replaceAll('_',' ')+' time')
+ $('startWatch').disabled=busy||!valid||!enough||!watchLength()
  if(automatic&&health&&valid&&!enough)put('portName','Check the radio tools on the Latitude')
  if(automatic&&valid&&enough)put('portName',health.usb==='detected'?'USB detected on Latitude':'USB status unknown')
  if(automatic&&health&&health.usb==='absent')put('portName','Plug in the Nooelec, then check USB')
@@ -40,7 +112,7 @@ function describePlan(){
  $('waterChoice').hidden=!scope||!available.sea
  if($('waterChoice').hidden)$('water').checked=false
  const site=+$('where').value,now=Date.now()
- const windowEnd=now+Number($('duration').value)*MIN
+ const length=watchLength(now),windowEnd=now+length*MIN
  const plan=guide?.site===site?guide:null
  const future=plan?.passes.filter(p=>p.start>=now)||[]
  const announced=future.filter(p=>p.announced)
@@ -75,7 +147,7 @@ function describePlan(){
  if(available.air!==false)jobs.push('aircraft')
  if(available.fm)jobs.push('FM labels')
  if(priority)jobs.push('pictures')
- put('watchPlan','Until about '+watchTime(windowEnd)+' · '+jobs.join(', ')+'. One channel at a time. Leave the lid open. Review before Return Home.')
+ put('watchPlan',length?'Until about '+watchTime(windowEnd)+' · '+jobs.join(', ')+'. One channel at a time. Leave the lid open. Review before Return Home.':'Choose a stop time between five minutes and eight hours from now. The finish is approximate.')
  const forecast=plan?.forecast
  put('outlookInfo',forecast?.updated?'NASA orbit saved '+watchTime(forecast.updated)+' · through '+watchTime(forecast.through)+'. Only announced picture events reserve the tuner.':'Open Night Mail online before travel to save the worldwide orbit forecast. Your town stays local.')
 }
@@ -105,16 +177,18 @@ function chooseTuner(auto){
 setInterval(()=>{
  if(active&&$('receiver').open&&!$('owner').open&&automatic&&!rxBusy&&lastStatus!=='review'){
   if(!guide||Date.now()-guide.now>60000)fetchGuide()
-  else describePlan()
+  else watchButtons()
  }
 },10000)
 $('autoTab').onclick=()=>chooseTuner(true)
 $('manualTab').onclick=()=>chooseTuner(false)
-$('whip').onchange=$('water').onchange=$('duration').onchange=watchButtons
+$('whip').onchange=$('water').onchange=$('duration').onchange=$('untilClock').oninput=watchButtons
 $('startWatch').onclick=async()=>{
  if(rxBusy||rxLocked||lastStatus==='review'||$('startWatch').disabled)return
+ const minutes=watchLength()
+ if(!minutes){watchButtons();return}
  ++receiveTicket
- const body={site:+$('where').value,minutes:+$('duration').value,whip:$('whip').value,water:$('water').checked}
+ const body={site:+$('where').value,minutes,whip:$('whip').value,water:$('water').checked}
  startingWatchToken=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')
  body.requestId=startingWatchToken;stopWatchToken=''
  try{

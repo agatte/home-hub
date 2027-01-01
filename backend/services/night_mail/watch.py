@@ -11,7 +11,7 @@ import time
 from . import outlook, packets, quality, receiver
 from .library import Conflict, Invalid, require
 
-DURATIONS = (5, 60, 180, 480)
+DURATIONS = range(5, 481)  # Presets or a local finish time, always at most eight hours.
 WHIPS = ("scope", "short", "long")
 # Allow room for tuner startup and USB release around reserved passes.
 MARGIN = 12
@@ -36,7 +36,7 @@ def weather_order(site):
     return list(dict.fromkeys(hz for hz in ordered + list(channels) if hz in channels))
 
 
-def plan(root, site, now):
+def plan(root, site, now, *, preview=False):
     from .book import sites
 
     require(type(site) is int and (site == 0 or site in sites()))
@@ -45,10 +45,12 @@ def plan(root, site, now):
         "site": site,
         "now": now,
         "weather": weather,
-        "forecast": outlook.status(root, now)
+        "forecast": outlook.status(root, now, extended=preview)
         if root is not None
         else {"updated": None, "through": None},
-        "passes": outlook.windows(root, site, now) if root is not None and site else [],
+        "passes": outlook.windows(root, site, now, extended=preview)
+        if root is not None and site
+        else [],
     }
 
 

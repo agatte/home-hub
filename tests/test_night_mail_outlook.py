@@ -65,6 +65,21 @@ def test_outlook_is_offline_and_independent_of_history(cache, monkeypatch):
     ]
 
 
+def test_trip_preview_uses_remaining_cached_week_without_extending_the_watch(cache, monkeypatch):
+    assert outlook.refresh(cache, NOW)
+
+    def forbidden(*args):
+        raise AssertionError("Preview must not fetch a location or trip date")
+
+    monkeypatch.setattr(skydata, "read_block", forbidden)
+    regular = outlook.windows(cache, SITE, NOW)
+    extended = outlook.windows(cache, SITE, NOW, extended=True)
+    assert regular == [p for p in extended if p["start"] < NOW + 36 * HOUR]
+    assert NOW + 160 * HOUR < extended[-1]["peak"] <= NOW + 168 * HOUR
+    assert all(NOW < p["start"] < p["end"] <= NOW + 168 * HOUR for p in extended)
+    assert outlook.windows(cache, SITE, NOW) == regular
+
+
 def test_announced_picture_window_requires_full_pass(cache):
     assert outlook.refresh(cache, NOW)
     passes = outlook.windows(cache, SITE, NOW)
@@ -135,6 +150,7 @@ def test_shorter_response_keeps_longer_offline_tail(cache, monkeypatch):
     assert outlook.refresh(cache, later)
     assert calls == [169, 73, 38]
     assert outlook.status(cache, later) == {"updated": later, "through": later + 37 * HOUR}
+    assert outlook.status(cache, later, extended=True)["through"] == NOW + 168 * HOUR
     assert outlook.status(cache, later + 40 * HOUR)["through"] == NOW + 168 * HOUR
 
 

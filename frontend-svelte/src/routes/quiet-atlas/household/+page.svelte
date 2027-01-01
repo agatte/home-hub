@@ -33,7 +33,7 @@
         <FigHarbour />
         <span class="invitation">
           <strong>Night Mail</strong>
-          <span>Open Fig’s travel book →</span>
+          <span>Open your travel book →</span>
         </span>
       </a>
     </nav>

@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data: blob:; media-src 'self' blob:; worker-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'self'">
-<title>Night Mail · Travels with Fig</title>
+<title>Night Mail</title>
 <style>
 *{box-sizing:border-box} [hidden]{display:none!important}
 :root{color-scheme:dark;--cream:#ffedcb;--apricot:#ffbe7b;--aqua:#9be0d8;--dim:#b6c5d0;--rule:#afc8de33;--night:#0c1625;--serif:Georgia,'Times New Roman',serif;--mono:'Cascadia Mono',Consolas,monospace}
@@ -62,6 +62,7 @@ i.spark{font-style:normal;color:#ffd48b;font-size:13px}.cityrow div{overflow-wra
 #signalStamp{clear:both;color:#744737;font-size:14px;padding:12px 0 0;margin:10px 0 0;border-top:1px solid #9d7146}
 #signatureLine{font-style:italic}
 #shade{font-size:13px}
+#itins button.plan{grid-column:1/-1;justify-self:start;color:#a5e7db;padding:7px 15px;min-height:40px;font-size:14px}
 #itins button.edit{padding:6px 10px;font-size:13px;min-height:38px}
 #showMap{margin-top:7px}
 #itins .dim{opacity:.68}#itins .linkage{color:#ecbe8e;font-size:13px}
@@ -125,12 +126,90 @@ body:has(#owner[open])>:not(#owner){visibility:hidden}
 #receiver #watch{height:78px;padding:6px}
 #receiver .tools button{min-height:44px}
 @media(max-width:480px){#automatic select{padding-inline:6px;font-size:16px}#receiver #opportunity{padding:12px}#receiver #startWatch{padding-inline:12px}}
+#glass.crossing #sign{padding:17px 23px;inset:0 0 auto;display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;background:linear-gradient(#031027ba,transparent)}
+#glass.crossing h1{font-size:24px;margin:0;order:-1;letter-spacing:-.2px}
+#glass.crossing #date{display:none}
+#glass.crossing #kind{font-size:11px}#glass.crossing #sign h1{font-size:clamp(17px,2vw,24px)!important}
+#glass.crossing #sceneTag{background:#0a1525cb;padding:3px 7px;border-radius:4px;bottom:10px;right:10px;font-size:10px}
+#glass.crossing.resting #sceneTag{left:10px;right:auto}
+#glass.crossing #view{height:clamp(315px,min(47vh,45vw),500px);touch-action:pan-y}
+#glass.crossing + #console{padding-block:16px;position:relative}
+#glass.crossing + #console #story{max-width:80%}
+#glass.crossing + #console #story p{max-width:80ch}
+#glass.crossing + #console #title{font-size:clamp(24px,2.3vw,31px);margin-block:2px 6px}
+#helm{margin:15px auto 0;position:relative}
+#helm button{font-size:15px;min-height:44px;touch-action:manipulation}
+#workbench{max-width:810px;margin:auto}
+#tuner{display:grid;grid-template-columns:46px 1fr 46px minmax(145px,max-content);align-items:center;gap:14px}
+#tuner button{padding:0;font-size:22px}
+#reading{color:var(--aqua);font:14px var(--mono);text-align:right}
+#wheel{margin:0}
+#steer{display:grid;grid-template-columns:1.15fr 1fr;gap:22px}
+.oars{display:flex;gap:5px;align-items:stretch}
+.oars button{flex:1;padding:7px;border-radius:10px}
+#levers button{border-color:#ba875d;background:#472e2b;color:#ffe4b8}
+#levers button:hover{background:#6d4435}
+#helm button[aria-pressed=true]{border-color:#a1e2d6;color:#aff6e0;background:#22434a}
+#routeStrip{position:relative;margin:0 0 12px;isolation:isolate}
+#routeStops{display:flex}
+#routeStops .shortStop{display:none}
+#routeStops:before{content:'';position:absolute;inset:auto 7.14% 7px;height:1px;z-index:-1;background:var(--rule)}
+#routeStops button{flex:1 1 0;min-width:0;display:flex;align-items:center;justify-content:flex-end;flex-direction:column;font:13px var(--mono);background:none;border-radius:3px;padding:1px;gap:8px;color:var(--dim);border:none}
+#routeStops button:after{content:'';width:7px;height:7px;border-radius:100%;background:#122839;border:2px solid #618895;margin-bottom:1px}
+#routeStops button.visited:after{background:var(--aqua)}
+#routeStops button.current{color:var(--apricot)}
+#routeStops button:hover{text-decoration:underline}
+#here{position:absolute;bottom:-3px;transform:translateX(-50%);color:var(--apricot);pointer-events:none;text-shadow:0 0 6px #392721}
+#echo{display:grid;grid-template-columns:auto 1fr;gap:3px 10px;align-items:center;padding:7px 13px;margin-top:8px;background:#091727;border:1px solid #355065;border-radius:11px;color:#e6c297;font:600 12px ui-monospace,monospace}
+#echo span:last-of-type{color:#9fd9d9}
+#echo canvas{display:block;width:100%;height:20px;min-width:0}
+#voyageTools{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:10px;padding-top:10px;border-top:1px solid var(--rule)}
+#voyageTools button{border-color:transparent;padding:5px 12px;color:var(--aqua);background:#1f3547;font-size:14px}
+#voyageTools button.quiet{color:var(--dim);margin-left:auto;background:none}
+#tip{color:#ffce96;font-size:15px;margin-top:7px;max-width:88ch}
+#logBody button{margin-right:6px;margin-top:10px}
+#logBody .logLine{display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--rule);padding:10px 0}
+#logBody .cut{width:32px;height:42px;border:1px solid #bb9b78;background:#1e2c3c;box-shadow:inset 0 0 0 4px #142034;display:grid;place-items:center;color:#ffca85}
+#logBody .cut.lit{background:#fcdfad;color:#743b2b}
+#logBody .logLine.current{color:var(--apricot)}
+#logBody .stampLine{font:15px var(--mono);color:var(--aqua)}
+#logBody canvas{display:block;margin:10px auto;max-width:100%}
+#console:has(#post:not([hidden])) #hint{border-color:#f0b97975;color:#ffcf8c;background:#35283a;min-height:44px;padding-inline:13px}
+#boatStory{margin:6px 0 12px;color:#834732;font:italic 17px var(--serif);line-height:1.5}
+#logBody .reel{display:block;text-align:left;border-radius:9px;width:100%}
+@media(max-width:760px){
+ #glass.crossing #view{height:clamp(254px,38svh,395px)}
+ #glass.crossing #sign{padding:10px 14px 14px;gap:2px 10px}
+ #glass.crossing h1{font-size:20px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ #glass.crossing #kind{font-size:10px}
+ #glass.crossing #sceneTag{font-size:9px;bottom:5px;right:6px}
+ #glass.crossing + #console{padding:13px}
+ #glass.crossing + #console #story{max-width:100%}
+ #glass.crossing + #console #actions{margin-top:9px}
+ #glass.crossing + #console #prompt{font-size:14px;line-height:1.42}
+ #glass.crossing + #console #title{font-size:23px}
+ #helm{margin-top:10px}
+ #helm button{font-size:14px;line-height:1.22;padding:5px 7px}
+ #steer{grid-template-columns:1fr;gap:6px}
+ #routeStops .longStop{display:none}#routeStops .shortStop{display:block}
+ #routeStops button{font-size:clamp(10px,2.8vw,13px);line-height:1.18;letter-spacing:-.4px}
+ #routeStrip{margin-bottom:10px}
+ #tuner{grid-template-columns:44px 1fr 44px;gap:4px 11px}
+ #reading{grid-column:1/-1;text-align:center;font-size:13px}
+ #voyageTools{gap:3px;padding-top:6px;margin-top:7px}
+ #voyageTools button{font-size:13px;padding:6px}
+ #tip{font-size:14px}
+}
+@media(max-height:650px) and (orientation:landscape){
+ #glass.crossing #view{height:min(62vh,395px)}
+ #glass.crossing + #console{padding:11px}
+}
 </style></head><body><main>
 <header><a id="home" class="row"><svg viewBox="0 0 56 40" aria-hidden="true"><path d="M1 23h10M4 16h12M5 30h6" stroke="#ffb373" stroke-width="2"/><g transform="rotate(-10 30 18)" fill="none" stroke="#ffdfa8" stroke-width="2"><rect x="15" y="8" width="36" height="25" rx="3"/><path d="m16 9 17 13L50 9M16 32l12-13m22 13L38 19"/></g><path d="m11 0 1.7 5.2L18 7l-5.3 1.8L11 14 9.4 8.8 4 7l5.4-1.8Z" fill="#82dcd9"/></svg>Night Mail</a><div class="right"><button id="sound" disabled title="Audio levels and mute">Audio</button><button id="radioMenu" disabled>Receiver</button><button id="trips" disabled>Trips</button></div></header>
 <div id="fixSave" class="banner" hidden><span id="saveWarning"></span><button id="retry">Retry save</button> <button id="spare">Back up</button> <button id="fresh">Open current book</button></div>
 <div id="glass"><canvas id="view" aria-label="Fig at the window, looking out across an illustrated town and a calculated night sky"></canvas>
 <div id="sign"><div class="kicker" id="kind">Night Mail</div><h1 id="name">Opening the sky…</h1><div id="date"></div></div><div id="sceneTag" class="letterpress"></div></div>
-<section id="console"><article id="post" hidden><canvas id="seal" width="300" height="280" aria-hidden="true"></canvas><div class="kicker" id="postmark"></div><p id="letter"></p><div id="signalStamp" hidden></div></article>
+<section id="console"><article id="post" hidden><canvas id="seal" width="300" height="280" aria-hidden="true"></canvas><div class="kicker" id="postmark"></div><div id="boatStory" hidden></div><p id="letter"></p><div id="signalStamp" hidden></div></article>
 <section id="signalSheet" hidden>
 <div class="bar"><div class="kicker" id="bandTitle"></div><span id="bandTime"></span></div>
 <canvas id="spectrum" width="1040" height="126" role="img" aria-label="Measured values from a saved radio recording"></canvas>
@@ -139,11 +218,27 @@ body:has(#owner[open])>:not(#owner){visibility:hidden}
 </section>
 <div class="bar"><div id="story" aria-live="polite"><div id="stage" class="letterpress"></div><h2 id="title"></h2><p id="prompt">Looking up the stars and the space station in the shared atlas.</p></div>
 <div id="actions"><button id="next" class="primary" disabled>One moment</button><button id="hint" class="quiet" hidden>Ask Fig</button></div></div>
+<section id="helm" hidden aria-label="Postal boat">
+<div id="routeStrip" hidden><div id="routeStops"></div><span id="here" aria-hidden="true">◆</span></div>
+<div id="workbench" hidden>
+<div class="bar" id="tuner"><button id="turnLeft" aria-label="Turn left">−</button><input type="range" id="wheel" min="0" max="100" aria-label="Cabin radio tuning"><button id="turnRight" aria-label="Turn right">+</button><output id="reading" for="wheel"></output></div>
+</div>
+<div id="steer" hidden>
+<div class="oars"><button id="west">← West</button><button id="light" aria-pressed="false">Searchlight</button><button id="east">East →</button></div>
+<div id="lanes" class="oars" role="group" aria-label="Berth"><button>Far</button><button>Middle</button><button>Near</button></div>
+</div>
+<div id="levers" class="oars" hidden></div>
+<div id="echo" hidden role="img"><span>Mail call</span><canvas width="760" height="42" id="callStrip"></canvas><span>Moth’s bell</span><canvas width="760" height="42" id="bellStrip"></canvas></div>
+<div id="voyageTools"><button id="bell" hidden>Ring bell</button><button id="cast" hidden>Clue</button><button id="mail" hidden>Back to letter</button><button id="tape" hidden>Change reel</button><button id="rest" hidden>Rest with Fig</button><button id="logBook">Boat log</button><button id="help" class="quiet">Ask Fig</button></div>
+<p id="tip" role="status"></p>
+</section>
 <div id="tune" hidden><div class="bar" id="readout"><span id="when"></span><strong id="status"></strong></div><div class="row"><button id="play">Replay</button><div id="meter"><input type="range" id="scrub" aria-label="Move through the pass" min="0" max="1000" step="1" value="0"></div></div></div>
 </section>
 <div id="under" class="bar"><span id="saved" role="status">Opening private book…</span><button id="switchMute" hidden>Mute</button></div>
-<div class="bar" id="footer"><span id="source"></span><div class="tools"><button class="quiet" id="info" hidden>How this night works</button><button class="quiet" id="more" hidden>Change night</button></div></div>
+<div class="bar" id="footer"><span id="source"></span><div class="tools"><button class="quiet" id="drawer" hidden>Boat log</button><button class="quiet" id="info" hidden>How this night works</button><button class="quiet" id="more" hidden>Change night</button></div></div>
 </main>
+<dialog id="cabinet"><div class="top"><h3 id="cabinetTitle">Moth’s log</h3><button aria-label="Close notebook" class="close">×</button></div>
+<div id="logBody"></div></dialog>
 <dialog id="details"><div class="top"><h3>Inside this night</h3><button aria-label="Close explanation" class="close">×</button></div><div id="explainer"></div></dialog>
 <dialog id="nights"><div class="top"><h3>Nights in this town</h3><button aria-label="Close nights" class="close">×</button></div><p>A gold star marks something rare. Each night you finish keeps its own postmark.</p><div id="choices" class="tools"></div></dialog>
 <dialog id="book"><div class="top"><h3>Work trips</h3><button aria-label="Close trips" class="close">×</button></div>
@@ -159,7 +254,7 @@ body:has(#owner[open])>:not(#owner){visibility:hidden}
 <label>Time zone<select id="zone"><option value="">Use the town’s time</option></select></label>
 <div style="align-self:end"><button id="add" class="primary">Add work stay</button></div></div></details>
 <details><summary>Back up or restore progress</summary>
-<p class="note">Night Mail saves your dates, letters and sound settings automatically in HomeHub. An optional backup includes your progress and dates. It leaves out recordings. Keep it private.</p>
+<p class="note">Night Mail saves your dates, crossings, letters and sound settings automatically in HomeHub. An optional backup includes your progress and dates. It leaves out recordings. Keep it private.</p>
 <div id="saveLine" class="tools"><button id="save">Export backup</button><label class="file">Open backup<input id="load" type="file" accept=".json"></label></div></details>
 <p role="status" id="error"></p>
 <details id="earlier" hidden><summary>Earlier games</summary><div class="tools"><a href="../index.html">Original crossing</a><a href="../post/index.html">Listening Post</a></div></details></dialog>
@@ -174,9 +269,9 @@ body:has(#owner[open])>:not(#owner){visibility:hidden}
 <p class="note" id="editNote"></p><p id="editTrouble" class="warn" role="status"></p>
 <div class="tools"><button id="confirmEdit" class="primary">Save dates</button><button class="close">Cancel</button></div></dialog>
 <dialog id="soundPanel"><div class="top"><h3>Sound at the window</h3><button class="close" aria-label="Close sound settings">×</button></div>
-<p>Music plays under letters. It fades away when you tune the sky or play a recording.</p>
+<p>Boat and paper controls the motor, water, echoes and dial hiss. Receiver audio is for recordings. Letter music fades out before a recording plays.</p>
 <div id="levels"></div><div class="tools"><button id="testAudio">Preview letter music</button><button id="muteAll">Mute all</button></div><p id="soundNote" class="note" role="status"></p></dialog>
-<dialog id="receiver"><div class="top"><h3>Fig’s receiver</h3><button class="close" aria-label="Close receiver">×</button></div>
+<dialog id="receiver"><div class="top"><h3 id="rxHeading">Fig’s receiver</h3><button class="close" aria-label="Close receiver">×</button></div>
 <div class="kicker" id="portName"></div>
 <div class="tunerTabs" aria-label="Tuning mode" role="group">
 <button id="autoTab" aria-pressed="true">Night Watch</button><button id="manualTab" aria-pressed="false">Tune manually</button></div>
@@ -188,8 +283,9 @@ body:has(#owner[open])>:not(#owner){visibility:hidden}
 </div>
 <div class="dateGrid">
 <label>Antenna attached<select id="whip"><option value="scope">Telescoping</option><option value="long">Long black</option><option value="short">Short black</option></select></label>
-<label>Listen for<select id="duration"><option value="5">5 minutes</option><option value="60">1 hour</option><option value="180">3 hours</option><option value="480">8 hours</option></select></label>
+<label>Listen for<select id="duration"><option value="5">5 minutes</option><option value="60">1 hour</option><option value="180">3 hours</option><option value="480">8 hours</option><option value="until">Until…</option></select></label>
 </div>
+<label id="untilField" hidden>Stop at <span id="untilZone"></span><input id="untilClock" type="time" step="60"></label>
 <label class="checkline" id="waterChoice"><input type="checkbox" id="water">Near navigable water · include ships</label>
 <p id="watchPlan" class="note"></p>
 </div>
@@ -239,6 +335,10 @@ body:has(#owner[open])>:not(#owner){visibility:hidden}
 <script defer src="./signals.js"></script>
 <script defer src="./planning.js"></script>
 <script defer src="./watch.js"></script>
+<script defer src="./foley.js"></script>
+<script defer src="./passage.js"></script>
+<script defer src="./cabin.js"></script>
+<script defer src="./voyage.js"></script>
 <script defer src="./ui.js"></script>
 <script defer src="./book.js"></script>
 </body></html>
