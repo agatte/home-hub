@@ -17,7 +17,7 @@ import sys
 import time
 
 from backend import operations_status as ops
-from backend.release_policy import eligible
+from backend.release_risk import routine
 from backend.release_state import transition
 
 ROOT = ops.ROOT
@@ -59,7 +59,7 @@ def read(*argv, timeout=8):
 
 
 def git(*args):
-    return read("/usr/bin/git", *args)
+    return read("git" if os.name == "nt" else "/usr/bin/git", *args)
 
 
 @contextmanager
@@ -104,6 +104,25 @@ def checkout(expected, tracking=None):
     require(ops._clean(deadline) is True)
 
 
+def _lines(base, target, path):
+    diff = git("diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
+               "--unified=0", base, target, "--", ":(literal)" + path)
+    lines = []
+    hunk = False
+    for line in diff.split("\n"):
+        if line.startswith("@@ "):
+            hunk = True
+        elif hunk and line.startswith(("+", "-")):
+            lines.append(line[1:])
+    return lines
+
+
+def _blob(oid):
+    require(re.fullmatch("[0-9a-f]{40}", oid))
+    require(int(git("cat-file", "-s", oid)) <= 128_000)
+    return git("cat-file", "blob", oid)
+
+
 @stage("scope")
 def changes(base, target):
     git("merge-base", "--is-ancestor", base, target)
@@ -113,12 +132,14 @@ def changes(base, target):
     fields = raw[:-1].split("\0")
     require(len(fields) % 2 == 0)
     paths = fields[1::2]
-    for header in fields[::2]:
-        old, new, _, _, status = header.split()
+    entries = []
+    for path, header in zip(paths, fields[::2]):
+        old, new, old_oid, new_oid, status = header.split()
+        entries.append((path, None if status == "A" else old_oid, None if status == "D" else new_oid))
         require((old, new, status) in {
             (":100644", "100644", "M"), (":000000", "100644", "A"), (":100644", "000000", "D")
         })
-    require(eligible(paths) and not any(p.startswith("backend/services/pc_agent/") for p in paths))
+    require(routine(entries, _blob, lambda path: _lines(base, target, path)))
     frontend = any(p.startswith(("frontend-svelte/src/", "frontend-svelte/static/")) for p in paths)
     require(frontend or any(p.startswith("backend/services/") for p in paths))
     return frontend
@@ -362,6 +383,17 @@ def run(base, target):
 
 
 if __name__ == "__main__":
+    # Local scope rehearsal never contacts the service or reserves a release.
+    if sys.argv[1:2] == ["--check-only"]:
+        if len(sys.argv) != 4 or not all(ops._sha(s) for s in sys.argv[2:]):
+            sys.exit(2)
+        try:
+            changes(*sys.argv[2:])
+        except StageError:
+            print("STOP scope or local evidence requires review")
+            sys.exit(1)
+        print("Scope passed. Check actual effects, review, CI and live state separately.")
+        sys.exit(0)
     if sys.platform != "linux" or len(sys.argv) != 3:
         sys.exit(2)
     os.environ["PATH"] = "/usr/local/bin:/usr/bin:/bin"

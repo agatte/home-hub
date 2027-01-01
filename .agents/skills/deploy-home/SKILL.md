@@ -35,6 +35,29 @@ diagnostic tool only reads. A separate signed action binds the verified
 installed base, reviewed master target and successful push run. Review
 every intervening PR for actual effects and check the complete diff
 against [the eligibility policy](../../../backend/release_policy.py).
+When the installed revision includes backend/release_risk.py, use the
+trusted installed revision in a local checkout containing both commits.
+Run this offline before signing, substituting full reviewed hashes.
+
+```text
+python -B -m backend.routine_release_worker --check-only BASE TARGET
+```
+
+This checks the same complete Git range as the worker. Keep the working
+copy on the installed policy. Do not run a proposed target's code to grant
+itself authority. A failed local read calls for diagnosis. A policy refusal
+requires a separate decision. Do not split the release or weaken guards.
+
+Check actual effects independently, even on previously allowed paths.
+Require independent review of new calculation helpers and changes to
+previously unlisted feature logic. Confirm every affected PR, user intent,
+save compatibility, data exposure, permissions, costs and device behavior.
+The offline check is a conservative filter, not proof that a change is safe.
+It can admit new calculation modules under backend/services and limited
+implementation fixes in existing game, camera, music and lighting services.
+A filename check alone cannot establish eligibility. The signing lead
+records the decision, review and verification in the shared release issue.
+
 Reviewed dashboard and listed feature modules can include camera, lighting,
 Sonos and Game Day fixes, features and specifically approved activations.
 Night Mail game JavaScript, CSS and index pages can include new chapters.

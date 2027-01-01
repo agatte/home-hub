@@ -39,8 +39,11 @@ def host(monkeypatch):
             return state.warning
         if argv[0] == "/usr/bin/systemd-inhibit":
             return "Night Mail" if state.busy else ""
-        if argv[0] == "/usr/bin/git":
+        if argv[0] in ("git", "/usr/bin/git"):
             if argv[1] == "diff":
+                if "--unified=0" in argv:
+                    assert "--no-textconv" in argv and "--no-ext-diff" in argv
+                    return "@@ -1 +1 @@\n-old\n+" + getattr(state, "edit", "new")
                 assert "--no-renames" in argv and "--raw" in argv
                 return state.paths
             return {"remote": "https://github.com/agatte/home-hub.git",

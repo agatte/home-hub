@@ -34,7 +34,8 @@ def _night_mail(path: str) -> bool:
     return bool(re.fullmatch(r"[a-zA-Z0-9_-]+\.(js|css)", name))
 
 
-def eligible(paths: list[str]) -> bool:
+def eligible(paths: list[str], *, allow_companion_only=False) -> bool:
+    """Baseline path check only. The worker also checks the committed changes."""
     if not paths or len(paths) > 150:
         return False
     runtime = False
@@ -59,4 +60,4 @@ def eligible(paths: list[str]) -> bool:
         elif not ((path.startswith("docs/") and path.endswith(".md")) or path in ("README.md", "AGENTS.md")
                   or path.startswith(("tests/", "frontend-svelte/tests/"))):
             return False
-    return runtime
+    return runtime or allow_companion_only
