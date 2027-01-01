@@ -204,8 +204,13 @@ body:has(#owner[open])>:not(#owner){visibility:hidden}
  #glass.crossing #view{height:min(62vh,395px)}
  #glass.crossing + #console{padding:11px}
 }
+#voyage3d{width:100vw;max-width:none;height:100dvh;max-height:none;inset:0;margin:0;padding:0;border:0;border-radius:0;overflow:hidden}
+#voyage3d>p,#voyage3d>button{margin:26px 26px 0}
+#first3d{margin:6px 0 14px;max-width:100%;text-align:left}
+#play3d{color:var(--apricot);border-color:#ffb36a80}
+@media(max-width:800px){#play3d{display:none}}
 </style></head><body><main>
-<header><a id="home" class="row"><svg viewBox="0 0 56 40" aria-hidden="true"><path d="M1 23h10M4 16h12M5 30h6" stroke="#ffb373" stroke-width="2"/><g transform="rotate(-10 30 18)" fill="none" stroke="#ffdfa8" stroke-width="2"><rect x="15" y="8" width="36" height="25" rx="3"/><path d="m16 9 17 13L50 9M16 32l12-13m22 13L38 19"/></g><path d="m11 0 1.7 5.2L18 7l-5.3 1.8L11 14 9.4 8.8 4 7l5.4-1.8Z" fill="#82dcd9"/></svg>Night Mail</a><div class="right"><button id="sound" disabled title="Audio levels and mute">Audio</button><button id="radioMenu" disabled>Receiver</button><button id="trips" disabled>Trips</button></div></header>
+<header><a id="home" class="row"><svg viewBox="0 0 56 40" aria-hidden="true"><path d="M1 23h10M4 16h12M5 30h6" stroke="#ffb373" stroke-width="2"/><g transform="rotate(-10 30 18)" fill="none" stroke="#ffdfa8" stroke-width="2"><rect x="15" y="8" width="36" height="25" rx="3"/><path d="m16 9 17 13L50 9M16 32l12-13m22 13L38 19"/></g><path d="m11 0 1.7 5.2L18 7l-5.3 1.8L11 14 9.4 8.8 4 7l5.4-1.8Z" fill="#82dcd9"/></svg>Night Mail</a><div class="right"><button id="play3d" hidden>Sail in 3D · Trip 1</button><button id="sound" disabled title="Audio levels and mute">Audio</button><button id="radioMenu" disabled>Receiver</button><button id="trips" disabled>Trips</button></div></header>
 <div id="fixSave" class="banner" hidden><span id="saveWarning"></span><button id="retry">Retry save</button> <button id="spare">Back up</button> <button id="fresh">Open current book</button></div>
 <div id="glass"><canvas id="view" aria-label="Fig at the window, looking out across an illustrated town and a calculated night sky"></canvas>
 <div id="sign"><div class="kicker" id="kind">Night Mail</div><h1 id="name">Opening the sky…</h1><div id="date"></div></div><div id="sceneTag" class="letterpress"></div></div>
@@ -245,6 +250,7 @@ body:has(#owner[open])>:not(#owner){visibility:hidden}
 
 <div class="bar"><span class="kicker" id="totals"></span><button id="rescan" class="quiet">Refresh trips</button></div>
 <p id="syncStatus" class="note"></p><p id="warnings" class="warn"></p>
+<button id="first3d" class="primary" hidden></button>
 <details id="showMap"><summary>View route map</summary><canvas id="route" width="1100" height="430" aria-label="Map with gold marks for completed letters" hidden></canvas></details>
 <div id="itins"></div><p id="privacy" class="note"></p>
 <details id="manual"><summary>Add a work stay by hand</summary><div id="form">
@@ -340,5 +346,7 @@ body:has(#owner[open])>:not(#owner){visibility:hidden}
 <script defer src="./cabin.js"></script>
 <script defer src="./voyage.js"></script>
 <script defer src="./ui.js"></script>
+<dialog id="voyage3d" aria-label="Night Mail · The Last Sheet"></dialog>
+<script defer src="./launch.js"></script>
 <script defer src="./book.js"></script>
 </body></html>

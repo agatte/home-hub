@@ -38,9 +38,57 @@ scheduled task on deployment.
   An unconfirmed clip is in memory until replaced or the server exits.
   A forecast or chart match never proves reception.
 
+## The Last Sheet · first-person playtest
+
+On the built desktop site, choose **Sail in 3D · Trip 1** or open **Trips**
+and choose **Sail in 3D**. It starts the first non-skipped stay on night one,
+including a stay that already has a letter. Future and unconfirmed stays
+stay locked. Only this first journey has a 3D story. A normal trip selection
+still opens the illustrated book. **Trips** also offers illustrated sailing
+separately from rereading a letter. The travel listener keeps its small interface.
+
+Board with sound to hear two bells and a burst of static. **M** repeats the
+check. Menu reports the last measured game output, which cannot confirm the
+speaker volume. Silent play has visual equivalents. You can explicitly
+play just a saved clip with effects muted. Master volume zero prevents that too.
+
+- Move the mouse to look. There is no button to hold. Use **Esc** or **P** for
+  the menu. **Free cursor** leaves the pointer available. If the browser
+  declines pointer capture, moving over the scene still looks around.
+  Arrow keys turn the view. **F** faces forward.
+- **WASD** walks or steers. **W** gives power, **S** reverses and **Space**
+  brakes. **H** steps away from the helm or takes it again. **B** moves
+  between cabin and bow. **E** uses the action on screen. **G** asks the cat.
+  **C** shows the chart and offers a heading assist when stopped.
+- Tune the story radio with **A / D**, the wheel or slider. Take the blank
+  lantern sheet from the mill. The cabin lamp reveals its destination. Beyond
+  the railway, turn to compare two shore calls and sweep the sign with **L**.
+  Use **R** to replay your landing’s rhythm. Slow down to moor. Carry the lamp over the gangplank and choose a window.
+  Take a detour, watch the train or sketch a star to change the closing note.
+- **R → Night Watch** lists only saved items matched by the book to this
+  stay and night. Historical forecasts play on request and can follow the
+  player on deck. **R** stops a playing clip. Images use the saved pixels.
+  Aircraft and ship charts count messages. One craft can send many. An FM label
+  carries no recording. A frequency alone cannot identify a speaker.
+  Story calls, water, bells and engine sounds are designed effects. The
+  river is fictional. Featured stars use the town and local observing time.
+  The 3D game neither operates the receiver nor creates observations.
+
+The 3D playtest writes a separate checkpoint in this browser. A changed
+stay selects a different slot. Normal book progress, letters, settings and
+receiver content stay in their existing stores. **Sail again** starts the
+alternate address. **Restart crossing** asks twice. Either replaces only the
+current local 3D checkpoint. A second tab must reopen to pick up newer
+progress. Owner lock closes the player and stops media.
+
+Run the regular frontend build to include Three.js from the existing lockfile
+and its license. The playtest loads it locally only on request. Missing WebGL 2
+or game modules leave a way back to the book. Run the Night Mail unit tests
+to exercise a synthetic sailing, owner lock, stale requests and save isolation.
+
 ## The first crossing
 
-Open Night Mail from Household. A fresh book starts with the earliest
+For the illustrated game open Night Mail from Household. A fresh book starts with the earliest
 playable work stay. Use **Board Moth** to sail or **Play silently** to
 use visual clues. A classic letter still opens as a letter. Use **Trips →
 Sail the first crossing** to start the boat story from the beginning

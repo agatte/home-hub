@@ -18,6 +18,7 @@ function switchTo(t){
  openTrip(t)
 }
 function renderBook(){
+ wheelhouse.sync()
  const all=stays.filter(t=>!t.skip)
  const groups=journeys()
  const rows=[]
@@ -27,13 +28,14 @@ function renderBook(){
  put('syncStatus',received?'Itineraries synced '+received+'. Add new PDFs to your PC’s Itineraries folder.':'Waiting for the first sync from your PC’s Itineraries folder. You can still add a stay by hand.')
  put('warnings',scanWarnings.join('\n'))
  const intro=all.find(t=>eligible(t,0))
- if(intro&&hasLetter(intro)&&!printOf(intro.voyages?.[intro.a])){
-  const start=btn('Sail the first crossing · '+locations.get(intro.site).name,()=>{
+ const firstIllustrated=intro&&hasLetter(intro)&&!printOf(intro.voyages?.[intro.a])
+ if(firstIllustrated){
+  const start=btn('Sail the first crossing · illustrated · '+locations.get(intro.site).name,()=>{
    $('book').close()
    intro.night=0;openTrip(intro,false)
    if(!mix.muted)audioReady()
    board()
-  },'primary')
+  },'quiet')
   rows.push(start)
  }
  put('privacy','Only destination hotels are imported. Planned stays open on their first evening. Times follow the town. Gold stars mark a rare chart match.')
@@ -42,7 +44,7 @@ function renderBook(){
   const avail=eligible(t,0)
   const times=avail?summaries(t):[],special=times.filter(n=>n.lore)
   const needsCheck=amendments.has(t.id)||held.has(t.source)
-  const status=t.skip?'Skipped':needsCheck?'Review booking':!avail?'Upcoming':hasLetter(t)?'Letter kept':''
+  const status=t.skip?'Skipped':needsCheck?'Review booking':!avail?'Upcoming':openDay(t,t.night)?'Read letter':hasLetter(t)?'Letter kept':''
   const main=btn('',()=>switchTo(t),'cityrow')
   main.disabled=!avail;main.append(tag('div',p.label+(status?'  ·  '+status:'')))
   if(trip?.id===t.id)main.classList.add('current')
@@ -58,11 +60,21 @@ function renderBook(){
   }
   if(t.voyages&&avail){
    const leg=voyageAt(t,{date:dateOf(t.a,t.night)})
-   if(leg)main.append(tag('i',leg.step==='sent'?'Sailed · '+quays[leg.port].label:'Moth is waiting · Resume crossing','spark'))
+   if(leg)main.append(tag('i',leg.step==='sent'?'Sailed · '+quays[leg.port].label:'Moth is waiting','spark'))
   }
   const edit=btn(t.skip?'Review':'Edit dates',()=>editStay(t),'edit')
   edit.setAttribute('aria-label',(t.skip?'Review ':'Edit dates for ')+p.label+', '+dateLabel(t))
   x.append(main,edit)
+  if(avail&&!(t===intro&&firstIllustrated&&t.night===0)){
+   const leg=t.voyages?.[dateOf(t.a,t.night)]
+   if(leg||openDay(t,t.night)){
+    const sail=btn(leg&&leg.step!=='sent'?'Resume crossing':leg?'Sail again':'Sail illustrated crossing',()=>{
+     switchTo(t)
+     if(trip===t&&eligible(t)){if(!mix.muted)audioReady();board()}
+    },'plan')
+    x.append(sail)
+   }
+  }
   if(!t.skip&&!needsCheck&&Date.now()<local(t.z,nights(t)?18:24,t.tz)){
    const look=btn('Listening plan',()=>tripOutlook(t),'plan')
    look.setAttribute('aria-label','Listening plan for '+p.label+', '+dateLabel(t))
@@ -258,6 +270,7 @@ function applyBook(d){
   for(const t of stays)if(eligible(t,0)){chooseNight(t);t.done=openDay(t,t.night)}
   resumeAt(lastResume,firstStop())
   oldAvailable=availabilityKey();loaded=true;version=d.rev;showNotice()
+  wheelhouse.enable(!d.fieldMode)
   if(!d.doc||d.recovered||lastResume?.id!==trip?.id||JSON.stringify(docState().holds)!==JSON.stringify(d.doc.holds)||JSON.stringify(docState().stays)!==JSON.stringify(validateStays(d.doc.stays)))saveNow()
   else showSave('Saved to HomeHub')
   if(d.skyStatus==='updating')setTimeout(()=>refresh(),4500)

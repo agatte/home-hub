@@ -8,6 +8,7 @@ const transport={mode:'same-origin',referrerPolicy:'same-origin',credentials:'sa
 const canUnlock=location.protocol==='https:'||(location.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(location.hostname))
 
 function lockBook(){
+ wheelhouse.leave()
  if($('owner').open)return
  if(loaded){quiet();pauseMusic()}
  $('login').hidden=!canUnlock
@@ -40,6 +41,7 @@ $('login').onsubmit=async event=>{
   }
   if(!loaded){location.reload();return}
   $('owner').close()
+  wheelhouse.sync()
   if(dirty&&!blockSave){saveProblem='';await saveNow()}
   await refresh()
   if($('receiver').open){await detect();await checkListening()}
@@ -308,6 +310,7 @@ async function refresh(force=false){
   const lastHeld=JSON.stringify([...held].sort())
   if(data.notes)memories=data.notes
   const extras=data.scan?acceptScan(data):[]
+  wheelhouse.sync()
   const holdChanged=lastHeld!==JSON.stringify([...held].sort())
   const timed=availabilityKey()
   const timeChanged=timed!==oldAvailable
