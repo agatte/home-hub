@@ -228,6 +228,13 @@ def health(expected, baseline=None):
     enabled = cam["configured"]
     require(cam["status"] == "ok" and type(enabled) is bool and cam["enabled"] is enabled)
     require(cam.get("calibrating") is not True)
+    require(cam.get("shutdown_unconfirmed", False) is False)
+    if "lite_brightness" in cam:
+        lite = cam["lite_brightness"]
+        require(isinstance(lite, dict) and lite.get("preference_confirmed") is True)
+    if not enabled:
+        require(cam.get("available") is False and isinstance(h["tasks"], list))
+        require(all(t["name"] != "camera" for t in h["tasks"]))
     calibrated, detector, warning = False, False, None
     if enabled:
         require(cam.get("available") is not False and cam["paused"] is False)

@@ -132,6 +132,36 @@ def test_no_launch_on_hold(host, key, value, cause):
     assert host.deployed == 0 and host.receipts == [("checking", None), ("blocked", cause)]
 
 
+@pytest.mark.parametrize("camera,beat,details,ok", [
+    (dict(available=False), False, {}, True),
+    (dict(available=False), True, {}, False),
+    (dict(available=True), False, {}, False),
+    ({}, False, {}, False),
+    (dict(available=False), False, {"camera_probe_error": "unknown"}, False),
+    (dict(available=False, shutdown_unconfirmed=True), False, {}, False),
+    (dict(available=False, lite_brightness={}), False, {}, False),
+    (dict(available=False, lite_brightness=None), False, {}, False),
+    (dict(available=False, lite_brightness={"preference_confirmed": False}), False, {}, False),
+    (dict(available=False, lite_brightness={"preference_confirmed": True}), False, {}, True),
+])
+def test_camera_off_requires_confirmed_shutdown(host, monkeypatch, camera, beat, details, ok):
+    original = worker.get
+
+    def get(path, *args, **kwargs):
+        data = original(path, *args, **kwargs)
+        if args or kwargs:
+            return data
+        if path == "/api/camera/status":
+            data.update(camera, configured=False, enabled=False)
+        if path == "/health":
+            data.update(details=details, tasks=data["tasks"] if beat else [])
+        return data
+
+    monkeypatch.setattr(worker, "get", get)
+    assert bool(worker.run(BASE, TARGET)) is ok
+    assert host.deployed == int(ok)
+
+
 @pytest.mark.parametrize("key,value,phase,reason", [
     ("warning", "one warning", "uncertain", "journal"), ("failure", True, "uncertain", "services"),
     ("bar", False, "failed", "deploy"),
