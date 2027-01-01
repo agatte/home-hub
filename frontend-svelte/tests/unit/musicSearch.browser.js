@@ -159,7 +159,7 @@ it('identifies playback from a previously queued favorite', async () => {
   await tap('Playlists')
   await tap('Browse')
   await fireEvent.click(await screen.findByRole('button', {name:/Play now Evening/}))
-  expect(await screen.findByRole('status')).toHaveTextContent(/playing.*queued copy/i)
+  expect(await screen.findByText(/playing.*queued copy/i)).toHaveAttribute('role', 'status')
   expect(screen.getByText(/Recent failure.*Check saved link/i)).toBeVisible()
   expect(requests().slice(1)).toEqual([[root + '/play', 'POST', {token, index:0}]])
 })
