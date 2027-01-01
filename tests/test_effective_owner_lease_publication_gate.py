@@ -30,17 +30,18 @@ LightingAuthority = authority_module.LightingAuthority
 Field = authority_module.LightingSemanticField
 TREE = ast.parse((ROOT / 'backend/services/automation_engine.py').read_text(encoding='utf-8'))
 CLASS = next(n for n in TREE.body if isinstance(n, ast.ClassDef) and n.name == 'AutomationEngine')
-# Load the actual descriptor subclass and effective mode projection without app imports.
-forecast_field = next(n for n in TREE.body if isinstance(n, ast.ClassDef) and n.name == '_ForecastModeField')
+# Load the real descriptor chain in definition order, without importing the app.
+descriptor_names = ('_HomeContextField', '_ForecastModeField')
+descriptors = [n for n in TREE.body if isinstance(n, ast.ClassDef) and n.name in descriptor_names]
 policy = ast.parse((ROOT / 'backend/services/navigation_activity_policy.py').read_text(encoding='utf-8'))
 project = next(n for n in policy.body if isinstance(n, ast.FunctionDef) and n.name == 'project_current_mode')
 # Real engine descriptors and Desk setter; do not construct the application graph.
 selected = [n for n in CLASS.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
-            and isinstance(n.value.func, ast.Name) and n.value.func.id in ('LightingSemanticField', '_ForecastModeField')
+            and isinstance(n.value.func, ast.Name) and n.value.func.id in ('LightingSemanticField', *descriptor_names)
             or getattr(n, 'name', None) in ('_desk_activity_owner', 'current_mode')]
 mini = ast.ClassDef(name='Engine', bases=[], keywords=[], body=selected, decorator_list=[])
 scope = dict(LightingSemanticField=Field, datetime=datetime, timezone=timezone)
-exec(compile(ast.fix_missing_locations(ast.Module(body=[project, forecast_field, mini], type_ignores=[])), 'engine-publication', 'exec'), scope)
+exec(compile(ast.fix_missing_locations(ast.Module(body=[project, *descriptors, mini], type_ignores=[])), 'engine-publication', 'exec'), scope)
 Engine = scope['Engine']
 
 
@@ -139,6 +140,20 @@ class PublicationGate(unittest.TestCase):
         self.blocked(lambda: setattr(self.e, '_current_mode', 'working'), unchanged)
         self.assertEqual(self.e._current_mode, 'working')
         self.assertEqual(self.e._mode_transition_revision, revision + 1)
+        self.assertFalse(self.authority.valid(lease))
+
+    def test_away_revokes_lease_before_retiring_lite_outside_publication_gate(self):
+        lease = self.authority.issue('mode', ['1'])
+        observed = []
+
+        def pause():
+            self.assertFalse(self.fusion._physical_source_gate._is_owned())
+            observed.append((self.e._away_hold, self.authority._global != lease.global_generation))
+
+        self.e._lite_brightness = SimpleNamespace(pause=pause)
+        self.blocked(lambda: setattr(self.e, '_away_hold', True),
+                     lambda: self.assertEqual(observed, []))
+        self.assertEqual(observed, [(True, True)])
         self.assertFalse(self.authority.valid(lease))
 
     def test_source_mutation_waits_for_owner_publication_turn(self):
