@@ -70,16 +70,17 @@ def _field(request: Request, name: str, pattern: str) -> str:
     return values[0]
 
 
-def _launch(base: str, target: str) -> None:
+def _launch(base: str, target: str, *, reviewed_app: bool) -> None:
     # The transient user service survives the backend restart. No client input
     # selects the executable, environment, command or working directory.
+    flags = ["--reviewed-app"] if reviewed_app else []
     bus = f"/run/user/{os.getuid()}"
     subprocess.run(
         ["/usr/bin/systemd-run", "--user", "--collect", "--unit=home-hub-routine-release",
          "--property=Type=exec", "--property=RuntimeMaxSec=30min",
          "--property=StandardOutput=null", "--property=StandardError=null",
          f"--working-directory={_ROOT}", str(_ROOT / "venv/bin/python"),
-         "-B", "-m", "backend.routine_release_worker", base, target],
+         "-B", "-m", "backend.routine_release_worker", *flags, base, target],
         check=True, timeout=8, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, env={"XDG_RUNTIME_DIR": bus,
                                         "DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}/bus"},
@@ -101,11 +102,19 @@ def _queue(request: Request) -> JSONResponse:
         key = Ed25519PublicKey.from_public_bytes(_public_key())
     except Exception:
         raise _error(404) from None
-    message = f"homehub-release-v1\n{base}\n{target}\n{timestamp}\n{run}".encode("ascii")
+    # Only the signed domain may attest full-range review. No request
+    # parameter or unsigned header can promote an ordinary release.
+    fields = f"{base}\n{target}\n{timestamp}\n{run}".encode("ascii")
+    proof = bytes.fromhex(signature)
+    reviewed_app = False
     try:
-        key.verify(bytes.fromhex(signature), message)
+        key.verify(proof, b"homehub-release-v1\n" + fields)
     except InvalidSignature:
-        raise _error(401) from None
+        try:
+            key.verify(proof, b"homehub-release-reviewed-v2\n" + fields)
+        except InvalidSignature:
+            raise _error(401) from None
+        reviewed_app = True
 
     state = request.app.state
     automation = getattr(state, "automation", None)
@@ -122,7 +131,7 @@ def _queue(request: Request) -> JSONResponse:
     if not release_state.reserve(base, target, run, timestamp):
         raise _error(409)
     try:
-        _launch(base, target)
+        _launch(base, target, reviewed_app=reviewed_app)
     except Exception:
         # A lost acknowledgement may mean the worker already owns the job.
         with suppress(Exception):

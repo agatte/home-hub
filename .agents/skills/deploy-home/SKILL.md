@@ -45,8 +45,15 @@ python -B -m backend.routine_release_worker --check-only BASE TARGET
 
 This checks the same complete Git range as the worker. Keep the working
 copy on the installed policy. Do not run a proposed target's code to grant
-itself authority. A failed local read calls for diagnosis. A policy refusal
-requires a separate decision. Do not split the release or weaken guards.
+itself authority. A failed local read calls for diagnosis. If the installed worker supports the reviewed
+application tier, also check the full range with
+`--check-only --reviewed-app BASE TARGET` when ordinary scope fails.
+Use this for any feature, including future ones. A second independent
+reviewer must confirm the exact range, access controls, response data,
+device effects and all exclusions below. Record the result in #666.
+Only then may the lead sign in the reviewed domain with `--reviewed-app`.
+The signature attests review. No user prompt is needed for eligible work.
+If neither tier qualifies, identify the exact blocker. Do not split the release or weaken guards.
 
 Check actual effects independently, even on previously allowed paths.
 Require independent review of new calculation helpers and changes to

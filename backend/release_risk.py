@@ -190,3 +190,122 @@ def routine(entries, read_blob, changed_lines):
             if not lines or any(_RED_FLAG.search(line) for line in lines):
                 return False
     return runtime
+
+
+# Only for an explicit, separately signed independent review of the entire
+# range. File and line checks cannot establish consent or application safety.
+_APP = re.compile(
+    r"backend/(?:services/(?:[a-z][a-z0-9_]*/)*|api/(?:routes/)?|replay/)"
+    r"[a-z][a-z0-9_]*\.py"
+)
+_RESERVED = re.compile(
+    r"(?:^|[/_])(?:pc_agent|guest|host|auth\w*|access|session|security|permissions?|"
+    r"credentials?|secrets?|keys?|tokens?|policy|accounts?|identity|privacy|config|"
+    r"admin|operations|diagnostics|health(?!_monitor\.py$)|release|deploy\w*|routine_release|"
+    r"infrastructure|system|startup|bootstrap|gateway|proxy|tunnel|network|"
+    r"database|db|sql|schema|models|migrat\w*|backup|billing|payment|"
+    r"updater|installer|settings|storage|server|supervisor|scheduler|agent(?!_health_monitor\.py$)|"
+    r"roots|trust|remediation|recovery|middleware|dependencies|lifespan|main|router|travel)(?:[./_]|$)", re.I,
+)
+_EFFECT = re.compile(
+    r"\b(?:os\.popen|os\.remove|os\.exec\w*|importlib|ctypes|shutil|socket|"
+    r"systemd|pip|crontab|chroot|setuid|__import__|__class__|__dict__|"
+    r"require_\w*owner\w*|allow_anonymous|disable_auth|jwt|set_cookie|"
+    r"CORSMiddleware|allow_origins|CREATE\s+(?:TABLE|INDEX)|DROP\s+INDEX)\b|"
+    r"\bfrom\s+backend\.api\.auth\b|\b(?:add_api_route|include_router|add_route|mount)\s*\(", re.I,
+)
+_FIXED_LOOKUP = re.compile(r"""\bgetattr\(\s*\w+(?:\.\w+)*(?:\(\))?,\s*["']_?[A-Za-z]\w*["']\s*(?=[,)])""")
+
+
+def _route_guards(source):
+    """Compare route registrations, dependency guards and owner checks."""
+    tree = ast.parse(source)
+    imports, routes, guards = Counter(), {}, Counter()
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module == "backend.api.auth":
+            imports.update(ast.dump(n) for n in node.names)
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if node.name in {"_owner", "_listening_owner_scope"} or node.name.lstrip("_").startswith("require_"):
+            guards[ast.dump(node)] += 1
+        for deco in node.decorator_list:
+            if not isinstance(deco, ast.Call) or not ast.unparse(deco.func).startswith("router."):
+                continue
+            key = ast.unparse(deco.func), tuple(map(ast.dump, deco.args))
+            if key in routes:
+                raise ValueError("duplicate route")
+            # Adding an explicit dict schema still needs response privacy review.
+            deco.keywords = [k for k in deco.keywords if not (
+                k.arg == "response_model" and ast.unparse(k.value) == "dict"
+            )]
+            deps = tuple(ast.unparse(n) for n in ast.walk(node.args)
+                         if isinstance(n, ast.Call) and ast.unparse(n.func) == "Depends")
+            first = node.body[0]
+            inline = isinstance(first, (ast.Assign, ast.Expr)) and ast.unparse(first.value) == "_owner(request)"
+            routes[key] = (node.name, ast.dump(deco), deps, inline,
+                           any(k.arg == "dependencies" and ast.unparse(k.value) == "[Depends(require_direct_owner)]"
+                               for k in deco.keywords))
+    return imports, routes, guards
+
+
+def _guard_change_ok(path, old, new, read_blob):
+    try:
+        imports, prior, guards = _route_guards(read_blob(old) if old else "")
+        current_imports, current, current_guards = _route_guards(read_blob(new))
+        if imports - current_imports or guards != current_guards:
+            return False
+        if any(current.get(key) != entry for key, entry in prior.items()):
+            return False
+        for key in current.keys() - prior.keys():
+            _, _, deps, inline, direct = current[key]
+            lite = inline and path == "backend/api/presence_lite.py" and guards
+            music = "Depends(_require_listening_owner)" in deps and path == "backend/api/routes/music.py" and guards
+            if not (direct or lite or music):
+                return False
+        return True
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+
+
+_GUARDED = re.compile(
+    r"from backend\.api\.auth import [a-z_, ]+|"
+    r"""@router\.(?:post|get|put|patch)\(["']/[a-z0-9_/-]+["'], dependencies="""
+    r"\[Depends\(require_(?:api_key|direct_owner)\)\](?:, response_model=dict)?\)"
+)
+
+
+def reviewed_application(entries, changed_lines, read_blob):
+    """Permit ordinary app changes only with a distinct signed attestation."""
+    if not 0 < len(entries) <= 150:
+        return False
+    runtime = False
+    for path, old, new in entries:
+        if eligible([path], allow_companion_only=True):
+            if not eligible([path]):
+                continue
+        elif len(path) > 220 or not _APP.fullmatch(path) or _RESERVED.search(path):
+            return False
+        if not new:
+            return False
+        runtime = True
+        if PurePosixPath(path).suffix not in {".py", ".js", ".ts", ".svelte", ".html", ".css", ".json"}:
+            continue
+        lines = changed_lines(path)
+        if not lines:
+            return False
+        controller = path.startswith("backend/api/")
+        if controller and not _guard_change_ok(path, old, new, read_blob):
+            return False
+        for line in lines:
+            if path.endswith(".py"):
+                if controller and _GUARDED.fullmatch(line):
+                    continue
+                line = re.sub(r"""hasattr\(\w+, ["']__dict__["']\)""", "", line)
+                line = _FIXED_LOOKUP.sub("(", line)
+            else:
+                # These are literal UI messages and a restrictive fetch option.
+                line = re.sub(r"""['"][A-Za-z .]+ permissions?[A-Za-z .!?]+['"]""", "", line)
+                line = re.sub(r"""credentials:\s*['"]same-origin['"]""", "", line)
+            if _RED_FLAG.search(line) or _EFFECT.search(line):
+                return False
+    return runtime

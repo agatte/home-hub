@@ -17,7 +17,7 @@ import sys
 import time
 
 from backend import operations_status as ops
-from backend.release_risk import routine
+from backend.release_risk import reviewed_application, routine
 from backend.release_state import transition
 
 ROOT = ops.ROOT
@@ -124,7 +124,7 @@ def _blob(oid):
 
 
 @stage("scope")
-def changes(base, target):
+def changes(base, target, *, reviewed_app=False):
     git("merge-base", "--is-ancestor", base, target)
     # NUL boundaries and both modes matter for additions, removals and type changes.
     raw = git("diff", "--raw", "--no-abbrev", "--no-renames", "-z", base, target, "--")
@@ -139,9 +139,15 @@ def changes(base, target):
         require((old, new, status) in {
             (":100644", "100644", "M"), (":000000", "100644", "A"), (":100644", "000000", "D")
         })
-    require(routine(entries, _blob, lambda path: _lines(base, target, path)))
+    def lines(path):
+        return _lines(base, target, path)
+
+    if reviewed_app:
+        require(reviewed_application(entries, lines, _blob))
+    else:
+        require(routine(entries, _blob, lines))
     frontend = any(p.startswith(("frontend-svelte/src/", "frontend-svelte/static/")) for p in paths)
-    require(frontend or any(p.startswith("backend/services/") for p in paths))
+    require(frontend or any(p.startswith("backend/") for p in paths))
     return frontend
 
 
@@ -342,7 +348,7 @@ def fetch():
     read("/usr/bin/git", "fetch", "origin", "master", timeout=45)
 
 
-def run(base, target):
+def run(base, target, *, reviewed_app=False):
     if not (ops._sha(base) and ops._sha(target) and base != target):
         return False
     if not transition(base, target, "checking"):
@@ -359,7 +365,7 @@ def run(base, target):
             tools("git", "curl", "journalctl")
             fetch()
             checkout(base, target)
-            rebuild = changes(base, target)
+            rebuild = changes(base, target, reviewed_app=True) if reviewed_app else changes(base, target)
             if rebuild:
                 tools("node", "npm")
             health(base, initial)
@@ -384,20 +390,27 @@ def run(base, target):
 
 if __name__ == "__main__":
     # Local scope rehearsal never contacts the service or reserves a release.
-    if sys.argv[1:2] == ["--check-only"]:
-        if len(sys.argv) != 4 or not all(ops._sha(s) for s in sys.argv[2:]):
-            sys.exit(2)
+    args = sys.argv[1:]
+    check = args[:1] == ["--check-only"]
+    if check:
+        args = args[1:]
+    reviewed = args[:1] == ["--reviewed-app"]
+    if reviewed:
+        args = args[1:]
+    if len(args) != 2 or not all(ops._sha(s) for s in args):
+        sys.exit(2)
+    if check:
         try:
-            changes(*sys.argv[2:])
+            changes(*args, reviewed_app=reviewed)
         except StageError:
             print("STOP scope or local evidence requires review")
             sys.exit(1)
-        print("Scope passed. Check actual effects, review, CI and live state separately.")
+        print("Scope passed. Check actual effects, independent review, CI and live state separately.")
         sys.exit(0)
-    if sys.platform != "linux" or len(sys.argv) != 3:
+    if sys.platform != "linux":
         sys.exit(2)
     os.environ["PATH"] = "/usr/local/bin:/usr/bin:/bin"
     os.environ["GIT_TERMINAL_PROMPT"] = "0"
     os.environ["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
     os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + os.environ["XDG_RUNTIME_DIR"] + "/bus"
-    sys.exit(0 if run(*sys.argv[1:]) else 1)
+    sys.exit(0 if run(*args, reviewed_app=reviewed) else 1)
