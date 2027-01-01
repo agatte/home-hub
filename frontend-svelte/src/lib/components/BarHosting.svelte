@@ -4,7 +4,7 @@
   import { dismissRequestToast, requestDetail } from '$lib/requestErrors.js'
   import { addError } from '$lib/stores/errors.js'
   import { observeOwnerLock, ownerLockEvent } from '$lib/quietAtlas/ownerLockEvents.js'
-  import { playbackProblem } from '$lib/quietAtlas/musicPlaybackReport.js'
+  import { checkSavedLink, clearHints, hintLifetime, playbackProblem, savedLinkHelp } from '$lib/quietAtlas/musicPlaybackReport.js'
   import { automation } from '$lib/stores/automation.js'
   import { connected } from '$lib/stores/connection.js'
   import { setManualMode } from '$lib/stores/init.js'
@@ -16,12 +16,14 @@
   const dispatch = createEventDispatcher()
   let pending = false
   let feedback = ''
+  /** @type {ReturnType<typeof setTimeout>} */
+  let hintTimer
   let mounted = false
   let locked = false
   let barStatus = 'Checking Home Bar…'
   let music = 'Checking Sonos…'
   let chosen = ''
-  /** @type {{title:string,identity:string,source:string}[]} */
+  /** @type {{title:string,identity:string,source:string,needs_check?:boolean,possible_match?:boolean,alternative?:string}[]} */
   let favorites = []
   /** @type {{party?:string,session_id?:number,drinks?:number,last_call?:boolean,sessions?:number,closed?:boolean,volume_cap?:number}} */
   let live = {}
@@ -35,6 +37,7 @@
     if (!mounted || locked) return
     locked = true
     live = {}
+    clearTimeout(hintTimer)
     favorites = []
     chosen = music = ''
     if (feedback === 'Requesting music…') feedback = ''
@@ -88,6 +91,9 @@
         return
       }
       favorites = data.favorites
+      if (favorites.some(item => item.needs_check)) {
+        hintTimer = setTimeout(() => { favorites = clearHints(favorites) }, hintLifetime(data.favorites))
+      }
       if (favorites.some(item => item.identity === data.suggested)) chosen = data.suggested
       music = data.automatic ? 'Social can start mapped music when Sonos is stopped with an empty queue in Normal mode.' : 'No automatic Social playlist.'
       if (!favorites.length) music += ' HomeHub couldn’t verify any playable favorites. Check Sonos or search for music.'
@@ -98,7 +104,7 @@
     void read()
     const timer = setInterval(read, 15000)
     document.addEventListener('visibilitychange', read)
-    return () => { mounted = false; stopObserving(); clearInterval(timer); document.removeEventListener('visibilitychange', read) }
+    return () => { mounted = false; stopObserving(); clearTimeout(hintTimer); clearInterval(timer); document.removeEventListener('visibilitychange', read) }
   })
 
   async function start() {
@@ -138,7 +144,11 @@
         if (!started) addError(result?.status === 'suppressed' ? 'Sonos did not start that favorite.' : 'Playback was not confirmed. Check Sonos before retrying.')
         return
       }
-      if (started) {
+      if (started || checkSavedLink(result)) favorites = clearHints(favorites)
+      if (!locked && item.source === 'favorite' && checkSavedLink(result)) {
+        feedback = playbackProblem(result) + ' Reopen Household to see any possible replacement. ' + savedLinkHelp(item.alternative)
+        chosen = ''
+      } else if (started) {
         socialMusicNotice.set('')
         feedback = 'Playback verified.'
       } else if (result?.reason === 'sonos_muted') {
@@ -194,7 +204,7 @@
           <div class="actions">
             <select aria-label="Sonos favorite" bind:value={chosen} disabled={pending}>
               <option value="">Choose a Sonos favorite</option>
-              {#each favorites as item}<option value={item.identity}>{item.title}{item.source === 'playlist' ? ' · Playlist' : ''}</option>{/each}
+              {#each favorites as item}<option value={item.identity}>{item.title}{item.source === 'playlist' ? ' · Playlist' : ''}{item.needs_check ? ' · Check link' : item.possible_match ? ' · Possible replacement' : ''}</option>{/each}
             </select>
             <button type="button" disabled={!chosen || pending || !!disabledReason} on:click={play}>{paused ? 'Start party playlist' : 'Play now'}</button>
           </div>

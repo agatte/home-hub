@@ -132,6 +132,8 @@ it.each([
   expect(await screen.findByText(expected)).toBeVisible()
   if (reason === 'manual_queue_error_800') {
     expect(document.body).not.toHaveTextContent(/Playback verified|queue is unchanged/i)
+    expect(document.body).toHaveTextContent(/outside Favorites/)
+    expect(screen.getByLabelText('Sonos favorite')).toHaveValue('')
   }
   expect(document.body).not.toHaveTextContent(/private|constructor|native code/i)
   expect(apiPost).toHaveBeenCalledOnce()
@@ -321,4 +323,20 @@ it.each(['before','after'])('protects the favorite name if playback completes %s
   expect(document.body).not.toHaveTextContent(/Evening|Test session/)
   expect(screen.queryByLabelText('Sonos favorite')).toBeNull()
   expect(apiPost).toHaveBeenCalledOnce()
+})
+
+
+it('expires temporary labels without a second request or playback', async () => {
+  vi.useFakeTimers()
+  vi.mocked(apiGet).mockResolvedValueOnce({automatic:false, favorites:[
+    {...choices.favorites[0], needs_check:true, hint_seconds:3},
+    {...choices.favorites[0], identity:'other', possible_match:true}
+  ]})
+  render(BarHosting)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(screen.getByText(/Check link/)).toBeInTheDocument()
+  expect(screen.getByText(/Possible replacement/)).toBeInTheDocument()
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(screen.queryByText(/Check link|Possible replacement/)).toBeNull()
+  expect(apiPost).not.toHaveBeenCalled()
 })

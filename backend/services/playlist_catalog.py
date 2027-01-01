@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
 
@@ -80,6 +81,8 @@ class SonosFavoritesCatalog:
     def __init__(self, sonos_service, *, timeout_seconds: float = 5.0) -> None:
         self._sonos = sonos_service
         self._timeout_seconds = timeout_seconds
+        self.saved_uri_counts: Counter[str] = Counter()
+        self.saved_title_counts: Counter[str] = Counter()
 
     @property
     def available(self) -> bool:
@@ -95,6 +98,15 @@ class SonosFavoritesCatalog:
         except Exception:
             return []
 
+        # A duplicate may be hidden by catalog deduplication. Never recommend
+        # a second label for the same resource as an alternative.
+        self.saved_uri_counts = Counter(
+            str(row.get("uri") or "").strip() for row in favorites or [] if isinstance(row, dict)
+        )
+        self.saved_title_counts = Counter(
+            " ".join(str(row.get("title") or "").casefold().split())
+            for row in favorites or [] if isinstance(row, dict)
+        )
         concept_tokens = self._intent_tokens(intent)
         candidates: list[tuple[float, VerifiedMusicCandidate]] = []
         seen: set[tuple[str, str]] = set()

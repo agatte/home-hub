@@ -534,13 +534,20 @@ async def hosting_music(request: Request, response: Response) -> dict:
 
     response.headers["Cache-Control"] = "no-store"
     state = request.app.state
-    choices = await SonosFavoritesCatalog(state.sonos).search(object(), limit=10000)
+    catalog = SonosFavoritesCatalog(state.sonos)
+    choices = await catalog.search(object(), limit=10000)
+    rows = [{"identity": c.provider_id, "title": c.title, "source": c.source} for c in choices]
+    search = getattr(state, "music_search", None)
+    if search is not None:
+        hints = search.saved_hints(_listening_owner_scope(request), choices, catalog)
+        for row, hint in zip(rows, hints):
+            row.update(hint)
     mapper = getattr(state, "music_mapper", None)
     mapped = (mapper.mapping if mapper else {}).get("social", [])
     titles = {entry.get("favorite_title") for entry in mapped if entry.get("auto_play")}
     matches = [item.provider_id for item in choices if item.title in titles]
     return {
-        "favorites": [{"identity": c.provider_id, "title": c.title, "source": c.source} for c in choices],
+        "favorites": rows,
         "automatic": bool(titles),
         "suggested": matches[0] if len(matches) == 1 else None,
     }
@@ -579,8 +586,12 @@ async def hosting_live(request: Request, response: Response) -> dict:
 async def hosting_play(body: HostingFavorite, request: Request, scope: str = Depends(_require_listening_owner)) -> dict:
     from backend.services.hosting_music import play_for_host
 
-    return await play_for_host(request.app.state, body.identity, body.title,
-                               lambda: _listening_owner_scope(request) == scope)
+    result = await play_for_host(request.app.state, body.identity, body.title,
+                                 lambda: _listening_owner_scope(request) == scope)
+    search = getattr(request.app.state, "music_search", None)
+    if search is not None and _listening_owner_scope(request) == scope:
+        search.note_favorite(scope, body.identity, result)
+    return result
 
 
 @router.post("/hosting/lift")

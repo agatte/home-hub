@@ -5,7 +5,7 @@ import asyncio
 import math
 import secrets
 import time
-from collections import deque
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
 from backend.services import music_catalog_search as apple
@@ -54,6 +54,56 @@ class MusicSearch:
         self.pages: dict[str, _Page] = {}
         self._calls = deque()
         self._paused_until = 0.0
+        self._suspect: dict[tuple[str, str], float] = {}
+
+    def note_favorite(self, owner, identity, result):
+        # Only a hint for the same owner. No names, URIs, queue inspection or
+        # change to the candidate's authority, mapping or eligibility.
+        if not owner or not identity:
+            return
+        key = owner, identity
+        if result.get("status") == "started" and result.get("reason") == "advancing_playback_verified":
+            self._suspect.pop(key, None)
+        elif result.get("status") == "indeterminate" and result.get("reason") == "manual_queue_error_800":
+            self._suspect.pop(key, None)
+            if len(self._suspect) >= MAX_TICKETS:
+                self._suspect.pop(next(iter(self._suspect)))
+            until = self.clock() + TICKET_TTL
+            self._suspect[key] = until
+
+            def expire():
+                if self._suspect.get(key) == until:
+                    self._suspect.pop(key, None)
+
+            asyncio.get_running_loop().call_later(TICKET_TTL, expire)
+
+    def saved_hints(self, owner, items, catalog):
+        # Only suggest a distinguishable pair in this result. Never use a
+        # title for playback. The original selection and checks still apply.
+        groups = defaultdict(list)
+        hints = [{} for _ in items]
+        now = self.clock()
+        for i, item in enumerate(items):
+            groups[" ".join(item.title.casefold().split())].append(i)
+            remaining = self._suspect.get((owner, item.provider_id), 0) - now
+            if remaining > 0:
+                hints[i].update(needs_check=True, hint_seconds=math.ceil(remaining))
+        for title, indices in groups.items():
+            if len(indices) != 2 or catalog.saved_title_counts[title] != 2:
+                continue
+            i, j = indices
+            a, b = items[i], items[j]
+            if (a.uri == b.uri or a.provider_id == b.provider_id
+                    or catalog.saved_uri_counts[a.uri] != 1 or catalog.saved_uri_counts[b.uri] != 1):
+                continue
+            for src, dst in ((i, j), (j, i)):
+                if not hints[dst].get("needs_check") and (
+                    items[src].source != items[dst].source or hints[src].get("needs_check")
+                ):
+                    hints[src]["alternative"] = items[dst].source
+                    if hints[src].get("needs_check"):
+                        hints[dst]["possible_match"] = True
+        return hints
 
     def _prune(self):
         now = self.clock()
@@ -132,8 +182,12 @@ class MusicSearch:
         group = _group_size(parent, items)
         self.pages[receipt] = _Page(owner, self.clock() + TICKET_TTL, items, parent, group)
         asyncio.get_running_loop().call_later(TICKET_TTL, self._expire, receipt)
+        summaries = [_summary(item) for item in items]
+        if token is None and kind == "playlist":
+            for row, hint in zip(summaries, self.saved_hints(owner, items, catalog)):
+                row.update(hint)
         return {"status": "ready", "token": receipt, "expires_in": TICKET_TTL,
-                "items": [_summary(item) for item in items], "group_size": group}
+                "items": summaries, "group_size": group}
 
     async def _song_plan(self, shown, source, authorized):
         fresh = await self._apple(apple.lookup, source, authorized=authorized)
@@ -216,6 +270,8 @@ class MusicSearch:
             return {"status": result.status, "reason": result.reason}
 
         result = await run_manual_music(self.state, active, start, prepare=prepare)
+        if isinstance(source, VerifiedMusicCandidate) and authorized():
+            self.note_favorite(owner, source.provider_id, result)
         if result["status"] == "indeterminate":
             self.pages.pop(token, None)
         if result["reason"] == "catalog_limited":
