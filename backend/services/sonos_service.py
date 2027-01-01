@@ -937,6 +937,34 @@ class SonosService:
             logger.error(f"Sonos play error: {e}")
             return False
 
+    async def seek_current(self, *, track: str, artist: str, album: str, duration: int, position: int) -> str:
+        """Recheck speaker capability and current metadata inside manual ownership."""
+        device = self._device
+        if not self._connected or not device or not 0 <= position < duration < 360000:
+            return "unavailable"
+
+        def seek_once():
+            actions = {part.strip().split("_")[-1] for action in device.available_actions
+                       for part in action.split(",")}
+            if not actions.intersection({"SeekTime", "Seek"}):
+                return "unsupported"
+            state = device.get_current_transport_info().get("current_transport_state")
+            if state not in ("PLAYING", "PAUSED_PLAYBACK"):
+                return "unavailable"
+            info = device.get_current_track_info()
+            if (device is not self._device or not self._connected
+                    or (info.get("title"), info.get("artist", ""), info.get("album", "")) != (track, artist, album)
+                    or self._parse_hms(info.get("duration")) != duration):
+                return "changed"
+            device.seek(position=f"{position // 3600}:{position // 60 % 60:02}:{position % 60:02}")
+            return "sent"
+
+        try:
+            return await self._safe_mutation_call(seek_once)
+        except Exception:
+            # A transport timeout may have followed a successful seek. Never retry it.
+            return "unconfirmed"
+
     async def pause(self) -> bool:
         """Pause playback."""
         if not self._connected or not self._device:
