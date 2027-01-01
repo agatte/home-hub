@@ -716,3 +716,23 @@ Canonical `gameday_state` is always published first. A separate `gameday_viewer_
 A large forward seek such as "Jump to Live" advances presentation state but drops celebrations for events deliberately skipped over; skip ranges are evaluated in translated viewer-program time so the same clock contract governs both waiting and seek suppression. Brief seek-confidence reacquisition holds the last synchronized presentation frame. After trusted Chrome/Hulu playback, hold the last safe presentation and defer new and queued effects for up to 12 seconds from the last trustworthy sample during a stall or missing reports. Reports older than three seconds cannot advance playback. A gap resets the advancement streak. Recovery still checks for seeks. Initial confidence gets five seconds. On expiry, disablement or loss of supported playback, the normal Game Day authority checks govern fallback. Local `gameday_timing` records distinguish event receipt and release decisions from light and speech dispatch. Dispatch cannot prove physical delivery. Viewer sync must remain observable and runtime-disableable, and it must never weaken final/manual/scene/ScreenSync/lighting ownership gates.
 
 ESPN touchdown rows may later mutate to include a successful PAT/two-point conversion while retaining the parent touchdown wallclock. Such an embedded conversion has no independent trustworthy presentation timestamp. HomeHub may retain that conversion for canonical score/history truth, but it must not synthesize a separately timed room effect from the touchdown timestamp; a standalone conversion row with its own trustworthy provider wallclock remains eligible.
+
+## Optional game reports (#253)
+
+The startup setting `gameday_viewer_sync.commentary_enabled` defaults to false.
+When enabled, the stadium and existing pregame and celebration speech can
+share a call. Drive analysis is dashboard-only. An observed second-quarter
+transition to provider-confirmed halftime and an observed finish can produce
+one spoken report each. A win uses the existing victory slot. A loss or tie
+keeps its silent lighting sequence and allows a separate restrained report
+under the normal audio policy. Joining at a break does not replay the break.
+
+Only the viewer's released frames supply scores and drive facts. Prepared
+calls use the individual play and recheck playback before speech. A seek
+invalidates prepared commentary. Repeated scores require an earlier released
+play by the same named scorer. No roster or injury inference is permitted.
+
+The existing OpenAI connection may choose a line ID from verified options.
+Only candidate game lines and the moment type leave the service. The limit
+is 24 attempts per game per backend lifetime, with a three-second deadline
+and local fallback. The model never controls score, clock, lights or triggers.

@@ -11,6 +11,7 @@ import stadium from '../../src/lib/components/gameday/GameDayStadiumView.svelte?
 const EMPTY_STATE = {
   state: null,
   lastPlay: null,
+  commentary: null,
   viewerState: null,
   viewerSync: null,
   viewerSyncLoaded: false,
@@ -72,5 +73,55 @@ describe('Game Day presentation and navigation polish', () => {
     expect(stadium.match(/\{view\.scoreColts\}/g)).toHaveLength(1)
     expect(stadium.match(/\{view\.scoreOpp\}/g)).toHaveLength(1)
     expect(stadium).toContain('buildPrototypePresentation(live, schedule, scheduleLoaded, $gameday.scheduleFailed)')
+  })
+})
+
+const reportAnchor = '2026-12-20T18:00:00+00:00'
+const viewer = { kickoff_utc: reportAnchor, status: 'in-progress', quarter: 2 }
+const sync = { enabled: true, authoritative: true, presentation_active: true }
+const report = { kind: 'drive', anchor: reportAnchor, text: 'Five plays for 36 yards.' }
+
+function showReport(changes) {
+  gameday.set({
+    ...EMPTY_STATE,
+    viewerSyncLoaded: true,
+    viewerSync: sync,
+    viewerState: viewer,
+    state: viewer,
+    commentary: report,
+    ...changes,
+  })
+  render(GameDayPage)
+}
+
+describe('Game Day commentary follows the visible game', () => {
+  it.each([
+    ['pregame', 'pregame'], ['drive', 'in-progress'], ['celebration', 'in-progress'],
+    ['halftime', 'in-progress'], ['postgame', 'final'],
+  ])('shows the %s report for its own phase', (kind, status) => {
+    const frame = { ...viewer, status, halftime: kind === 'halftime' }
+    showReport({ viewerState: frame, state: frame, commentary: { ...report, kind } })
+    expect(screen.getByRole('status')).toHaveTextContent(report.text)
+  })
+
+  it('allows the canonical pregame preview before playback starts', () => {
+    showReport({
+      viewerState: null, viewerSync: { enabled: true, reason: 'no_sample' },
+      state: { ...viewer, status: 'pregame' }, commentary: { ...report, kind: 'pregame' },
+    })
+    expect(screen.getByRole('status')).toHaveTextContent(report.text)
+  })
+
+  it.each([
+    { viewerSyncLoaded: false }, { viewerSync: null }, { viewerState: null }, { state: null },
+    { viewerSync: { ...sync, recovering: true } }, { viewerSync: { ...sync, authoritative: false } },
+    { viewerSync: { ...sync, presentation_active: false } },
+    { viewerState: { ...viewer, status: 'no-game' } }, { viewerState: { ...viewer, halftime: true } },
+    { state: { ...viewer, kickoff_utc: 'next' } }, { commentary: { ...report, anchor: 'previous' } },
+    { commentary: { ...report, kind: 'halftime' } }, { commentary: { ...report, kind: 'postgame' } },
+    { commentary: { ...report, kind: 'other' } },
+  ])('withholds stale or premature commentary %#', (changes) => {
+    showReport(changes)
+    expect(screen.queryByText(report.text)).not.toBeInTheDocument()
   })
 })

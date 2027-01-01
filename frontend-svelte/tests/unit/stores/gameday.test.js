@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 
 const socket = vi.hoisted(() => ({
+  message: (packet) => { throw new Error('Socket not initialized') },
   connection: (connected) => { throw new Error('Socket not initialized') },
 }))
 vi.mock('$lib/ws.js', () => ({
   HubSocket: class {
-    constructor(message, connection) { socket.connection = connection }
+    constructor(message, connection) { socket.message = message; socket.connection = connection }
     connect() { socket.connection(false) }
     close() {}
   },
@@ -21,6 +22,7 @@ beforeEach(() => {
   gameday.set({
     state: null,
     lastPlay: null,
+    commentary: null,
     viewerState: null,
     viewerSync: null,
     viewerSyncLoaded: false,
@@ -199,4 +201,37 @@ describe('Game Day viewer sync store', () => {
     expect(current.viewerState).toBeNull()
   })
 
+})
+
+const reportAnchor = '2026-12-20T18:00:00+00:00'
+const report = { kind: 'celebration', anchor: reportAnchor, text: 'Colts touchdown!' }
+const viewer = { status: 'in-progress', kickoff_utc: reportAnchor }
+
+describe('viewer commentary', () => {
+  it('primes with the clock and clears the report on rewind', async () => {
+    vi.mocked(apiGet).mockResolvedValueOnce({ commentary: report, viewer_state: viewer })
+      .mockResolvedValueOnce(viewer).mockResolvedValueOnce([])
+    await fetchGamedayInitial()
+    expect(get(gameday).commentary).toEqual(report)
+    dispatchGamedayMessage('gameday_viewer_sync', { reason: 'backward_seek' })
+    expect(get(gameday).commentary).toBeNull()
+  })
+
+  it.each([report, null])('keeps the latest socket update over a stale prime %#', async (data) => {
+    const pending = Promise.withResolvers()
+    vi.mocked(apiGet).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(viewer).mockResolvedValueOnce([])
+    const stop = initGamedayFeed()
+    try {
+      socket.connection(true)
+      socket.message({ type: 'gameday_commentary', data })
+      pending.resolve({ viewer_state: viewer, commentary: { ...report, text: 'Old report' } })
+      await vi.waitFor(() => expect(get(gameday).scheduleLoaded).toBe(true))
+      expect(get(gameday).commentary).toEqual(data)
+      expect(get(gameday).viewerState).toEqual(viewer)
+      socket.connection(false)
+      expect(get(gameday).commentary).toBeNull()
+    } finally {
+      stop()
+    }
+  })
 })

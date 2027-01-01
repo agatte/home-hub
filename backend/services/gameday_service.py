@@ -63,9 +63,10 @@ HTTP_TIMEOUT = 10.0
 STATUS_SCHEDULED = "STATUS_SCHEDULED"
 STATUS_IN_PROGRESS = "STATUS_IN_PROGRESS"
 STATUS_FINAL = "STATUS_FINAL"
+STATUS_HALFTIME = "STATUS_HALFTIME"
 
 _LIVE_BREAK_STATUS_NAMES = {
-    "STATUS_HALFTIME",
+    STATUS_HALFTIME,
     "STATUS_END_PERIOD",
     "STATUS_END_QUARTER",
 }
@@ -84,6 +85,24 @@ def _provider_phase(status_type: dict[str, Any]) -> Optional[str]:
     if state == "pre" or name == STATUS_SCHEDULED:
         return "pregame"
     return None
+
+
+def _overall_record(competitor: dict) -> Optional[str]:
+    """Accept a labelled overall record only, never home/away splits or free text."""
+    records = competitor.get("records") or competitor.get("record")
+    if not isinstance(records, list):
+        return None
+    values = set()
+    for row in records:
+        if not isinstance(row, dict):
+            continue
+        kind = str(row.get("type") or row.get("name") or "").lower()
+        if kind not in {"total", "overall"}:
+            continue
+        value = row.get("summary") or row.get("displayValue")
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{1,2}(?:-[0-9]{1,2}){1,2}", value):
+            values.add(value)
+    return values.pop() if len(values) == 1 else None
 
 
 # Play text regexes. ESPN serves two formats depending on which array we're
@@ -209,6 +228,10 @@ class GameDayState:
     possession: Optional[Literal["colts", "opp"]]
     last_play: Optional[PlayEvent]
     current_drive: Optional[CurrentDrive] = None
+    halftime: bool = False
+    score_verified: bool = True
+    colts_record: Optional[str] = None
+    opponent_record: Optional[str] = None
 
 
 _SYNTHETIC_STATE_OVERRIDE: ContextVar[Optional[GameDayState]] = ContextVar(
@@ -234,6 +257,12 @@ def _play_event_payload(play: PlayEvent) -> dict[str, Any]:
 def gameday_state_payload(state: GameDayState) -> dict[str, Any]:
     """Return the public WebSocket shape with JSON-safe datetimes."""
     payload = asdict(state)
+    payload.pop("colts_record")
+    payload.pop("opponent_record")
+    if not state.halftime:
+        payload.pop("halftime")
+    if state.score_verified:
+        payload.pop("score_verified")
     payload["kickoff_utc"] = (
         state.kickoff_utc.isoformat() if state.kickoff_utc is not None else None
     )
@@ -465,12 +494,12 @@ class GameDayService:
         """Resolve one viewer frame's anchor and clock-domain semantics.
 
         Ordinary in-progress frames use trustworthy ESPN play time and receive
-        the Hulu program-time translation. Quarter changes need special
+        the Hulu program-time translation. Quarter changes and halftime need special
         handling: ESPN can advance the status period before a newer drive play
         exists, so reusing the previous play timestamp would be rejected by the
         monotonic viewer buffer and leave the displayed quarter stale.
 
-        For a score-neutral quarter change with no genuinely newer trusted play,
+        For a score-neutral transition with no genuinely newer trusted play,
         use the first provider observation time instead. Observation time is
         already in the same epoch domain used by Hulu MPRIS, so it must not
         receive the provider-play +29s translation. Score changes remain
@@ -482,7 +511,8 @@ class GameDayService:
             previous_state is None
             or previous_state.status != "in-progress"
             or new_state.status != "in-progress"
-            or new_state.quarter == previous_state.quarter
+            or (new_state.quarter == previous_state.quarter
+                and not (new_state.halftime and not previous_state.halftime))
         ):
             return candidate_anchor, apply_program_time_offset
 
@@ -490,7 +520,7 @@ class GameDayService:
             new_state.score_colts != previous_state.score_colts
             or new_state.score_opp != previous_state.score_opp
         )
-        if score_changed:
+        if score_changed or not (previous_state.score_verified and new_state.score_verified):
             return candidate_anchor, apply_program_time_offset
 
         previous_play = previous_state.last_play
@@ -596,7 +626,10 @@ class GameDayService:
             if self._schedule_game_phase(g) in ("pregame", "in-progress")
         ]
         upcoming.sort(key=lambda g: g["kickoff_utc"])
-        return upcoming[:limit]
+        return [
+            {k: v for k, v in game.items() if k not in {"colts_record", "opponent_record"}}
+            for game in upcoming[:limit]
+        ]
 
     async def get_upcoming_schedule(self, limit: int = 5) -> list[dict[str, Any]]:
         """Return upcoming games, refreshing the service-owned cache if stale."""
@@ -993,20 +1026,31 @@ class GameDayService:
 
             opponent = None
             colts_are_home = False
-            for competitor in comp.get("competitors", []) or []:
+            colts_record = opponent_record = None
+            competitors = comp.get("competitors") or []
+            for competitor in competitors:
                 team = competitor.get("team") or {}
                 team_id = str(team.get("id"))
                 home_away = str(competitor.get("homeAway") or "").lower()
                 if team_id == COLTS_TEAM_ID:
                     colts_are_home = (home_away == "home")
+                    colts_record = _overall_record(competitor)
                 else:
                     opponent = team.get("displayName") or team.get("name")
+                    if team.get("id") and opponent:
+                        opponent_record = _overall_record(competitor)
+            if len(competitors) != 2 or not any(
+                str((row.get("team") or {}).get("id")) == COLTS_TEAM_ID for row in competitors
+            ) or not opponent:
+                colts_record = opponent_record = None
 
             return {
                 "id": game_id,
                 "kickoff_utc": kickoff_utc,
                 "opponent": opponent,
                 "colts_are_home": colts_are_home,
+                "colts_record": colts_record,
+                "opponent_record": opponent_record,
                 "status": status,
                 "status_state": status_type.get("state"),
                 "status_completed": status_type.get("completed"),
@@ -1273,13 +1317,19 @@ class GameDayService:
         status_type = (comp.get("status") or {}).get("type") or {}
         score_colts, score_opp = 0, 0
         possession: Optional[Literal["colts", "opp"]] = None
-        for competitor in comp.get("competitors", []) or []:
+        competitors = comp.get("competitors") or []
+        verified_teams = set()
+        for competitor in competitors:
             team = competitor.get("team") or {}
+            team_id = str(team.get("id") or "").strip()
+            raw_score = competitor.get("score")
+            if team_id.isdecimal() and re.fullmatch(r"[0-9]{1,3}", str(raw_score)):
+                verified_teams.add(team_id)
             try:
-                points = int(competitor.get("score") or 0)
-            except (TypeError, ValueError):
+                points = int(raw_score or 0)
+            except (TypeError, ValueError, OverflowError):
                 points = 0
-            if str(team.get("id")) == COLTS_TEAM_ID:
+            if team_id == COLTS_TEAM_ID:
                 score_colts = points
             else:
                 score_opp = points
@@ -1327,6 +1377,12 @@ class GameDayService:
             possession=possession,
             last_play=last_play,
             current_drive=current_drive,
+            halftime=(status == "in-progress" and status_type.get("name") == STATUS_HALFTIME),
+            score_verified=(
+                len(competitors) == len(verified_teams) == 2 and COLTS_TEAM_ID in verified_teams
+            ),
+            colts_record=schedule_meta.get("colts_record") if status == "pregame" else None,
+            opponent_record=schedule_meta.get("opponent_record") if status == "pregame" else None,
         )
 
     def _normalize_summary_status(
@@ -1914,6 +1970,8 @@ class GameDayService:
             status="pregame",
             opponent=active.get("opponent"),
             kickoff_utc=active.get("kickoff_utc"),
+            colts_record=active.get("colts_record"),
+            opponent_record=active.get("opponent_record"),
             score_colts=0,
             score_opp=0,
             quarter=0,

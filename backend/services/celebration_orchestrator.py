@@ -622,10 +622,12 @@ class CelebrationOrchestrator:
         self._event_logger = event_logger
         self._transition_boundary = transition_boundary
         self._viewer_sync = viewer_sync
+        self.booth = None
         self._viewer_sync_wait_tasks: set[asyncio.Task] = set()
         self._viewer_sync_active_tasks: set[asyncio.Task] = set()
         self._last_celebration_at: float = 0.0
         self._sequence_active: bool = False
+        self._active_sequences = {}
 
     def is_active(self) -> bool:
         """True while transient celebration lighting owns the room."""
@@ -854,6 +856,11 @@ class CelebrationOrchestrator:
             key in self.VIEWER_TTS_PREPARE_KEYS
             and inspect.iscoroutinefunction(getattr(self._tts, "prepare", None))
         ):
+            if self.booth is not None:
+                try:
+                    self.booth.prepare(play, context, target_time)
+                except Exception:
+                    logger.warning("Game Day commentary unavailable for preparation")
             prepare_task = asyncio.create_task(
                 self._prepare_viewer_tts(key, context),
                 name=f"gameday-tts-prepare:{key}",
@@ -894,7 +901,9 @@ class CelebrationOrchestrator:
         ):
             return None, None
 
-        text = await self._render_tts_text(sequence, context, key)
+        text = await self.booth.prepare_line(context) if self.booth is not None else None
+        if not text:
+            text = await self._render_tts_text(sequence, context, key)
         try:
             prepared = await asyncio.wait_for(
                 prepare(text),
@@ -1175,12 +1184,24 @@ class CelebrationOrchestrator:
         # they neither wait on nor extend that global play-level window.
         if not bypass_cooldown:
             self._last_celebration_at = now
+        ticket = object()
+        # Only this game's silent final lights can share a spoken report.
+        self._active_sequences[ticket] = (
+            transition.game_id if key == "end_of_game_loss" and transition
+            and not transition.synthetic and not sequence.tts_lines else None
+        )
         self._sequence_active = True
         reserve = getattr(type(self._automation), "begin_scheduled_desk_celebration", None)
         release_desk = reserve(self._automation) if reserve is not None else None
         successful_lights: set[str] = set()
         try:
             self._log_timing("trigger", key, play)
+            if (self.booth is not None and play and not play.synthetic
+                    and play.timestamp_trusted and transition is None):
+                try:
+                    self.booth.release(play, context)
+                except Exception:
+                    logger.warning("Game Day commentary display unavailable")
             logger.info("celebration: firing %s sequence", key)
 
             # Volume policy runs before TTS dispatch so we can log a clean
@@ -1223,7 +1244,8 @@ class CelebrationOrchestrator:
             if isinstance(results[0], set):
                 successful_lights = results[0]
         finally:
-            self._sequence_active = False
+            self._active_sequences.pop(ticket)
+            self._sequence_active = bool(self._active_sequences)
             desk_epoch = release_desk() if release_desk is not None else None
 
         # Celebration writes bypass AutomationEngine by design so pulses may
@@ -1476,6 +1498,15 @@ class CelebrationOrchestrator:
                     sequence_key,
                 )
 
+        commentary = bool(self.booth and context.get("booth_line"))
+        final_report = None
+        if (self.booth is not None and sequence_key == "end_of_game_win"
+                and transition and not transition.synthetic):
+            final_report = self.booth.final_line()
+            final_frame = self.booth.visible_identity()
+            text = final_report or text
+        if commentary and (not viewer_delayed or not self.booth.can_call(context)):
+            return
         if text is None:
             text = await self._render_tts_text(sequence, context, sequence_key)
 
@@ -1497,10 +1528,27 @@ class CelebrationOrchestrator:
         if fresh_volume is None:
             return
         target_volume = fresh_volume
+        async def still_visible():
+            current, _ = self._authority_allows(
+                play=play, transition=transition, viewer_delayed=viewer_delayed,
+            )
+            if not current:
+                return False
+            limit = self._compute_target_volume(sequence, play)
+            if limit is None or limit < target_volume:
+                return False
+            if final_report:
+                return self.booth.visible_identity() == final_frame
+            return self.booth.can_call(context)
+
         self._log_timing("speech_dispatch", sequence_key, play)
 
         try:
-            if prepared_audio is not None:
+            if commentary or final_report:
+                await self._tts.speak(
+                    text, volume=target_volume, prepared_audio=prepared_audio, admission=still_visible,
+                )
+            elif prepared_audio is not None:
                 await self._tts.speak(
                     text,
                     volume=target_volume,
@@ -1510,6 +1558,29 @@ class CelebrationOrchestrator:
                 await self._tts.speak(text, volume=target_volume)
         except Exception:
             logger.exception("celebration: tts.speak failed")
+
+    async def speak_report(self, text, visible, *, final=False):
+        """One report at an observed break, never a light sequence."""
+        sequence = CelebrationSequence([], [], 0, base_volume=20)
+        play = PlayEvent(datetime.now(timezone.utc), "other", "", None, None, None, None)
+        game_id = self._gameday._current_game_id
+
+        def allowed_volume():
+            silent_final = final and set(self._active_sequences.values()) == {game_id}
+            if (not visible() or (self._sequence_active and not silent_final) or not game_id
+                    or not self._gameday.celebration_eligibility(game_id=game_id, allow_final=final)[0]):
+                return None
+            return self._compute_target_volume(sequence, play)
+
+        volume = allowed_volume()
+        if volume is None:
+            return
+
+        async def admit():
+            limit = allowed_volume()
+            return limit is not None and limit >= volume
+
+        await self._tts.speak(text, volume=volume, admission=admit)
 
     def _compute_target_volume(
         self, sequence: CelebrationSequence, play: Optional[PlayEvent],

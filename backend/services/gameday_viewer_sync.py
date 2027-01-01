@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import logging
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -14,6 +15,8 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Callable, Literal, Optional
 
+
+logger = logging.getLogger("home_hub.gameday")
 
 GAMEDAY_VIEWER_SYNC_SETTING_KEY = "gameday_viewer_sync"
 DEFAULT_HULU_PROGRAM_TIME_OFFSET_SECONDS = 29.0
@@ -78,6 +81,7 @@ class GameDayViewerSync:
         program_time_offset_seconds: float = 0.0,
     ) -> None:
         self._ws = ws_manager
+        self.booth = None
         self._clock = clock
         self._monotonic = monotonic
         self._program_time_offset_seconds = self._normalize_program_time_offset(
@@ -668,6 +672,11 @@ class GameDayViewerSync:
                 except Exception:
                     pass
                 self._viewer_state_dirty = False
+            if self.booth is not None:
+                try:
+                    self.booth.frame()
+                except Exception:
+                    logger.warning("Game Day commentary skipped a frame")
 
     async def _watchdog_loop(self) -> None:
         while not self._closed:

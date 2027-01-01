@@ -22,6 +22,7 @@ function harness(reply) {
   const context = {
     feedGeneration: 1,
     stateRevision: 0,
+    commentaryRevision: 0,
     viewerAuthorityRevision: 0,
     apiGet: (path) => { calls.push(path); return reply(path) },
     gameday: { update: (update) => { state = update(state) } },
