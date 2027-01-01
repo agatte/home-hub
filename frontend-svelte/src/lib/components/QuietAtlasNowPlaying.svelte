@@ -1,5 +1,5 @@
 <script>
-  import { apiPost } from '$lib/api.js'
+  import { seekSonosTrack } from '$lib/quietAtlas/seekSonosTrack.js'
   import { onMount } from 'svelte'
   import { Music, Play, Pause, SkipBack, SkipForward, Volume2 } from 'lucide-svelte'
   import { connected, deviceStatus } from '$lib/stores/connection.js'
@@ -73,7 +73,7 @@
     seekNote = 'Moving within track…'
     const {track, artist, album, duration} = current
     try {
-      const reply = await apiPost('/api/sonos/seek', {track, artist, album, duration, position}, {timeout:10000})
+      const reply = await seekSonosTrack({track, artist, album, duration, position})
       if (!active || key !== song) return
       if (reply?.status === 'unsupported') unsupported = key
       seekNote = reply?.status === 'sent' ? '' : reply?.status === 'unsupported'
