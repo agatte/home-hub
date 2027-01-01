@@ -41,7 +41,20 @@
     ? Math.min(current.duration, current.position + (current.state === 'PLAYING' ? Math.floor((now - receivedAt) / 1000) : 0))
     : null
 
+  // Previews belong to these inputs only. Never publish a target as speaker state.
+  /** @type {number | null} */
+  let volumePreview = null
+  /** @type {number | null} */
+  let volumeTarget = null
+  let volumeDeadline = 0
+  let seekDeadline = 0
   let seeking = false
+  let generation = 0
+  $: volumeShown = volumePreview ?? volumeTarget ?? current?.volume ?? 0
+  $: if (!current) {
+    volumePreview = null
+    volumeTarget = null
+  }
   /** @type {number | null} */
   let requested = null
   let unsupported = ''
@@ -50,6 +63,8 @@
   $: song = current?.track && current.duration && ['PLAYING','PAUSED_PLAYBACK'].includes(current.state)
     ? JSON.stringify([current.track,current.artist,current.album,current.duration]) : ''
   $: if (song !== previousSong) {
+    generation++
+    seeking = false
     previousSong = song
     requested = null
     preview = null
@@ -68,26 +83,34 @@
     preview = null
     if (!key || seeking || !slider.isConnected || !current?.duration ||
         !recentPlaybackReport(report, receivedAt, Date.now(), available)) return
+    const attempt = ++generation
     seeking = true
+    seekDeadline = 0
     requested = position
-    seekNote = 'Moving within track…'
+    seekNote = ''
     const {track, artist, album, duration} = current
     try {
       const reply = await seekSonosTrack({track, artist, album, duration, position})
-      if (!active || key !== song) return
+      if (!active || attempt !== generation) return
+      if (reply?.status === 'sent') seekDeadline = Date.now() + 4500
+      else requested = null
       if (reply?.status === 'unsupported') unsupported = key
       seekNote = reply?.status === 'sent' ? '' : reply?.status === 'unsupported'
         ? 'This source doesn’t support seeking.' : 'Couldn’t move within this track. Check Sonos.'
     } catch {
-      if (active && key === song) seekNote = 'Seek unconfirmed. Check Sonos before trying again.'
-    } finally {
-      if (active && key === song && unsupported !== key) {
-        pending?.abort()
-        pending = null
-        await refresh()
+      if (active && attempt === generation) {
+        requested = null
+        seekNote = 'Seek unconfirmed. Check Sonos before trying again.'
       }
-      requested = null
-      seeking = false
+    } finally {
+      if (active && attempt === generation) {
+        seeking = false
+        if (requested !== null) {
+          pending?.abort()
+          pending = null
+          void refresh()
+        }
+      }
     }
   }
 
@@ -101,6 +124,9 @@
     report = musicPlaybackReport(data)
     receivedAt = report ? Date.now() : null
     now = Date.now()
+    if (report && report.volume === volumeTarget) volumeTarget = null
+    if (requested !== null && seekDeadline && report?.position != null &&
+        Math.abs(report.position - requested) <= (report.state === 'PLAYING' ? 5 : 0)) requested = null
     if (report && message === 'Waiting for Sonos…') message = ''
   }
 
@@ -145,6 +171,14 @@
     void refresh()
     const timer = window.setInterval(() => {
       now = Date.now()
+      if (volumeTarget !== null && now >= volumeDeadline) {
+        volumeTarget = null
+        message = 'Volume not confirmed. Showing the last speaker reading.'
+      }
+      if (requested !== null && seekDeadline && now >= seekDeadline) {
+        requested = null
+        seekNote = 'Position not confirmed. Showing the last speaker reading.'
+      }
       if (now >= nextReadAt) void refresh()
     },1000)
     return () => { active = false; invalidate(); window.clearInterval(timer); unsubscribeConnection(); unsubscribeDevice(); unsubscribeSonos(); document.removeEventListener('visibilitychange',onVisibility) }
@@ -159,9 +193,19 @@
   function volumeChanged(event) {
     const input = /** @type {HTMLInputElement} */ (event.currentTarget)
     const value = Number(input.value)
-    // Revert the input to the reported value; sending is not an ACK.
-    if (current) input.value = String(current.volume)
-    if (Number.isFinite(value)) command('volume', {volume:value})
+    volumePreview = null
+    if (!input.isConnected || !Number.isFinite(value) ||
+        !recentPlaybackReport(report, receivedAt, Date.now(), available)) return
+    volumeTarget = null
+    if (!sonosCommand('volume', {volume:value})) {
+      if (current) input.value = String(current.volume)
+      message = 'Couldn’t send the command. Check the connection.'
+      return
+    }
+    message = ''
+    volumeTarget = value
+    volumeDeadline = Date.now() + 4500
+    nextReadAt = Math.min(nextReadAt, Date.now() + 1000)
   }
   function resume() {
     if (current?.state === 'PAUSED_PLAYBACK') command('play')
@@ -208,7 +252,7 @@
         {#if song && unsupported !== song && current.duration > 1}
           {#key song}
             <input class="seek" type="range" aria-label="Track position" min="0" max={current.duration - 1}
-              value={Math.min(shown,current.duration-1)} disabled={seeking}
+              value={Math.min(shown,current.duration-1)} disabled={seeking} aria-busy={requested !== null}
               aria-valuetext={clock(shown) + ' of ' + clock(current.duration)}
               style:--played={100 * shown / current.duration + '%'}
               on:input={event => preview = event.currentTarget.valueAsNumber}
@@ -218,7 +262,9 @@
         {:else}
           <progress aria-label="Track progress" value={shown} max={current.duration}></progress>
         {/if}
-        <span>{clock(shown)}</span><span>&minus;{clock(current.duration - shown)}</span>
+        <span>{clock(shown)}</span>
+        {#if preview !== null || requested !== null}<span class="pending">{preview !== null ? 'Preview' : 'Seeking…'}</span>{/if}
+        <span>&minus;{clock(current.duration - shown)}</span>
       </div>
     {/if}
     <div class="transport" aria-label="Sonos playback controls">
@@ -227,7 +273,12 @@
         {#if current?.state === 'PLAYING'}<Pause size={25} aria-hidden="true" />{:else}<Play size={25} aria-hidden="true" />{/if}
       </button>
       <button type="button" aria-label="Next track" disabled={!current} on:click={() => command('next')}><SkipForward size={21} aria-hidden="true" /></button>
-      {#if current}<label class="volume"><Volume2 size={17} aria-hidden="true" /><span>Volume {current.volume}%</span><input aria-label="Sonos volume" type="range" min="0" max="100" value={current.volume} on:change={volumeChanged} /></label>{/if}
+      {#if current}<label class="volume"><Volume2 size={17} aria-hidden="true" /><span class="percent">Volume {volumeShown}%</span>
+        <input aria-label="Sonos volume" type="range" min="0" max="100" value={volumeShown}
+          aria-valuetext={volumeShown + '%'} aria-busy={volumeTarget !== null}
+          on:input={event => volumePreview = event.currentTarget.valueAsNumber}
+          on:pointercancel={() => volumePreview = null} on:blur={() => volumePreview = null}
+          on:change={volumeChanged} /></label>{/if}
     </div>
     {#if seekNote}<p class="receipt" role="status">{seekNote}</p>{/if}
     {#if message}<p class="receipt" role="status">{message}</p>{/if}
@@ -255,6 +306,8 @@
   button:disabled {opacity:.42;cursor:not-allowed;}
   button:focus-visible,input:focus-visible {outline:3px solid var(--hh-focus);outline-offset:3px;}
   .volume {display:flex;align-items:center;gap:8px;flex:1 1 100%;min-width:0;font-size:12px;color:var(--hh-muted);}
+  .percent {min-width:12ch;font-variant-numeric:tabular-nums}
+  .volume input[aria-busy=true] {opacity:.8}
   .volume input {flex:1;min-width:55px;accent-color:var(--hh-accent);min-height:44px;}
   .receipt {min-height:18px;line-height:1.45;border-top:1px solid var(--hh-line);padding-top:12px;margin:0;}
   .now-playing {container-type:inline-size;min-width:0}
