@@ -372,3 +372,32 @@ it('loads stopped album art through HomeHub and recovers on a new track after an
   expect(screen.queryByRole('progressbar')).toBeNull()
   sonosLiveReport.set(null)
 })
+
+it('previews locally and submits one seek for the same song on release', async () => {
+  const {sonosLiveReport} = await import('$lib/stores/sonos.js')
+  const track = {track:'First',artist:'Artist',album:'Album',duration:'0:03:20',position:'0:00:10',
+    state:'PAUSED_PLAYBACK',volume:12,mute:false,art_url:''}
+  deviceStatus.set({hue:true,sonos:true})
+  vi.stubGlobal('fetch',vi.fn(async () => ({ok:true,json:async () => track})))
+  vi.mocked(apiPost).mockResolvedValue({status:'unsupported'})
+  render(BarHosting)
+  const slider = await screen.findByLabelText('Track position')
+  await fireEvent.input(slider,{target:{value:'45'}})
+  await fireEvent.input(slider,{target:{value:'65'}})
+  expect(screen.getByText('1:05')).toBeVisible()
+  expect(apiPost).not.toHaveBeenCalled()
+  track.track = 'Second'
+  sonosLiveReport.set({...track})
+  await screen.findByText('Second')
+  await fireEvent.change(slider)
+  expect(apiPost).not.toHaveBeenCalled()
+  const next = screen.getByLabelText('Track position')
+  await fireEvent.input(next,{target:{value:'65'}})
+  await fireEvent.change(next)
+  expect(apiPost).toHaveBeenCalledTimes(1)
+  expect(apiPost).toHaveBeenCalledWith('/api/sonos/seek',
+    {track:'Second',artist:'Artist',album:'Album',position:65,duration:200},{timeout:10000})
+  expect(await screen.findByRole('progressbar')).toBeVisible()
+  expect(sonosCommand).not.toHaveBeenCalled()
+  sonosLiveReport.set(null)
+})

@@ -1,4 +1,5 @@
 <script>
+  import { apiPost } from '$lib/api.js'
   import { onMount } from 'svelte'
   import { Music, Play, Pause, SkipBack, SkipForward, Volume2 } from 'lucide-svelte'
   import { connected, deviceStatus } from '$lib/stores/connection.js'
@@ -39,6 +40,56 @@
   $: elapsed = current?.duration && current.position != null && receivedAt != null
     ? Math.min(current.duration, current.position + (current.state === 'PLAYING' ? Math.floor((now - receivedAt) / 1000) : 0))
     : null
+
+  let seeking = false
+  /** @type {number | null} */
+  let requested = null
+  let unsupported = ''
+  /** @type {number | null} */
+  let preview = null
+  $: song = current?.track && current.duration && ['PLAYING','PAUSED_PLAYBACK'].includes(current.state)
+    ? JSON.stringify([current.track,current.artist,current.album,current.duration]) : ''
+  $: if (song !== previousSong) {
+    previousSong = song
+    requested = null
+    preview = null
+    unsupported = ''
+    seekNote = ''
+  }
+  let previousSong = ''
+  let seekNote = ''
+  $: shown = preview ?? requested ?? elapsed
+
+  /** @param {Event} event */
+  async function commitSeek(event) {
+    const slider = /** @type {HTMLInputElement} */ (event.currentTarget)
+    const key = song
+    const position = slider.valueAsNumber
+    preview = null
+    if (!key || seeking || !slider.isConnected || !current?.duration ||
+        !recentPlaybackReport(report, receivedAt, Date.now(), available)) return
+    seeking = true
+    requested = position
+    seekNote = 'Moving within track…'
+    const {track, artist, album, duration} = current
+    try {
+      const reply = await apiPost('/api/sonos/seek', {track, artist, album, duration, position}, {timeout:10000})
+      if (!active || key !== song) return
+      if (reply?.status === 'unsupported') unsupported = key
+      seekNote = reply?.status === 'sent' ? '' : reply?.status === 'unsupported'
+        ? 'This source doesn’t support seeking.' : 'Couldn’t move within this track. Check Sonos.'
+    } catch {
+      if (active && key === song) seekNote = 'Seek unconfirmed. Check Sonos before trying again.'
+    } finally {
+      if (active && key === song && unsupported !== key) {
+        pending?.abort()
+        pending = null
+        await refresh()
+      }
+      requested = null
+      seeking = false
+    }
+  }
 
   function invalidate() {
     pending?.abort(); pending = null
@@ -152,10 +203,22 @@
         <p>Waiting for Sonos to reconnect.</p>
       {/if}
     </div>
-    {#if banner && current?.duration && elapsed !== null}
+    {#if banner && current?.duration && shown !== null}
       <div class="timeline">
-        <progress aria-label="Track progress" value={elapsed} max={current.duration}></progress>
-        <span>{clock(elapsed)}</span><span>&minus;{clock(current.duration - elapsed)}</span>
+        {#if song && unsupported !== song && current.duration > 1}
+          {#key song}
+            <input class="seek" type="range" aria-label="Track position" min="0" max={current.duration - 1}
+              value={Math.min(shown,current.duration-1)} disabled={seeking}
+              aria-valuetext={clock(shown) + ' of ' + clock(current.duration)}
+              style:--played={100 * shown / current.duration + '%'}
+              on:input={event => preview = event.currentTarget.valueAsNumber}
+              on:pointercancel={() => preview = null} on:blur={() => preview = null}
+              on:change={commitSeek} />
+          {/key}
+        {:else}
+          <progress aria-label="Track progress" value={shown} max={current.duration}></progress>
+        {/if}
+        <span>{clock(shown)}</span><span>&minus;{clock(current.duration - shown)}</span>
       </div>
     {/if}
     <div class="transport" aria-label="Sonos playback controls">
@@ -166,6 +229,7 @@
       <button type="button" aria-label="Next track" disabled={!current} on:click={() => command('next')}><SkipForward size={21} aria-hidden="true" /></button>
       {#if current}<label class="volume"><Volume2 size={17} aria-hidden="true" /><span>Volume {current.volume}%</span><input aria-label="Sonos volume" type="range" min="0" max="100" value={current.volume} on:change={volumeChanged} /></label>{/if}
     </div>
+    {#if seekNote}<p class="receipt" role="status">{seekNote}</p>{/if}
     {#if message}<p class="receipt" role="status">{message}</p>{/if}
   </div>
   </div>
@@ -234,6 +298,12 @@
   .banner button.play :global(svg) {width:36px;height:36px}
   .banner .volume input {accent-color:white}
   .timeline {display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;color:#fffc;font:13px system-ui;font-variant-numeric:tabular-nums}
+  .seek {appearance:none;cursor:pointer;width:100%;height:44px;margin:-15px 0 -12px;touch-action:pan-y;
+    background:linear-gradient(to right,white var(--played),#ffffff40 var(--played)) center/100% 6px no-repeat}
+  .seek::-webkit-slider-thumb {appearance:none;background:white;border-radius:50%;width:14px;height:14px}
+  .seek::-moz-range-thumb {background:white;border:0;border-radius:50%;width:14px;height:14px}
+  .seek:active::-webkit-slider-thumb {transform:scale(1.35)}
+  .seek:disabled {opacity:.6;cursor:wait}
   progress {width:100%;height:6px;appearance:none;overflow:hidden;border:0;border-radius:9px;background:#ffffff40}
   progress::-webkit-progress-bar {background:transparent}
   progress::-webkit-progress-value {background:white;border-radius:9px}

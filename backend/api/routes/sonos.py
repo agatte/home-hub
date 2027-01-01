@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from backend.api._guards import _check_sonos_available
-from backend.api.auth import require_api_key, require_owner_or_explicit_key, source_from_request
+from backend.api.auth import require_api_key, require_direct_owner, require_owner_or_explicit_key, source_from_request
 from backend.api.schemas.sonos import SonosStatus, TTSRequest, VolumeRequest
 from backend.rate_limit import limiter
 from backend.services.audio_ownership import (
@@ -84,6 +84,28 @@ async def get_sonos_ownership(request: Request) -> dict:
     if ownership is None:
         return {"enabled": False, "leases": []}
     return {"enabled": True, **(await ownership.snapshot())}
+
+
+class TrackSeek(BaseModel):
+    track: str = Field(min_length=1, max_length=1024)
+    artist: str = Field(max_length=1024)
+    album: str = Field(max_length=1024)
+    duration: int = Field(strict=True, gt=0, lt=360000)
+    position: int = Field(strict=True, ge=0, lt=360000)
+
+
+@router.post("/seek", dependencies=[Depends(require_direct_owner)])
+async def seek_track(body: TrackSeek, request: Request) -> dict:
+    """Move within the displayed track without changing the queue or starting playback."""
+    if body.position >= body.duration:
+        raise HTTPException(422, "Position outside track")
+    sonos = request.app.state.sonos
+    _check_sonos_available(sonos)
+    result = await _run_manual_sonos(
+        request, MANUAL_TRANSPORT_DIMENSIONS, reason="manual_seek",
+        operation=lambda: sonos.seek_current(**body.model_dump()),
+    )
+    return {"status": result or "unconfirmed"}
 
 
 @router.post("/play", dependencies=[Depends(require_api_key)])
