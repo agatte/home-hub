@@ -11,15 +11,19 @@ import sys
 import threading
 import time
 import wave
+from contextlib import nullcontext
+
+from . import rds
 
 _LINUX = sys.platform.startswith("linux")
 FREQUENCIES = {
+    "fm": rds.FREQUENCIES,
     "air": (1_090_000_000,),
     "weather": tuple(range(162_400_000, 162_550_001, 25_000)),
     "picture": (437_550_000, 145_800_000),
     "sea": (162_000_000,),  # Center of the two AIS channels, 161.975 and 162.025 MHz
 }
-LIMITS = {"air": 7200, "weather": 60, "picture": 240, "sea": 7200}
+LIMITS = {"fm": 15, "air": 7200, "weather": 60, "picture": 240, "sea": 7200}
 RATE = 24_000
 _START_TIMEOUT = 8.0
 _STALL_TIMEOUT = 3.0
@@ -103,6 +107,9 @@ def _command(mode, frequency, seconds):
         return [exe, "-d:0", "-c", "AB", "-o", "1", "-v", "5", "-T", str(seconds + 15)]
     exe = _linux_bin(mode)
     args = [exe, "-d", "0", "-M", "fm", "-f", str(frequency)]
+    if mode == "fm":
+        # Preserve the 57 kHz subcarrier. Only the repeated station label leaves the decoder.
+        return args + ["-s", str(rds.RATE), "-"]
     if mode == "weather":
         args += ["-s", str(RATE), "-E", "deemp"]
     else:
@@ -341,7 +348,7 @@ def _read(process, session, event, update, usb_node=None, guard=None):
     started = None
     report_at = check_usb_at = launched
     tail = b""
-    audio_mode = session.pcm is not None
+    audio_mode = session.pcm is not None or session.mode == "fm"
     while True:
         _check_stop(event)
         now = time.monotonic()
@@ -429,10 +436,10 @@ def _read(process, session, event, update, usb_node=None, guard=None):
                 update(session.status(elapsed))
                 report_at = now + 0.25
         if not data and not err:
-            event.wait(0.02)
+            event.wait(0.004 if session.mode == "fm" else 0.02)
 
 
-def capture(mode, frequency, seconds, stop_event, on_update=None):
+def capture(mode, frequency, seconds, stop_event, on_update=None, *, held=None):
     """Run on a caller-owned worker only after a manual listen request.
 
     Frequency is integer Hz. A single tuner serves all modes. Events cancel a
@@ -463,9 +470,10 @@ def capture(mode, frequency, seconds, stop_event, on_update=None):
                 "device", "Connect one RTL-SDR receiver for the two marine channels."
             )
         _check_stop(stop_event)
-        session = _Listen(mode, frequency, seconds)
+        session = rds.Listen(frequency, seconds) if mode == "fm" else _Listen(mode, frequency, seconds)
         usb_node = _linux_tuner()[2] if _LINUX else None
-        with keep_awake(stop_event) as guard:
+        # A watch keeps one lock across retunes, including the handoff between tools.
+        with (keep_awake(stop_event) if held is None else nullcontext(held)) as guard:
             _check_stop(stop_event)
             process = _launch(argv)
             try:

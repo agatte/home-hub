@@ -46,7 +46,7 @@ function game(handler, protocol = 'https:', confirm = () => false) {
   vi.stubGlobal('Path2D', class {})
   Object.defineProperties($('view'), { clientWidth: { value: 375 }, clientHeight: { value: 301 } })
   const context = createContext({
-    document, window, Option, Blob, Response, DecompressionStream, TextDecoder, atob, Path2D, performance,
+    document, window, crypto, Option, Blob, Response, DecompressionStream, TextDecoder, atob, Path2D, performance,
     location: { protocol, hostname: 'hub.test' }, devicePixelRatio: 2,
     addEventListener() {}, requestAnimationFrame() {}, matchMedia: () => ({ matches: true }),
     setInterval() {}, setTimeout() {}, clearTimeout() {},
@@ -220,6 +220,125 @@ describe('HomeHub travel book', () => {
     expect($('saveWarning').textContent).toContain('Another window')
   })
 
+  it('offers a single watch and recovers the host session without another start', async () => {
+    const { send, calls, state } = stub()
+    const now = Date.now()
+    const day = n => new Date(now + n*86400000).toISOString().slice(0,10)
+    state.scan = { ...scan, stays:[{...scan.stays[0], a:day(-2), z:day(1)}] }
+    const watch = {
+      whip:'scope', water:false, until:now+300000, attempts:{ weather:2 }, saved:[], reviews:0,
+      nextPass:now+60000, outcome:'listening',
+    }
+    let report = { status:'idle', generation:1 }
+    const mock = async (url, opts) => {
+      const action = url.split('/').at(-1)
+      const body = opts.body && JSON.parse(opts.body)
+      if (action === 'health') return Response.json({ usb:'detected', available:{ weather:true, picture:true, air:true, fm:true } })
+      if (action === 'outlook') return Response.json({ site:body.site, weather:[162450000],
+        forecast:{ updated:now, through:now+86400000 },
+        passes:[{ start:now+60000, end:now+270000, peak:now+165000, elevation:69, frequency:437550000, announced:true }] })
+      if (action === 'watch') {
+        calls.push({ route:action, body })
+        report = { status:'listening', generation:20, site:body.site, mode:'weather', frequency:162450000, seconds:15, elapsed:2, bins:[4,9], watch }
+      }
+      if (action === 'stop') {
+        expect(body.generation).toBe(20)
+        report = { status:'finished', generation:21, site:0, watch:{ ...watch, outcome:'stopped' } }
+      }
+      if (['watch','stop','report'].includes(action)) return Response.json(report)
+      return send(url, opts)
+    }
+    const first = game(mock)
+    await first.ready
+    await first.$('radioMenu').onclick()
+    expect(first.$('startWatch').hidden).toBe(false)
+    expect(first.$('listen').hidden).toBe(true)
+    expect(first.$('watchIdea').textContent).toContain('ARISS')
+    expect(calls.some(c => c.route === 'watch')).toBe(false)
+    await first.$('startWatch').onclick()
+    expect(first.$('watchSummary').textContent).toContain('On watch')
+    expect(first.$('stop').hidden).toBe(false)
+    first.$('receiver').close()
+    const next = game(mock)
+    await next.ready
+    await next.$('radioMenu').onclick()
+    expect(next.$('stop').hidden).toBe(false)
+    expect(next.$('startWatch').hidden).toBe(true)
+    await next.$('stop').onclick()
+    await next.run('pollRx()')
+    expect(next.$('watchSummary').textContent).toContain('Watch stopped')
+    expect(calls.filter(c => c.route === 'watch').map(c => c.body)).toEqual([{site:4159000,minutes:5,whip:'scope',water:false,requestId:expect.stringMatching(/^[0-9a-f]{32}$/)}])
+  })
+
+  it('recovers a lost response and stops only the watch this page started', async () => {
+    const { send } = stub()
+    let report = { status:'idle', generation:0 }
+    const stopped = []
+    /** @type {(reason: Error) => void} */
+    let rejectStart = error => { throw error }
+    const { $, ready, run } = game(async (url, opts) => {
+      const body = opts.body && JSON.parse(opts.body)
+      if (url.endsWith('/watch')) {
+        report = { status:'listening', generation:31, site:0, watch:{
+          requestId:body.requestId, until:Date.now()+300000, attempts:{}, whip:'scope', water:false, saved:[], reviews:0,
+        }}
+        return new Promise((resolve,reject) => { rejectStart = reject })
+      }
+      if (url.endsWith('/stop')) {
+        stopped.push(body.generation||body.requestId)
+        return Response.json(report)
+      }
+      if (url.endsWith('/report')) return Response.json(report)
+      if (url.endsWith('/outlook')) return Response.json({ site:0, passes:[], forecast:{}, weather:[] })
+      return send(url, opts)
+    })
+    await ready
+    await $('radioMenu').onclick()
+    expect($('nextPicture').textContent).toContain('Choose your work town')
+    const start = $('startWatch').onclick()
+    await $('stop').onclick()
+    $('receiver').close()
+    rejectStart(new Error('No response'))
+    await start
+    expect(stopped).toEqual([report.watch.requestId,31])
+    report = { ...report, generation:32, watch:{...report.watch, requestId:'unrelated'} }
+    await run('pollRx()')
+    expect(stopped).toHaveLength(2)
+    await run("receiveUpdate({status:'idle',generation:0})")
+    expect($('startWatch').hidden).toBe(false)
+    expect($('autoTab').disabled).toBe(false)
+    expect($('watchSummary').hidden).toBe(true)
+  })
+
+  it('moves past an unconfirmed weather clip without losing a different review', async () => {
+    const { send } = stub()
+    const watch = { outcome:'complete', saved:[], attempts:{weather:7}, whip:'scope', water:false, reviews:2 }
+    const report = { status:'review', mode:'weather', frequency:162425000, start:Date.now()-300000, generation:42, watch }
+    const { $, ready, run } = game(async (url, opts) => {
+      if (url.endsWith('/report')) return Response.json(report)
+      if (url.endsWith('/review')) return new Response(new ArrayBuffer(10))
+      if (url.endsWith('/skip')) {
+        expect(JSON.parse(opts.body).generation).toBe(42)
+        return Response.json({ ...report, generation:43, frequency:162550000, watch:{...watch, reviews:1} })
+      }
+      return send(url, opts)
+    })
+    await ready
+    await $('radioMenu').onclick()
+    expect($('playPending').hidden).toBe(false)
+    expect($('keep').hidden).toBe(true)
+    expect($('startWatch').hidden).toBe(true)
+    await $('skipReview').onclick()
+    expect($('watchSummary').textContent).toContain('1 to review')
+    expect($('watchSummary').textContent).toContain('162.550')
+    expect($('playPending').hidden).toBe(false)
+    await run("receiveUpdate({status:'idle',generation:0})")
+    expect($('skipReview').hidden).toBe(true)
+    expect($('watchSummary').hidden).toBe(true)
+    expect($('startWatch').hidden).toBe(false)
+    expect($('manualTab').disabled).toBe(false)
+  })
+
   it('controls one server receiver by generation, with no recording transfers', async () => {
     const { state, calls, send } = stub()
     state.fieldMode = true
@@ -229,6 +348,8 @@ describe('HomeHub travel book', () => {
     expect($('home').hasAttribute('href')).toBe(false)
     expect($('earlier').hidden).toBe(true)
     await $('radioMenu').onclick()
+    $('manualTab').onclick()
+    expect($('listen').hidden).toBe(false)
     expect($('listen').disabled, $('portName').textContent).toBe(false)
     await $('listen').onclick()
     expect($('stop').hidden).toBe(false)

@@ -109,6 +109,22 @@ body:has(#owner[open])>:not(#owner){visibility:hidden}
  #receiver .listenRow button{flex:1 1 auto}
  #receiver .listenRow{padding-bottom:max(8px,env(safe-area-inset-bottom))}
 }
+.tunerTabs{display:flex;padding:4px;background:#0b1727;border-radius:24px;gap:4px;margin:14px 0}
+.tunerTabs button{flex:1;padding:8px 5px;font-size:14px;color:var(--dim);background:none;border-color:transparent}
+.tunerTabs [aria-pressed=true]{color:var(--cream);background:#253952;border-color:#a4d7ed45}
+#opportunity,#watchSummary{background:linear-gradient(115deg,#143943,#17273b 85%);border:1px solid #81e9da36;border-radius:14px;margin:15px 0;padding:16px;overflow-wrap:anywhere}
+#opportunity strong,#watchSummary strong{font:24px var(--serif);display:block;margin-top:5px}
+#opportunity p,#watchSummary p{margin:6px 0 0}
+#automatic .dateGrid{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:9px}
+#receiver select{width:100%;min-height:44px}
+#receiver #byHand{margin-top:14px}
+#receiver #whereLabel{display:block}
+#nextPicture{color:#ffd7a0}
+#receiver #watchSummary .note{color:#d2e2ec}
+#receiver .listenRow{position:static}
+#receiver #watch{height:78px;padding:6px}
+#receiver .tools button{min-height:44px}
+@media(max-width:480px){#automatic select{padding-inline:6px;font-size:16px}#receiver #opportunity{padding:12px}#receiver #startWatch{padding-inline:12px}}
 </style></head><body><main>
 <header><a id="home" class="row"><svg viewBox="0 0 56 40" aria-hidden="true"><path d="M1 23h10M4 16h12M5 30h6" stroke="#ffb373" stroke-width="2"/><g transform="rotate(-10 30 18)" fill="none" stroke="#ffdfa8" stroke-width="2"><rect x="15" y="8" width="36" height="25" rx="3"/><path d="m16 9 17 13L50 9M16 32l12-13m22 13L38 19"/></g><path d="m11 0 1.7 5.2L18 7l-5.3 1.8L11 14 9.4 8.8 4 7l5.4-1.8Z" fill="#82dcd9"/></svg>Night Mail</a><div class="right"><button id="sound" disabled title="Audio levels and mute">Audio</button><button id="radioMenu" disabled>Receiver</button><button id="trips" disabled>Trips</button></div></header>
 <div id="fixSave" class="banner" hidden><span id="saveWarning"></span><button id="retry">Retry save</button> <button id="spare">Back up</button> <button id="fresh">Open current book</button></div>
@@ -161,25 +177,45 @@ body:has(#owner[open])>:not(#owner){visibility:hidden}
 <p>Music plays under letters. It fades away when you tune the sky or play a recording.</p>
 <div id="levels"></div><div class="tools"><button id="testAudio">Preview letter music</button><button id="muteAll">Mute all</button></div><p id="soundNote" class="note" role="status"></p></dialog>
 <dialog id="receiver"><div class="top"><h3>Fig’s receiver</h3><button class="close" aria-label="Close receiver">×</button></div>
-<div class="kicker" id="portName"></div><p id="portInfo"></p>
+<div class="kicker" id="portName"></div>
+<div class="tunerTabs" aria-label="Tuning mode" role="group">
+<button id="autoTab" aria-pressed="true">Night Watch</button><button id="manualTab" aria-pressed="false">Tune manually</button></div>
+<label id="whereLabel">Where is the receiver?<select id="where"></select></label>
+<div id="automatic">
+<div id="opportunity">
+<div class="kicker" id="bestTime">Best now</div><strong id="bestBand">A weather broadcast</strong>
+<p id="watchIdea" class="note"></p><p id="nextPicture" class="note"></p>
+</div>
 <div class="dateGrid">
-<label>Listen for<select id="band"><option value="air">Aircraft · ADS-B</option><option value="weather">Weather forecast</option><option value="picture">Radio picture · Robot 36</option><option value="sea">Ships · AIS</option></select></label>
+<label>Antenna attached<select id="whip"><option value="scope">Telescoping</option><option value="long">Long black</option><option value="short">Short black</option></select></label>
+<label>Listen for<select id="duration"><option value="5">5 minutes</option><option value="60">1 hour</option><option value="180">3 hours</option><option value="480">8 hours</option></select></label>
+</div>
+<label class="checkline" id="waterChoice"><input type="checkbox" id="water">Near navigable water · include ships</label>
+<p id="watchPlan" class="note"></p>
+</div>
+<div id="byHand" hidden><p id="portInfo"></p>
+<div class="dateGrid">
+<label>Listen for<select id="band"><option value="air">Aircraft · ADS-B</option><option value="weather">Weather forecast</option><option value="picture">Radio picture · Robot 36</option><option value="sea">Ships · AIS</option><option value="fm">FM station label · RDS</option></select></label>
 <label>Frequency<select id="frequency"></select></label></div>
 <p id="antenna"></p>
-<label id="whereLabel">Where is the receiver?<select id="where"></select></label>
+
 <div id="tuning" hidden>
 <div class="tools"><label id="lookupLabel">US town for tuning only<input id="lookupTown" autocomplete="off" spellcheck="false" placeholder="City, ST" maxlength="110"></label><button type="button" id="planTune">Find a channel</button></div>
 <p id="pictureHelp" class="note">A pass gives you a chance to listen. Check the <a target="_blank" rel="noreferrer noopener" href="https://www.ariss.org/upcoming-sstv-events.html">ARISS schedule</a> for a public picture event. This checks NASA’s worldwide forecast. Your town stays here.</p>
 <div id="tuneResult" role="status"></div>
 </div>
-<p class="note" id="captureRules"></p>
-<div class="tools listenRow"><button class="primary" id="listen">Start listening</button><button id="stop" hidden>Stop</button><button id="detect">Check USB</button></div>
+<p class="note" id="captureRules"></p></div>
+<div id="watchSummary" hidden></div>
+<div class="tools listenRow"><button class="primary" id="startWatch">Start Night Watch</button><button class="primary" id="listen" hidden>Start listening</button><button id="stop" hidden>Stop</button><button id="detect">Check USB</button></div>
 <canvas id="watch" width="900" height="130" hidden aria-label="Received data over time"></canvas>
 <p id="rxStatus" role="status"></p>
 <canvas id="candidate" width="320" height="240" hidden aria-label="Decoded radio picture"></canvas>
-<div class="tools"><button id="playPending" hidden>Review recording</button><button id="keep" hidden>Keep this public forecast</button></div>
+<div class="tools"><button id="playPending" hidden>Review recording</button><button id="keep" hidden>Keep this public forecast</button><button id="skipReview" class="quiet" hidden>Skip</button></div>
 <details id="setup"><summary>First listen with the Nooelec</summary>
-<p id="connectGuide"></p><p>Start with the short black whip upright by a window. Choose Aircraft and listen for half a minute. A count means valid broadcasts. Each aircraft can send many. A quiet result adds nothing. For weather, change to the telescoping antenna and try one of the seven channels.</p>
+<p id="connectGuide"></p><p>Night Watch listens one channel at a time. Start with the telescoping rod upright by a window, about 46 cm long. Select your current town. For a planned picture pass use the antenna shown and choose enough time to cover it.</p>
+<p>Close Safari if you like. Return to Receiver before Return Home or a service restart. A watch saves verified data automatically. Up to two forecast candidates and three picture candidates wait in memory for your review. Unfinished listens and unreviewed clips do not transfer.</p>
+<p class="note" id="outlookInfo"></p><p><a href="https://www.ariss.org/upcoming-sstv-events.html" target="_blank" rel="noreferrer noopener">Public picture announcements</a> can change. A pass never guarantees a transmission.</p>
+<h4>Manual listening</h4><p>Start with the short black whip upright by a window. Choose Aircraft and listen for half a minute. A count means valid broadcasts. Each aircraft can send many. A quiet result adds nothing. For weather, change to the telescoping antenna and try one of the seven channels.</p>
 <p class="note">Keep the lid open. Night Mail prevents automatic sleep while listening. The screen can go dark. If the phone sleeps, reopen Receiver to check the result.</p>
 <button id="practice">Try a practice picture</button></details>
 <div id="fieldBank"><div class="bar line"><h3>Field recordings</h3></div><p id="moveTip" class="note"></p><div id="captures"></div>
@@ -202,6 +238,7 @@ body:has(#owner[open])>:not(#owner){visibility:hidden}
 <script defer src="./waves.js"></script>
 <script defer src="./signals.js"></script>
 <script defer src="./planning.js"></script>
+<script defer src="./watch.js"></script>
 <script defer src="./ui.js"></script>
 <script defer src="./book.js"></script>
 </body></html>

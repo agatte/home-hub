@@ -13,11 +13,11 @@ import threading
 import time
 
 from backend.paths import PROJECT_ROOT
-from . import library, packets, skydata
+from . import library, outlook, packets, skydata, watch
 from .library import require, Invalid
 
 EMPTY = {"files": 0, "stays": [], "held": [], "warnings": []}
-TIMES = {"air": 30, "weather": 15, "picture": 210, "sea": 45}
+TIMES = {"fm": 15, "air": 30, "weather": 15, "picture": 210, "sea": 45}
 
 
 @lru_cache(maxsize=1)
@@ -110,9 +110,11 @@ class Book:
             for f in ("Night Mail.sqlite3", "WorldSky.sqlite3"):
                 require(not (root / f).is_symlink())
         self.shelf = library.Shelf(root)
-        self.station = packets.Station(self.shelf, **({"device": radio} if radio else {}))
+        self.station = watch.WatchStation(self.shelf, **({"device": radio} if radio else {}))
         self.plan_lock = threading.Lock()
         self.forecast = None
+        self.lookahead_lock = threading.Lock()
+        self.lookahead_at = -1e12
         self.sky_lock = threading.Lock()
         self.last_check = -1e12
         self.sky_status = "cached"
@@ -179,7 +181,27 @@ class Book:
             self.sky_status = "offline"
             return b""
 
+    def look_ahead(self, retry=False):
+        if self.root is None or not self.lookahead_lock.acquire(blocking=False):
+            return
+        if time.monotonic() - self.lookahead_at < (30 if retry else 600):
+            self.lookahead_lock.release()
+            return
+
+        def run():
+            try:
+                outlook.refresh(self.root, int(time.time() * 1000))
+            except Exception:
+                # Public forecasts are optional. Do not log the request or block the book.
+                pass
+            finally:
+                self.lookahead_lock.release()
+
+        self.lookahead_at = time.monotonic()
+        threading.Thread(target=run, name="Night Mail outlook", daemon=True).start()
+
     def check_sky(self):
+        self.look_ahead()
         if self.root is None or time.monotonic() - self.last_check < 600:
             return
         if not self.sky_lock.acquire(blocking=False):
@@ -247,6 +269,15 @@ class Book:
             return self.shelf.save(p["rev"], p["doc"])
         if action == "health":
             return self.station.health()
+        if action in ("outlook", "watch"):
+            guide = watch.plan(self.root, p["site"], round(time.time() * 1000))
+            if action == "watch":
+                return self.station.watch(guide, p, self.root, self.lookahead_lock)
+            require(set(p) == {"site"})
+            self.look_ahead(retry=True)
+            return dict(guide, updating=self.lookahead_lock.locked())
+        if action == "skip":
+            return self.station.skip(p["generation"])
         if action == "listen":
             require(p.get("seconds") == TIMES.get(p["mode"]) and p.get("seconds") is not None)
             return self.station.start(
@@ -259,6 +290,8 @@ class Book:
         if action == "report":
             return self.station.read()
         if action == "stop":
+            if set(p) == {"requestId"}:
+                return self.station.cancel_start(p["requestId"])
             return self.station.stop(p["generation"])
         if action == "review":
             return self.station.review(p["generation"])

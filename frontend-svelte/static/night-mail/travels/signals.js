@@ -1,13 +1,14 @@
 'use strict';
 // Radio recordings carry their own UTC timestamp. They never supply an orbit or a fictitious city.
 const bands={
+ fm:{name:'FM label',seconds:15,hz:Array.from({length:100},(_,i)=>88100000+200000*i),whip:'Extend the telescoping antenna near a window. Pick a local FM station. Night Watch tries different channels for you.',rules:'Only a repeated RDS display label and program code can be kept. Music, speech and scrolling radio text are never saved. A label can change.'},
  air:{name:'Aircraft',seconds:30,hz:[1090000000],whip:'Use the short black antenna upright near the window. Each bar counts valid 1090 MHz aircraft broadcasts in one second. A plane can send many.',rules:'No voices, IDs, flight numbers or locations are stored. If nothing decodes, there’s no recording to file.'},
  weather:{name:'Weather',seconds:15,hz:[162400000,162425000,162450000,162475000,162500000,162525000,162550000],whip:'Extend the telescoping antenna to about 46 cm, upright. Try a nearby NOAA channel. Listen for a clear spoken forecast.',rules:'Review privately before keeping. Save only a public weather forecast. Skip alarms, tests, interference and anything unclear. Saved forecasts describe the past.'},
  picture:{name:'Radio picture',seconds:210,hz:[437550000,145800000],whip:'Use the longer black 433 MHz whip for 437.550, or the telescoping antenna near 51 cm for 145.800. Listen during an announced Robot 36 broadcast while the station is above the horizon.',rules:'Up to 3½ minutes to catch one complete frame. Only a decoded image you choose to keep is saved. A frequency alone cannot identify who sent it.'},
  sea:{name:'Ships',seconds:45,hz:[162000000],whip:'Use the telescoping antenna near 46 cm by navigable water. Both AIS channels fit in one band. Each bar counts validated position reports, not distinct ships.',rules:'Saves counts only. This mode requires AIS-catcher. A quiet channel is a perfectly good outcome.'}
 }
 const frequencyLabel=f=>f===162000000?'161.975 + 162.025 MHz':(f/1000000).toFixed(f>=1e9?0:3)+' MHz'
-const fieldMode=m=>['air','sea'].includes(m)
+const fieldMode=m=>['air','sea','fm'].includes(m)
 let inbox=null,rxHealth=null,rxBusy=false,rxPoll=null,rxGeneration=0,rxPending=null,lastShown=-1,decodedPng='',rxLocked=false,startingListen=false,stopRequested=false
 let currentSignal=null,livePicture=null,mediaTicket=0,receiveTicket=0
 function receiverTime(r,t){
@@ -43,7 +44,14 @@ function attachTo(r,s){
  saveNow();renderCaptures();showNotice()
  if(s)followSignal(r,s,false)
 }
+function signalEvidence(r){
+ if(r.mode==='weather')return 'Public forecast confirmed by ear. Historical audio. The channel alone cannot identify the tower.'
+ if(r.mode==='picture')return 'Robot 36 picture decoded. The image may identify the sender. A pass alone cannot.'
+ if(r.mode==='fm')return 'Repeated RDS station label and program code. The label can change. No audio kept.'
+ return r.mode==='air'?'Checked ADS-B reports. One aircraft may send many.':'Checked AIS position reports. One vessel may send many.'
+}
 function signalTitle(r){
+ if(r.mode==='fm')return 'FM · '+r.ps+' · PI '+r.pi
  return r.mode==='air'?r.count+' aircraft broadcasts':r.mode==='sea'?r.count+' ship position reports':r.mode==='weather'?'A saved weather broadcast':'A decoded radio picture'
 }
 function followSignal(r,t,play=true){
@@ -66,6 +74,7 @@ function renderCaptures(){
   const buttons=tag('div','','tools')
   box.append(tag('strong',signalTitle(r)))
   box.append(tag('p','Listen started '+receiverTime(r,ref)+' · '+frequencyLabel(r.frequency)+(t?' · '+locations.get(t.site).label:''),'note'))
+  box.append(tag('p',signalEvidence(r),'note'))
   if(t){
    const index=signalNight(r,t)
    if(eligible(t,index))buttons.append(btn(bookMarks.includes(r.id)?'Revisit recording':'Follow this signal',()=>followSignal(r,t)))
@@ -108,7 +117,7 @@ function setBand(selectTown=false){
  put('portName',why)
  const valid=ok&&state.usb!=='absent'&&!['permission','multiple','other'].includes(state.driver)
  $('listen').disabled=!valid||rxBusy||rxLocked
- $('stop').hidden=!rxBusy;$('detect').disabled=rxBusy
+ $('stop').hidden=!rxBusy;$('detect').disabled=rxBusy;watchButtons()
 }
 async function detect(){
  rxHealth=null;setBand()
@@ -120,20 +129,29 @@ async function openReceiver(){
  const where=$('where'),opt=[new Option('Match to an itinerary later','0')]
  for(const t of stays)if(signalNight({start:Date.now(),seconds:1},t)>=0)opt.push(new Option(locations.get(t.site).label,String(t.site)))
  where.replaceChildren(...opt)
+ if(opt.length===2)where.value=opt[1].value
+ if(!rxBusy&&lastStatus!=='review')automatic=true
  put('portInfo','Plug the Nooelec into the Latitude. Choose your town below to file the recording with this stay.')
  put('connectGuide','Keep the Latitude awake with HomeHub running. Your phone controls its receiver. Tap Check USB after connecting the antenna and receiver.')
  put('importStatus','');$('receiver').showModal();$('receiver').scrollTop=0;renderCaptures()
  if(!rxBusy&&!rxPending&&!decodedPng)$('band').value='air'
+ if(automatic)fetchGuide()
  await detect()
  await checkListening()
 }
 async function checkListening(){
- if(startingListen||rxBusy||rxLocked||!$('receiver').open)return
+ if(startingListen||rxBusy||rxLocked||!$('receiver').open&&!stopWatchToken)return
  try{
   const ticket=receiveTicket
   const r=await api('report')
-  if(ticket!==receiveTicket||startingListen||rxBusy||rxLocked||!$('receiver').open)return
-  if(r.status==='idle'&&lastStatus==='review'){rxReset();lastStatus='idle';put('rxStatus','The unconfirmed recording is no longer available.')}
+  if(ticket!==receiveTicket||startingListen||rxBusy||rxLocked||!$('receiver').open&&!stopWatchToken)return
+  if(stopWatchToken&&!r.watch?.requestId){
+   try{
+    await api('stop',{requestId:stopWatchToken},{keepalive:true});stopWatchToken=''
+    if(r.status==='idle'){await receiveUpdate(r);put('rxStatus','Watch stopped.');return}
+   }catch{return}
+  }
+  if(r.status==='idle'&&lastStatus&&lastStatus!=='idle')await receiveUpdate(r)
   if(r.status!=='idle'&&(r.generation!==rxGeneration||r.status!==lastStatus||(r.status==='review'&&lastShown!==r.generation)))await receiveUpdate(r)
  }catch{put('rxStatus','Couldn’t reach the Latitude.')}
 }
@@ -141,16 +159,16 @@ let lastStatus=''
 setInterval(()=>{if(active&&!$('owner').open)checkListening()},3500)
 $('radioMenu').onclick=openReceiver
 $('band').onchange=()=>{if(lastStatus==='review'){put('rxStatus','Review the previous recording before starting another listen.')}else rxReset();setBand(true)}
-$('where').onchange=()=>setBand(true)
-$('detect').onclick=detect
-$('receiver').onclose=()=>{resetPlan();$('lookupTown').value='';stopClip();if(stage==='letter'&&trip){stamp();paintReceipt()}else if(stage==='cover'&&trip)openTrip(trip,false)}
+$('where').onchange=()=>{setBand(true);if(automatic)fetchGuide()}
+$('detect').onclick=()=>{if(automatic)fetchGuide();return detect()}
+$('receiver').onclose=()=>{++guideTicket;clearTimeout(watchTimer);resetPlan();$('lookupTown').value='';stopClip();if(stage==='letter'&&trip){stamp();paintReceipt()}else if(stage==='cover'&&trip)openTrip(trip,false)}
 function rxReset(){
  ++receiveTicket;rxPending=null;decodedPng='';stopClip()
  $('playPending').hidden=$('keep').hidden=$('candidate').hidden=$('watch').hidden=true
  put('rxStatus','')
 }
 $('listen').onclick=async()=>{
- if(rxBusy||rxLocked)return
+ if(rxBusy||rxLocked||watchState&&lastStatus==='review')return
  const replacement={}
  if(lastStatus==='review'){
   if(!confirm('A recording is waiting for review. Start a new listen and let the unsaved one go?'))return
@@ -169,8 +187,16 @@ $('listen').onclick=async()=>{
  }
 }
 $('stop').onclick=async()=>{
- if(startingListen){stopRequested=true;put('rxStatus','Stopping…');return}
- try{await api('stop',{generation:rxGeneration});put('rxStatus','Stopping…')}catch{put('rxStatus','Couldn’t reach the recorder. Keep this tab open to recheck.')}
+ if(startingListen){
+  stopRequested=true;stopWatchToken=startingWatchToken;put('rxStatus','Stopping…')
+  if(startingWatchToken){
+   try{await api('stop',{requestId:startingWatchToken},{keepalive:true})}
+   catch{put('rxStatus','Stop not confirmed. Reconnecting…')}
+  }
+  return
+ }
+ if(watchState?.requestId)stopWatchToken=watchState.requestId
+ try{await api('stop',{generation:rxGeneration},{keepalive:true});put('rxStatus','Stopping…')}catch{put('rxStatus','Couldn’t reach the recorder. Keep this tab open to recheck.')}
 }
 async function pollRx(){
  try{await receiveUpdate(await api('report'))}
@@ -178,8 +204,17 @@ async function pollRx(){
 }
 async function receiveUpdate(r){
  clearTimeout(rxPoll)
+ if(r.status==='idle'){
+  const lost=lastStatus==='review'||rxBusy
+  rxReset();lastStatus='idle';rxBusy=false;watchState=null;stopWatchToken='';$('watchSummary').hidden=true;setBand()
+  if(lost)put('rxStatus','The receiver restarted. Unconfirmed recordings are no longer available.')
+  return
+ }
  if(r.generation!==rxGeneration||lastStatus==='review'&&r.status!=='review')rxReset()
  lastStatus=r.status;rxGeneration=r.generation;rxBusy=r.status==='listening'
+ watchState=r.watch||null
+ if(watchState){automatic=true;$('whip').value=r.watch.whip;$('water').checked=r.watch.water}
+ else if(rxBusy||lastStatus==='review')automatic=false
  if(r.mode&&(rxBusy||r.status==='review')&&bands[r.mode]){
   $('band').value=r.mode
   if(Number.isInteger(r.site))$('where').value=String(r.site)
@@ -188,7 +223,25 @@ async function receiveUpdate(r){
  $('watch').hidden=!r.bins?.length
  if(r.bins?.length)drawBins($('watch'),r.bins,1,r.mode)
  setBand()
+ paintWatch(r)
  if(r.mode&&(rxBusy||r.status==='review'))$('frequency').value=String(r.frequency)
+ if(!rxBusy)stopWatchToken=''
+ if(r.watch&&!rxBusy){
+  if(r.watch.saved.length){
+   try{channels=(await api('signals')).signals;renderCaptures()}catch{put('importStatus','Reopen Receiver to refresh the list.')}
+  }
+  if(r.status==='finished'){put('rxStatus','');return}
+ }
+ if(rxBusy&&r.watch){
+  if(stopWatchToken&&r.watch.requestId===stopWatchToken){
+   put('rxStatus','Stopping this watch…')
+   try{await api('stop',{generation:r.generation})}catch{put('rxStatus','Stop not confirmed. Retrying…')}
+   rxPoll=setTimeout(pollRx,1500);return
+  }
+  stopWatchToken=''
+  put('rxStatus',r.mode?Math.floor(r.elapsed)+' of '+r.seconds+' seconds · '+(fieldMode(r.mode)?r.count+' valid groups or reports':'Audio level, including noise'):'')
+  rxPoll=setTimeout(pollRx,1500);return
+ }
  if(rxBusy){
   put('rxStatus',Math.floor(r.elapsed)+' of '+r.seconds+' seconds · '+(fieldMode(r.mode)?r.count+' valid messages':'Audio level, including noise'))
   rxPoll=setTimeout(pollRx,450);return
@@ -277,7 +330,7 @@ async function startSignal(r,write=true){
  put('source','Received locally · '+signalTitle(r))
  put('next',fieldMode(r.mode)?'Mark the busiest second':r.mode==='weather'?'Seal the letter':'Keep the picture')
  put('title',r.mode==='picture'?'Unroll the picture with Fig.':r.mode==='weather'?'A voice from this stop.':'Which second had the most messages?')
- const noun=r.mode==='air'?'aircraft':'ships'
+ const noun=r.mode==='air'?'aircraft':r.mode==='fm'?'FM station metadata':'ships'
  put('prompt',fieldMode(r.mode)?'Slide to the tallest bar. Each one is a second of data from '+noun+'. A single transmitter can send several messages.':r.mode==='weather'?'Listen to the forecast you kept, or follow the shape of the sound in silence. This recording is from your trip.':'Slide to the end to see every line. This is the decoded image you saved, shown at your own pace.')
  put('bandNote',fieldMode(r.mode)?signalTitle(r)+' in '+r.seconds+' seconds':r.mode==='weather'?'Saved forecast · audio level by second · historical only':'320 × 240 · Robot 36 · sender unverified')
  put('hint',r.mode==='weather'?'Play recording':'Ask Fig')
@@ -353,6 +406,7 @@ function altitudeCaption(r){
  return peak+' of '+total+' height reports fell '+(k===5?'at or above 50,000 ft.':'between '+(k*10000).toLocaleString('en-US')+' and '+(k*10000+9999).toLocaleString('en-US')+' ft.')
 }
 function signalLetter(r){
+ if(r.mode==='fm')return '“I wrote the little name the radio kept showing me on the edge of the dial.”'
  if(r.mode==='picture')return '“I thought I’d have to draw you a picture. The radio sent one first.”'
  if(r.mode==='weather')return '“I saved the voice in the window. You can listen to that day again.”'
  if(r.count===1)return '“Just one mark. I held the paper very still so I wouldn’t lose it.”'

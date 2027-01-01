@@ -135,7 +135,13 @@ async def test_boundaries(app):
             assert (await desktop.post(BASE + "sync", json={}, headers=headers)).status_code == 403
         assert (await desktop.post(BASE + "sync", json=dict(scan=SCAN, pdf="x"))).status_code == 422
         assert (await phone.post(BASE + "open", json={"pad": "x" * 4096})).status_code == 413
+        assert (await phone.post(BASE + "outlook", json={"site":4159000})).json()["passes"] == []
+        for action in ("watch", "skip", "outlook"):
+            assert (await desktop.post(BASE + action, json={})).status_code == 403
+            assert (await phone.post(BASE + action, json={}, headers={"origin":"https://other.test"})).status_code == 403
+        assert (await phone.post(BASE + "watch", json={"site":0, "minutes":5000})).status_code == 422
         owner_session._sessions.clear()
+        assert (await phone.post(BASE + "watch", json={})).status_code == 403
         assert (await phone.post(BASE + "listen", json={})).status_code == 403
         assert (await phone.get(BASE + "atlas")).status_code == 403
 
