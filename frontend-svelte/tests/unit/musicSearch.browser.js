@@ -11,7 +11,7 @@ const detail = 'B'.repeat(43)
 const root = '/api/music/search'
 const song = { kind: 'song', title: 'Windowsill', artist: 'Linden', album: 'Westbound' }
 const track = { ...song, title: 'Far Shore' }
-/** @param {{kind:string, title:string, artist?:string, album?:string}[]} [items] */
+/** @param {{kind:string, title:string, artist?:string, album?:string, alternative?:string, possible_match?:boolean}[]} [items] */
 const reply = (items = [song], group_size = 0, key = token) =>
   ({ status: 'ready', items, group_size, token: key, expires_in: 120 })
 const started = { status: 'started', reason: 'advancing_playback_verified' }
@@ -425,4 +425,22 @@ it('a failed mood Play fences a different tool’s pending query', async () => {
   await new Promise(resolve => setTimeout(resolve, 0))
   expect(document.body).not.toHaveTextContent(/Private pick|Windowsill/)
   expect(post).toHaveBeenCalledTimes(3)
+})
+
+
+it('compares local saved versions without playing and preserves the uncertain queue warning', async () => {
+  send(reply([{kind:'favorite', title:'Example', alternative:'playlist'},
+    {kind:'playlist', title:'Example', possible_match:true}]))
+  send({status:'indeterminate',reason:'manual_queue_error_800'})
+  render(MusicSearch)
+  await tap('Playlists')
+  await tap('Browse')
+  await fireEvent.click(await screen.findByText('Check saved versions'))
+  expect(screen.getByText(/Another saved Sonos playlist/)).toBeVisible()
+  expect(screen.getByText(/Possible replacement/)).toBeVisible()
+  expect(requests()).toHaveLength(1)
+  await fireEvent.click(screen.getAllByRole('button',{name:/Play Example/})[0])
+  expect(await screen.findByRole('alert')).toHaveTextContent(/800.*queue.*Another saved Sonos playlist/)
+  expect(screen.queryByText('Example')).toBeNull()
+  expect(requests()).toHaveLength(2)
 })

@@ -149,3 +149,94 @@ async def test_missing_live_container_blocks_before_speaker_writes(monkeypatch, 
         device.music_library.get_sonos_favorites = lambda: []
     assert (await play())["status"] == "suppressed"
     assert device.writes == []
+
+
+async def test_cloud_fault_flags_only_this_owner_then_clears_on_success(monkeypatch):
+    from soco.exceptions import SoCoUPnPException
+
+    service, device = await setup(monkeypatch)
+    uri = device.cloud_uri = "x-rincon-cpcontainer:example"
+    title = "Example"
+    reference = DidlPlaylistContainer(
+        title, "FV:2", "FV:2/1", resources=[DidlResource(uri, "x-rincon-cpcontainer:*:*:*")],
+    )
+    device.music_library = SimpleNamespace(
+        get_sonos_favorites=lambda: [SimpleNamespace(title=title, reference=reference)],
+    )
+    device.cloud_tracks = ["cloud-track"]
+    service.state.sonos.get_favorites.return_value = [
+        {"source": "favorite", "title": title, "uri": uri},
+        {"source": "playlist", "title": "EXAMPLE", "uri": "other:entry"},
+    ]
+    initial = await browse(service, "playlist")
+    assert initial["items"][0]["alternative"] == "playlist"
+    assert not device.writes
+    add = device.AddURIToQueue
+
+    def reject(*args, **kwargs):
+        device.writes.append("Rejected")
+        raise SoCoUPnPException("private", "800", "private")
+
+    device.AddURIToQueue = reject
+    assert (await service.play("owner", allowed, initial["token"], 0))["reason"] == "manual_queue_error_800"
+    fresh = await browse(service, "playlist")
+    assert fresh["items"][0]["needs_check"] and fresh["items"][1]["possible_match"]
+    assert uri not in str(fresh) and "other:entry" not in str(fresh)
+    assert (await service.browse("other", allowed, kind="playlist"))["items"] == initial["items"]
+    assert device.writes == ["Stop", "Rejected"]
+    device.AddURIToQueue = add
+    result = await service.play("owner", allowed, fresh["token"], 0)
+    assert result["status"] == "started"
+    assert (await browse(service, "playlist"))["items"] == initial["items"]
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "alias", "three", "mismatch", "unsupported", "pair"])
+async def test_saved_hints_are_bounded_and_ignore_ambiguous_choices(monkeypatch, fault):
+    service, device = await setup(monkeypatch)
+    service.clock = lambda: 1
+    first = {"source": "favorite", "title": "Weekend", "uri": "a"}
+    other = dict(first, uri="b")
+    rows = [first, other]
+    if fault == "duplicate":
+        rows.append(other)
+    if fault == "alias":
+        rows.append(dict(other, title="Different"))
+    if fault == "three":
+        rows.append(dict(first, uri="c"))
+    if fault == "mismatch":
+        other["title"] = "Weekend Live"
+    if fault == "unsupported":
+        other["playback_supported"] = False
+    service.state.sonos.get_favorites.return_value = rows
+    a, *rest = await SonosFavoritesCatalog(service.state.sonos).search(None)
+    service.note_favorite("owner", a.provider_id, {"status": "suppressed", "reason": "sonos_muted"})
+    assert not service._suspect
+    service.note_favorite("owner", a.provider_id, {"status": "suppressed", "reason": "favorite_changed"})
+    assert not service._suspect
+    service.note_favorite("owner", a.provider_id, {"status": "indeterminate", "reason": "manual_queue_error_800"})
+    page = await browse(service, "playlist")
+    assert ("possible_match" in str(page)) == (fault == "pair")
+    assert ("alternative" in str(page)) == (fault == "pair")
+    if fault == "pair":
+        service.note_favorite("owner", rest[0].provider_id, {"status": "indeterminate", "reason": "manual_queue_error_800"})
+        assert "possible_match" not in str(await browse(service, "playlist"))
+    service.clock = lambda: 121
+    assert "needs_check" not in str(await browse(service, "playlist"))
+    assert not device.writes
+
+
+async def test_ambiguity_beyond_visible_limit_and_playlist_recovery(monkeypatch):
+    service, device = await setup(monkeypatch)
+    pl = service.state.sonos.get_favorites.return_value[0]
+    rows = [{"title": f"000{i}", "uri": f"local:{i}"} for i in range(98)]
+    rows += [pl, dict(pl, source="favorite", uri="cloud:1"), dict(pl, source="favorite", uri="cloud:2")]
+    service.state.sonos.get_favorites.return_value = rows
+    saved = await SonosFavoritesCatalog(service.state.sonos).search(None, limit=1000)
+    identity = next(c.provider_id for c in saved if c.source == "playlist")
+    service.note_favorite("owner", identity, {"status": "indeterminate", "reason": "manual_queue_error_800"})
+    page = await browse(service, "playlist")
+    assert len(page["items"]) == 100 and "possible_match" not in str(page)
+    index = next(i for i, row in enumerate(page["items"]) if row["kind"] == "playlist")
+    assert page["items"][index]["needs_check"]
+    assert (await service.play("owner", allowed, page["token"], index))["status"] == "started"
+    assert not service._suspect

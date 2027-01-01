@@ -114,3 +114,27 @@ export function playbackProblem(receipt) {
   if (reason === 'manual_queue_error_800' || reason === 'manual_append_unverified') return message
   return message + ' Check Sonos before retrying.'
 }
+
+/** @param {{status?:string, reason?:string}} result */
+export function checkSavedLink(result) {
+  return result?.status === 'indeterminate' && result.reason === 'manual_queue_error_800'
+}
+
+/** @param {string | undefined} other */
+export function savedLinkHelp(other) {
+  if (other === 'playlist' || other === 'favorite') {
+    return 'Another saved Sonos ' + other + ' has the same name. Compare it before playing. Its contents may differ.'
+  }
+  return 'No clear alternative in this list. Search for the title in the Sonos app, outside Favorites. If it plays, save the new result and browse again in a few minutes.'
+}
+
+/** @param {{hint_seconds?:number}[]} rows */
+export function hintLifetime(rows) {
+  return rows.reduce((seconds, row) => Math.min(seconds, row.hint_seconds ?? 120), 120) * 1000
+}
+
+/** @template {object} T
+ * @param {T[]} rows */
+export function clearHints(rows) {
+  return rows.map(row => Object.assign({}, row, { needs_check:false, possible_match:false, alternative:undefined }))
+}

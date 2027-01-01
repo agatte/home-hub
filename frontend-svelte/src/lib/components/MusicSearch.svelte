@@ -5,7 +5,7 @@
   import { addError } from '$lib/stores/errors.js'
   import { dismissRequestToast, requestDetail } from '$lib/requestErrors.js'
   import { observeOwnerLock, ownerLockEvent } from '$lib/quietAtlas/ownerLockEvents.js'
-  import { playbackProblem } from '$lib/quietAtlas/musicPlaybackReport.js'
+  import { checkSavedLink, clearHints, hintLifetime, playbackProblem, savedLinkHelp } from '$lib/quietAtlas/musicPlaybackReport.js'
 
   const tabs = [
     { id: 'song', label: 'Songs', hint: 'Song title or artist' },
@@ -22,6 +22,8 @@
   let note = ''
   let problem = ''
   let generation = 0
+  /** @type {ReturnType<typeof setTimeout>} */
+  let hintTimer
   let alive = true
   let limit = 5
   /** @type {HTMLInputElement} */
@@ -30,7 +32,7 @@
   let heading
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let expiry
-  /** @typedef {{ kind: string, title: string, artist?: string, album?: string }} Item */
+  /** @typedef {{ kind: string, title: string, artist?: string, album?: string, needs_check?: boolean, possible_match?: boolean, alternative?: string }} Item */
   /** @typedef {{ token: string, expires: number, items: Item[], group: number, parent: Item | null, used: (string|number)[] }} Page */
   /** @type {Page | null} */
   let page = null
@@ -44,6 +46,7 @@
 
   function forget() {
     generation++
+    clearTimeout(hintTimer)
     clearTimeout(expiry)
     page = previous = null
     limit = 5
@@ -163,6 +166,11 @@
         previous = parent ? page : null
         page = { token: data.token, items: data.items, expires: started + data.expires_in * 1000,
           parent, group: data.group_size, used: [] }
+        if (saved && page.items.some(item => item.needs_check)) {
+          hintTimer = setTimeout(() => {
+            if (page && page.token === data.token) page.items = clearHints(page.items)
+          }, hintLifetime(data.items))
+        }
         limit = 5
         expire()
         if (!page) note = expired
@@ -197,6 +205,7 @@
     if (busy || !alive) return
     expire()
     if (!page || page.used.includes(index)) return
+    const selected = typeof index === "number" ? page.items[index] : null
     const token = page.token
     page.used = [...page.used, index]
     const stamp = generation
@@ -209,7 +218,11 @@
         if (!started) addError(data?.status === 'suppressed' ? 'Sonos did not start that selection.' : uncertain)
         return
       }
-      if (started) note = 'Sonos confirmed playback.'
+      if (started && page && saved) page.items = clearHints(page.items)
+      if (selected?.kind === 'favorite' && checkSavedLink(data)) {
+        forget()
+        problem = playbackProblem(data) + ' Browse again to see any possible replacement. ' + savedLinkHelp(selected.alternative)
+      } else if (started) note = 'Sonos confirmed playback.'
       else if (data?.status === 'suppressed') {
         if (['selection_expired', 'selection_used'].includes(data.reason)) forget()
         problem = hold(data)
@@ -310,7 +323,19 @@
               {:else if saved}<ListMusic size={19} />
               {:else}<Music2 size={18} />{/if}
             </div>
-            <div class="copy"><strong>{item.title}</strong><small>{byline(item)}</small></div>
+            <div class="copy">
+              <strong>{item.title}</strong><small>{byline(item)}</small>
+              {#if item.kind === 'playlist' && item.needs_check}
+                <small>Recent failure · Check the queue before retrying</small>
+              {:else if saved && item.possible_match}
+                <small>Possible replacement · Check the contents before playing</small>
+              {:else if item.kind === 'favorite'}
+                <details>
+                  <summary>{item.needs_check ? 'Recent failure · Check saved link' : 'Check saved versions'}</summary>
+                  <p>{savedLinkHelp(item.alternative)}</p>
+                </details>
+              {/if}
+            </div>
             {#if openable}
               <button class="result" aria-label={'Songs by ' + (item.kind === 'album' ? item.artist + ' on ' : '') + item.title}
                 disabled={busy} on:click={() => browse(i)}>Songs <ChevronRight size={15} aria-hidden="true"/></button>
@@ -362,6 +387,9 @@
   .policy { font-size:12px; }
   ol { margin:0; padding:0; list-style:none; }
   li { display:grid; align-items:center; grid-template-columns:38px minmax(0,1fr) auto; gap:12px; padding:12px 0; border-top:1px solid var(--hh-line); }
+  .copy details { font-size:13px; line-height:1.45; overflow-wrap:anywhere }
+  .copy summary { cursor:pointer; color:var(--hh-accent); padding:8px 0 }
+  .copy details p { margin:0 0 6px }
   .badge { width:38px; height:38px; display:grid; place-items:center; border-radius:11px; color:var(--hh-accent); background:var(--hh-control-hover); font-size:13px; }
   .copy { gap:3px; overflow-wrap:anywhere; line-height:1.35; }
   strong { font-size:15px; }
