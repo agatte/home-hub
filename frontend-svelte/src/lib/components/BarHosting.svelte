@@ -4,7 +4,7 @@
   import { dismissRequestToast, requestDetail } from '$lib/requestErrors.js'
   import { addError } from '$lib/stores/errors.js'
   import { observeOwnerLock, ownerLockEvent } from '$lib/quietAtlas/ownerLockEvents.js'
-  import { checkSavedLink, clearHints, hintLifetime, playbackProblem, savedLinkHelp } from '$lib/quietAtlas/musicPlaybackReport.js'
+  import { checkSavedLink, clearHints, hintLifetime, playbackProblem, savedLinkHelp, verifiedPlay } from '$lib/quietAtlas/musicPlaybackReport.js'
   import { automation } from '$lib/stores/automation.js'
   import { connected } from '$lib/stores/connection.js'
   import { setManualMode } from '$lib/stores/init.js'
@@ -139,18 +139,18 @@
       }
       const result = await apiPost('/api/music/hosting/favorite',
         { identity: item.identity, title: item.title }, { timeout: 50000 })
-      const started = result?.status === 'started' && result.reason === 'advancing_playback_verified'
+      const started = verifiedPlay(result)
       if (!mounted) {
         if (!started) addError(result?.status === 'suppressed' ? 'Sonos did not start that favorite.' : 'Playback was not confirmed. Check Sonos before retrying.')
         return
       }
-      if (started || checkSavedLink(result)) favorites = clearHints(favorites)
+      if ((started && result.reason === 'advancing_playback_verified') || checkSavedLink(result)) favorites = clearHints(favorites)
       if (!locked && item.source === 'favorite' && checkSavedLink(result)) {
         feedback = playbackProblem(result) + ' Reopen Household to see any possible replacement. ' + savedLinkHelp(item.alternative)
         chosen = ''
       } else if (started) {
         socialMusicNotice.set('')
-        feedback = 'Playback verified.'
+        feedback = started
       } else if (result?.reason === 'sonos_muted') {
         feedback = 'Sonos is muted. Unmute it in Sonos when you’re ready.'
       } else if (result?.reason === 'favorite_changed') {
@@ -200,7 +200,7 @@
           }}>Resume current music</button>
         {/if}
         {#if favorites.length}
-          <p>Playing a favorite keeps shuffle and repeat. Sonos may play earlier queue entries next.</p>
+          <p>Playing a favorite keeps shuffle and repeat. HomeHub may reuse a queued copy, even if the cloud favorite has changed. Sonos may play earlier queue entries next.</p>
           <div class="actions">
             <select aria-label="Sonos favorite" bind:value={chosen} disabled={pending}>
               <option value="">Choose a Sonos favorite</option>

@@ -209,11 +209,11 @@ class MusicSearch:
         key = "catalog_selection:" + ",".join(item.identity for item in shown)
         return SelectedListeningPlan(key, "catalog_selection", "owner_search", tuple(verified))
 
-    async def play(self, owner, authorized, token, index):
+    async def play(self, owner, authorized, token, index, *, queue_only=False):
         page = self._page(token, owner, authorized)
         if page is None:
             return refused("selection_expired")
-        if index == "group" and page.group and page.parent:
+        if not queue_only and index == "group" and page.group and page.parent:
             source = page.parent
             shown = page.items[:page.group]
         elif type(index) is int and 0 <= index < len(page.items):
@@ -223,7 +223,7 @@ class MusicSearch:
             shown = (source,)
         else:
             return refused("choice_not_visible")
-        # One use per visible button, consumed synchronously before the first await.
+        # Play and Add share a single use, consumed before the first await.
         if index in page.used:
             return refused("selection_used")
         page.used.add(index)
@@ -265,7 +265,7 @@ class MusicSearch:
         async def start(sonos, current, ceiling):
             result, _ = await execute_selected_manual(
                 sonos, plan, still_current=current, ceiling=ceiling,
-                single_song=type(index) is int and plan.kind == "catalog_selection",
+                single_song=type(index) is int and plan.kind == "catalog_selection", queue_only=queue_only,
             )
             return {"status": result.status, "reason": result.reason}
 
