@@ -17,12 +17,15 @@ before reporting release readiness. Distinguish integration from deployment.
 
 ## Prepare one owner-run release
 
-Check [#631](https://github.com/agatte/home-hub/issues/631) for access limits and
-[#666](https://github.com/agatte/home-hub/issues/666) for the last verified server
-release. Use the latest verified release as a review anchor, not a fixed machine
-state. Include plausible intermediate releases from the reviewed range
-when safe. No routine chat sweep or new tracker. A PR base, stopped
-preflight or Windows update cannot establish a successful deployment.
+Use [homehub-diagnose](../homehub-diagnose/SKILL.md) for a fresh MCP
+baseline when preparing a Latitude release. Check the opening summary of
+[#666](https://github.com/agatte/home-hub/issues/666) and newer owner receipts.
+Coordinate pending releases before merging, including documentation changes
+that move master. A repository-only change needs no standalone deployment.
+Keep the last verified release as a review anchor when live coverage is missing.
+Review the entire range and preserve pending activation steps.
+Include plausible, tested intermediate starts across workstreams. Never
+infer deployment from a PR, a stopped preflight or a Windows update.
 
 ### Select the installed release inside the paste
 
@@ -63,6 +66,9 @@ pinned deploy command. Never modify or pull the checkout to make it match.
    interruptions. Check whether the selected changes could start streaming
    or the tunnel, enable the kiosk timer, or affect guests. Resolve any
    unapproved side effects before proceeding. Preserve inactive ambient audio.
+   For each start check the deploy script and changed files for conditional
+   restarts. Test active and inactive paths, required new invocations, unexpected
+   restarts and guest access restrictions.
 2. For an authorized rollout, give the owner one fresh private plain-text file
    containing only the tested Latitude paste block. Put any guidance inside the
    block in comments. Keep Markdown, prompts and shell headings out. If a new
@@ -98,8 +104,8 @@ backend should restart, verify a new service invocation and the target
 startup SHA. When it should stay up, verify the same invocation and
 startup SHA. A later unexpected restart needs its own explanation.
 
-Verify `/health`, affected services, served assets, access boundaries
-and the changed read surfaces. Check the journal for the release window
+Have the owner-run block verify `/health`, affected services, served assets,
+access boundaries and changed reads. In that block check the release journal
 including the new invocation. Summarize warnings without copying private
 entries into receipts.
 A matching marker or zero exit alone cannot establish health. Distinguish
@@ -107,5 +113,14 @@ a preflight stop from a failed stage, rollback, service warning or unverified
 postflight. On interruption, preserve the last confirmed result and reconcile
 state before recovery. Do not replay an uncertain write. Windows activation
 is separate and follows a verified server release when both are needed.
+
+When the owner reports completion, a stop or an interruption, obtain a
+fresh MCP sample during that task. Compare the Operations checkout, marker,
+startup and health startup with the reviewed target. Check branch, tracked
+cleanliness and the backend plus seven companion units against the plan.
+Tracking is the last local fetch. Compare GitHub separately. Distinguish a
+newer master from a failed deployment. Use the owner receipt for served
+assets, activation and warning counts that MCP cannot establish. Confirm
+partial results only within their coverage. Never redeploy for evidence.
 
 Report the exact published/deployed SHA and any remaining limitation.

@@ -186,16 +186,13 @@ authority for those effects and targets. Group related steps when possible.
 Follow required checks in-session. Never infer a background wake or expand a
 denied operation.
 
-Start production investigation read-only. Prefer bounded read endpoints and
-SELECT-only queries before live writes; never infer live health from committed
-code alone.
-
-Authorized production deployment must use `scripts/deploy.sh`; the `deploy-home`
-skill owns the detailed release procedure. Never invent a parallel deploy path.
-The Latitude checkout is intentionally pinned to the last deployed SHA between
-releases. Keep its permanent `origin` and `master -> origin/master` tracking intact;
-do not background-pull production merely to remove a behind count. Fetch-only is
-safe for drift inspection; checkout advancement belongs to `deploy.sh`.
+For live HomeHub questions use the approved read-only `homehub_status` MCP
+tool first. Follow [diagnosis](.agents/skills/homehub-diagnose/SKILL.md) for evidence gaps.
+Before merging, check [#666](https://github.com/agatte/home-hub/issues/666)
+for an outstanding owner update and coordinate any target change with its lead.
+The [deploy-home skill](.agents/skills/deploy-home/SKILL.md) owns the technical procedure.
+The owner runs the pinned `scripts/deploy.sh` update. Keep the production
+checkout pinned between releases and preserve its origin and upstream.
 
 `.claude/` artifacts and dated agent/runbook material are historical only. Do not
 load retired memories/loops unless the task specifically needs that evidence.

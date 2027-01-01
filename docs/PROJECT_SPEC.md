@@ -3080,22 +3080,11 @@ access. Keep secrets and operator handoffs outside the repository.
 
 ### Deployment workflow
 
-Use the [release procedure](https://github.com/agatte/home-hub/blob/master/.agents/skills/deploy-home/SKILL.md) and check
-[#631](https://github.com/agatte/home-hub/issues/631) for current limits.
-[#666](https://github.com/agatte/home-hub/issues/666) tracks verified releases.
-Use the latest successful owner postflight across all workstreams as the
-starting point. Review every intervening change before delivery.
-
-The owner runs one fresh, tested Latitude block. It checks the starting
-revision, runs `scripts/deploy.sh --expected-target` with the full reviewed
-master commit, and verifies the result. A preflight stop leaves the previous
-release in place. If execution started, reconcile the checkout, deployment
-marker and running build before another action. Call out service warnings
-even if the script exits successfully.
-
-A server release and a Windows agent update are separate. When both are
-required, confirm the server first. Record actual device observations
-separately from source checks and deployment.
+Follow [deploy-home](../.agents/skills/deploy-home/SKILL.md) for the
+owner-run procedure and [homehub-diagnose](../.agents/skills/homehub-diagnose/SKILL.md)
+for live evidence. [#666](https://github.com/agatte/home-hub/issues/666)
+records outstanding handoffs and verified releases. Windows activation
+is separate and follows the verified server release when both are needed.
 
 ### Production Git checkout contract (#282)
 
