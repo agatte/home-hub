@@ -3081,7 +3081,7 @@ access. Keep secrets and operator handoffs outside the repository.
 ### Deployment workflow
 
 Follow [deploy-home](../.agents/skills/deploy-home/SKILL.md) for the
-owner-run procedure and [homehub-diagnose](../.agents/skills/homehub-diagnose/SKILL.md)
+routine and owner-run procedures and [homehub-diagnose](../.agents/skills/homehub-diagnose/SKILL.md)
 for live evidence. [#666](https://github.com/agatte/home-hub/issues/666)
 records outstanding handoffs and verified releases. Windows activation
 is separate and follows the verified server release when both are needed.

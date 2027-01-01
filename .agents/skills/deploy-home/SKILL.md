@@ -15,7 +15,7 @@ Keep a rehearsal inside its test environment. Never hand off a simulated
 release as a live command. Verify the actual PR, head and required checks
 before reporting release readiness. Distinguish integration from deployment.
 
-## Prepare one owner-run release
+## Prepare one release
 
 Use [homehub-diagnose](../homehub-diagnose/SKILL.md) for a fresh MCP
 baseline when preparing a Latitude release. Check the opening summary of
@@ -27,7 +27,29 @@ Review the entire range and preserve pending activation steps.
 Include plausible, tested intermediate starts across workstreams. Never
 infer deployment from a PR, a stopped preflight or a Windows update.
 
-### Select the installed release inside the paste
+### Choose one execution path
+
+For an authorized routine release with a freshly confirmed active
+Operations release key, follow the private Operations playbook. The
+diagnostic tool only reads. A separate signed action binds the verified
+installed base, reviewed master target and successful push run. Review
+every intervening PR for actual effects and check the complete diff
+against [the eligibility policy](../../../backend/release_policy.py).
+Never submit unreviewed changes, migrations, permissions, dependencies,
+credentials, live-device effects, system changes or new service setup.
+Use the owner path for changes outside the grant.
+
+Check the release receipt before submitting. Only one lead sends one
+request. Queued, checking or deploying means wait and observe in the same
+task. Never resubmit after an interruption, denial or ambiguous result.
+A blocked preflight made no deployment. Resolve its cause and verify
+the base before any new decision. Failed, uncertain or stale in-progress
+receipts require reconciliation. A verified receipt must match the target
+and run. Recheck the live state and affected features before closing.
+The worker verifies the dashboard index, version, units and warning windows.
+It cannot establish physical device behavior or all feature-specific checks.
+
+### Select the installed release inside the owner paste
 
 Embed [the selector](../../../scripts/deploy-preflight.sh) verbatim in the
 fresh UTF-8 Bash block (LF only, no BOM) so older installations work. After the normal safety checks,

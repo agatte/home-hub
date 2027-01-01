@@ -33,6 +33,8 @@ def client(monkeypatch):
     monkeypatch.setattr(api.host, "RETURNING_HOME_STATE_FILE", SimpleNamespace(exists=lambda: False))
     monkeypatch.setattr(api, "_read_verifier", Mock(return_value=_VERIFIER))
     monkeypatch.setattr(api, "_next_read", 0)
+    monkeypatch.setattr(api, "release_enabled", lambda: False)
+    monkeypatch.setattr(api.release_state, "snapshot", lambda: {"phase": "unknown"})
     monkeypatch.setattr(api, "collect_status", Mock(return_value={
         "checkout": _SHA, "marker": _SHA, "tracking": _SHA, "startup": _SHA,
         "tracked_clean": None, "branch_master": True, "private": "omit",
@@ -55,7 +57,9 @@ def test_read(client):
     assert response.headers["cache-control"] == "private, no-store"
     data = response.json()
     assert set(data) == {"schema", "timestamp", "checkout", "marker", "tracking", "startup",
-                         "tracked_clean", "branch_master", "services"}
+                         "tracked_clean", "branch_master", "services", "release", "release_enabled"}
+    assert data["release_enabled"] is False
+    assert data["release"] == {"phase": "unknown"}
     assert set(data["services"]) == set(SERVICES)
     assert data["schema"] == "operations.v1"
     assert datetime.fromisoformat(data["timestamp"]).utcoffset() == timedelta(0)

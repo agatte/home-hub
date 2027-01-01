@@ -1,0 +1,80 @@
+"""No live Git, home directory, manager, credentials or host actions."""
+import os
+from pathlib import Path
+import time
+
+import pytest
+
+from backend import release_state as state
+from backend.release_policy import eligible
+
+A, B, C = ("a"*40, "b"*40, "c"*40)
+UI = "frontend-svelte/src/lib/components/QuietAtlasNowPlaying.svelte"
+
+
+@pytest.mark.parametrize("path", [
+    "backend/main.py", "backend/release_state.py", "scripts/deploy.sh", ".github/workflows/check.yml",
+    "backend/services/pc_agent/ambient_monitor.py", "requirements.txt", "frontend-svelte/package.json",
+    "frontend-svelte/src/hooks.server.js", "frontend-svelte/src/x/+server.js", "frontend-svelte/src/../a.js",
+    "frontend-svelte/static/file.js", "frontend-svelte/src/.env", "backend/api/auth.py", "migrations/1.py",
+])
+def test_mixed_scope(path):
+    assert not eligible([UI, path])
+
+
+def test_routine():
+    assert eligible([UI, "docs/file.md", "frontend-svelte/tests/unit/test.js"])
+    assert eligible(["backend/services/weather_class.py"])
+    assert not eligible([]) and not eligible(["docs/file.md"])
+
+
+@pytest.fixture
+def folder(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("Latitude lock and mode contract")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    path = tmp_path / ".config" / "home-hub"
+    path.mkdir(mode=0o700, parents=True)
+    return path
+
+
+def test_single_writer_and_status(folder):
+    now = int(time.time())
+    assert state.snapshot() is None
+    assert not state.reserve(A, B, "1", str(now-70))
+    assert state.reserve(A, B, "1", str(now))
+    assert not state.reserve(A, C, "2", str(now+1))
+    assert not state.transition(A, B, "deploying")
+    assert not state.transition(A, C, "checking")
+    assert state.transition(A, B, "checking")
+    assert not state.transition(A, B, "checking")
+    assert state.transition(A, B, "blocked", reason="hold")
+    assert state.snapshot()["reason"] == "hold"
+    assert not state.reserve(A, B, "1", str(now))
+    assert state.reserve(A, B, "1", str(now+1))
+    assert state.transition(A, B, "checking")
+    assert state.transition(A, B, "deploying")
+    assert state.transition(A, B, "verified")
+    assert not state.reserve(A, B, "1", str(now+2))
+    assert state.reserve(B, C, "2", str(now+2))
+
+
+@pytest.mark.parametrize("phase", ["uncertain", "failed"])
+def test_interruption_latches(folder, phase):
+    now = int(time.time())
+    assert state.reserve(A, B, "1", str(now))
+    assert state.transition(A, B, "checking")
+    assert state.transition(A, B, "deploying")
+    assert state.transition(A, B, phase)
+    assert not state.reserve(A, C, "3", str(now+1))
+    assert not state.transition(A, B, "verified")
+
+
+def test_malformed_or_busy(folder):
+    with state._locked(True):
+        assert not state.reserve(A, B, "1", str(int(time.time())))
+    path = folder / state._FILE
+    path.write_bytes(b"truncated")
+    path.chmod(0o600)
+    assert state.snapshot() == {"phase":"unknown"}
+    assert not state.reserve(A, B, "1", str(int(time.time())))
