@@ -32,6 +32,14 @@
     artSource = banner && identity ? '/api/guest/art?v=' + (++revision) : current?.art_url ?? ''
   }
 
+  /** @param {number} seconds */
+  function clock(seconds) {
+    return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
+  }
+  $: elapsed = current?.duration && current.position != null && receivedAt != null
+    ? Math.min(current.duration, current.position + (current.state === 'PLAYING' ? Math.floor((now - receivedAt) / 1000) : 0))
+    : null
+
   function invalidate() {
     pending?.abort(); pending = null
     report = null; receivedAt = null; message = ''; nextReadAt = 0
@@ -110,11 +118,12 @@
 </script>
 
 <section class="now-playing" class:banner aria-labelledby="now-playing-title">
+  <div class="stage" class:illustrated={banner && !!artSource && !artFailed}>
   {#if banner}
     {#if current && artSource && !artFailed}
       {#key artSource}
+        <img class="backdrop" src={artSource} alt="" />
         <div class="cover">
-          <img class="backdrop" src={artSource} alt="" />
           <img class="album" src={artSource} alt="Album artwork" on:error={() => artFailed = true} />
         </div>
       {/key}
@@ -143,6 +152,12 @@
         <p>Waiting for Sonos to reconnect.</p>
       {/if}
     </div>
+    {#if banner && current?.duration && elapsed !== null}
+      <div class="timeline">
+        <progress aria-label="Track progress" value={elapsed} max={current.duration}></progress>
+        <span>{clock(elapsed)}</span><span>&minus;{clock(current.duration - elapsed)}</span>
+      </div>
+    {/if}
     <div class="transport" aria-label="Sonos playback controls">
       <button type="button" aria-label="Previous track" disabled={!current} on:click={() => command('previous')}><SkipBack size={21} aria-hidden="true" /></button>
       <button class="play" type="button" aria-label={current?.state === 'PLAYING' ? 'Pause' : 'Play'} disabled={!current || current.state === 'TRANSITIONING'} on:click={() => command(current?.state === 'PLAYING' ? 'pause' : 'play')}>
@@ -152,6 +167,7 @@
       {#if current}<label class="volume"><Volume2 size={17} aria-hidden="true" /><span>Volume {current.volume}%</span><input aria-label="Sonos volume" type="range" min="0" max="100" value={current.volume} on:change={volumeChanged} /></label>{/if}
     </div>
     {#if message}<p class="receipt" role="status">{message}</p>{/if}
+  </div>
   </div>
   <slot paused={current?.state === 'PAUSED_PLAYBACK'} {resume} />
 </section>
@@ -196,9 +212,35 @@
     .transport{gap:8px;}
     button.play{width:56px;height:56px;}
   }
-  .banner .now-content {grid-template-columns:minmax(0,1fr)}
-  .cover {position:relative;isolation:isolate;overflow:hidden;width:100%;height:min(100cqi,clamp(250px,32cqi,400px))}
-  .cover img {position:absolute;inset:0;width:100%;height:100%}
-  .backdrop {object-fit:cover;filter:blur(22px) brightness(.72);transform:scale(1.18)}
-  .album {object-fit:contain}
+  .stage {display:contents}
+  .banner .stage {display:grid;grid-template-columns:minmax(0,1fr);position:relative;isolation:isolate;overflow:hidden;align-items:center;
+    gap:clamp(22px,5cqi,68px);padding:clamp(20px,6cqi,68px);background:#211f20;color:white}
+  .backdrop,.illustrated::before {position:absolute;inset:0;width:100%;height:100%;z-index:-2}
+  .backdrop {object-fit:cover;filter:blur(32px);transform:scale(1.22)}
+  .illustrated::before {content:'';z-index:-1;background:linear-gradient(#100d102b,#171418da 51%,#191719 100%)}
+  .cover {width:min(82%,340px);aspect-ratio:1;justify-self:center}
+  .album {display:block;width:100%;height:100%;object-fit:contain;border-radius:12px;box-shadow:0 14px 36px #0005}
+  .banner .now-content {grid-template-columns:minmax(0,1fr);padding:0;gap:20px;background:none;color:white;width:100%;max-width:560px;justify-self:center}
+  .banner .now-copy {gap:4px;grid-template-columns:1fr auto;align-items:center}
+  .banner .now-copy > :is(h2,p:not(.state,.eyebrow),small) {grid-column:1/-1}
+  .banner h2 {font:650 clamp(21px,3cqi,32px)/1.18 system-ui,sans-serif;letter-spacing:-.025em;margin:8px 0 0}
+  .banner .now-copy p {margin:0;color:#fffd;font-family:system-ui,sans-serif}
+  .banner .now-copy p:not(.state,.eyebrow) {font-size:clamp(17px,2cqi,22px)}
+  .banner .now-copy small,.banner .volume,.banner .receipt {color:#fffc}
+  .banner .transport {column-gap:clamp(12px,6cqi,44px)}
+  .banner button {color:white;background:transparent}
+  .banner button:hover:not(:disabled) {background:#ffffff1f}
+  .banner button :global(svg) {fill:currentColor;width:26px;height:26px}
+  .banner button.play :global(svg) {width:36px;height:36px}
+  .banner .volume input {accent-color:white}
+  .timeline {display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;color:#fffc;font:13px system-ui;font-variant-numeric:tabular-nums}
+  progress {width:100%;height:6px;appearance:none;overflow:hidden;border:0;border-radius:9px;background:#ffffff40}
+  progress::-webkit-progress-bar {background:transparent}
+  progress::-webkit-progress-value {background:white;border-radius:9px}
+  progress::-moz-progress-bar {background:white}
+  @container (min-width:740px) {
+    .banner .illustrated {grid-template-columns:minmax(0,36%) minmax(0,1fr);background:#191719}
+    .illustrated::before {background:linear-gradient(105deg,#100d1033,#151215cc 44%,#171517ed)}
+    .cover {width:min(100%,360px)}
+  }
 </style>

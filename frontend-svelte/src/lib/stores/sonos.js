@@ -7,6 +7,8 @@ import { writable } from 'svelte/store'
  * @property {string} artist
  * @property {string} album
  * @property {string} art_url
+ * @property {string} [duration]
+ * @property {string} [position]
  * @property {number} volume
  * @property {boolean} mute
  */
